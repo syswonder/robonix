@@ -129,7 +129,7 @@ one JSON line per model request (see `robonix_api.llm`); boot exports it as
 ## Built-in system components
 
 `rbnx boot` launches each declared built-in component in dependency order:
-Atlas, Chronos, Executor, Soma, Vitals, Pilot, then Liaison. Their
+Atlas, Chronos, Executor, Keystone, Soma, Vitals, Pilot, then Liaison. Their
 `system.<name>` manifest blocks are translated into CLI flags and also passed
 through `--config-json`, without rbnx's own `status` key. Components not
 present in the manifest are not started, except that Soma is added
