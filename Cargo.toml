@@ -14,6 +14,7 @@ members = [
     # Per-request model usage records shared by LLM consumers.
     "system/llm-metrics",
     "system/pilot",
+    "system/sentinel",
     "system/scribe",
     "system/soma",
     "system/vitals",
