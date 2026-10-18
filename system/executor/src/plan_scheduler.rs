@@ -616,6 +616,84 @@ mod scheduling_tests {
     }
 
     #[tokio::test]
+    async fn execution_and_control_check_keystone_before_accepting_requests() {
+        use crate::pb::contracts::robonix_system_executor_cancel_all_plans_server::RobonixSystemExecutorCancelAllPlans;
+        use crate::pb::contracts::robonix_system_executor_control_plan_server::RobonixSystemExecutorControlPlan;
+        use crate::pb::executor::{CancelAllRequest, ControlPlanRequest};
+
+        let addr = reserve_address();
+        let atlas_server = tokio::spawn(serve_atlas(Arc::new(AtlasRegistry::default()), addr));
+        let atlas =
+            AtlasClient::connect_with_retry(addr.to_string(), 50, Duration::from_millis(10))
+                .await
+                .unwrap();
+        // Atlas has no Keystone provider. Any supplied token must therefore fail lookup.
+        for (required, token, expected) in [
+            (true, "", tonic::Code::Unauthenticated),
+            (true, "test-token", tonic::Code::Unavailable),
+            (false, "test-token", tonic::Code::Unavailable),
+        ] {
+            let svc = ExecutorServiceImpl::new(
+                atlas.clone(),
+                "executor".into(),
+                crate::sentinel_runtime::SentinelRuntime::for_test(),
+                required,
+                Arc::new(VerificationPolicy::new(false, vec![])),
+            );
+            let plan = Plan {
+                plan_id: "protected".into(),
+                auth_session_token: token.into(),
+                nodes: vec![RtdlNode {
+                    op_id: "root".into(),
+                    description: "sequence".into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            };
+            let error = svc.execute(Request::new(plan)).await.unwrap_err();
+            assert_eq!(error.code(), expected, "execute");
+            let control = ControlPlanRequest {
+                session_token: token.into(),
+                action: "cancel_all".into(),
+                ..Default::default()
+            };
+            let error = svc.control_plan(Request::new(control)).await.unwrap_err();
+            assert_eq!(error.code(), expected, "control_plan");
+            let cancel = CancelAllRequest {
+                session_token: token.into(),
+            };
+            let error = svc.cancel_all(Request::new(cancel)).await.unwrap_err();
+            assert_eq!(error.code(), expected, "cancel_all_plans");
+
+            let incoming =
+                tonic::transport::server::TcpIncoming::bind("127.0.0.1:0".parse().unwrap())
+                    .unwrap();
+            let url = format!("http://{}", incoming.local_addr().unwrap());
+            let server = tokio::spawn(
+                tonic::transport::Server::builder()
+                    .add_service(RobonixSystemExecutorExecuteStreamServer::new(svc))
+                    .serve_with_incoming(incoming),
+            );
+            let mut client = RobonixSystemExecutorExecuteStreamClient::connect(url)
+                .await
+                .unwrap();
+            let start = ExecuteStreamInput {
+                message_kind: EXECUTE_STREAM_START,
+                plan_id: "stream".into(),
+                auth_session_token: token.into(),
+                ..Default::default()
+            };
+            let error = client
+                .execute_stream(tokio_stream::iter([start]))
+                .await
+                .unwrap_err();
+            assert_eq!(error.code(), expected, "execute_stream");
+            server.abort();
+        }
+        atlas_server.abort();
+    }
+
+    #[tokio::test]
     async fn sentinel_denial_stops_dispatch_after_argument_evaluation() {
         let addr = reserve_address();
         let server = tokio::spawn(serve_atlas(Arc::new(AtlasRegistry::default()), addr));
@@ -640,6 +718,7 @@ mod scheduling_tests {
             atlas,
             "executor".into(),
             sentinel,
+            false,
             Arc::new(VerificationPolicy::new(false, vec![])),
         );
         executor.runtime.register_plan("protected").await.unwrap();
@@ -778,6 +857,7 @@ mod scheduling_tests {
                 atlas,
                 "executor".into(),
                 crate::sentinel_runtime::SentinelRuntime::for_test(),
+                false,
                 Arc::new(VerificationPolicy::new(
                     overlap,
                     vec![VerificationRule {
@@ -994,6 +1074,7 @@ mod scheduling_tests {
             atlas,
             "executor".into(),
             crate::sentinel_runtime::SentinelRuntime::for_test(),
+            false,
             Arc::new(VerificationPolicy::new(
                 true,
                 vec![VerificationRule {

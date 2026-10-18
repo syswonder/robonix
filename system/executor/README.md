@@ -17,18 +17,22 @@ cargo build -p robonix-executor
 |---|---|---|
 | `--atlas` | `ROBONIX_ATLAS_ENDPOINT` | Atlas at `127.0.0.1:50051` |
 | `--listen` | `ROBONIX_EXECUTOR_LISTEN` | gRPC on `127.0.0.1:50061` |
-| `--sentinel-listen` | `ROBONIX_SENTINEL_LISTEN` | Sentinel rule management on `127.0.0.1` at the Executor port plus one (normally `50062`) |
+| `--sentinel-listen` | `ROBONIX_SENTINEL_LISTEN` | Sentinel rule management must bind to `127.0.0.1`. The default port is the Executor port plus one (normally `50062`). |
 | `--sentinel-rules` | `ROBONIX_SENTINEL_RULES` | `$ROBONIX_DATA_DIR/sentinel-rules.json`, or `rbnx-boot/data/sentinel-rules.json` when the data directory is unset |
 | `--sentinel-rules-seed` | `ROBONIX_SENTINEL_RULES_SEED` | Optional seed file. Executor validates and copies it only when the active rules file is absent. |
+| `--require-keystone` | `ROBONIX_EXECUTOR_REQUIRE_KEYSTONE` | Require a live Keystone session for plan execution and control. Defaults to `false` when running Executor directly. |
 | `--id` | `ROBONIX_EXECUTOR_PROVIDER_ID` | Provider id `executor` |
 | `--config` | `ROBONIX_CONFIG_PATH` | Optional YAML: `atlas_endpoint`, `listen`, `id`, `verification` |
 | `--config-json` | — | `system.executor` manifest block passed by `rbnx` |
 
 Connection settings use CLI > flag environment variable > YAML > default.
 `ROBONIX_ATLAS` is an additional fallback before YAML. Manifest verification
-settings override YAML verification settings. For the three Sentinel settings,
+settings override YAML verification settings. For the three Sentinel settings and `require_keystone`,
 Executor uses the first value supplied by a CLI flag, its environment variable,
 the manifest, or the YAML file, in that order.
+
+`rbnx boot` derives `require_keystone` from Liaison's effective Keystone endpoint
+and rejects an explicit Executor setting that disagrees.
 
 Logging uses Scribe: `system.executor.log` (via `--config-json`) overrides
 `SCRIBE_FILE_LEVEL` (default `info`); `SCRIBE_CONSOLE_LEVEL` defaults to `warn`.
@@ -141,7 +145,11 @@ was not dispatched.
 ## Sentinel policy
 
 Executor validates a supplied session token with Keystone and clears it from
-the plan before execution. Before dispatching each `do` call, Executor checks
+the plan before execution. With `require_keystone` enabled, a missing token on
+`execute`, `execute_stream`, `control_plan`, or `cancel_all_plans` returns
+`UNAUTHENTICATED`.
+
+Before dispatching each `do` call, Executor checks
 its evaluated arguments against the active Sentinel rules using the plan's
 identity, local time, and any required state from Soma, Vitals, or Scene.
 A denied or indeterminate decision fails the node before its provider is called.

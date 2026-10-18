@@ -212,6 +212,7 @@ impl StreamExecution {
     pub(crate) async fn cancel(
         &mut self,
         control: &mut RobonixSystemExecutorControlPlanClient<Channel>,
+        session_token: &str,
     ) -> Result<()> {
         if self.plan.plan_id.is_empty() {
             return Ok(());
@@ -222,6 +223,7 @@ impl StreamExecution {
                 action: "cancel".into(),
                 plan_id: self.plan.plan_id.clone(),
                 wait_ms: 5000,
+                session_token: session_token.to_owned(),
             }),
         )
         .await;
@@ -336,6 +338,7 @@ mod tests {
             let request = request.into_inner();
             assert_eq!(request.action, "cancel");
             assert_eq!(request.plan_id, "partial");
+            assert_eq!(request.session_token, "cleanup-test-token");
             assert!(matches!(
                 self.input.lock().await.try_recv(),
                 Err(mpsc::error::TryRecvError::Empty)
@@ -386,7 +389,7 @@ mod tests {
                 ..Default::default()
             };
 
-            let result = live.cancel(&mut control).await;
+            let result = live.cancel(&mut control, "cleanup-test-token").await;
 
             assert_eq!(result.is_err(), reject);
             assert!(live.input.is_none());
@@ -477,9 +480,12 @@ mod tests {
             ..Default::default()
         };
 
-        live.cancel(&mut RobonixSystemExecutorControlPlanClient::new(channel))
-            .await
-            .unwrap();
+        live.cancel(
+            &mut RobonixSystemExecutorControlPlanClient::new(channel),
+            "cleanup-test-token",
+        )
+        .await
+        .unwrap();
 
         assert!(!live.complete);
         assert!(!live.transport_failed);

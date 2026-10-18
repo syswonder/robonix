@@ -51,6 +51,8 @@ pub struct ExecutorConn {
     pub control: RobonixSystemExecutorControlPlanClient<Channel>,
     /// Reads active plan state for the next planning request.
     pub active: RobonixSystemExecutorListActivePlansClient<Channel>,
+    /// Credential for this request's Executor plan submissions and cancellations.
+    pub auth_session_token: String,
 }
 
 pub(crate) type CapabilityTarget = (String, String);
@@ -693,6 +695,7 @@ async fn cancel_forest_plans(executor: &mut ExecutorConn, forest: &HashMap<Strin
                 action: "cancel".to_string(),
                 plan_id: target.clone(),
                 wait_ms: 5_000,
+                session_token: executor.auth_session_token.clone(),
             }));
         match tokio::time::timeout(std::time::Duration::from_secs(7), cancel).await {
             Ok(Ok(response)) => {
@@ -779,11 +782,13 @@ async fn execute_meta_plan_op(executor: &mut ExecutorConn, op: &MetaPlanOp) -> R
             action: "cancel".to_string(),
             plan_id: plan_id.clone(),
             wait_ms: *wait_ms,
+            session_token: executor.auth_session_token.clone(),
         },
         MetaPlanOp::CancelAll { wait_ms } => ControlPlanRequest {
             action: "cancel_all".to_string(),
             plan_id: String::new(),
             wait_ms: *wait_ms,
+            session_token: executor.auth_session_token.clone(),
         },
     };
     let timeout = Duration::from_millis(request.wait_ms.saturating_add(2_000).max(2_000));
@@ -1694,14 +1699,14 @@ pub async fn run_turn(
                 biased;
                 _ = term_signal.changed() => {
                     drop(stream);
-                    if let Err(error) = live.cancel(&mut executor.control).await { warn!("[pilot/stream] abort cleanup: {error:#}"); }
+                    if let Err(error) = live.cancel(&mut executor.control, &executor.auth_session_token).await { warn!("[pilot/stream] abort cleanup: {error:#}"); }
                     publish_stream(live, forest, history, tx, &session_id).await;
                     return_interrupted!(&forest.trees);
                 }
                 steer = steer_rx.recv(), if !steer_rx.is_closed() => {
                     if let Some(task) = steer {
                         drop(stream);
-                        let cleanup = live.cancel(&mut executor.control).await;
+                        let cleanup = live.cancel(&mut executor.control, &executor.auth_session_token).await;
                         publish_stream(live, forest, history, tx, &session_id).await;
                         append_steer(task, history, tasks);
                         cleanup?;
@@ -1730,7 +1735,7 @@ pub async fn run_turn(
                             let mut messages = parser.take_messages();
                             for message in &mut messages {
                                 if message.message_kind == crate::rtdl_stream::EXECUTE_STREAM_START {
-                                    message.auth_session_token.clone_from(&task.auth_session_token);
+                                    message.auth_session_token.clone_from(&executor.auth_session_token);
                                 }
                             }
                             let submission = live.submit(messages, crate::stream_execution::SubmissionGuard {
@@ -1753,7 +1758,7 @@ pub async fn run_turn(
                                 }
                                 Ok(Some(crate::stream_execution::SubmissionInterrupt::Stale)) => {
                                     drop(stream);
-                                    live.cancel(&mut executor.control).await?;
+                                    live.cancel(&mut executor.control, &executor.auth_session_token).await?;
                                     should_plan = true;
                                     continue 'supervisor;
                                 }
@@ -1776,7 +1781,9 @@ pub async fn run_turn(
         drop(stream);
         if execution_failed {
             let failed_plan_id = live.plan.plan_id.clone();
-            let cleanup = live.cancel(&mut executor.control).await;
+            let cleanup = live
+                .cancel(&mut executor.control, &executor.auth_session_token)
+                .await;
             let transport_failed = live.transport_failed;
             publish_stream(live, forest, history, tx, &session_id).await;
             cleanup?;
@@ -1828,7 +1835,9 @@ pub async fn run_turn(
         let (envelope, meta_op) = match generated {
             Ok(parsed) => parsed,
             Err(error) => {
-                let cleanup = live.cancel(&mut executor.control).await;
+                let cleanup = live
+                    .cancel(&mut executor.control, &executor.auth_session_token)
+                    .await;
                 let retry = invalid_output
                     && cleanup.is_ok()
                     && (live.plan.plan_id.is_empty() || (live.complete && !live.transport_failed))
@@ -2695,6 +2704,7 @@ mod tests {
                                     channel.clone(),
                                 ),
                                 control: RobonixSystemExecutorControlPlanClient::new(channel),
+                                auth_session_token: "clock-test-token".into(),
                             };
                             let mut atlas =
                                 AtlasClient::connect(address.to_string()).await.unwrap();
@@ -2721,6 +2731,7 @@ mod tests {
                             let task = Task {
                                 session_id: "clock-error".into(),
                                 text: "continue working".into(),
+                                auth_session_token: executor.auth_session_token.clone(),
                                 ..Default::default()
                             };
                             let mut history = Vec::new();
@@ -2764,6 +2775,7 @@ mod tests {
                                 .expect("cancel must precede the turn error");
                             assert_eq!(cancel.action, "cancel");
                             assert_eq!(cancel.plan_id, "running-plan");
+                            assert_eq!(cancel.session_token, task.auth_session_token);
                             assert_eq!(cancel.wait_ms, 5_000);
                             assert!(forest.kill_pending.contains("running-plan"));
                             server.abort();
@@ -3422,6 +3434,7 @@ mod tests {
             let request = request.into_inner();
             assert_eq!(request.action, "cancel");
             assert_eq!(request.plan_id, *self.plan_id.lock().await);
+            assert_eq!(request.session_token, "test-turn-token");
             self.output.lock().await.as_ref().unwrap().send(Ok(crate::pb::executor::RtdlEvent {
                 event_kind: super::RtdlEventEnum::PlanComplete as u32,
                 plan_complete: Some(crate::pb::executor::RtdlPlanComplete { plan_id: request.plan_id, any_failed: true }),
@@ -3517,6 +3530,7 @@ mod tests {
             .await
             .unwrap();
         let mut executor = super::ExecutorConn {
+            auth_session_token: "test-turn-token".into(),
             streaming: super::RobonixSystemExecutorExecuteStreamClient::new(channel.clone()),
             graph: super::RobonixSystemExecutorExecuteClient::new(channel.clone()),
             control: super::RobonixSystemExecutorControlPlanClient::new(channel.clone()),
@@ -3534,7 +3548,7 @@ mod tests {
         let task = Task {
             session_id: uuid::Uuid::new_v4().to_string(),
             text: "recover a missing file".into(),
-            auth_session_token: "test-turn-token".into(),
+            auth_session_token: executor.auth_session_token.clone(),
             ..Default::default()
         };
         let mut history = Vec::new();

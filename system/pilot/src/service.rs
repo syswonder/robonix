@@ -283,14 +283,14 @@ impl PilotServiceImpl {
 
     /// Cancel the trees a session left running when no turn is active. A turn
     /// that holds the forest is stopped through its own cancel signal instead.
-    async fn kill_idle_trees(&self, session_id: &str) -> usize {
+    async fn kill_idle_trees(&self, session_id: &str, token: &str) -> usize {
         let Some(forest) = self.forests.lock().await.get(session_id).cloned() else {
             return 0;
         };
         let Ok(mut forest) = forest.try_lock() else {
             return 0;
         };
-        match build_executor_conn(self.atlas.clone(), &self.provider_id).await {
+        match build_executor_conn(self.atlas.clone(), &self.provider_id, token).await {
             Ok(mut executor) => forest.cancel_running(&mut executor).await,
             Err(error) => {
                 error!("[pilot] cannot reach Executor to stop session {session_id}: {error:#}");
@@ -403,7 +403,7 @@ impl RobonixSystemPilot for PilotServiceImpl {
             let stopped = if turn_signaled {
                 0
             } else {
-                self.kill_idle_trees(&id).await
+                self.kill_idle_trees(&id, &task.auth_session_token).await
             };
             debug!(
                 "[pilot] session-scoped stop session {id} (turn_signaled={turn_signaled}, idle_plans_stopped={stopped})"
@@ -542,19 +542,20 @@ impl RobonixSystemPilot for PilotServiceImpl {
                 .await;
 
             let mut atlas_for_turn = atlas.clone();
-            let mut executor = match build_executor_conn(atlas, &provider_id).await {
-                Ok(e) => e,
-                Err(e) => {
-                    let _ = tx
-                        .send(Err(Status::unavailable(format!(
-                            "cannot reach Executor via atlas: {e:#}"
-                        ))))
-                        .await;
-                    term_signals.lock().await.remove(&session_id);
-                    steers.lock().await.remove(&session_id);
-                    return;
-                }
-            };
+            let mut executor =
+                match build_executor_conn(atlas, &provider_id, &task.auth_session_token).await {
+                    Ok(e) => e,
+                    Err(e) => {
+                        let _ = tx
+                            .send(Err(Status::unavailable(format!(
+                                "cannot reach Executor via atlas: {e:#}"
+                            ))))
+                            .await;
+                        term_signals.lock().await.remove(&session_id);
+                        steers.lock().await.remove(&session_id);
+                        return;
+                    }
+                };
 
             let mut history = history_arc.lock().await;
             let mut tasks = task_state_arc.lock().await;
@@ -633,6 +634,7 @@ fn pilot_health_report(provider_id: &str) -> ModuleHealthReport {
 async fn build_executor_conn(
     mut atlas: AtlasClient,
     consumer_id: &str,
+    auth_session_token: &str,
 ) -> anyhow::Result<ExecutorConn> {
     let (_, executor_provider_id, exec_ch) = atlas_client::connect_to_capability(
         &mut atlas,
@@ -682,6 +684,7 @@ async fn build_executor_conn(
         graph: RobonixSystemExecutorExecuteClient::new(exec_ch),
         control: RobonixSystemExecutorControlPlanClient::new(control_ch),
         active: RobonixSystemExecutorListActivePlansClient::new(active_ch),
+        auth_session_token: auth_session_token.to_owned(),
     })
 }
 

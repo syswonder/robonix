@@ -96,6 +96,7 @@ pub(crate) async fn execute_call(
         runtime,
         sentinel,
         verification,
+        ..
     } = executor;
     // Log the args too (bounded) so the log shows what each call requested —
     // useful for debugging capability calls. Truncated to keep large payloads
@@ -400,6 +401,7 @@ mod tests {
             atlas,
             "executor".into(),
             crate::sentinel_runtime::SentinelRuntime::for_test(),
+            false,
             Arc::new(VerificationPolicy::new(
                 false,
                 vec![VerificationRule {

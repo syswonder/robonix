@@ -263,6 +263,7 @@ mod tests {
             atlas.clone(),
             provider_id.into(),
             crate::sentinel_runtime::SentinelRuntime::for_test(),
+            false,
             Arc::new(VerificationPolicy::new(false, vec![])),
         );
         let runtime = svc.runtime.clone();

@@ -48,6 +48,8 @@ pub struct ExecutorServiceImpl {
     pub(crate) runtime: PlanRuntime,
     /// Active policy shared with the Sentinel rule-management service.
     pub(crate) sentinel: SentinelRuntime,
+    /// Whether execution and cancellation require a live Keystone session.
+    require_keystone: bool,
     /// Immutable verification timing and routing rules applied to submitted plans.
     pub(crate) verification: Arc<VerificationPolicy>,
 }
@@ -58,6 +60,7 @@ impl ExecutorServiceImpl {
         atlas: AtlasClient,
         provider_id: String,
         sentinel: SentinelRuntime,
+        require_keystone: bool,
         verification: Arc<VerificationPolicy>,
     ) -> Self {
         Self {
@@ -65,12 +68,13 @@ impl ExecutorServiceImpl {
             provider_id,
             runtime: PlanRuntime::default(),
             sentinel,
+            require_keystone,
             verification,
         }
     }
 
     async fn authenticate_session(&self, token: &str) -> Result<SentinelIdentity, Status> {
-        if token.is_empty() {
+        if token.is_empty() && !self.require_keystone {
             return Ok(SentinelIdentity::default());
         }
         resolve_session_identity(&self.atlas, &self.provider_id, token).await
@@ -129,8 +133,10 @@ impl RobonixSystemExecutorCancelAllPlans for ExecutorServiceImpl {
     /// Cancel active plans and return whether they finished within the default wait.
     async fn cancel_all(
         &self,
-        _request: Request<crate::pb::executor::CancelAllRequest>,
+        request: Request<crate::pb::executor::CancelAllRequest>,
     ) -> Result<Response<CancelAllResponse>, Status> {
+        self.authenticate_session(&request.into_inner().session_token)
+            .await?;
         let success = self.runtime.cancel_all_plans().await;
         Ok(Response::new(CancelAllResponse { success }))
     }
@@ -159,6 +165,7 @@ impl RobonixSystemExecutorControlPlan for ExecutorServiceImpl {
         request: Request<crate::pb::executor::ControlPlanRequest>,
     ) -> Result<Response<ControlPlanResponse>, Status> {
         let request = request.into_inner();
+        self.authenticate_session(&request.session_token).await?;
         let response = match request.action.as_str() {
             "cancel" => {
                 let wait_ms = if request.wait_ms == 0 {
