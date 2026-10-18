@@ -16,12 +16,12 @@ use tokio_stream::{StreamExt, wrappers::ReceiverStream};
 use tonic::Request;
 
 use crate::access::AccessControlConfig;
+use crate::keystone_gateway::KeystoneGateway;
 use crate::pb::contracts::{
     robonix_primitive_audio_mic_client::RobonixPrimitiveAudioMicClient,
     robonix_service_speech_wake_word_client::RobonixServiceSpeechWakeWordClient,
 };
 use crate::pb::liaison::{GetHandsfreeStatusResponse, StartVoiceSessionRequest, VoiceEvent};
-use crate::keystone_gateway::KeystoneGateway;
 use crate::voice::{self, KIND_ASR_FINAL};
 
 const MIC_CONTRACT: &str = "robonix/primitive/audio/mic";
@@ -506,6 +506,7 @@ mod tests {
                             Arc::new(Mutex::new(atlas)),
                             String::new(),
                             Arc::new(AccessControlConfig::from_env()),
+                            None,
                         );
                         let mut first = controller.subscribe_events();
                         let mut second = controller.subscribe_events();

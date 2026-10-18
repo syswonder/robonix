@@ -5,6 +5,7 @@ use crate::active_plans::PlanRuntime;
 use crate::pb::contracts::robonix_lifecycle_driver_client::RobonixLifecycleDriverClient;
 use crate::pb::contracts::robonix_lifecycle_driver_server::RobonixLifecycleDriver;
 use crate::pb::lifecycle::{DriverRequest, DriverResponse};
+use crate::sentinel_runtime::SENTINEL_PROVIDER_ID;
 use anyhow::{Context, Result};
 use robonix_atlas::client::AtlasClient;
 use robonix_atlas::pb::LifecycleState;
@@ -66,11 +67,13 @@ impl ExecutorLifecycleDriver {
                 .map_err(anyhow::Error::msg)?;
         }
         // Do not reopen admission if publishing a non-active state fails.
-        self.atlas
-            .clone()
-            .set_lifecycle_state(&self.provider_id, state, "")
-            .await
-            .with_context(|| format!("publish lifecycle state for '{}'", self.provider_id))?;
+        let mut atlas = self.atlas.clone();
+        for id in [SENTINEL_PROVIDER_ID, self.provider_id.as_str()] {
+            atlas
+                .set_lifecycle_state(id, state, "")
+                .await
+                .with_context(|| format!("publish lifecycle state for '{id}'"))?;
+        }
         if command == CMD_ACTIVATE {
             self.runtime.open_admission().await;
         }
@@ -226,30 +229,40 @@ mod tests {
                 .await
                 .unwrap();
         let provider_id = "executor-driver-test";
-        atlas
-            .register_service(provider_id, crate::config::EXECUTOR_NAMESPACE, "")
-            .await
-            .unwrap();
         let incoming =
             tonic::transport::server::TcpIncoming::bind("127.0.0.1:0".parse().unwrap()).unwrap();
         let endpoint = incoming.local_addr().unwrap().to_string();
-        atlas
-            .declare_capability(
-                provider_id,
-                SHARED_DRIVER_CONTRACT,
-                Transport::Grpc,
-                &endpoint,
-                grpc_params(
-                    "capabilities/lifecycle/driver.v1.toml",
-                    "robonix.contracts.RobonixLifecycleDriver",
-                    "/robonix.contracts.RobonixLifecycleDriver/Driver",
-                ),
-            )
-            .await
-            .unwrap();
+        let sentinel_incoming =
+            tonic::transport::server::TcpIncoming::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let sentinel_endpoint = sentinel_incoming.local_addr().unwrap().to_string();
+        for (id, namespace, address) in [
+            (provider_id, crate::config::EXECUTOR_NAMESPACE, &endpoint),
+            (
+                SENTINEL_PROVIDER_ID,
+                crate::sentinel_runtime::SENTINEL_NAMESPACE,
+                &sentinel_endpoint,
+            ),
+        ] {
+            atlas.register_service(id, namespace, "").await.unwrap();
+            atlas
+                .declare_capability(
+                    id,
+                    SHARED_DRIVER_CONTRACT,
+                    Transport::Grpc,
+                    address,
+                    grpc_params(
+                        "capabilities/lifecycle/driver.v1.toml",
+                        "robonix.contracts.RobonixLifecycleDriver",
+                        "/robonix.contracts.RobonixLifecycleDriver/Driver",
+                    ),
+                )
+                .await
+                .unwrap();
+        }
         let svc = ExecutorServiceImpl::new(
             atlas.clone(),
             provider_id.into(),
+            crate::sentinel_runtime::SentinelRuntime::for_test(),
             Arc::new(VerificationPolicy::new(false, vec![])),
         );
         let runtime = svc.runtime.clone();
@@ -257,6 +270,15 @@ mod tests {
         let driver =
             ExecutorLifecycleDriver::new(atlas.clone(), provider_id.into(), runtime.clone());
         let shutdown = driver.subscribe_shutdown();
+        let sentinel_shutdown = driver.subscribe_shutdown();
+        let sentinel_server = tokio::spawn(
+            tonic::transport::Server::builder()
+                .add_service(RobonixLifecycleDriverServer::new(driver.clone()))
+                .serve_with_incoming_shutdown(
+                    sentinel_incoming,
+                    wait_for_shutdown(sentinel_shutdown),
+                ),
+        );
         let server = tokio::spawn(
             tonic::transport::Server::builder()
                 .add_service(RobonixLifecycleDriverServer::new(driver))
@@ -265,9 +287,10 @@ mod tests {
                 .add_service(RobonixSystemExecutorGetHealthServer::new(svc))
                 .serve_with_incoming_shutdown(incoming, wait_for_shutdown(shutdown)),
         );
-        let mut client = RobonixLifecycleDriverClient::connect(format!("http://{endpoint}"))
-            .await
-            .unwrap();
+        let mut client =
+            RobonixLifecycleDriverClient::connect(format!("http://{sentinel_endpoint}"))
+                .await
+                .unwrap();
         let mut execute = RobonixSystemExecutorExecuteClient::connect(format!("http://{endpoint}"))
             .await
             .unwrap();
@@ -331,13 +354,18 @@ mod tests {
                 assert!(response.error.contains("active plans"));
                 runtime.complete_plan("busy").await;
             }
-            let provider = atlas
-                .query(Kind::Service, provider_id, "", "", Transport::Unspecified)
-                .await
-                .unwrap()
-                .pop()
-                .unwrap();
-            assert_eq!(provider.state, expected_state as i32, "command {command}");
+            for id in [provider_id, SENTINEL_PROVIDER_ID] {
+                let provider = atlas
+                    .query(Kind::Service, id, "", "", Transport::Unspecified)
+                    .await
+                    .unwrap()
+                    .pop()
+                    .unwrap();
+                assert_eq!(
+                    provider.state, expected_state as i32,
+                    "{id} command {command}"
+                );
+            }
             if expected_state != LifecycleState::StateTerminated {
                 let active = expected_state == LifecycleState::StateActive;
                 let module = health
@@ -356,11 +384,13 @@ mod tests {
         drop(client);
         drop(execute);
         drop(health);
-        tokio::time::timeout(Duration::from_secs(2), server)
-            .await
-            .expect("Driver shutdown must stop the server")
-            .unwrap()
-            .unwrap();
+        for task in [server, sentinel_server] {
+            tokio::time::timeout(Duration::from_secs(2), task)
+                .await
+                .expect("Driver shutdown must stop both servers")
+                .unwrap()
+                .unwrap();
+        }
         atlas_server.abort();
     }
 }

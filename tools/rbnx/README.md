@@ -135,6 +135,9 @@ through `--config-json`, without rbnx's own `status` key. Components not
 present in the manifest are not started, except that Soma is added
 automatically when the deployment contains primitives or skills.
 
+Under `system.executor`, `rbnx boot` resolves relative paths for `sentinel_rules`
+and `sentinel_rules_seed` from the deployment manifest's directory.
+
 Chronos registers `robonix/system/chronos/get_wall_time`. Pilot lists it like
 any other capability, so the model can read the current date and time.
 

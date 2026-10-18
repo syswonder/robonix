@@ -95,6 +95,7 @@ async fn query_scene(
             max_iterations: 0,
         }],
         root_index: 0,
+        auth_session_token: String::new(),
     };
     let query = async {
         let mut stream = graph

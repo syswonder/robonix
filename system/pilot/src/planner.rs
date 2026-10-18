@@ -1727,7 +1727,13 @@ pub async fn run_turn(
                             if let Err(error) = parser.push(&delta) { invalid_output = true; stream_error = Some(error); break; }
                             // Submission checks execution feedback and revision;
                             // this loop handles steer and abort after the batch returns.
-                            let submission = live.submit(parser.take_messages(), crate::stream_execution::SubmissionGuard {
+                            let mut messages = parser.take_messages();
+                            for message in &mut messages {
+                                if message.message_kind == crate::rtdl_stream::EXECUTE_STREAM_START {
+                                    message.auth_session_token.clone_from(&task.auth_session_token);
+                                }
+                            }
+                            let submission = live.submit(messages, crate::stream_execution::SubmissionGuard {
                                 client: &mut executor.streaming, forbidden: &forbidden,
                                 revision: &forest.revision, expected_revision: planning_revision,
                             }).await;
@@ -3382,7 +3388,10 @@ mod tests {
             tokio::spawn(async move {
                 while let Some(message) = input.message().await.unwrap() {
                     if message.message_kind == crate::rtdl_stream::EXECUTE_STREAM_START {
+                        assert_eq!(message.auth_session_token, "test-turn-token");
                         *state.plan_id.lock().await = message.plan_id;
+                    } else {
+                        assert!(message.auth_session_token.is_empty());
                     }
                     if let Some(call) = message.node.and_then(|node| node.call) {
                         state.calls.lock().await.push(call.args_json.clone());
@@ -3525,6 +3534,7 @@ mod tests {
         let task = Task {
             session_id: uuid::Uuid::new_v4().to_string(),
             text: "recover a missing file".into(),
+            auth_session_token: "test-turn-token".into(),
             ..Default::default()
         };
         let mut history = Vec::new();
@@ -3565,6 +3575,11 @@ mod tests {
         );
         let requests = requests.lock().await;
         assert_eq!(requests.len(), 2);
+        assert!(
+            requests
+                .iter()
+                .all(|body| !body.contains("test-turn-token"))
+        );
         assert!(requests[1].contains("No such file or directory"));
         assert!(requests[1].contains("completed action"));
         assert_eq!(
@@ -3575,6 +3590,9 @@ mod tests {
         let mut failed_leaf = false;
         while let Ok(event) = events.try_recv() {
             let event = event.unwrap();
+            if let Some(plan) = event.plan {
+                assert!(plan.auth_session_token.is_empty());
+            }
             failed_leaf |= event.batch_result.is_some_and(|batch| {
                 batch.results.iter().any(|node| {
                     node.leaf_result.as_ref().is_some_and(|result| {
@@ -3962,6 +3980,7 @@ mod tests {
             audio_data: Vec::new(),
             context_json: ctx.into(),
             timestamp_ms: 0,
+            auth_session_token: String::new(),
         }
     }
 
@@ -4015,6 +4034,7 @@ mod tests {
                 description: "control action".into(),
                 ..Default::default()
             }],
+            auth_session_token: String::new(),
         }
     }
 

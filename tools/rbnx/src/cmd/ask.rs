@@ -62,6 +62,7 @@ pub async fn execute(
         audio_data: vec![],
         context_json: String::new(),
         timestamp_ms: now_ms(),
+        auth_session_token: String::new(),
     };
     let mut stream = client
         .submit_task(Request::new(task))

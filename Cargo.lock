@@ -3355,6 +3355,7 @@ name = "robonix-executor"
 version = "1.1.0"
 dependencies = [
  "anyhow",
+ "chrono",
  "clap",
  "nix 0.31.3",
  "prost",
@@ -3362,6 +3363,7 @@ dependencies = [
  "robonix-atlas",
  "robonix-codegen",
  "robonix-scribe",
+ "robonix-sentinel",
  "serde",
  "serde_json",
  "serde_yaml",
@@ -3376,7 +3378,7 @@ dependencies = [
 
 [[package]]
 name = "robonix-keystone"
-version = "1.1.0-beta.1"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "argon2",
@@ -3496,7 +3498,7 @@ dependencies = [
 
 [[package]]
 name = "robonix-sentinel"
-version = "1.1.0-beta.1"
+version = "1.1.0"
 dependencies = [
  "serde",
  "serde_json",

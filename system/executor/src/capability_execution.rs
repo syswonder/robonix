@@ -3,10 +3,12 @@
 //! Execute one RTDL do node, including async polling and result verification.
 use crate::active_plans::PlanRuntime;
 use crate::dispatch::{self, async_poll};
+use crate::grpc_server::ExecutorServiceImpl;
 use crate::pb::executor::RtdlEvent;
 use crate::pb::pilot::rtdl_node_state::RtdlNodeStateEnum;
 use crate::pb::pilot::{CapabilityCall, CapabilityCallResult};
 use crate::rtdl_events::{self, NodeEventContext};
+use crate::sentinel_runtime::{SENTINEL_PROVIDER_ID, SentinelIdentity};
 use crate::verification::{self, VerificationPolicy};
 use robonix_atlas::client::AtlasClient;
 use robonix_scribe::{info, warn};
@@ -80,17 +82,21 @@ fn leaf_terminal_state(success: bool, cancelled: bool) -> u32 {
 }
 
 /// Dispatch one RTDL `do` node and stream node_state events.
-#[allow(clippy::too_many_arguments)]
 pub(crate) async fn execute_call(
     call: &CapabilityCall,
     bind: &str,
     node: NodeEventContext,
     tx: Sender<Result<RtdlEvent, Status>>,
-    mut atlas: AtlasClient,
-    provider_id: String,
-    runtime: PlanRuntime,
-    verification: Arc<VerificationPolicy>,
+    executor: ExecutorServiceImpl,
+    identity: &SentinelIdentity,
 ) -> NodeExecution {
+    let ExecutorServiceImpl {
+        mut atlas,
+        provider_id,
+        runtime,
+        sentinel,
+        verification,
+    } = executor;
     // Log the args too (bounded) so the log shows what each call requested —
     // useful for debugging capability calls. Truncated to keep large payloads
     // (images, file content) from bloating the log.
@@ -101,7 +107,7 @@ pub(crate) async fn execute_call(
         ""
     };
     info!(
-        "[executor] dispatching call_id={} provider='{}' contract='{}' args={}{}",
+        "[executor] evaluating call_id={} provider='{}' contract='{}' args={}{}",
         call.call_id, call.provider_id, call.contract_id, args_preview, args_ellipsis,
     );
 
@@ -115,19 +121,36 @@ pub(crate) async fn execute_call(
         )
         .await;
 
-    let before = verification::capture_before(
-        verification.as_ref(),
-        call,
-        &node,
-        &provider_id,
-        &mut atlas,
-        &runtime,
-    )
-    .await;
-    let external_channel = match before {
-        Err(error) => Err(format!(
-            "result verification unavailable: capability was not dispatched. {error}"
-        )),
+    let decision = sentinel
+        .check(
+            &atlas,
+            SENTINEL_PROVIDER_ID,
+            &call.contract_id,
+            &call.args_json,
+            identity,
+        )
+        .await;
+    let ready = if decision.allow {
+        verification::capture_before(
+            verification.as_ref(),
+            call,
+            &node,
+            &provider_id,
+            &mut atlas,
+            &runtime,
+        )
+        .await
+        .map_err(|error| {
+            format!("result verification unavailable: capability was not dispatched. {error}")
+        })
+    } else {
+        Err(format!(
+            "Sentinel denied capability call by rule '{}': {}",
+            decision.rule_id, decision.reason
+        ))
+    };
+    let external_channel = match ready {
+        Err(error) => Err(error),
         Ok(()) if runtime.is_cancelled(&node.plan_id).await => Err("plan canceled".to_string()),
         Ok(()) if call.provider_id == provider_id => Ok(None),
         Ok(()) => dispatch::connect_channel(call, &provider_id, &mut atlas)
@@ -365,8 +388,6 @@ mod tests {
         )
         .await
         .expect("connect test Atlas");
-        let runtime = PlanRuntime::default();
-        runtime.register_plan("p").await.unwrap();
         let contract_id = "robonix/system/executor/builtin/get_all_plans";
         let call = CapabilityCall {
             call_id: "p:1".into(),
@@ -375,6 +396,21 @@ mod tests {
             args_json: "{}".into(),
         };
         let (tx, mut rx) = tokio::sync::mpsc::channel(2);
+        let executor = ExecutorServiceImpl::new(
+            atlas,
+            "executor".into(),
+            crate::sentinel_runtime::SentinelRuntime::for_test(),
+            Arc::new(VerificationPolicy::new(
+                false,
+                vec![VerificationRule {
+                    target_contract_id: contract_id.into(),
+                    target_provider_id: None,
+                    verifier_provider_id: "missing_verifier".into(),
+                    verifier_args: serde_json::json!({}),
+                }],
+            )),
+        );
+        executor.runtime.register_plan("p").await.unwrap();
         let execution = execute_call(
             &call,
             "",
@@ -386,18 +422,8 @@ mod tests {
                 description: "verify synchronously".into(),
             },
             tx,
-            atlas,
-            "executor".into(),
-            runtime,
-            Arc::new(VerificationPolicy::new(
-                false,
-                vec![VerificationRule {
-                    target_contract_id: contract_id.into(),
-                    target_provider_id: None,
-                    verifier_provider_id: "missing_verifier".into(),
-                    verifier_args: serde_json::json!({}),
-                }],
-            )),
+            executor,
+            &SentinelIdentity::default(),
         )
         .await;
 
