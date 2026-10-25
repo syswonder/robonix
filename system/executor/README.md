@@ -147,7 +147,8 @@ was not dispatched.
 Executor validates a supplied session token with Keystone and clears it from
 the plan before execution. With `require_keystone` enabled, a missing token on
 `execute`, `execute_stream`, `control_plan`, or `cancel_all_plans` returns
-`UNAUTHENTICATED`.
+`UNAUTHENTICATED`. With `require_keystone` disabled, these RPCs accept requests
+without a session token.
 
 Before dispatching each `do` call, Executor checks
 its evaluated arguments against the active Sentinel rules using the plan's

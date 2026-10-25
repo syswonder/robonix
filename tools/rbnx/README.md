@@ -39,6 +39,8 @@ cargo install --force --path tools/rbnx --bin rbnx
 | `rbnx channels`           | List open consumer→provider channels                   |
 | `rbnx inspect`            | Dump atlas state for debugging                         |
 | `rbnx codegen [--mcp]`    | Generate proto + MCP type stubs for a package          |
+| `rbnx login [USERNAME]`   | Log in to Keystone and save the session |
+| `rbnx logout`             | Revoke the session and remove the saved login for this Atlas endpoint |
 | `rbnx chat`               | Interactive TUI chat with the pilot                    |
 | `rbnx ask "..."`          | Single-turn task submission; `--session ID` continues or steers a session |
 | `rbnx path KEY`           | Resolve a registered source path (root / capabilities / interfaces-lib / runtime-proto / robonix-api) |
@@ -68,6 +70,14 @@ accepted while existing packages migrate; `manifestVersion` stays `1`.
 manage system-installed packages. They are legacy commands, hidden from
 `rbnx --help`; deployment manifests with `rbnx build` and `rbnx boot` replace
 them.
+
+When Atlas lists Keystone, `rbnx login` prompts for a password without echoing it.
+It saves the session for that Atlas endpoint in `~/.robonix/session.yaml`
+(mode `0600` on Unix). Set `ROBONIX_HOME` to change the directory.
+`rbnx ask` requires a saved login or `ROBONIX_SESSION_TOKEN`.
+`rbnx chat` can also prompt for login. When Keystone is absent, both commands
+use the local OS user. For remote connections, use a trusted network or an
+encrypted tunnel because the gRPC connection carries credentials in plaintext.
 
 `rbnx tools` follows contract metadata and omits entries marked
 `llm_callable = false`; `rbnx contracts` still lists those contracts and marks
@@ -187,6 +197,7 @@ when selected, and the configuration source.
 ## Environment
 
 - `ROBONIX_ATLAS` — atlas endpoint, default `localhost:50051`.
+- `ROBONIX_SESSION_TOKEN` — Keystone session token for automation. It takes precedence over the saved login.
 - `ROBONIX_LLM_CATALOG` — model catalog path; overrides the manifest path and
   the user-level default.
 - `VLM_API_KEY` / `VLM_BASE_URL` / `VLM_MODEL` — legacy values referenced by
