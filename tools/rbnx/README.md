@@ -79,6 +79,10 @@ It saves the session for that Atlas endpoint in `~/.robonix/session.yaml`
 use the local OS user. For remote connections, use a trusted network or an
 encrypted tunnel because the gRPC connection carries credentials in plaintext.
 
+`rbnx boot` passes each component its own `require_keystone` setting from
+`system.liaison`, `system.pilot`, or `system.executor`. Each component gives
+its CLI flag precedence over its environment variable, then its manifest value.
+
 `rbnx tools` follows contract metadata and omits entries marked
 `llm_callable = false`; `rbnx contracts` still lists those contracts and marks
 them `pilot-hidden`, because they remain registered and callable by system
@@ -198,6 +202,9 @@ when selected, and the configuration source.
 
 - `ROBONIX_ATLAS` — atlas endpoint, default `localhost:50051`.
 - `ROBONIX_SESSION_TOKEN` — Keystone session token for automation. It takes precedence over the saved login.
+- `ROBONIX_LIAISON_REQUIRE_KEYSTONE`, `ROBONIX_PILOT_REQUIRE_KEYSTONE`, and
+  `ROBONIX_EXECUTOR_REQUIRE_KEYSTONE` override the corresponding component's
+  manifest setting.
 - `ROBONIX_LLM_CATALOG` — model catalog path; overrides the manifest path and
   the user-level default.
 - `VLM_API_KEY` / `VLM_BASE_URL` / `VLM_MODEL` — legacy values referenced by
