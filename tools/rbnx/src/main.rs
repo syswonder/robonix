@@ -104,6 +104,11 @@ fn main() -> Result<()> {
     {
         *bootstrap_password = std::env::var_os(KEYSTONE_BOOTSTRAP_PASSWORD_ENV);
     }
+    let _boot_lock = if let cmd::Commands::Boot { file, .. } = &cli.command {
+        Some(cmd::teardown::lock_boot(file)?)
+    } else {
+        None
+    };
     let verbose_boot = matches!(&cli.command, cmd::Commands::Boot { verbose: true, .. });
     prepare_boot_log_dir(&cli.command)?;
     // Remove credentials before Tokio starts threads or a package, Git helper,
