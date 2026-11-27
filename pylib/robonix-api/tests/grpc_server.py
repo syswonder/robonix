@@ -2,6 +2,7 @@
 """Controllable gRPC provider using the generated contract wire types."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+from itertools import count
 import json
 from pathlib import Path
 import sys
@@ -72,14 +73,33 @@ def handler(method):
 
     def server_stream(request, context):
         settings = config()
+
+        def message(index):
+            if name == "SynthesizeStream":
+                return ParseDict({"chunk": {"data": "AQI=", "sequence": index}}, output())
+            if name == "Mic":
+                return output(data=b"\x01\x02", sequence=index)
+            return output()
+
+        if mode := settings.get("endless_stream"):
+            barge_in = dict(context.invocation_metadata()).get("x-robonix-barge-in", "")
+            context.add_callback(lambda: trace(f"{name}Canceled:{mode}"))
+            trace(f"{name}Started:{mode}:{barge_in}")
+            if mode == "idle":
+                yield message(0)
+            if mode == "full":
+                for index in count():
+                    if not context.is_active():
+                        return
+                    yield message(index)
+                    if index == 32:
+                        trace(f"{name}SentPastBuffer")
+            while context.is_active():
+                time.sleep(0.01)
+            return
         for index in range(settings.get("stream_count", 3)):
             time.sleep(settings.get("stream_delay", 0))
-            if name == "SynthesizeStream":
-                yield ParseDict({"chunk": {"data": "AQI=", "sequence": index}}, output())
-            elif name == "Mic":
-                yield output(data=b"\x01\x02", sequence=index)
-            else:
-                yield output()
+            yield message(index)
 
     def client_stream(requests, context):
         if config().get("early_return"):

@@ -153,6 +153,8 @@ automatically when the deployment contains primitives or skills.
 Under `system.executor`, `rbnx boot` resolves relative paths for `sentinel_rules`
 and `sentinel_rules_seed` from the deployment manifest's directory.
 
+Liaison discovers Pilot through Atlas when submitting a task.
+
 Chronos registers `robonix/system/chronos/get_wall_time`. Pilot lists it like
 any other capability, so the model can read the current date and time.
 

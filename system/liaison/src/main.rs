@@ -23,6 +23,7 @@
 // and called via gRPC — same pattern as the VLM service in Pilot.
 
 mod access;
+mod channel;
 mod handsfree;
 mod keystone_gateway;
 mod pb;
@@ -52,7 +53,6 @@ use pb::contracts::{
     robonix_system_liaison_voice_server::{
         RobonixSystemLiaisonVoice, RobonixSystemLiaisonVoiceServer,
     },
-    robonix_system_pilot_client::RobonixSystemPilotClient,
 };
 use pb::keystone::User;
 use pb::liaison::{
@@ -258,7 +258,6 @@ const EVT_FINAL_TEXT: u32 = 4;
 // port is picked up automatically).
 
 pub struct LiaisonPipeline {
-    pilot_endpoint_default: String,
     atlas: Arc<Mutex<AtlasClient>>,
     access: Arc<AccessControlConfig>,
     keystone: Arc<keystone_gateway::KeystoneGateway>,
@@ -270,14 +269,12 @@ impl LiaisonPipeline {
     /// text/API task is normalized first, then authorized before any Pilot
     /// channel is opened.
     pub fn new(
-        pilot_endpoint_default: impl Into<String>,
         atlas: Arc<Mutex<AtlasClient>>,
         access: Arc<AccessControlConfig>,
         keystone: Arc<keystone_gateway::KeystoneGateway>,
         require_keystone: bool,
     ) -> Self {
         Self {
-            pilot_endpoint_default: pilot_endpoint_default.into(),
             atlas,
             access,
             keystone,
@@ -327,28 +324,16 @@ impl LiaisonPipeline {
     ) -> Result<mpsc::Receiver<Result<PilotEvent, Status>>, Status> {
         let (tx, rx) = mpsc::channel(64);
 
-        let pilot_ep = resolve_pilot_endpoint(
-            &self.atlas,
-            &task.auth_session_token,
-            &self.pilot_endpoint_default,
-        )
-        .await
-        .map_err(|error| Status::unavailable(error.to_string()))?;
-
-        let mut client = RobonixSystemPilotClient::connect(pilot_ep.clone())
+        let mut events = channel::submit_task(&self.atlas, task)
             .await
-            .map_err(|error| {
-                Status::unavailable(format!("connect Pilot at {pilot_ep}: {error}"))
-            })?;
-        let response = client
-            .submit_task(Request::new(task))
-            .await
-            .map_err(|error| {
-                Status::unavailable(format!("Pilot SubmitTask at {pilot_ep}: {error}"))
-            })?;
-        let mut grpc = response.into_inner();
+            .map_err(|error| Status::unavailable(error.to_string()))?;
         tokio::spawn(async move {
-            while let Some(item) = grpc.next().await {
+            loop {
+                let item = tokio::select! {
+                    _ = tx.closed() => break,
+                    item = events.next() => item,
+                };
+                let Some(item) = item else { break };
                 if tx
                     .send(item.map_err(|e| Status::internal(e.to_string())))
                     .await
@@ -424,22 +409,6 @@ fn install_authenticated_identity(
     Ok(())
 }
 
-async fn resolve_pilot_endpoint(
-    atlas: &Arc<Mutex<AtlasClient>>,
-    token: &str,
-    fallback: &str,
-) -> Result<String> {
-    let contract = "robonix/system/pilot";
-    if token.is_empty() {
-        return Ok(voice::resolve_endpoint(atlas, contract, "")
-            .await
-            .unwrap_or_else(|| fallback.to_owned()));
-    }
-    let provider = std::env::var("ROBONIX_PILOT_PROVIDER_ID").unwrap_or_else(|_| "pilot".into());
-    let mut client = atlas.lock().await.clone();
-    voice::resolve_exact_endpoint(&mut client, contract, &provider).await
-}
-
 /// Default the user_id (stored inside `context_json.user_id` since Task itself
 /// has no `user_id` field yet) to `local:<os_user>` and tag the modality so
 /// Pilot can tell text vs voice without inspecting `source`.
@@ -486,7 +455,6 @@ fn task_user_id(task: &Task) -> String {
 struct LiaisonServiceImpl {
     pipeline: Arc<LiaisonPipeline>,
     atlas: Arc<Mutex<AtlasClient>>,
-    pilot_endpoint_default: String,
     access: Arc<AccessControlConfig>,
     handsfree: Arc<handsfree::HandsfreeController>,
 }
@@ -577,7 +545,6 @@ impl RobonixSystemLiaisonVoice for LiaisonServiceImpl {
         let stream = match voice::start_voice_session(
             req,
             Arc::clone(&self.atlas),
-            self.pilot_endpoint_default.clone(),
             Arc::clone(&self.access),
             keystone,
         )
@@ -594,7 +561,12 @@ impl RobonixSystemLiaisonVoice for LiaisonServiceImpl {
         tokio::spawn(async move {
             let mut stream = Box::pin(stream);
             let mut capture_suspended = true;
-            while let Some(item) = stream.next().await {
+            loop {
+                let item = tokio::select! {
+                    _ = tx.closed() => break,
+                    item = stream.next() => item,
+                };
+                let Some(item) = item else { break };
                 if capture_suspended
                     && item
                         .as_ref()
@@ -607,6 +579,7 @@ impl RobonixSystemLiaisonVoice for LiaisonServiceImpl {
                     break;
                 }
             }
+            drop(stream);
             if capture_suspended {
                 handsfree.resume_capture().await;
             }
@@ -823,11 +796,6 @@ struct Args {
     #[arg(long)]
     atlas: Option<String>,
 
-    /// Pilot fallback endpoint when Atlas can't yet resolve RobonixSystemPilot.
-    /// Defaults to $ROBONIX_PILOT_ENDPOINT, then 127.0.0.1:50071.
-    #[arg(long = "pilot-endpoint")]
-    pilot_endpoint: Option<String>,
-
     /// Require a live Keystone session for external Liaison requests.
     #[arg(long = "require-keystone", env = "ROBONIX_LIAISON_REQUIRE_KEYSTONE")]
     require_keystone: Option<bool>,
@@ -889,18 +857,6 @@ async fn main() -> Result<()> {
         format!("http://{atlas_endpoint}")
     };
 
-    let pilot_endpoint = args
-        .pilot_endpoint
-        .clone()
-        .unwrap_or_else(|| env_first(&["ROBONIX_PILOT_ENDPOINT"], "127.0.0.1:50071"));
-    let pilot_http = {
-        let raw = if pilot_endpoint.starts_with("http") {
-            pilot_endpoint.clone()
-        } else {
-            format!("http://{pilot_endpoint}")
-        };
-        raw.replace("localhost", "127.0.0.1")
-    };
     let keystone_endpoint = args
         .keystone_endpoint
         .clone()
@@ -1047,7 +1003,6 @@ async fn main() -> Result<()> {
         access.voice_threshold
     );
     let pipeline = Arc::new(LiaisonPipeline::new(
-        pilot_http.clone(),
         Arc::clone(&atlas),
         Arc::clone(&access),
         Arc::clone(&keystone),
@@ -1064,7 +1019,6 @@ async fn main() -> Result<()> {
     let handsfree = handsfree::HandsfreeController::new(
         handsfree_config,
         Arc::clone(&atlas),
-        pilot_http.clone(),
         Arc::clone(&access),
         Arc::clone(&keystone),
     );
@@ -1073,7 +1027,6 @@ async fn main() -> Result<()> {
     let svc = Arc::new(LiaisonServiceImpl {
         pipeline: Arc::clone(&pipeline),
         atlas: Arc::clone(&atlas),
-        pilot_endpoint_default: pilot_http.clone(),
         access,
         handsfree,
     });
@@ -1132,7 +1085,7 @@ async fn main() -> Result<()> {
         }
     });
     info!("registered as '{LIAISON_PROVIDER_ID}', SystemLiaison gRPC on :{listen_port}");
-    info!("robonix-liaison ready on :{listen_port}  (pilot_default={pilot_http})");
+    info!("robonix-liaison ready on :{listen_port}");
 
     let source = std::env::var("ROBONIX_LIAISON_SOURCE").unwrap_or_default();
     let text_handle: Option<tokio::task::JoinHandle<Result<()>>> = if source == "text" {
@@ -1326,8 +1279,40 @@ mod tests {
 
     #[tokio::test]
     async fn signed_in_pilot_routing_requires_the_configured_provider() {
+        use pb::contracts::robonix_system_pilot_server::{
+            RobonixSystemPilot, RobonixSystemPilotServer,
+        };
+        use pb::pilot::SystemPilot;
+        use robonix_atlas::client::channel::ChannelContract;
+        use robonix_atlas::contract_registry::ContractRegistry;
+        use tokio_stream::wrappers::TcpListenerStream;
+
+        /// A Pilot server that identifies which provider handled the request.
+        struct TestPilot {
+            /// Provider ID echoed in the response.
+            provider_id: String,
+        }
+
+        #[tonic::async_trait]
+        impl RobonixSystemPilot for TestPilot {
+            type SubmitTaskStream = tokio_stream::Once<Result<PilotEvent, Status>>;
+
+            async fn submit_task(
+                &self,
+                _request: Request<Task>,
+            ) -> Result<Response<Self::SubmitTaskStream>, Status> {
+                Ok(Response::new(tokio_stream::once(Ok(PilotEvent {
+                    text_chunk: self.provider_id.clone(),
+                    ..Default::default()
+                }))))
+            }
+        }
+
         let address = reserve_address();
-        let server = tokio::spawn(serve_atlas(Arc::new(AtlasRegistry::default()), address));
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../capabilities");
+        let contracts = ContractRegistry::load_from_capabilities_dir(&root).unwrap();
+        let registry = Arc::new(AtlasRegistry::with_contracts(contracts));
+        let server = tokio::spawn(serve_atlas(registry, address));
         let mut atlas = AtlasClient::connect_with_retry(
             format!("http://{address}"),
             50,
@@ -1337,45 +1322,54 @@ mod tests {
         .unwrap();
         let alternate = "pilot-routing-test-alternate";
         let trusted = std::env::var("ROBONIX_PILOT_PROVIDER_ID").unwrap_or_else(|_| "pilot".into());
-        let alternate_endpoint = "127.0.0.1:33331";
-        let trusted_endpoint = "127.0.0.1:33332";
-        let clients = Arc::new(Mutex::new(atlas.clone()));
-        for (provider, endpoint) in [
-            (alternate, alternate_endpoint),
-            (&trusted, trusted_endpoint),
-        ] {
+        let clients = Mutex::new(atlas.clone());
+        let signed_task = Task {
+            auth_session_token: "session".into(),
+            ..Default::default()
+        };
+        let mut pilot_servers = tokio::task::JoinSet::new();
+        for provider in [alternate, &trusted] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let endpoint = listener.local_addr().unwrap().to_string();
+            pilot_servers.spawn(
+                tonic::transport::Server::builder()
+                    .add_service(RobonixSystemPilotServer::new(TestPilot {
+                        provider_id: provider.to_string(),
+                    }))
+                    .serve_with_incoming(TcpListenerStream::new(listener)),
+            );
             atlas
-                .register_service(provider, provider, "")
+                .register_service(provider, &trusted, "")
                 .await
                 .unwrap();
             atlas
                 .declare_capability(
                     provider,
-                    "robonix/system/pilot",
+                    SystemPilot::ID,
                     atlas_pb::Transport::Grpc,
-                    endpoint,
-                    atlas_client::grpc_params("pilot.proto", "Pilot", "SubmitTask"),
+                    &endpoint,
+                    atlas_client::grpc_params(
+                        "robonix_contracts.proto",
+                        SystemPilot::SERVICE,
+                        SystemPilot::METHOD,
+                    ),
                 )
                 .await
                 .unwrap();
             if provider == alternate {
-                assert_eq!(
-                    resolve_pilot_endpoint(&clients, "", "").await.unwrap(),
-                    format!("http://{alternate_endpoint}")
-                );
+                let mut events = channel::submit_task(&clients, Task::default())
+                    .await
+                    .unwrap();
+                assert_eq!(events.next().await.unwrap().unwrap().text_chunk, alternate);
                 assert!(
-                    resolve_pilot_endpoint(&clients, "session", alternate_endpoint)
+                    channel::submit_task(&clients, signed_task.clone())
                         .await
                         .is_err()
                 );
             }
         }
-        assert_eq!(
-            resolve_pilot_endpoint(&clients, "session", alternate_endpoint)
-                .await
-                .unwrap(),
-            format!("http://{trusted_endpoint}")
-        );
+        let mut events = channel::submit_task(&clients, signed_task).await.unwrap();
+        assert_eq!(events.next().await.unwrap().unwrap().text_chunk, trusted);
         server.abort();
     }
 
@@ -1400,7 +1394,6 @@ mod tests {
         let handsfree = handsfree::HandsfreeController::new(
             handsfree::HandsfreeConfig::default(),
             Arc::clone(&atlas),
-            String::new(),
             Arc::clone(&access),
             Arc::clone(&keystone),
         );
@@ -1416,14 +1409,12 @@ mod tests {
             .expect("prepare enabled hands-free mode");
         let service = LiaisonServiceImpl {
             pipeline: Arc::new(LiaisonPipeline::new(
-                String::new(),
                 Arc::clone(&atlas),
                 Arc::clone(&access),
                 keystone,
                 true,
             )),
             atlas,
-            pilot_endpoint_default: String::new(),
             access,
             handsfree,
         };

@@ -6,6 +6,10 @@ applies optional access policy, then forwards accepted tasks to Pilot.
 
 Liaison does not implement ASR, TTS, microphone capture, speaker output, or
 voiceprint itself. Those are separate providers discovered through Atlas.
+Liaison opens gRPC Channels through Atlas for Pilot, speech, voiceprint, and
+audio. It closes the microphone subscription when capture or wake-word
+listening ends. Task submission returns an error if Liaison cannot open a
+Pilot channel through Atlas.
 
 ## Architecture
 
@@ -107,7 +111,7 @@ When `require_keystone` is enabled, text/API tasks require
 session. Hands-free starts disabled until a client enables it. Status and event subscriptions for a signed-in hands-free session require the same account. Switching accounts closes the previous subscriptions and starts a separate Pilot session. Liaison forwards
 the authenticated account and token to Pilot. If the account enables voice
 guard, Liaison checks the match returned by the Atlas provider named in `ROBONIX_VOICEPRINT_PROVIDER_ID` (default `voiceprint`). Both Voiceprint and Keystone must accept the match for that account.
-Liaison sends signed-in text and voice turns only to the provider named in `ROBONIX_PILOT_PROVIDER_ID` (default `pilot`). Anonymous turns can use the configured Pilot fallback endpoint.
+Liaison sends signed-in text and voice turns only to the provider named in `ROBONIX_PILOT_PROVIDER_ID` (default `pilot`). Liaison discovers Pilot through Atlas for anonymous turns.
 
 Liaison, Pilot, and Executor configure `require_keystone` independently.
 Liaison connects to the exact Atlas provider id in `ROBONIX_KEYSTONE_PROVIDER_ID`
@@ -151,7 +155,6 @@ robonix-liaison
 | Variable | Default | Description |
 |------|--------|------|
 | `ROBONIX_ATLAS` | `127.0.0.1:50051` | Atlas address |
-| `ROBONIX_PILOT_ENDPOINT` | `127.0.0.1:50071` | Pilot address |
 | `ROBONIX_LIAISON_REQUIRE_KEYSTONE` | `false` | Require a live login session for external text, control, push-to-talk voice, and hands-free requests |
 | `ROBONIX_KEYSTONE_ENDPOINT` | (unset) | Optional Keystone connection fallback; it does not enable authentication |
 | `ROBONIX_SESSION_TOKEN` | (unset) | Keystone login token attached to text, control, and push-to-talk voice requests by `rbnx chat` and `rbnx ask` |
