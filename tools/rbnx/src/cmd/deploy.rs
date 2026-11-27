@@ -2806,7 +2806,6 @@ fn system_cli_args(
                 "--atlas",
                 s("atlas").or_else(|| atlas_listen.map(str::to_string)),
             );
-            push_pair(&mut out, "--pilot-endpoint", s("pilot_endpoint"));
             push_pair(&mut out, "--log", s("log"));
         }
         "soma" => {

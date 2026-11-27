@@ -17,6 +17,7 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 use tokio::sync::watch;
 use tokio::sync::{Mutex as AsyncMutex, OwnedSemaphorePermit, Semaphore};
+use tonic::metadata::MetadataMap;
 
 type McpClient = rmcp::service::RunningService<rmcp::RoleClient, ()>;
 
@@ -213,10 +214,12 @@ pub struct Channel<C: ChannelContract = Mcp> {
     pub transport: pb::Transport,
     /// Authoritative endpoint returned by Atlas.
     pub endpoint: String,
-    /// Atlas allocation retained until execution termination is confirmed.
+    /// Atlas allocation retained until the execution or local subscription ends.
     pub channel_id: String,
     /// Transport metadata returned by Atlas.
     pub params: pb::TransportParams,
+    /// Request metadata attached to the clone that invokes a gRPC call.
+    grpc_metadata: MetadataMap,
     /// Shared ownership prevents dropping a handle from releasing active work.
     execution: Arc<Execution>,
 }
@@ -235,7 +238,7 @@ struct Execution {
     session: AsyncMutex<Option<McpClient>>,
     /// Generated gRPC binding, prepared before exposing the channel.
     grpc: AsyncMutex<Option<grpc::Binding>>,
-    /// Close requests stop stream input and let output drain to confirmed completion.
+    /// Close requests stop input and cancel local server-streaming calls.
     stop_stream: watch::Sender<bool>,
     /// Concurrent cleanup callers observe the same completed release before retrying.
     close_lock: AsyncMutex<()>,
@@ -249,7 +252,7 @@ struct Progress {
     started: bool,
     /// Confirmed start response ID; an empty string preserves legacy behavior.
     run_id: Option<String>,
-    /// A valid synchronous response or asynchronous terminal state was received.
+    /// Execution completed or the local gRPC server-streaming call ended.
     terminal: bool,
     /// Atlas has acknowledged release of the allocation.
     closed: bool,
@@ -399,6 +402,7 @@ impl AtlasClient {
             endpoint,
             channel_id,
             params,
+            grpc_metadata: MetadataMap::new(),
             execution: Arc::new(Execution {
                 atlas: self.inner.clone(),
                 channels: Arc::downgrade(&self.channels),
@@ -481,6 +485,29 @@ impl<C: ChannelContract> Channel<C> {
                 .map_err(|error| channel.retained(&format!("request failed: {error:#}")))
         })
         .await?
+    }
+
+    /// Submit one gRPC execution with caller-supplied request metadata.
+    pub async fn call_with_metadata(
+        &self,
+        request: C::Input,
+        metadata: MetadataMap,
+    ) -> Result<C::Output> {
+        ensure!(
+            self.transport == pb::Transport::Grpc,
+            "request metadata requires gRPC"
+        );
+        let mut channel = self.clone();
+        channel.grpc_metadata = metadata;
+        channel.call(request).await
+    }
+
+    fn grpc_request<T>(&self, message: T) -> tonic::Request<T> {
+        tonic::Request::from_parts(
+            self.grpc_metadata.clone(),
+            tonic::Extensions::new(),
+            message,
+        )
     }
 
     fn start(&self) -> Result<()> {
@@ -622,7 +649,7 @@ impl<C: ChannelContract> Channel<C> {
         Ok(response)
     }
 
-    /// Cancel active work and wait up to five seconds for confirmed termination.
+    /// End the local gRPC server-streaming call or wait up to five seconds for active work to terminate.
     pub async fn close(&self) -> Result<()> {
         self.close_with_timeout(Duration::from_secs(5)).await
     }
@@ -658,8 +685,8 @@ impl<C: ChannelContract> Channel<C> {
             let p = self.execution.progress.lock().unwrap();
             p.started && !p.terminal
         };
+        self.execution.stop_stream.send_replace(true);
         if active {
-            self.execution.stop_stream.send_replace(true);
             tokio::time::timeout(timeout, async {
                 if self.is_async() {
                     self.cancel().await?;

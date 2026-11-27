@@ -1,6 +1,6 @@
 # The `system.liaison:` block of robonix_manifest.yaml. rbnx boot passes the
-# whole block to robonix-liaison as --config-json and also turns listen, atlas,
-# pilot_endpoint and log into CLI flags. The hands-free keys are read from the
+# whole block to robonix-liaison as --config-json and turns listen, atlas and
+# log into CLI flags. The hands-free keys are read from the
 # JSON; a value of the wrong type stops Liaison at startup ("parse liaison
 # hands-free config"). Other keys are ignored.
 #
@@ -28,13 +28,6 @@ properties:
       Atlas endpoint. When unset, rbnx passes system.atlas.listen. Without
       either, Liaison uses ROBONIX_ATLAS_ENDPOINT, then ROBONIX_ATLAS, then
       127.0.0.1:50051.
-
-  pilot_endpoint:
-    type: string
-    default: 127.0.0.1:50071
-    description: >-
-      Pilot endpoint used when Atlas cannot resolve Pilot. Environment
-      fallback: ROBONIX_PILOT_ENDPOINT. `localhost` is rewritten to 127.0.0.1.
 
   log:
     type: string

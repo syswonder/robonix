@@ -70,8 +70,9 @@ client setup with `channel.call(...)`.
 |---|---|
 | `atlas.connect_channel::<C>(consumer_id, provider_id, contract_id, transport).await` | Prepare a `Channel<C>` using a contract binding. |
 | `channel.call(request).await` | Submit one execution with the binding's input and output types. |
+| `channel.call_with_metadata(request, metadata).await` | Submit a gRPC call with a Tonic `MetadataMap`. |
 | `channel.status().await` / `channel.cancel().await` | Query or cancel async work; resolve companions and pass `run_id` automatically. |
-| `channel.close().await` | Confirm termination and release resources, waiting up to five seconds for active work to end. |
+| `channel.close().await` | Close the local gRPC server-streaming call or wait up to five seconds for active work to end, then release the allocation. |
 | `channel.close_with_timeout(duration).await` | Set the termination wait using `std::time::Duration`. |
 | `atlas.get_channel::<C>(channel_id)` | Return `Result<Option<Channel<C>>>` for a retained allocation; the binding must match. |
 | `channel.run_id()` / `channel.is_async()` | Inspect the execution ID or whether status/cancel companions are present. |
@@ -107,16 +108,19 @@ JSON for MCP.
 A channel starts one execution. For async `rpc` capabilities, both `/status` and
 `/cancel` companions must support the selected transport. Each companion gets its
 own allocation. An MCP tool error on the start call lets `close()` release the
-channel without canceling a run. `close()` waits up to five seconds for confirmed
-completion. `close_with_timeout(Duration)` changes the wait. Async close cancels
-and polls status every two seconds. Stream close stops sending and drains
-responses until the server ends the stream. A local timeout, lost connection, or
-cancellation acceptance does not confirm termination. If the server never ends a stream,
-close fails and retains its allocation rather than canceling it locally and
-claiming completion.
+channel without canceling a run. `close()` sends a stop signal to local streams and
+waits up to five seconds for active work to finish. `close_with_timeout(Duration)`
+changes the wait. Async close cancels and polls status every two seconds.
+Closing a gRPC server-streaming call cancels the local request and releases the
+allocation after it ends. Provider work may continue after the client
+disconnects. Closing other gRPC streams stops sending and drains responses
+until the server ends the stream.
+If termination remains unconfirmed when the wait expires, close fails and
+retains the allocation.
 
 Errors report retained channel IDs. `get_channel::<C>(id)?` recovers the typed handle from
-any clone of the same client. `is_terminal()` reports confirmed completion and
+any clone of the same client. `is_terminal()` reports confirmed completion or
+the end of a local gRPC server-streaming call, and
 `is_closed()` reports release. Dropping a waiter does not abandon the execution,
 and business requests are never automatically retried.
 

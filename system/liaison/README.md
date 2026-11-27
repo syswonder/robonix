@@ -6,6 +6,10 @@ applies optional access policy, then forwards accepted tasks to Pilot.
 
 Liaison does not implement ASR, TTS, microphone capture, speaker output, or
 voiceprint itself. Those are separate providers discovered through Atlas.
+Liaison opens gRPC Channels through Atlas for Pilot, speech, voiceprint, and
+audio. It closes the microphone subscription when capture or wake-word
+listening ends. Task submission returns an error if Liaison cannot open a
+Pilot channel through Atlas.
 
 ## Architecture
 
@@ -127,7 +131,6 @@ robonix-liaison
 | Variable | Default | Description |
 |------|--------|------|
 | `ROBONIX_ATLAS` | `127.0.0.1:50051` | Atlas address |
-| `ROBONIX_PILOT_ENDPOINT` | `127.0.0.1:50071` | Pilot address |
 | `ROBONIX_LIAISON_PORT` | `50081` | Liaison listen port |
 | `ROBONIX_LIAISON_VOICE_MOCK` | (unset) | Set to `1` to skip real mic+ASR and use preset text |
 | `ROBONIX_LIAISON_VOICE_MOCK_TEXT` | `Hello, please introduce yourself.` | Text used in mock mode |

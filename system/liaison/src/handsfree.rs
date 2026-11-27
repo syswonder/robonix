@@ -13,18 +13,12 @@ use std::time::Duration;
 use tokio::sync::{Mutex, Notify, broadcast, mpsc};
 use tokio::task::JoinHandle;
 use tokio_stream::{StreamExt, wrappers::ReceiverStream};
-use tonic::Request;
 
-use crate::access::AccessControlConfig;
-use crate::pb::contracts::{
-    robonix_primitive_audio_mic_client::RobonixPrimitiveAudioMicClient,
-    robonix_service_speech_wake_word_client::RobonixServiceSpeechWakeWordClient,
-};
+use crate::pb::audio::PrimitiveAudioMic;
 use crate::pb::liaison::{GetHandsfreeStatusResponse, StartVoiceSessionRequest, VoiceEvent};
+use crate::pb::speech::ServiceSpeechWakeWord;
+use crate::{access::AccessControlConfig, channel};
 use crate::{voice, voice::KIND_ASR_FINAL};
-
-const MIC_CONTRACT: &str = "robonix/primitive/audio/mic";
-const WAKE_WORD_CONTRACT: &str = "robonix/service/speech/wake_word";
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(default)]
@@ -70,7 +64,6 @@ pub struct HandsfreeController {
     state: Mutex<RuntimeState>,
     changed: Notify,
     atlas: Arc<Mutex<AtlasClient>>,
-    pilot_endpoint_default: String,
     access: Arc<AccessControlConfig>,
     events: broadcast::Sender<VoiceEvent>,
     active_turns: Mutex<Vec<JoinHandle<()>>>,
@@ -80,7 +73,6 @@ impl HandsfreeController {
     pub fn new(
         config: HandsfreeConfig,
         atlas: Arc<Mutex<AtlasClient>>,
-        pilot_endpoint_default: String,
         access: Arc<AccessControlConfig>,
     ) -> Arc<Self> {
         let enabled = config.handsfree_enabled
@@ -97,7 +89,6 @@ impl HandsfreeController {
             }),
             changed: Notify::new(),
             atlas,
-            pilot_endpoint_default,
             access,
             events,
             active_turns: Mutex::new(Vec::new()),
@@ -300,43 +291,36 @@ impl HandsfreeController {
 
     async fn wait_for_wake(&self) -> Result<Option<String>> {
         let config = self.config.lock().await.clone();
-        let mic_endpoint =
-            voice::resolve_endpoint(&self.atlas, MIC_CONTRACT, &config.handsfree_mic_provider_id)
-                .await
-                .ok_or_else(|| anyhow!("no mic provider '{}'", config.handsfree_mic_provider_id))?;
-        let wake_endpoint = voice::resolve_endpoint(
+        let mic =
+            channel::connect::<PrimitiveAudioMic>(&self.atlas, &config.handsfree_mic_provider_id)
+                .await?;
+        let wake = channel::connect::<ServiceSpeechWakeWord>(
             &self.atlas,
-            WAKE_WORD_CONTRACT,
             &config.handsfree_speech_provider_id,
         )
-        .await
-        .ok_or_else(|| {
-            anyhow!(
-                "no speech wake-word provider '{}'",
-                config.handsfree_speech_provider_id
-            )
-        })?;
+        .await?;
 
-        let mut mic = RobonixPrimitiveAudioMicClient::connect(mic_endpoint.clone())
-            .await
-            .with_context(|| format!("connect mic at {mic_endpoint}"))?;
-        let mut wake = RobonixServiceSpeechWakeWordClient::connect(wake_endpoint.clone())
-            .await
-            .with_context(|| format!("connect wake-word service at {wake_endpoint}"))?;
-        let mut mic_stream = mic.mic(Request::new(())).await?.into_inner();
+        let mut mic_stream = mic.call(()).await.context("mic rpc failed")?;
         let (tx, rx) = mpsc::channel(64);
         let pump = tokio::spawn(async move {
-            while let Ok(Some(chunk)) = mic_stream.message().await {
+            while let Some(item) = mic_stream.next().await {
+                let chunk = match item {
+                    Ok(chunk) => chunk,
+                    Err(error) => {
+                        warn!("[liaison/handsfree] microphone stream failed: {error:#}");
+                        break;
+                    }
+                };
                 if tx.send(chunk).await.is_err() {
                     break;
                 }
             }
         });
-        let response = wake
-            .detect_wake_word(Request::new(ReceiverStream::new(rx)))
-            .await;
-        pump.abort();
-        let response = response?.into_inner();
+        let pump_abort = voice::AbortOnDrop(pump.abort_handle());
+        let response = wake.call(Box::pin(ReceiverStream::new(rx))).await;
+        drop(pump_abort);
+        let response = response?;
+        mic.close().await.context("close microphone channel")?;
         if !response.error.is_empty() {
             return Err(anyhow!(response.error));
         }
@@ -385,14 +369,10 @@ impl HandsfreeController {
                 r#"{"client":"robot-handsfree","interaction_mode":"auto","barge_in":false,"handsfree":true}"#.to_string()
             },
         };
-        let mut stream = voice::start_voice_session(
-            request,
-            Arc::clone(&self.atlas),
-            self.pilot_endpoint_default.clone(),
-            Arc::clone(&self.access),
-        )
-        .await
-        .map_err(|status| anyhow!(status.to_string()))?;
+        let mut stream =
+            voice::start_voice_session(request, Arc::clone(&self.atlas), Arc::clone(&self.access))
+                .await
+                .map_err(|status| anyhow!(status.to_string()))?;
         while let Some(event) = stream.next().await {
             let event = event.map_err(|status| anyhow!(status.to_string()))?;
             if event.event_kind == KIND_ASR_FINAL {
@@ -488,7 +468,6 @@ mod tests {
                         let controller = HandsfreeController::new(
                             HandsfreeConfig::default(),
                             Arc::new(Mutex::new(atlas)),
-                            String::new(),
                             Arc::new(AccessControlConfig::from_env()),
                         );
                         let mut first = controller.subscribe_events();

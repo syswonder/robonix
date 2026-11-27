@@ -22,6 +22,7 @@
 // and called via gRPC — same pattern as the VLM service in Pilot.
 
 mod access;
+mod channel;
 mod handsfree;
 mod pb;
 mod voice;
@@ -50,7 +51,6 @@ use pb::contracts::{
     robonix_system_liaison_voice_server::{
         RobonixSystemLiaisonVoice, RobonixSystemLiaisonVoiceServer,
     },
-    robonix_system_pilot_client::RobonixSystemPilotClient,
 };
 use pb::liaison::{
     FinishVoiceCaptureRequest, FinishVoiceCaptureResponse, GetHandsfreeStatusRequest,
@@ -254,7 +254,6 @@ const EVT_FINAL_TEXT: u32 = 4;
 // port is picked up automatically).
 
 pub struct LiaisonPipeline {
-    pilot_endpoint_default: String,
     atlas: Arc<Mutex<AtlasClient>>,
     access: Arc<AccessControlConfig>,
 }
@@ -263,16 +262,8 @@ impl LiaisonPipeline {
     /// Create a Liaison pipeline with a shared access-control policy. Every
     /// text/API task is normalized first, then authorized before any Pilot
     /// channel is opened.
-    pub fn new(
-        pilot_endpoint_default: impl Into<String>,
-        atlas: Arc<Mutex<AtlasClient>>,
-        access: Arc<AccessControlConfig>,
-    ) -> Self {
-        Self {
-            pilot_endpoint_default: pilot_endpoint_default.into(),
-            atlas,
-            access,
-        }
+    pub fn new(atlas: Arc<Mutex<AtlasClient>>, access: Arc<AccessControlConfig>) -> Self {
+        Self { atlas, access }
     }
 
     /// Forward `task` to Pilot. Returns a channel that yields `PilotEvent`s.
@@ -300,21 +291,14 @@ impl LiaisonPipeline {
         }
         let (tx, rx) = mpsc::channel(64);
 
-        let pilot_ep = match resolve_pilot_endpoint(&self.atlas).await {
-            Some(ep) => ep,
-            None => self.pilot_endpoint_default.clone(),
-        };
-
-        let mut client = RobonixSystemPilotClient::connect(pilot_ep.clone())
-            .await
-            .with_context(|| format!("connect Pilot at {pilot_ep}"))?;
-        let response = client
-            .submit_task(Request::new(task))
-            .await
-            .with_context(|| format!("Pilot SubmitTask at {pilot_ep}"))?;
-        let mut grpc = response.into_inner();
+        let mut events = channel::submit_task(&self.atlas, task).await?;
         tokio::spawn(async move {
-            while let Some(item) = grpc.next().await {
+            loop {
+                let item = tokio::select! {
+                    _ = tx.closed() => break,
+                    item = events.next() => item,
+                };
+                let Some(item) = item else { break };
                 if tx
                     .send(item.map_err(|e| Status::internal(e.to_string())))
                     .await
@@ -326,43 +310,6 @@ impl LiaisonPipeline {
         });
         Ok(rx)
     }
-}
-
-async fn resolve_pilot_endpoint(atlas: &Arc<Mutex<AtlasClient>>) -> Option<String> {
-    let mut atlas = atlas.lock().await;
-    let transport = atlas_pb::Transport::Grpc;
-    let providers = atlas
-        .query_capabilities("", "robonix/system/pilot", transport)
-        .await
-        .ok()?;
-    let provider = providers.iter().find(|r| {
-        r.capabilities
-            .iter()
-            .any(|i| i.contract_id == "robonix/system/pilot" && i.transport == transport as i32)
-    })?;
-    let (_channel_id, endpoint, _params) = atlas
-        .connect_capability(
-            LIAISON_PROVIDER_ID,
-            &provider.id,
-            "robonix/system/pilot",
-            transport,
-        )
-        .await
-        .ok()?;
-    if endpoint.is_empty() {
-        None
-    } else {
-        Some(localhost_to_ipv4(&endpoint))
-    }
-}
-
-fn localhost_to_ipv4(ep: &str) -> String {
-    let with_scheme = if ep.starts_with("http") {
-        ep.to_string()
-    } else {
-        format!("http://{ep}")
-    };
-    with_scheme.replace("localhost", "127.0.0.1")
 }
 
 /// Default the user_id (stored inside `context_json.user_id` since Task itself
@@ -411,7 +358,6 @@ fn task_user_id(task: &Task) -> String {
 struct LiaisonServiceImpl {
     pipeline: Arc<LiaisonPipeline>,
     atlas: Arc<Mutex<AtlasClient>>,
-    pilot_endpoint_default: String,
     access: Arc<AccessControlConfig>,
     handsfree: Arc<handsfree::HandsfreeController>,
 }
@@ -488,7 +434,6 @@ impl RobonixSystemLiaisonVoice for LiaisonServiceImpl {
         let stream = match voice::start_voice_session(
             req,
             Arc::clone(&self.atlas),
-            self.pilot_endpoint_default.clone(),
             Arc::clone(&self.access),
         )
         .await
@@ -504,7 +449,12 @@ impl RobonixSystemLiaisonVoice for LiaisonServiceImpl {
         tokio::spawn(async move {
             let mut stream = Box::pin(stream);
             let mut capture_suspended = true;
-            while let Some(item) = stream.next().await {
+            loop {
+                let item = tokio::select! {
+                    _ = tx.closed() => break,
+                    item = stream.next() => item,
+                };
+                let Some(item) = item else { break };
                 if capture_suspended
                     && item
                         .as_ref()
@@ -517,6 +467,7 @@ impl RobonixSystemLiaisonVoice for LiaisonServiceImpl {
                     break;
                 }
             }
+            drop(stream);
             if capture_suspended {
                 handsfree.resume_capture().await;
             }
@@ -718,11 +669,6 @@ struct Args {
     #[arg(long)]
     atlas: Option<String>,
 
-    /// Pilot fallback endpoint when Atlas can't yet resolve RobonixSystemPilot.
-    /// Defaults to $ROBONIX_PILOT_ENDPOINT, then 127.0.0.1:50071.
-    #[arg(long = "pilot-endpoint")]
-    pilot_endpoint: Option<String>,
-
     /// Log level for this component (`debug`/`info`/`warn`/`error`). Sets the
     /// scribe log-file floor; falls back to `SCRIBE_FILE_LEVEL` / `info`.
     /// Normally arrives inside `--config-json`, not as a standalone flag.
@@ -755,19 +701,6 @@ async fn main() -> Result<()> {
         atlas_endpoint.clone()
     } else {
         format!("http://{atlas_endpoint}")
-    };
-
-    let pilot_endpoint = args
-        .pilot_endpoint
-        .clone()
-        .unwrap_or_else(|| env_first(&["ROBONIX_PILOT_ENDPOINT"], "127.0.0.1:50071"));
-    let pilot_http = {
-        let raw = if pilot_endpoint.starts_with("http") {
-            pilot_endpoint.clone()
-        } else {
-            format!("http://{pilot_endpoint}")
-        };
-        raw.replace("localhost", "127.0.0.1")
     };
 
     // --listen accepts host:port. If the manifest passes just a port (or
@@ -907,7 +840,6 @@ async fn main() -> Result<()> {
         access.voice_threshold
     );
     let pipeline = Arc::new(LiaisonPipeline::new(
-        pilot_http.clone(),
         Arc::clone(&atlas),
         Arc::clone(&access),
     ));
@@ -921,7 +853,6 @@ async fn main() -> Result<()> {
     let handsfree = handsfree::HandsfreeController::new(
         handsfree_config,
         Arc::clone(&atlas),
-        pilot_http.clone(),
         Arc::clone(&access),
     );
     handsfree.spawn();
@@ -929,7 +860,6 @@ async fn main() -> Result<()> {
     let svc = Arc::new(LiaisonServiceImpl {
         pipeline: Arc::clone(&pipeline),
         atlas: Arc::clone(&atlas),
-        pilot_endpoint_default: pilot_http.clone(),
         access,
         handsfree,
     });
@@ -988,7 +918,7 @@ async fn main() -> Result<()> {
         }
     });
     info!("registered as '{LIAISON_PROVIDER_ID}', SystemLiaison gRPC on :{listen_port}");
-    info!("robonix-liaison ready on :{listen_port}  (pilot_default={pilot_http})");
+    info!("robonix-liaison ready on :{listen_port}");
 
     let source = std::env::var("ROBONIX_LIAISON_SOURCE").unwrap_or_default();
     let text_handle: Option<tokio::task::JoinHandle<Result<()>>> = if source == "text" {

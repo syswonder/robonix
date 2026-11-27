@@ -135,6 +135,8 @@ through `--config-json`, without rbnx's own `status` key. Components not
 present in the manifest are not started, except that Soma is added
 automatically when the deployment contains primitives or skills.
 
+Liaison discovers Pilot through Atlas when submitting a task.
+
 Chronos registers `robonix/system/chronos/get_wall_time`. Pilot lists it like
 any other capability, so the model can read the current date and time.
 
