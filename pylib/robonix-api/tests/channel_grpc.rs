@@ -256,20 +256,41 @@ async fn grpc_channels() -> Result<()> {
     wait_for_trace(&control, "SynthesizeStreamCanceled:idle").await?;
     assert!(ch.is_closed());
 
-    configure(r#"{"delay": 0.2}"#)?;
+    configure(r#"{"endless_stream": "idle"}"#)?;
+    let ch = connect::<ServiceSpeechAsrStream>(&atlas).await?;
+    let input = tokio_stream::once(AsrAudioChunk {
+        chunk: Some(AudioChunk::default()),
+    })
+    .chain(tokio_stream::pending());
+    let mut responses = ch.call(Box::pin(input)).await?;
+    assert!(responses.next().await.transpose()?.is_some());
+    ch.close_with_timeout(Duration::from_secs(1)).await?;
+    assert!(responses.next().await.is_none());
+    wait_for_trace(&control, "RecognizeStreamCanceled").await?;
+    assert!(ch.is_closed());
+
+    configure(r#"{"grpc_error": true}"#)?;
     let ch = connect::<ServiceMapGetMode>(&atlas).await?;
-    assert!(
-        tokio::time::timeout(Duration::from_millis(5), ch.call(Default::default()))
-            .await
-            .is_err()
-    );
+    assert!(ch.call(Default::default()).await.is_err());
+    assert!(!ch.is_terminal());
+    ch.close_with_timeout(Duration::from_secs(1)).await?;
+    assert!(ch.is_closed());
+
+    configure(r#"{"block_unary": true}"#)?;
+    let ch = connect::<ServiceMapGetMode>(&atlas).await?;
+    let caller = ch.clone();
+    let waiter = tokio::spawn(async move { caller.call(Default::default()).await });
+    wait_for_trace(&control, "GetModeWaiting").await?;
+    waiter.abort();
+    assert!(waiter.await.unwrap_err().is_cancelled());
     assert!(
         atlas
             .clone()
             .get_channel::<ServiceMapGetMode>(&ch.channel_id)?
             .is_some()
     );
-    ch.close_with_timeout(Duration::from_secs(2)).await?;
+    ch.close_with_timeout(Duration::from_secs(1)).await?;
+    wait_for_trace(&control, "GetModeCanceled").await?;
     assert!(ch.is_closed());
     configure("{}")?;
 

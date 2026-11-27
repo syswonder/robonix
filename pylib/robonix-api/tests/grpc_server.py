@@ -40,6 +40,12 @@ def handler(method):
     def unary(request, context):
         settings = config()
         trace(name)
+        if settings.get("block_unary"):
+            context.add_callback(lambda: trace(f"{name}Canceled"))
+            trace(f"{name}Waiting")
+            while context.is_active():
+                time.sleep(0.01)
+            return output()
         time.sleep(settings.get("delay", 0))
         if settings.get("grpc_error"):
             context.abort(grpc.StatusCode.FAILED_PRECONDITION, "downstream chassis busy")
@@ -113,8 +119,13 @@ def handler(method):
         return output()
 
     def bidi(requests, context):
+        keep_open = config().get("endless_stream")
+        if keep_open:
+            context.add_callback(lambda: trace(f"{name}Canceled"))
         for item in requests:
             yield output(text=str(item.chunk.sequence), is_final=True)
+        while keep_open and context.is_active():
+            time.sleep(0.01)
 
     shape = ("stream" if method.client_streaming else "unary") + "_" + (
         "stream" if method.server_streaming else "unary")
