@@ -102,8 +102,7 @@ where
     Req: Message + Default + 'static,
     Res: Message + Default + 'static,
 {
-    let mut stop = channel.execution.stop_stream.subscribe();
-    let open = async {
+    let response: Result<_> = async {
         let (mut client, path) = client(&channel).await?;
         Ok(client
             .server_streaming(
@@ -113,18 +112,12 @@ where
             )
             .await?
             .into_inner())
-    };
-    let response: Result<_> = tokio::select! {
-        biased;
-        _ = stop.wait_for(|stopping| *stopping) => {
-            Err(tonic::Status::cancelled("gRPC response stream closed").into())
-        }
-        response = open => response,
-    };
+    }
+    .await;
     if response.is_err() {
         channel.execution.progress.lock().unwrap().terminal = true;
     }
-    Ok(responses(channel, response?, true))
+    Ok(responses(channel, response?))
 }
 
 pub async fn client_stream<C, Req, Res>(channel: Channel<C>, request: Messages<Req>) -> Result<Res>
@@ -165,7 +158,7 @@ where
             tonic_prost::ProstCodec::<Req, Res>::default(),
         )
         .await?;
-    Ok(responses(channel, response.into_inner(), false))
+    Ok(responses(channel, response.into_inner()))
 }
 
 fn requests<C: ChannelContract, T: Send + 'static>(
@@ -191,41 +184,31 @@ fn requests<C: ChannelContract, T: Send + 'static>(
 fn responses<C: ChannelContract, T: Message + Default + 'static>(
     channel: Channel<C>,
     mut input: tonic::Streaming<T>,
-    cancel_on_close: bool,
 ) -> Messages<Result<T>> {
     let (sender, receiver) = tokio::sync::mpsc::channel(16);
+    // Keep the stop receiver registered as ownership moves to the worker.
+    let mut stop = channel.execution.stop_stream.subscribe();
     tokio::spawn(async move {
-        let mut stop = channel.execution.stop_stream.subscribe();
-        let mut forward_stop = stop.clone();
         let forward = async {
             while let Some(message) = input.message().await? {
-                if !*forward_stop.borrow() && !sender.is_closed() {
-                    tokio::select! {
-                        _ = forward_stop.wait_for(|stopping| *stopping) => {},
-                        _ = sender.send(Ok(message)) => {},
-                    }
+                if !sender.is_closed() {
+                    let _ = sender.send(Ok(message)).await;
                 }
             }
             Ok(())
         };
         let result: Result<(), tonic::Status> = tokio::select! {
             biased;
-            _ = stop.wait_for(|stopping| *stopping), if cancel_on_close => Ok(()),
+            _ = stop.wait_for(|stopping| *stopping) => Ok(()),
             result = forward => result,
         };
         drop(input);
-        if result.is_ok() || cancel_on_close {
-            channel.execution.progress.lock().unwrap().terminal = true;
-        }
+        channel.execution.progress.lock().unwrap().terminal = true;
         if let Err(status) = result {
-            let error = if cancel_on_close {
-                status.into()
-            } else {
-                channel.retained(&format!("gRPC stream failed: {status}"))
-            };
             tokio::select! {
+                biased;
                 _ = stop.wait_for(|stopping| *stopping) => {},
-                _ = sender.send(Err(error)) => {},
+                _ = sender.send(Err(status.into())) => {},
             }
         }
     });
