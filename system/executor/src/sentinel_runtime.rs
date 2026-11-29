@@ -21,7 +21,7 @@ use crate::pb::contracts::robonix_system_sentinel_list_rules_server::RobonixSyst
 use crate::pb::contracts::robonix_system_sentinel_replace_rules_server::RobonixSystemSentinelReplaceRules;
 use crate::pb::contracts::robonix_system_soma_get_health_client::RobonixSystemSomaGetHealthClient;
 use crate::pb::contracts::robonix_system_vitals_get_client::RobonixSystemVitalsGetClient;
-use crate::pb::keystone::{GetProfileRequest, User};
+use crate::pb::keystone::GetProfileRequest;
 use crate::pb::semantic_map::GetRobotContextRequest;
 use crate::pb::sentinel::{
     ListRulesRequest, ListRulesResponse, ReplaceRulesRequest, ReplaceRulesResponse,
@@ -38,11 +38,21 @@ const ADMIN_RPC_TIMEOUT: Duration = Duration::from_secs(2);
 pub const SENTINEL_PROVIDER_ID: &str = "sentinel";
 pub const SENTINEL_NAMESPACE: &str = "robonix/system/sentinel";
 
+/// Identity Keystone authenticated when the plan was admitted.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SentinelIdentity {
+    /// Whether Keystone authenticated the caller.
     pub known: bool,
+    /// Stable account ID, empty for an anonymous caller.
     pub user_id: String,
+    /// Account roles at authentication time.
     pub roles: Vec<String>,
+}
+
+impl SentinelIdentity {
+    pub fn is_admin(&self) -> bool {
+        self.known && self.roles.iter().any(|role| role == "admin")
+    }
 }
 
 #[derive(Clone)]
@@ -527,26 +537,20 @@ pub(crate) async fn resolve_session_identity(
     consumer_id: &str,
     token: &str,
 ) -> Result<SentinelIdentity, Status> {
-    let user = resolve_session_user(atlas, consumer_id, token).await?;
-    Ok(SentinelIdentity {
-        known: true,
-        user_id: user.user_id,
-        roles: user.roles,
-    })
-}
-
-async fn resolve_session_user(
-    atlas: &AtlasClient,
-    consumer_id: &str,
-    token: &str,
-) -> Result<User, Status> {
     if token.is_empty() {
         return Err(Status::unauthenticated("login session is required"));
     }
     let mut atlas = atlas.clone();
-    let (channel_id, _, channel) = tokio::time::timeout(
+    let provider_id =
+        std::env::var("ROBONIX_KEYSTONE_PROVIDER_ID").unwrap_or_else(|_| "keystone".into());
+    let (channel_id, channel) = tokio::time::timeout(
         ATLAS_CONTROL_TIMEOUT,
-        atlas_client::connect_to_capability(&mut atlas, consumer_id, KEYSTONE_GET_PROFILE),
+        atlas_client::connect_to_provider(
+            &mut atlas,
+            consumer_id,
+            &provider_id,
+            KEYSTONE_GET_PROFILE,
+        ),
     )
     .await
     .map_err(|_| Status::deadline_exceeded("resolve Keystone timed out"))?
@@ -565,14 +569,20 @@ async fn resolve_session_user(
         )),
     };
     disconnect_bounded(&mut atlas, &channel_id).await;
-    response?
+    let user = response?
         .user
-        .ok_or_else(|| Status::internal("Keystone returned an empty profile"))
+        .filter(|user| !user.user_id.is_empty())
+        .ok_or_else(|| Status::internal("Keystone returned an empty profile"))?;
+    Ok(SentinelIdentity {
+        known: true,
+        user_id: user.user_id,
+        roles: user.roles,
+    })
 }
 
 async fn require_admin(atlas: &AtlasClient, token: &str) -> Result<(), Status> {
-    let user = resolve_session_user(atlas, SENTINEL_PROVIDER_ID, token).await?;
-    if !user.roles.iter().any(|role| role == "admin") {
+    let identity = resolve_session_identity(atlas, SENTINEL_PROVIDER_ID, token).await?;
+    if !identity.is_admin() {
         return Err(Status::permission_denied("administrator role is required"));
     }
     Ok(())

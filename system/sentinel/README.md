@@ -13,7 +13,9 @@ See [the Webots demo](../../examples/webots/SENTINEL_DEMO.md) for policy setup.
 
 Executor serves the `list_rules` and `replace_rules` capability contracts from
 the Sentinel management endpoint. Replacements are validated and persisted
-before they become active.
+before they become active. Both management calls require a Keystone administrator.
+Executor validates a supplied token even when `require_keystone` is off. An
+anonymous call that needs a user or role decision is denied.
 
 Run the policy tests from the repository root:
 

@@ -132,6 +132,9 @@ pub enum Commands {
     /// `rbnx deploy` is kept as an alias for back-compat.
     #[command(alias = "deploy")]
     Boot {
+        /// Password captured before the CLI starts deployment subprocesses.
+        #[arg(skip)]
+        bootstrap_password: Option<std::ffi::OsString>,
         /// Path to the deployment manifest (default: `./robonix_manifest.yaml`).
         #[arg(short = 'f', long, default_value = "robonix_manifest.yaml")]
         file: PathBuf,
@@ -517,12 +520,24 @@ pub async fn execute(command: Commands, config: Config) -> Result<()> {
             .await
         }
         Commands::Boot {
+            bootstrap_password,
             file,
             log_dir,
             skip_system,
             no_update_check,
             verbose,
-        } => deploy::execute(config, file, log_dir, skip_system, no_update_check, verbose).await,
+        } => {
+            deploy::execute(
+                config,
+                file,
+                log_dir,
+                skip_system,
+                no_update_check,
+                verbose,
+                bootstrap_password,
+            )
+            .await
+        }
         Commands::WatchBoot {
             state,
             boot_pid,

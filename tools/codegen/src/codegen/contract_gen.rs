@@ -600,8 +600,10 @@ fn srv_request_to_contract_input(
     needs_string_wire: &mut bool,
 ) -> Result<ResolvedType> {
     let req = &srv.request;
-    if req.fields.len() == 1 {
-        return field_to_resolved_type(&req.fields[0], resolver, imports, needs_string_wire);
+    if let [field] = req.fields.as_slice()
+        && matches!(field.type_ref, MsgTypeRef::Named { .. })
+    {
+        return field_to_resolved_type(field, resolver, imports, needs_string_wire);
     }
     imports.insert(format!("{}.proto", srv.package));
     Ok(ResolvedType::ProtoFqn(format!(
@@ -845,4 +847,38 @@ fn collect_tomls_inner(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn server_stream_wraps_primitive_requests_and_preserves_named_messages() {
+        let lib = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../capabilities/lib");
+        let mut resolver = MsgResolver::new(&[lib]).unwrap();
+        for (path, input, output) in [
+            (
+                "liaison/srv/WatchHandsfreeEvents.srv",
+                "robonix.liaison.WatchHandsfreeEvents_Request",
+                "robonix.liaison.VoiceEvent",
+            ),
+            (
+                "pilot/srv/SubmitTask.srv",
+                "robonix.pilot.Task",
+                "robonix.pilot.PilotEvent",
+            ),
+        ] {
+            let (request, response) = resolve_srv_server_stream(
+                &IdlRef { path },
+                path,
+                &mut resolver,
+                &mut BTreeSet::new(),
+                &mut false,
+            )
+            .unwrap();
+            assert_eq!(empty_or_type(&request), input);
+            assert_eq!(empty_or_type(&response), output);
+        }
+    }
 }

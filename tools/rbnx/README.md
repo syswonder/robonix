@@ -71,12 +71,13 @@ manage system-installed packages. They are legacy commands, hidden from
 `rbnx --help`; deployment manifests with `rbnx build` and `rbnx boot` replace
 them.
 
+Set `ROBONIX_KEYSTONE_PROVIDER_ID` across the deployment if Keystone registers under a custom id. Signed-in `rbnx ask` and `rbnx chat` use the exact Atlas provider id `liaison`. A configured `ROBONIX_LIAISON_ENDPOINT` gives chat a trusted address directly.
 When Atlas lists Keystone, `rbnx login` prompts for a password without echoing it.
 It saves the session for that Atlas endpoint in `~/.robonix/session.yaml`
 (mode `0600` on Unix). Set `ROBONIX_HOME` to change the directory.
-`rbnx ask` requires a saved login or `ROBONIX_SESSION_TOKEN`.
+With Keystone registered, `rbnx ask` requires a saved login or `ROBONIX_SESSION_TOKEN`.
 `rbnx chat` can also prompt for login. When Keystone is absent, both commands
-use the local OS user. For remote connections, use a trusted network or an
+use the local OS user. In a deployment with only Pilot and no Liaison or Keystone, `rbnx ask` submits directly to Pilot. For remote connections, use a trusted network or an
 encrypted tunnel because the gRPC connection carries credentials in plaintext.
 
 `rbnx boot` passes each component its own `require_keystone` setting from
@@ -186,7 +187,10 @@ those key variables; a `VLM_API_KEY`/`MEMGRAPH_LLM_API_KEY` is forwarded only
 with its own endpoint. A selected explicit Pilot key is also retained.
 Python package hooks apply this through the
 [catalog launcher](../../pylib/robonix-api/robonix_api/llm/README.md#deployment).
-Other services keep their existing environment, as do launches without a catalog.
+Other services inherit the deployment environment. Boot passes
+`ROBONIX_KEYSTONE_BOOTSTRAP_ADMIN_PASSWORD` only to Keystone. The CLI keeps
+`ROBONIX_SESSION_TOKEN` out of deployment subprocesses, including package build
+and start scripts. Both restrictions also apply to the manifest's `env` block.
 
 Pilot preflight uses the same configuration parser as the Pilot binary,
 including environment overrides, explicit keys and protocol validation.
@@ -221,7 +225,7 @@ when selected, and the configuration source.
 `rbnx chat` also reads:
 
 - `ROBONIX_LIAISON_ENDPOINT` — Liaison address. Without it, chat discovers
-  Liaison through Atlas and falls back to `127.0.0.1:50081`.
+  Liaison through Atlas. Anonymous chat falls back to `127.0.0.1:50081`.
 - `ROBONIX_CHAT_MIC_NODE` / `ROBONIX_CHAT_SPEAKER_NODE` — provider ids of the
   microphone and speaker to use. They override `~/.robonix/chat.yaml`, which
   stores the choices made in the chat device picker (Ctrl+A reopens it).

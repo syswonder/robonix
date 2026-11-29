@@ -327,10 +327,13 @@ impl LiaisonPipeline {
     ) -> Result<mpsc::Receiver<Result<PilotEvent, Status>>, Status> {
         let (tx, rx) = mpsc::channel(64);
 
-        let pilot_ep = match resolve_pilot_endpoint(&self.atlas).await {
-            Some(ep) => ep,
-            None => self.pilot_endpoint_default.clone(),
-        };
+        let pilot_ep = resolve_pilot_endpoint(
+            &self.atlas,
+            &task.auth_session_token,
+            &self.pilot_endpoint_default,
+        )
+        .await
+        .map_err(|error| Status::unavailable(error.to_string()))?;
 
         let mut client = RobonixSystemPilotClient::connect(pilot_ep.clone())
             .await
@@ -421,41 +424,20 @@ fn install_authenticated_identity(
     Ok(())
 }
 
-async fn resolve_pilot_endpoint(atlas: &Arc<Mutex<AtlasClient>>) -> Option<String> {
-    let mut atlas = atlas.lock().await;
-    let transport = atlas_pb::Transport::Grpc;
-    let providers = atlas
-        .query_capabilities("", "robonix/system/pilot", transport)
-        .await
-        .ok()?;
-    let provider = providers.iter().find(|r| {
-        r.capabilities
-            .iter()
-            .any(|i| i.contract_id == "robonix/system/pilot" && i.transport == transport as i32)
-    })?;
-    let (_channel_id, endpoint, _params) = atlas
-        .connect_capability(
-            LIAISON_PROVIDER_ID,
-            &provider.id,
-            "robonix/system/pilot",
-            transport,
-        )
-        .await
-        .ok()?;
-    if endpoint.is_empty() {
-        None
-    } else {
-        Some(localhost_to_ipv4(&endpoint))
+async fn resolve_pilot_endpoint(
+    atlas: &Arc<Mutex<AtlasClient>>,
+    token: &str,
+    fallback: &str,
+) -> Result<String> {
+    let contract = "robonix/system/pilot";
+    if token.is_empty() {
+        return Ok(voice::resolve_endpoint(atlas, contract, "")
+            .await
+            .unwrap_or_else(|| fallback.to_owned()));
     }
-}
-
-fn localhost_to_ipv4(ep: &str) -> String {
-    let with_scheme = if ep.starts_with("http") {
-        ep.to_string()
-    } else {
-        format!("http://{ep}")
-    };
-    with_scheme.replace("localhost", "127.0.0.1")
+    let provider = std::env::var("ROBONIX_PILOT_PROVIDER_ID").unwrap_or_else(|_| "pilot".into());
+    let mut client = atlas.lock().await.clone();
+    voice::resolve_exact_endpoint(&mut client, contract, &provider).await
 }
 
 /// Default the user_id (stored inside `context_json.user_id` since Task itself
@@ -509,6 +491,17 @@ struct LiaisonServiceImpl {
     handsfree: Arc<handsfree::HandsfreeController>,
 }
 
+impl LiaisonServiceImpl {
+    async fn voice_owner(&self, token: &str) -> Result<Option<String>, Status> {
+        if self.pipeline.require_keystone || !token.is_empty() {
+            return Ok(Some(
+                self.pipeline.keystone.resolve_session(token).await?.user_id,
+            ));
+        }
+        Ok(None)
+    }
+}
+
 #[tonic::async_trait]
 impl RobonixSystemLiaisonSubmit for LiaisonServiceImpl {
     type SubmitTaskStream = ReceiverStream<Result<PilotEvent, Status>>;
@@ -543,18 +536,12 @@ impl RobonixSystemLiaisonVoiceFinish for LiaisonServiceImpl {
         request: Request<FinishVoiceCaptureRequest>,
     ) -> Result<Response<FinishVoiceCaptureResponse>, Status> {
         let req = request.into_inner();
-        let keystone = self
-            .pipeline
-            .require_keystone
-            .then(|| Arc::clone(&self.pipeline.keystone));
         let session_id = req.session_id.trim().to_string();
         if session_id.is_empty() {
             return Err(Status::invalid_argument("session_id is required"));
         }
-        if let Some(keystone) = keystone {
-            keystone.resolve_session(&req.session_token).await?;
-        }
-        let accepted = voice::finish_capture(&session_id);
+        let owner = self.voice_owner(&req.session_token).await?;
+        let accepted = voice::finish_capture(&session_id, owner.as_deref());
         let detail = if accepted {
             info!("voice: finish requested for session {session_id}");
             "capture finishing; transcript will be submitted".to_string()
@@ -580,11 +567,13 @@ impl RobonixSystemLiaisonVoice for LiaisonServiceImpl {
         request: Request<StartVoiceSessionRequest>,
     ) -> Result<Response<Self::StartVoiceSessionStream>, Status> {
         let req = request.into_inner();
+        let keystone = voice::authenticate(
+            (self.pipeline.require_keystone || !req.session_token.is_empty())
+                .then_some(&self.pipeline.keystone),
+            &req.session_token,
+        )
+        .await?;
         self.handsfree.suspend_capture().await;
-        let keystone = self
-            .pipeline
-            .require_keystone
-            .then(|| Arc::clone(&self.pipeline.keystone));
         let stream = match voice::start_voice_session(
             req,
             Arc::clone(&self.atlas),
@@ -634,26 +623,21 @@ impl RobonixSystemLiaisonHandsfreeSetEnabled for LiaisonServiceImpl {
         request: Request<SetHandsfreeRequest>,
     ) -> Result<Response<SetHandsfreeResponse>, Status> {
         let request = request.into_inner();
-        if self.pipeline.require_keystone {
-            self.pipeline
-                .keystone
-                .resolve_session(&request.session_token)
-                .await?;
-        }
-        let status = self
+        let owner = self.voice_owner(&request.session_token).await?;
+        let state = self
             .handsfree
             .set_enabled(
                 request.enabled,
                 request.mic_provider_id,
                 request.speaker_provider_id,
                 request.session_token,
+                owner,
             )
-            .await
-            .map_err(|error| Status::invalid_argument(error.to_string()))?;
+            .await?;
         Ok(Response::new(SetHandsfreeResponse {
             ok: true,
-            enabled: status.enabled,
-            state: status.state,
+            enabled: request.enabled,
+            state: state.into(),
             detail: String::new(),
         }))
     }
@@ -663,9 +647,14 @@ impl RobonixSystemLiaisonHandsfreeSetEnabled for LiaisonServiceImpl {
 impl RobonixSystemLiaisonHandsfreeStatus for LiaisonServiceImpl {
     async fn get_handsfree_status(
         &self,
-        _request: Request<GetHandsfreeStatusRequest>,
+        request: Request<GetHandsfreeStatusRequest>,
     ) -> Result<Response<GetHandsfreeStatusResponse>, Status> {
-        Ok(Response::new(self.handsfree.snapshot().await))
+        let owner = self
+            .voice_owner(&request.into_inner().session_token)
+            .await?;
+        Ok(Response::new(
+            self.handsfree.snapshot(owner.as_deref()).await?,
+        ))
     }
 }
 
@@ -675,9 +664,14 @@ impl RobonixSystemLiaisonHandsfreeEvents for LiaisonServiceImpl {
 
     async fn watch_handsfree_events(
         &self,
-        _request: Request<WatchHandsfreeEventsRequest>,
+        request: Request<WatchHandsfreeEventsRequest>,
     ) -> Result<Response<Self::WatchHandsfreeEventsStream>, Status> {
-        Ok(Response::new(self.handsfree.subscribe_events()))
+        let owner = self
+            .voice_owner(&request.into_inner().session_token)
+            .await?;
+        Ok(Response::new(
+            self.handsfree.subscribe_events(owner.as_deref()).await?,
+        ))
     }
 }
 
@@ -1041,7 +1035,7 @@ async fn main() -> Result<()> {
         .context("declare liaison hands-free events gRPC capability")?;
     let mut heartbeat_atlas = atlas.clone();
     let atlas = Arc::new(Mutex::new(atlas));
-    let access = Arc::new(AccessControlConfig::from_env());
+    let access = Arc::new(AccessControlConfig::from_env(require_keystone));
     let keystone = Arc::new(keystone_gateway::KeystoneGateway::new(
         keystone_endpoint,
         Arc::clone(&atlas),
@@ -1059,19 +1053,20 @@ async fn main() -> Result<()> {
         Arc::clone(&keystone),
         require_keystone,
     ));
-    let handsfree_config = args
+    let mut handsfree_config = args
         .config_json
         .as_deref()
         .map(serde_json::from_str::<handsfree::HandsfreeConfig>)
         .transpose()
         .context("parse liaison hands-free config")?
         .unwrap_or_default();
+    handsfree_config.handsfree_enabled &= !require_keystone;
     let handsfree = handsfree::HandsfreeController::new(
         handsfree_config,
         Arc::clone(&atlas),
         pilot_http.clone(),
         Arc::clone(&access),
-        require_keystone.then(|| Arc::clone(&keystone)),
+        Arc::clone(&keystone),
     );
     handsfree.spawn();
 
@@ -1330,6 +1325,61 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn signed_in_pilot_routing_requires_the_configured_provider() {
+        let address = reserve_address();
+        let server = tokio::spawn(serve_atlas(Arc::new(AtlasRegistry::default()), address));
+        let mut atlas = AtlasClient::connect_with_retry(
+            format!("http://{address}"),
+            50,
+            Duration::from_millis(10),
+        )
+        .await
+        .unwrap();
+        let alternate = "pilot-routing-test-alternate";
+        let trusted = std::env::var("ROBONIX_PILOT_PROVIDER_ID").unwrap_or_else(|_| "pilot".into());
+        let alternate_endpoint = "127.0.0.1:33331";
+        let trusted_endpoint = "127.0.0.1:33332";
+        let clients = Arc::new(Mutex::new(atlas.clone()));
+        for (provider, endpoint) in [
+            (alternate, alternate_endpoint),
+            (&trusted, trusted_endpoint),
+        ] {
+            atlas
+                .register_service(provider, provider, "")
+                .await
+                .unwrap();
+            atlas
+                .declare_capability(
+                    provider,
+                    "robonix/system/pilot",
+                    atlas_pb::Transport::Grpc,
+                    endpoint,
+                    atlas_client::grpc_params("pilot.proto", "Pilot", "SubmitTask"),
+                )
+                .await
+                .unwrap();
+            if provider == alternate {
+                assert_eq!(
+                    resolve_pilot_endpoint(&clients, "", "").await.unwrap(),
+                    format!("http://{alternate_endpoint}")
+                );
+                assert!(
+                    resolve_pilot_endpoint(&clients, "session", alternate_endpoint)
+                        .await
+                        .is_err()
+                );
+            }
+        }
+        assert_eq!(
+            resolve_pilot_endpoint(&clients, "session", alternate_endpoint)
+                .await
+                .unwrap(),
+            format!("http://{trusted_endpoint}")
+        );
+        server.abort();
+    }
+
+    #[tokio::test]
     async fn handsfree_disable_requires_keystone_session() {
         let atlas_addr = reserve_address();
         let registry = Arc::new(AtlasRegistry::default());
@@ -1342,7 +1392,7 @@ mod tests {
         .await
         .expect("connect test Atlas");
         let atlas = Arc::new(Mutex::new(atlas));
-        let access = Arc::new(AccessControlConfig::from_env());
+        let access = Arc::new(AccessControlConfig::from_env(true));
         let keystone = Arc::new(keystone_gateway::KeystoneGateway::new(
             "127.0.0.1:0",
             Arc::clone(&atlas),
@@ -1352,10 +1402,16 @@ mod tests {
             Arc::clone(&atlas),
             String::new(),
             Arc::clone(&access),
-            Some(Arc::clone(&keystone)),
+            Arc::clone(&keystone),
         );
         handsfree
-            .set_enabled(true, "mic".into(), "speaker".into(), "valid".into())
+            .set_enabled(
+                true,
+                "mic".into(),
+                "speaker".into(),
+                "valid".into(),
+                Some("alice".into()),
+            )
             .await
             .expect("prepare enabled hands-free mode");
         let service = LiaisonServiceImpl {
@@ -1382,7 +1438,26 @@ mod tests {
                 .await
                 .is_err()
         );
-        assert!(service.handsfree.snapshot().await.enabled);
+        assert!(
+            service
+                .get_handsfree_status(Request::new(GetHandsfreeStatusRequest::default()))
+                .await
+                .is_err()
+        );
+        assert!(
+            service
+                .watch_handsfree_events(Request::new(WatchHandsfreeEventsRequest::default()))
+                .await
+                .is_err()
+        );
+        assert!(
+            service
+                .handsfree
+                .snapshot(Some("alice"))
+                .await
+                .unwrap()
+                .enabled
+        );
         atlas_server.abort();
     }
 

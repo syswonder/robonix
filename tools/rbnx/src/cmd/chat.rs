@@ -40,7 +40,7 @@ const CONSUMER_ID: &str = "rbnx-cli/chat";
 // Liaison was split into two contracts (submit + voice). chat only needs
 // to find one of them in atlas to know liaison is up; submit is the
 // always-present one (voice is optional / mode-gated), so wait on it.
-const LIAISON_CONTRACT_ID: &str = "robonix/system/liaison/submit";
+pub(super) const LIAISON_CONTRACT_ID: &str = "robonix/system/liaison/submit";
 
 /// Atlas contract ids for the audio primitives that have user-visible
 /// device choices on a multi-provider host (e.g. local ALSA driver vs
@@ -404,12 +404,16 @@ pub async fn execute(server: &str) -> Result<()> {
             format!("http://{ep}")
         }
     } else {
-        discover_liaison(&atlas_endpoint).await.unwrap_or_else(|e| {
-            warn!(
-                "liaison discovery timed out ({e:#}), falling back to {DEFAULT_LIAISON_FALLBACK}"
-            );
-            DEFAULT_LIAISON_FALLBACK.to_string()
-        })
+        match discover_liaison(&atlas_endpoint, !login.session_token.is_empty()).await {
+            Ok(endpoint) => endpoint,
+            Err(error) if !login.session_token.is_empty() => return Err(error),
+            Err(e) => {
+                warn!(
+                    "liaison discovery timed out ({e:#}), falling back to {DEFAULT_LIAISON_FALLBACK}"
+                );
+                DEFAULT_LIAISON_FALLBACK.to_string()
+            }
+        }
     };
     let liaison_endpoint = super::canonical_endpoint(&liaison_endpoint);
 
@@ -452,7 +456,7 @@ pub async fn execute(server: &str) -> Result<()> {
 }
 
 /// Try to discover Liaison via Atlas, retrying for up to `timeout_secs`.
-async fn discover_liaison(atlas_endpoint: &str) -> Result<String> {
+async fn discover_liaison(atlas_endpoint: &str, authenticated: bool) -> Result<String> {
     const RETRY_INTERVAL_MS: u64 = 2_000;
     const TIMEOUT_SECS: u64 = 60;
 
@@ -461,7 +465,7 @@ async fn discover_liaison(atlas_endpoint: &str) -> Result<String> {
 
     loop {
         attempt += 1;
-        match try_discover_once(atlas_endpoint, LIAISON_CONTRACT_ID).await {
+        match try_discover_once(atlas_endpoint, authenticated).await {
             Ok(ep) => return Ok(ep),
             Err(e) => {
                 if std::time::Instant::now() >= deadline {
@@ -476,32 +480,34 @@ async fn discover_liaison(atlas_endpoint: &str) -> Result<String> {
     }
 }
 
-async fn try_discover_once(atlas_endpoint: &str, contract_id: &str) -> Result<String> {
+pub(super) async fn liaison_provider(
+    atlas: &mut AtlasClient,
+    authenticated: bool,
+) -> Result<Option<String>> {
+    let providers = atlas
+        .flatten_capabilities(LIAISON_CONTRACT_ID, "", atlas_pb::Transport::Grpc)
+        .await?;
+    Ok(providers
+        .into_iter()
+        .find(|provider| !authenticated || provider.provider_id == "liaison")
+        .map(|provider| provider.provider_id))
+}
+
+async fn try_discover_once(atlas_endpoint: &str, authenticated: bool) -> Result<String> {
     let mut atlas = AtlasClient::connect(atlas_endpoint).await?;
-    let transport = atlas_pb::Transport::Grpc;
-    let providers = atlas.query_capabilities("", contract_id, transport).await?;
-    for provider in &providers {
-        let has = provider
-            .capabilities
-            .iter()
-            .any(|i| i.contract_id == contract_id && i.transport == transport as i32);
-        if !has {
-            continue;
-        }
-        let (_, endpoint, _) = atlas
-            .connect_capability(CONSUMER_ID, &provider.id, contract_id, transport)
-            .await?;
-        if endpoint.is_empty() {
-            continue;
-        }
-        let uri = if endpoint.starts_with("http") {
-            endpoint
-        } else {
-            format!("http://{endpoint}")
-        };
-        return Ok(super::canonical_endpoint(&uri));
-    }
-    anyhow::bail!("no {contract_id} capability found in Atlas registry")
+    let provider = liaison_provider(&mut atlas, authenticated)
+        .await?
+        .context("Liaison is unavailable")?;
+    let (_, endpoint, _) = atlas
+        .connect_capability(
+            CONSUMER_ID,
+            &provider,
+            LIAISON_CONTRACT_ID,
+            atlas_pb::Transport::Grpc,
+        )
+        .await?;
+    anyhow::ensure!(!endpoint.is_empty(), "Liaison has no endpoint");
+    Ok(super::canonical_endpoint(&endpoint))
 }
 
 // ── Audio-device first-run picker ───────────────────────────────────────────

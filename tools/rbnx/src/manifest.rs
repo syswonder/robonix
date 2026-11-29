@@ -29,6 +29,11 @@ pub const MANIFEST_FILE: &str = "package_manifest.yaml";
 pub const LEGACY_MANIFEST_FILE: &str = "robonix_manifest.yaml";
 pub const SHARED_LIFECYCLE_DRIVER_CONTRACT: &str = "robonix/lifecycle/driver";
 
+/// First-boot password passed only to the Keystone process.
+pub const KEYSTONE_BOOTSTRAP_PASSWORD_ENV: &str = "ROBONIX_KEYSTONE_BOOTSTRAP_ADMIN_PASSWORD";
+/// Bearer credential for the operator's CLI session.
+pub const SESSION_TOKEN_ENV: &str = "ROBONIX_SESSION_TOKEN";
+
 /// Cache directory name for a URL-backed deploy package.
 ///
 /// The name comes from the repository, not the configured provider id: one
@@ -138,6 +143,12 @@ pub fn prepare_deployment_manifest(
         .unwrap_or_default();
     let expanded: Vec<(&String, String)> = env
         .iter()
+        .filter(|(key, _)| {
+            !matches!(
+                key.as_str(),
+                KEYSTONE_BOOTSTRAP_PASSWORD_ENV | SESSION_TOKEN_ENV
+            )
+        })
         .map(|(key, value)| (key, expand_deployment_env(value)))
         .collect();
     for (key, value) in expanded {

@@ -451,7 +451,7 @@ impl TaskTable {
             .any(|t| t.is_open() && t.id != task && self.running_trees(&t.id).is_empty())
     }
 
-    fn running_trees(&self, task: &str) -> Vec<&str> {
+    pub(crate) fn running_trees(&self, task: &str) -> Vec<&str> {
         self.trees
             .iter()
             .filter(|tree| tree.task == task && tree.state == TREE_RUNNING)

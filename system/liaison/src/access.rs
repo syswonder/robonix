@@ -53,8 +53,8 @@ impl AccessControlConfig {
     /// list is a comma/semicolon/whitespace separated set of canonical ids:
     /// `local:<os_user>` for text/client hints, `voice:<enrolled_id>` for
     /// speakers returned by voiceprint.
-    pub fn from_env() -> Self {
-        let enabled = env_bool("ROBONIX_LIAISON_ACCESS_ENABLED", false);
+    pub fn from_env(require_keystone: bool) -> Self {
+        let enabled = !require_keystone && env_bool("ROBONIX_LIAISON_ACCESS_ENABLED", false);
         let allowed_users =
             parse_user_set(&std::env::var("ROBONIX_LIAISON_ALLOWED_USERS").unwrap_or_default());
         let voice_threshold = std::env::var("ROBONIX_LIAISON_VOICE_THRESHOLD")
@@ -118,10 +118,12 @@ impl AccessControlConfig {
 
         let hinted_user = normalize_user_id(client_user_id, "local");
 
-        if let Some(resp) = voiceprint
-            && let Some(voice_user) = voiceprint_user_id(Some(resp))
-        {
-            if resp.is_known
+        if let Some(resp) = voiceprint {
+            let subject = resp.user_id.trim();
+            let subject = subject.strip_prefix("voice:").unwrap_or(subject);
+            let voice_user = format!("voice:{subject}");
+            if valid_voice_match(resp)
+                && !subject.is_empty()
                 && resp.confidence >= self.voice_threshold
                 && self.allowed_users.contains(&voice_user)
             {
@@ -148,6 +150,13 @@ impl AccessControlConfig {
             reason: "no matching enrolled voiceprint".to_string(),
         }
     }
+}
+
+pub(crate) fn valid_voice_match(response: &voiceprint::IdentifyResponse) -> bool {
+    response.is_known
+        && response.error.is_empty()
+        && !response.user_id.trim().is_empty()
+        && (0.0..=1.0).contains(&response.confidence)
 }
 
 /// Normalize bare user ids into Liaison's canonical prefixed form. Existing

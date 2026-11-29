@@ -91,6 +91,11 @@ and share one gRPC listener; `list` is also exposed over MCP:
 - [`list.v1.toml`](../../capabilities/service/voiceprint/list.v1.toml) — `ListEnrolled`
 - [`delete.v1.toml`](../../capabilities/service/voiceprint/delete.v1.toml) — `DeleteEnrolled`
 
+`Enroll` rejects an existing speaker ID by default. Keystone sets
+`replace_existing` when updating a sample. Voiceprint checks the new name
+and voice against every other speaker and preserves the old sample if
+validation or persistence fails.
+
 The IDL lives in [`capabilities/lib/voiceprint/srv/`](../../capabilities/lib/voiceprint/srv/).
 The listen ports are picked at startup and registered with Atlas; the bind
 address follows `ROBONIX_PROVIDER_BIND_HOST` (see the robonix-api README).

@@ -10,7 +10,7 @@ use serde::Deserialize;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
-use tokio::sync::{Mutex, Notify, broadcast, mpsc};
+use tokio::sync::{Mutex, Notify, broadcast, mpsc, watch};
 use tokio::task::JoinHandle;
 use tokio_stream::{StreamExt, wrappers::ReceiverStream};
 use tonic::Request;
@@ -27,19 +27,32 @@ use crate::voice::{self, KIND_ASR_FINAL};
 const MIC_CONTRACT: &str = "robonix/primitive/audio/mic";
 const WAKE_WORD_CONTRACT: &str = "robonix/service/speech/wake_word";
 
-#[derive(Clone, Debug, Deserialize)]
+/// Wake-word configuration and the session used for the next captured turn.
+#[derive(Clone, Deserialize)]
 #[serde(default)]
 pub struct HandsfreeConfig {
+    /// Start listening at boot when the deployment permits anonymous voice.
     pub handsfree_enabled: bool,
+    /// Spoken after a wake word and before opening a new turn.
     pub handsfree_ack_text: String,
+    /// Audio primitive selected for wake-word input and voice capture.
     pub handsfree_mic_provider_id: String,
+    /// Speech service used for recognition and synthesis.
     pub handsfree_speech_provider_id: String,
+    /// Service that identifies the speaker when the account requires it.
     pub handsfree_voiceprint_provider_id: String,
+    /// Audio primitive selected for acknowledgements and spoken replies.
     pub handsfree_speaker_provider_id: String,
+    /// Pilot session id, suffixed with the account id in protected deployments.
     pub handsfree_session_id: String,
+    /// Maximum microphone capture time for a single turn.
     pub handsfree_record_seconds: u32,
+    /// Credential supplied by the operator who enabled handsfree.
     #[serde(skip)]
     pub session_token: String,
+    /// Observations and tasks belonging to the current operator.
+    #[serde(skip)]
+    session: Arc<HandsfreeSession>,
 }
 
 impl Default for HandsfreeConfig {
@@ -54,61 +67,108 @@ impl Default for HandsfreeConfig {
             handsfree_session_id: "handsfree".to_string(),
             handsfree_record_seconds: 20,
             session_token: String::new(),
+            session: Arc::default(),
         }
     }
 }
 
+/// Last wake-word and voice activity visible to this handsfree account.
 #[derive(Default)]
 struct RuntimeState {
+    /// Current wake-word or voice capture phase.
     state: String,
+    /// Most recent detected wake phrase.
     keyword: String,
+    /// Chronos wall time of that wake phrase, in milliseconds.
     last_wake_ms: u64,
+    /// Most recent final ASR result for this account.
     last_transcript: String,
+    /// Most recent wake or voice failure.
     last_error: String,
 }
 
-pub struct HandsfreeController {
-    enabled: AtomicBool,
-    suspended: AtomicUsize,
-    config: Mutex<HandsfreeConfig>,
+/// One account's observations and turns. A switch drops its observers and capture.
+struct HandsfreeSession {
+    /// Keystone account, or None for the unprotected deployment.
+    owner: Option<String>,
+    /// Status retained for this account's current handsfree session.
     state: Mutex<RuntimeState>,
-    changed: Notify,
-    atlas: Arc<Mutex<AtlasClient>>,
-    pilot_endpoint_default: String,
-    access: Arc<AccessControlConfig>,
-    keystone: Option<Arc<KeystoneGateway>>,
+    /// Voice events visible to observers of this session.
     events: broadcast::Sender<VoiceEvent>,
+    /// Stop captures and subscriptions when a different account takes over.
+    retired: watch::Sender<bool>,
+    /// Replies still running after microphone capture ended.
     active_turns: Mutex<Vec<JoinHandle<()>>>,
+}
+
+impl Default for HandsfreeSession {
+    fn default() -> Self {
+        Self {
+            owner: None,
+            state: Mutex::default(),
+            events: broadcast::channel(256).0,
+            retired: watch::channel(false).0,
+            active_turns: Mutex::default(),
+        }
+    }
+}
+
+impl HandsfreeConfig {
+    fn session_id(&self) -> String {
+        match &self.session.owner {
+            Some(owner) => format!("{}-{owner}", self.handsfree_session_id),
+            None => self.handsfree_session_id.clone(),
+        }
+    }
+}
+
+/// Owns the robot's wake-word loop and the account configured to receive its turns.
+pub struct HandsfreeController {
+    /// Whether the loop may listen for a wake word.
+    enabled: AtomicBool,
+    /// Explicit voice captures temporarily taking microphone ownership.
+    suspended: AtomicUsize,
+    /// Selected devices and the current account's session.
+    config: Mutex<HandsfreeConfig>,
+    /// Wakes the loop when configuration or microphone ownership changes.
+    changed: Notify,
+    /// Registry used to resolve audio and speech capabilities.
+    atlas: Arc<Mutex<AtlasClient>>,
+    /// Pilot address used when Atlas discovery fails.
+    pilot_endpoint_default: String,
+    /// Voice access rules used in deployments without Keystone.
+    access: Arc<AccessControlConfig>,
+    /// Account service used to authenticate each protected capture.
+    keystone: Arc<KeystoneGateway>,
 }
 
 impl HandsfreeController {
     pub fn new(
-        config: HandsfreeConfig,
+        mut config: HandsfreeConfig,
         atlas: Arc<Mutex<AtlasClient>>,
         pilot_endpoint_default: String,
         access: Arc<AccessControlConfig>,
-        keystone: Option<Arc<KeystoneGateway>>,
+        keystone: Arc<KeystoneGateway>,
     ) -> Arc<Self> {
         let enabled = config.handsfree_enabled
             && !config.handsfree_mic_provider_id.is_empty()
-            && !config.handsfree_speaker_provider_id.is_empty()
-            && keystone.is_none();
-        let (events, _) = broadcast::channel(256);
+            && !config.handsfree_speaker_provider_id.is_empty();
+        config.session = Arc::new(HandsfreeSession {
+            state: Mutex::new(RuntimeState {
+                state: if enabled { "starting" } else { "disabled" }.into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
         Arc::new(Self {
             enabled: AtomicBool::new(enabled),
             suspended: AtomicUsize::new(0),
             config: Mutex::new(config),
-            state: Mutex::new(RuntimeState {
-                state: if enabled { "starting" } else { "disabled" }.to_string(),
-                ..RuntimeState::default()
-            }),
             changed: Notify::new(),
             atlas,
             pilot_endpoint_default,
             access,
             keystone,
-            events,
-            active_turns: Mutex::new(Vec::new()),
         })
     }
 
@@ -123,55 +183,78 @@ impl HandsfreeController {
         mic_provider_id: String,
         speaker_provider_id: String,
         session_token: String,
-    ) -> Result<GetHandsfreeStatusResponse> {
-        {
-            let mut config = self.config.lock().await;
-            if !mic_provider_id.trim().is_empty() {
-                config.handsfree_mic_provider_id = mic_provider_id;
-            }
-            if !speaker_provider_id.trim().is_empty() {
-                config.handsfree_speaker_provider_id = speaker_provider_id;
-            }
-            if enabled {
-                config.session_token = session_token;
-            } else {
-                config.session_token.clear();
-            }
-            if enabled
-                && (config.handsfree_mic_provider_id.trim().is_empty()
-                    || config.handsfree_speaker_provider_id.trim().is_empty())
-            {
-                anyhow::bail!(
-                    "select both an input and an output audio primitive before enabling hands-free mode"
-                );
-            }
+        owner: Option<String>,
+    ) -> Result<&'static str, tonic::Status> {
+        let mut current = self.config.lock().await;
+        if current.session.owner.is_some() && owner.is_none() {
+            return Err(tonic::Status::permission_denied(
+                "sign in to change this handsfree session",
+            ));
         }
-        self.enabled.store(enabled, Ordering::Release);
-        if !enabled {
-            let mut turns = self.active_turns.lock().await;
-            for turn in turns.drain(..) {
+        let mut config = current.clone();
+        if !mic_provider_id.trim().is_empty() {
+            config.handsfree_mic_provider_id = mic_provider_id;
+        }
+        if !speaker_provider_id.trim().is_empty() {
+            config.handsfree_speaker_provider_id = speaker_provider_id;
+        }
+        if enabled {
+            config.session_token = session_token;
+        } else {
+            config.session_token.clear();
+        }
+        if enabled
+            && (config.handsfree_mic_provider_id.trim().is_empty()
+                || config.handsfree_speaker_provider_id.trim().is_empty())
+        {
+            return Err(tonic::Status::invalid_argument(
+                "select both an input and an output audio primitive before enabling hands-free mode",
+            ));
+        }
+        let owner = owner.filter(|_| enabled);
+        if config.session.owner != owner {
+            config.session.retired.send_replace(true);
+        }
+        if !enabled || config.session.owner != owner {
+            for turn in config.session.active_turns.lock().await.drain(..) {
                 turn.abort();
             }
         }
-        self.set_state(if enabled { "starting" } else { "disabled" }, None)
-            .await;
-        self.changed.notify_waiters();
-        Ok(self.snapshot().await)
+        if config.session.owner != owner {
+            config.session = Arc::new(HandsfreeSession {
+                owner,
+                ..Default::default()
+            });
+        }
+        let state = if enabled { "starting" } else { "disabled" };
+        config.session.set_state(state, None).await;
+        *current = config;
+        self.enabled.store(enabled, Ordering::Release);
+        self.changed.notify_one();
+        Ok(state)
     }
 
-    pub async fn snapshot(&self) -> GetHandsfreeStatusResponse {
-        let config = self.config.lock().await.clone();
-        let state = self.state.lock().await;
-        GetHandsfreeStatusResponse {
+    pub async fn snapshot(
+        &self,
+        owner: Option<&str>,
+    ) -> Result<GetHandsfreeStatusResponse, tonic::Status> {
+        let config = self.config.lock().await;
+        if config.session.owner.is_some() && config.session.owner.as_deref() != owner {
+            return Err(tonic::Status::permission_denied(
+                "handsfree belongs to another account",
+            ));
+        }
+        let state = config.session.state.lock().await;
+        Ok(GetHandsfreeStatusResponse {
             enabled: self.enabled.load(Ordering::Acquire),
             state: state.state.clone(),
             keyword: state.keyword.clone(),
-            mic_provider_id: config.handsfree_mic_provider_id,
-            speaker_provider_id: config.handsfree_speaker_provider_id,
+            mic_provider_id: config.handsfree_mic_provider_id.clone(),
+            speaker_provider_id: config.handsfree_speaker_provider_id.clone(),
             last_wake_ms: state.last_wake_ms,
             last_transcript: state.last_transcript.clone(),
             last_error: state.last_error.clone(),
-        }
+        })
     }
 
     /// Pause only wake-word microphone ownership while an explicit voice
@@ -179,8 +262,13 @@ impl HandsfreeController {
     /// automatically at ASR final (or on any failed/disconnected capture).
     pub async fn suspend_capture(&self) {
         self.suspended.fetch_add(1, Ordering::AcqRel);
-        self.set_state("suspended", None).await;
-        self.changed.notify_waiters();
+        self.config
+            .lock()
+            .await
+            .session
+            .set_state("suspended", None)
+            .await;
+        self.changed.notify_one();
     }
 
     pub async fn resume_capture(&self) {
@@ -197,19 +285,258 @@ impl HandsfreeController {
             }
         }
         if self.suspended.load(Ordering::Acquire) == 0 {
-            self.changed.notify_waiters();
+            self.changed.notify_one();
         }
     }
 
-    /// Subscribe to the existing VoiceEvent model rather than inventing a
-    /// hands-free-specific client protocol. This stream is observational and
-    /// never drives microphone ownership or task execution.
-    pub fn subscribe_events(&self) -> ReceiverStream<Result<VoiceEvent, tonic::Status>> {
+    pub async fn subscribe_events(
+        &self,
+        owner: Option<&str>,
+    ) -> Result<ReceiverStream<Result<VoiceEvent, tonic::Status>>, tonic::Status> {
+        let config = self.config.lock().await;
+        if config.session.owner.as_deref() != owner {
+            return Err(tonic::Status::permission_denied(
+                "enable handsfree for this account before subscribing",
+            ));
+        }
+        Ok(config.session.subscribe_events())
+    }
+
+    async fn run(self: Arc<Self>) {
+        loop {
+            let config = self.config.lock().await.clone();
+            let session = &config.session;
+            if !self.enabled.load(Ordering::Acquire) {
+                session.set_state("disabled", None).await;
+                self.changed.notified().await;
+                continue;
+            }
+            if self.suspended.load(Ordering::Acquire) > 0 {
+                session.set_state("suspended", None).await;
+                self.changed.notified().await;
+                continue;
+            }
+
+            session.set_state("listening", None).await;
+            let wait = self.wait_for_wake(&config);
+            tokio::pin!(wait);
+            let wake_result = tokio::select! {
+                result = &mut wait => Some(result),
+                _ = self.changed.notified() => None,
+            };
+            let Some(wake_result) = wake_result else {
+                continue;
+            };
+
+            match wake_result {
+                Ok(Some(keyword)) => {
+                    let timestamp = match voice::now_ms() {
+                        Ok(timestamp) => timestamp,
+                        Err(error) => {
+                            warn!("[liaison/handsfree] wake timestamp failed: {error}");
+                            session.set_state("error", Some(error.to_string())).await;
+                            tokio::time::sleep(Duration::from_secs(1)).await;
+                            continue;
+                        }
+                    };
+                    {
+                        let mut state = session.state.lock().await;
+                        state.state = "triggered".to_string();
+                        state.keyword = keyword.clone();
+                        state.last_wake_ms = timestamp;
+                        state.last_error.clear();
+                    }
+                    info!("[liaison/handsfree] wake phrase detected: {keyword}");
+                    let mut retired = session.retired.subscribe();
+                    let outcome = tokio::select! {
+                        biased;
+                        _ = retired.wait_for(|closed| *closed) => continue,
+                        turn = self.run_voice_turn(&config) => turn,
+                    };
+                    if let Err(error) = outcome {
+                        let message = format!("{error:#}");
+                        warn!("[liaison/handsfree] voice turn failed: {message}");
+                        session.publish_error(&config.session_id(), &message).await;
+                        session.set_state("error", Some(message)).await;
+                        tokio::time::sleep(Duration::from_secs(1)).await;
+                    }
+                }
+                Ok(None) => {
+                    session.set_state("listening", None).await;
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                }
+                Err(error) => {
+                    let message = format!("{error:#}");
+                    warn!("[liaison/handsfree] wake listener failed: {message}");
+                    session.set_state("error", Some(message)).await;
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                }
+            }
+        }
+    }
+
+    async fn wait_for_wake(&self, config: &HandsfreeConfig) -> Result<Option<String>> {
+        let mic_endpoint =
+            voice::resolve_endpoint(&self.atlas, MIC_CONTRACT, &config.handsfree_mic_provider_id)
+                .await
+                .ok_or_else(|| anyhow!("no mic provider '{}'", config.handsfree_mic_provider_id))?;
+        let wake_endpoint = voice::resolve_endpoint(
+            &self.atlas,
+            WAKE_WORD_CONTRACT,
+            &config.handsfree_speech_provider_id,
+        )
+        .await
+        .ok_or_else(|| {
+            anyhow!(
+                "no speech wake-word provider '{}'",
+                config.handsfree_speech_provider_id
+            )
+        })?;
+
+        let mut mic = RobonixPrimitiveAudioMicClient::connect(mic_endpoint.clone())
+            .await
+            .with_context(|| format!("connect mic at {mic_endpoint}"))?;
+        let mut wake = RobonixServiceSpeechWakeWordClient::connect(wake_endpoint.clone())
+            .await
+            .with_context(|| format!("connect wake-word service at {wake_endpoint}"))?;
+        let mic_stream = mic.mic(Request::new(())).await?.into_inner();
+        let response = wake
+            .detect_wake_word(Request::new(mic_stream.map_while(Result::ok)))
+            .await?
+            .into_inner();
+        if !response.error.is_empty() {
+            return Err(anyhow!(response.error));
+        }
+        Ok(response.detected.then_some(response.keyword))
+    }
+
+    async fn run_voice_turn(&self, config: &HandsfreeConfig) -> Result<()> {
+        let session = &config.session;
+        let session_id = config.session_id();
+        let keystone = voice::authenticate(
+            config.session.owner.as_ref().map(|_| &self.keystone),
+            &config.session_token,
+        )
+        .await?;
+        let is_steer = session.has_active_turn().await;
+        let ack = config.handsfree_ack_text.trim();
+        // A mid-task wake phrase is itself the acknowledgement.  Starting a
+        // second prompt here would queue behind the reply the user is trying
+        // to interrupt and delay capture by several seconds.
+        if !is_steer && !ack.is_empty() {
+            session.set_state("acknowledging", None).await;
+            if let Err(error) = voice::play_prompt(
+                &self.atlas,
+                &config.handsfree_speech_provider_id,
+                &config.handsfree_speaker_provider_id,
+                "",
+                ack,
+                &session_id,
+            )
+            .await
+            {
+                let message = format!("wake acknowledgement failed: {error:#}");
+                warn!("[liaison/handsfree] {message}");
+                session.state.lock().await.last_error = message;
+            }
+        }
+        session.set_state("in_voice", None).await;
+        let request = StartVoiceSessionRequest {
+            session_id: session_id.clone(),
+            client_user_id: "voice:anyone".to_string(),
+            record_seconds: config.handsfree_record_seconds,
+            language: String::new(),
+            tts_enabled: true,
+            mic_node_id: config.handsfree_mic_provider_id.clone(),
+            asr_node_id: config.handsfree_speech_provider_id.clone(),
+            voiceprint_node_id: config.handsfree_voiceprint_provider_id.clone(),
+            tts_node_id: config.handsfree_speech_provider_id.clone(),
+            speaker_node_id: config.handsfree_speaker_provider_id.clone(),
+            context_json: if is_steer {
+                r#"{"client":"robot-handsfree","interaction_mode":"steer","steer":true,"barge_in":true,"handsfree":true}"#.to_string()
+            } else {
+                r#"{"client":"robot-handsfree","interaction_mode":"auto","barge_in":false,"handsfree":true}"#.to_string()
+            },
+            session_token: config.session_token.clone(),
+        };
+        let mut stream = voice::start_voice_session(
+            request,
+            Arc::clone(&self.atlas),
+            self.pilot_endpoint_default.clone(),
+            Arc::clone(&self.access),
+            keystone,
+        )
+        .await
+        .map_err(|status| anyhow!(status.to_string()))?;
+        while let Some(event) = stream.next().await {
+            let event = event.map_err(|status| anyhow!(status.to_string()))?;
+            if event.event_kind == KIND_ASR_FINAL {
+                session.state.lock().await.last_transcript = event.text.clone();
+            }
+            session.publish(event.clone());
+            if !event.error.is_empty() {
+                return Err(anyhow!(event.error));
+            }
+            if event.event_kind == KIND_ASR_FINAL {
+                // Recording ownership ends at ASR final, not when Pilot and
+                // TTS eventually finish.  Continue relaying that turn in the
+                // background and immediately restore wake-word listening so
+                // the user can steer a long-running action.
+                let mut turns = session.active_turns.lock().await;
+                if *session.retired.borrow() {
+                    return Ok(());
+                }
+                let session = Arc::clone(session);
+                let handle = tokio::spawn(async move {
+                    while let Some(item) = stream.next().await {
+                        match item {
+                            Ok(event) => {
+                                let failed = !event.error.is_empty();
+                                session.publish(event.clone());
+                                if failed {
+                                    warn!(
+                                        "[liaison/handsfree] background voice turn failed: {}",
+                                        event.error
+                                    );
+                                    break;
+                                }
+                            }
+                            Err(status) => {
+                                session
+                                    .publish_error(&session_id, &status.to_string())
+                                    .await;
+                                warn!(
+                                    "[liaison/handsfree] background voice stream failed: {status}"
+                                );
+                                break;
+                            }
+                        }
+                    }
+                });
+                turns.push(handle);
+                if self.enabled.load(Ordering::Acquire) {
+                    config.session.set_state("listening", None).await;
+                }
+                return Ok(());
+            }
+        }
+        Err(anyhow!("voice session ended before ASR final"))
+    }
+}
+
+impl HandsfreeSession {
+    fn subscribe_events(&self) -> ReceiverStream<Result<VoiceEvent, tonic::Status>> {
         let mut source = self.events.subscribe();
+        let mut retired = self.retired.subscribe();
         let (tx, rx) = mpsc::channel(64);
         tokio::spawn(async move {
             loop {
-                match source.recv().await {
+                let received = tokio::select! {
+                    _ = tx.closed() => break,
+                    _ = retired.wait_for(|closed| *closed) => break,
+                    event = source.recv() => event,
+                };
+                match received {
                     Ok(event) => {
                         if tx.send(Ok(event)).await.is_err() {
                             break;
@@ -246,221 +573,6 @@ impl HandsfreeController {
         }
     }
 
-    async fn run(self: Arc<Self>) {
-        loop {
-            if !self.enabled.load(Ordering::Acquire) {
-                self.set_state("disabled", None).await;
-                self.changed.notified().await;
-                continue;
-            }
-            if self.suspended.load(Ordering::Acquire) > 0 {
-                self.set_state("suspended", None).await;
-                self.changed.notified().await;
-                continue;
-            }
-
-            self.set_state("listening", None).await;
-            let wait = self.wait_for_wake();
-            tokio::pin!(wait);
-            let wake_result = tokio::select! {
-                result = &mut wait => Some(result),
-                _ = self.changed.notified() => None,
-            };
-            let Some(wake_result) = wake_result else {
-                continue;
-            };
-
-            match wake_result {
-                Ok(Some(keyword)) => {
-                    let timestamp = match voice::now_ms() {
-                        Ok(timestamp) => timestamp,
-                        Err(error) => {
-                            warn!("[liaison/handsfree] wake timestamp failed: {error}");
-                            self.set_state("error", Some(error.to_string())).await;
-                            tokio::time::sleep(Duration::from_secs(1)).await;
-                            continue;
-                        }
-                    };
-                    {
-                        let mut state = self.state.lock().await;
-                        state.state = "triggered".to_string();
-                        state.keyword = keyword.clone();
-                        state.last_wake_ms = timestamp;
-                        state.last_error.clear();
-                    }
-                    info!("[liaison/handsfree] wake phrase detected: {keyword}");
-                    if let Err(error) = self.run_voice_turn().await {
-                        let message = format!("{error:#}");
-                        warn!("[liaison/handsfree] voice turn failed: {message}");
-                        let session_id = self.config.lock().await.handsfree_session_id.clone();
-                        self.publish_error(&session_id, &message).await;
-                        self.set_state("error", Some(message)).await;
-                        tokio::time::sleep(Duration::from_secs(1)).await;
-                    }
-                }
-                Ok(None) => {
-                    self.set_state("listening", None).await;
-                    tokio::time::sleep(Duration::from_millis(200)).await;
-                }
-                Err(error) => {
-                    let message = format!("{error:#}");
-                    warn!("[liaison/handsfree] wake listener failed: {message}");
-                    self.set_state("error", Some(message)).await;
-                    tokio::time::sleep(Duration::from_secs(1)).await;
-                }
-            }
-        }
-    }
-
-    async fn wait_for_wake(&self) -> Result<Option<String>> {
-        let config = self.config.lock().await.clone();
-        let mic_endpoint =
-            voice::resolve_endpoint(&self.atlas, MIC_CONTRACT, &config.handsfree_mic_provider_id)
-                .await
-                .ok_or_else(|| anyhow!("no mic provider '{}'", config.handsfree_mic_provider_id))?;
-        let wake_endpoint = voice::resolve_endpoint(
-            &self.atlas,
-            WAKE_WORD_CONTRACT,
-            &config.handsfree_speech_provider_id,
-        )
-        .await
-        .ok_or_else(|| {
-            anyhow!(
-                "no speech wake-word provider '{}'",
-                config.handsfree_speech_provider_id
-            )
-        })?;
-
-        let mut mic = RobonixPrimitiveAudioMicClient::connect(mic_endpoint.clone())
-            .await
-            .with_context(|| format!("connect mic at {mic_endpoint}"))?;
-        let mut wake = RobonixServiceSpeechWakeWordClient::connect(wake_endpoint.clone())
-            .await
-            .with_context(|| format!("connect wake-word service at {wake_endpoint}"))?;
-        let mut mic_stream = mic.mic(Request::new(())).await?.into_inner();
-        let (tx, rx) = mpsc::channel(64);
-        let pump = tokio::spawn(async move {
-            while let Ok(Some(chunk)) = mic_stream.message().await {
-                if tx.send(chunk).await.is_err() {
-                    break;
-                }
-            }
-        });
-        let response = wake
-            .detect_wake_word(Request::new(ReceiverStream::new(rx)))
-            .await;
-        pump.abort();
-        let response = response?.into_inner();
-        if !response.error.is_empty() {
-            return Err(anyhow!(response.error));
-        }
-        Ok(response.detected.then_some(response.keyword))
-    }
-
-    async fn run_voice_turn(self: &Arc<Self>) -> Result<()> {
-        let config = self.config.lock().await.clone();
-        let is_steer = self.has_active_turn().await;
-        let ack = config.handsfree_ack_text.trim();
-        // A mid-task wake phrase is itself the acknowledgement.  Starting a
-        // second prompt here would queue behind the reply the user is trying
-        // to interrupt and delay capture by several seconds.
-        if !is_steer && !ack.is_empty() {
-            self.set_state("acknowledging", None).await;
-            if let Err(error) = voice::play_prompt(
-                &self.atlas,
-                &config.handsfree_speech_provider_id,
-                &config.handsfree_speaker_provider_id,
-                "",
-                ack,
-                &config.handsfree_session_id,
-            )
-            .await
-            {
-                let message = format!("wake acknowledgement failed: {error:#}");
-                warn!("[liaison/handsfree] {message}");
-                self.state.lock().await.last_error = message;
-            }
-        }
-        self.set_state("in_voice", None).await;
-        let request = StartVoiceSessionRequest {
-            session_id: config.handsfree_session_id.clone(),
-            client_user_id: "voice:anyone".to_string(),
-            record_seconds: config.handsfree_record_seconds,
-            language: String::new(),
-            tts_enabled: true,
-            mic_node_id: config.handsfree_mic_provider_id.clone(),
-            asr_node_id: config.handsfree_speech_provider_id.clone(),
-            voiceprint_node_id: config.handsfree_voiceprint_provider_id.clone(),
-            tts_node_id: config.handsfree_speech_provider_id.clone(),
-            speaker_node_id: config.handsfree_speaker_provider_id.clone(),
-            context_json: if is_steer {
-                r#"{"client":"robot-handsfree","interaction_mode":"steer","steer":true,"barge_in":true,"handsfree":true}"#.to_string()
-            } else {
-                r#"{"client":"robot-handsfree","interaction_mode":"auto","barge_in":false,"handsfree":true}"#.to_string()
-            },
-            session_token: config.session_token.clone(),
-        };
-        let mut stream = voice::start_voice_session(
-            request,
-            Arc::clone(&self.atlas),
-            self.pilot_endpoint_default.clone(),
-            Arc::clone(&self.access),
-            self.keystone.clone(),
-        )
-        .await
-        .map_err(|status| anyhow!(status.to_string()))?;
-        while let Some(event) = stream.next().await {
-            let event = event.map_err(|status| anyhow!(status.to_string()))?;
-            if event.event_kind == KIND_ASR_FINAL {
-                self.state.lock().await.last_transcript = event.text.clone();
-            }
-            self.publish(event.clone());
-            if !event.error.is_empty() {
-                return Err(anyhow!(event.error));
-            }
-            if event.event_kind == KIND_ASR_FINAL {
-                // Recording ownership ends at ASR final, not when Pilot and
-                // TTS eventually finish.  Continue relaying that turn in the
-                // background and immediately restore wake-word listening so
-                // the user can steer a long-running action.
-                let controller = Arc::clone(self);
-                let session_id = config.handsfree_session_id.clone();
-                let handle = tokio::spawn(async move {
-                    while let Some(item) = stream.next().await {
-                        match item {
-                            Ok(event) => {
-                                let failed = !event.error.is_empty();
-                                controller.publish(event.clone());
-                                if failed {
-                                    warn!(
-                                        "[liaison/handsfree] background voice turn failed: {}",
-                                        event.error
-                                    );
-                                    break;
-                                }
-                            }
-                            Err(status) => {
-                                controller
-                                    .publish_error(&session_id, &status.to_string())
-                                    .await;
-                                warn!(
-                                    "[liaison/handsfree] background voice stream failed: {status}"
-                                );
-                                break;
-                            }
-                        }
-                    }
-                });
-                self.active_turns.lock().await.push(handle);
-                if self.enabled.load(Ordering::Acquire) {
-                    self.set_state("listening", None).await;
-                }
-                return Ok(());
-            }
-        }
-        Err(anyhow!("voice session ended before ASR final"))
-    }
-
     async fn has_active_turn(&self) -> bool {
         let mut turns = self.active_turns.lock().await;
         turns.retain(|turn| !turn.is_finished());
@@ -487,30 +599,10 @@ mod tests {
                     .build()
                     .unwrap()
                     .block_on(async {
-                        let reserved = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-                        let address = reserved.local_addr().unwrap();
-                        drop(reserved);
-                        let server = tokio::spawn(robonix_atlas::service::serve_atlas(
-                            Arc::new(robonix_atlas::service::AtlasRegistry::default()),
-                            address,
-                        ));
-                        let atlas = AtlasClient::connect_with_retry(
-                            address.to_string(),
-                            50,
-                            Duration::from_millis(10),
-                        )
-                        .await
-                        .unwrap();
-                        let controller = HandsfreeController::new(
-                            HandsfreeConfig::default(),
-                            Arc::new(Mutex::new(atlas)),
-                            String::new(),
-                            Arc::new(AccessControlConfig::from_env()),
-                            None,
-                        );
-                        let mut first = controller.subscribe_events();
-                        let mut second = controller.subscribe_events();
-                        controller
+                        let session = HandsfreeSession::default();
+                        let mut first = session.subscribe_events();
+                        let mut second = session.subscribe_events();
+                        session
                             .publish_error("failed-turn", "upstream unavailable")
                             .await;
                         for observer in [&mut first, &mut second] {
@@ -525,18 +617,18 @@ mod tests {
                             assert!(event.timestamp_ms > 0);
                         }
                         mode(1);
-                        controller
+                        session
                             .publish_error("clock-failed-turn", "original failure")
                             .await;
-                        controller.set_state("listening", None).await;
-                        assert_eq!(controller.snapshot().await.last_error, "original failure");
+                        session.set_state("listening", None).await;
+                        assert_eq!(session.state.lock().await.last_error, "original failure");
                         mode(0);
                         let recovered = VoiceEvent {
                             session_id: "next-turn".into(),
                             timestamp_ms: voice::now_ms().unwrap(),
                             ..Default::default()
                         };
-                        controller.publish(recovered.clone());
+                        session.publish(recovered.clone());
                         for observer in [&mut first, &mut second] {
                             let event =
                                 tokio::time::timeout(Duration::from_secs(2), observer.next())
@@ -546,10 +638,92 @@ mod tests {
                                     .unwrap();
                             assert_eq!(event, recovered);
                         }
-                        server.abort();
-                        let _ = server.await;
                     });
             },
         );
+    }
+
+    #[tokio::test]
+    async fn switching_accounts_isolates_transcripts_and_closes_old_observers() {
+        let reserved = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = reserved.local_addr().unwrap();
+        drop(reserved);
+        let server = tokio::spawn(robonix_atlas::service::serve_atlas(
+            Arc::new(robonix_atlas::service::AtlasRegistry::default()),
+            address,
+        ));
+        let atlas =
+            AtlasClient::connect_with_retry(address.to_string(), 50, Duration::from_millis(10))
+                .await
+                .unwrap();
+        let atlas = Arc::new(Mutex::new(atlas));
+        let controller = HandsfreeController::new(
+            HandsfreeConfig::default(),
+            Arc::clone(&atlas),
+            String::new(),
+            Arc::new(AccessControlConfig::from_env(false)),
+            Arc::new(KeystoneGateway::new("127.0.0.1:0", atlas)),
+        );
+
+        controller
+            .set_enabled(
+                true,
+                "mic".into(),
+                "speaker".into(),
+                "first-token".into(),
+                Some("alice".into()),
+            )
+            .await
+            .unwrap();
+        let alice = controller.config.lock().await.clone();
+        assert_eq!(alice.session_id(), "handsfree-alice");
+        alice.session.state.lock().await.last_transcript = "Alice's request".into();
+        assert_eq!(
+            controller
+                .snapshot(Some("alice"))
+                .await
+                .unwrap()
+                .last_transcript,
+            "Alice's request"
+        );
+        assert!(controller.snapshot(Some("bob")).await.is_err());
+        assert!(controller.subscribe_events(Some("bob")).await.is_err());
+        let mut observer = controller.subscribe_events(Some("alice")).await.unwrap();
+        controller
+            .set_enabled(
+                true,
+                "mic".into(),
+                "speaker".into(),
+                "second-token".into(),
+                Some("bob".into()),
+            )
+            .await
+            .unwrap();
+        let bob = controller.config.lock().await.clone();
+        assert_eq!(bob.session_id(), "handsfree-bob");
+        assert!(
+            controller
+                .snapshot(Some("bob"))
+                .await
+                .unwrap()
+                .last_transcript
+                .is_empty()
+        );
+        let mut bob_events = controller.subscribe_events(Some("bob")).await.unwrap();
+        let event = VoiceEvent {
+            session_id: bob.session_id(),
+            text: "Bob's request".into(),
+            ..Default::default()
+        };
+        bob.session.publish(event.clone());
+        assert_eq!(bob_events.next().await.unwrap().unwrap(), event);
+        assert!(
+            tokio::time::timeout(Duration::from_secs(2), observer.next())
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(controller.snapshot(Some("alice")).await.is_err());
+        server.abort();
     }
 }

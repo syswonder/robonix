@@ -212,12 +212,20 @@ jobs:
       - name: cargo build
         run: cargo build --workspace
 
+      - name: Pilot RTDL controls through Executor
+        run: cargo test -p robonix-pilot planner::tests::rtdl_controls_cross_the_executor_rpc_boundary -- --ignored --exact
+
       # Unit tests: per-crate #[cfg(test)] mods (atlas registry, pilot helpers, …).
       # System tests: robonix-atlas/tests/end_to_end.rs spawns Atlas on an
       # ephemeral port and drives it through the SDK — exercises RegisterNode /
       # DeclareInterface / QueryNodes / NegotiateChannel end-to-end.
       - name: cargo test --workspace --all-targets
         run: cargo test --workspace --all-targets
+
+      - name: Test Keystone and Sentinel across the running services
+        run: |
+          python3 -m pip install "grpcio==1.80.0" "grpcio-tools==1.76.0"
+          bash scripts/test_sentinel_keystone.sh
 
       - name: Webots LaserScan normalization regression
         run: python3 examples/webots/primitives/tiago_lidar/tests/test_scan_normalize.py

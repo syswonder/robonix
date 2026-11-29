@@ -14,8 +14,7 @@ examples/webots/
 ├── boot.sh                    Variant-aware wrapper around rbnx boot.
 ├── soma.yaml                  TIAGo Lite body description (default).
 ├── soma.full.yaml             Full single-arm TIAGo body description.
-├── sentinel-rules.v1.json     First-boot Sentinel policy.
-├── SENTINEL_DEMO.md           Sentinel policy setup.
+├── sentinel-rules.v1.json     Initial policy for the Sentinel demo.
 ├── primitives/                One device = one package.
 │   ├── tiago_chassis/         /amcl_pose + /cmd_vel  → chassis/{state, move}
 │   ├── tiago_camera/          /head_front_camera/*   → camera/{snapshot, depth_snapshot}
@@ -46,6 +45,9 @@ bash examples/webots/boot.sh
 `rbnx boot` from `examples/webots/` remains equivalent to the default Lite
 command. The wrapper is required when selecting the full variant because it
 keeps Soma and simulated health on the same robot description.
+
+The default deployment accepts tasks without login. To try Keystone login and
+Sentinel rules, use the [Sentinel demo](SENTINEL_DEMO.md).
 
 ## Navigation recovery
 

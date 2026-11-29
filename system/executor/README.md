@@ -143,12 +143,18 @@ was not dispatched.
 
 ## Sentinel policy
 
-Executor validates a supplied session token with Keystone and clears it from
+Executor validates each supplied session token with the Atlas provider named by
+`ROBONIX_KEYSTONE_PROVIDER_ID` (default `keystone`) and clears the token from
 the plan before execution. With `require_keystone` enabled, a missing token on
 `execute`, `execute_stream`, `control_plan`, or `cancel_all_plans` returns
 `UNAUTHENTICATED`. With `require_keystone` disabled, these RPCs accept requests
 without a session token. The read-only `list_active_plans` query accepts
 anonymous requests in either mode.
+
+A user can cancel their own plans through `control_plan` or the `cancel_plan`
+builtin. Administrators can cancel any plan or all plans. Anonymous callers
+can cancel anonymous plans, including a global cancellation when all active
+plans are anonymous.
 
 Before dispatching each `do` call, Executor checks
 its evaluated arguments against the active Sentinel rules using the plan's

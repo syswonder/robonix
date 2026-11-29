@@ -321,15 +321,19 @@ with grpc.insecure_channel(keystone_endpoint) as channel:
         keystone_pb2.GetProfile_Request(session_token=token), timeout=5
     )
     assert profile.user.username == "admin", profile.user
-    user_response = register.Register(
-        keystone_pb2.Register_Request(
-            username="operator",
-            display_name="Test Operator",
-            email="operator@example.invalid",
-            password=operator_password,
-        ),
+    registration = keystone_pb2.Register_Request(
+        username="operator", display_name="Test Operator",
+        email="operator@example.invalid", password=operator_password,
+    )
+    expect_rpc_error(grpc.StatusCode.FAILED_PRECONDITION,
+                     lambda: register.Register(registration, timeout=5),
+                     "Keystone allowed signup before the administrator enabled it")
+    config = contracts.RobonixSystemKeystoneUpdateSystemConfigStub(channel)
+    config.UpdateSystemConfig(
+        keystone_pb2.UpdateSystemConfig_Request(session_token=token, signup_enabled=True),
         timeout=5,
     )
+    user_response = register.Register(registration, timeout=5)
 
 assert token, "Keystone returned an empty session token"
 assert response.user.username == "admin", response.user
@@ -345,7 +349,19 @@ os.chmod(admin_token_path, 0o600)
 
 with grpc.insecure_channel(liaison_endpoint) as channel:
     submit = contracts.RobonixSystemLiaisonSubmitStub(channel)
+    voice = contracts.RobonixSystemLiaisonVoiceStub(channel)
+    expect_rpc_error(grpc.StatusCode.UNAUTHENTICATED,
+                     lambda: list(voice.StartVoiceSession(liaison_pb2.StartVoiceSession_Request(), timeout=5)),
+                     "Liaison opened a voice session without login")
     set_handsfree = contracts.RobonixSystemLiaisonHandsfreeSetEnabledStub(channel)
+    status = contracts.RobonixSystemLiaisonHandsfreeStatusStub(channel).GetHandsfreeStatus
+    watch = contracts.RobonixSystemLiaisonHandsfreeEventsStub(channel).WatchHandsfreeEvents
+    expect_rpc_error(grpc.StatusCode.UNAUTHENTICATED,
+                     lambda: status(liaison_pb2.GetHandsfreeStatus_Request(), timeout=5),
+                     "Liaison exposed hands-free status without login")
+    expect_rpc_error(grpc.StatusCode.UNAUTHENTICATED,
+                     lambda: list(watch(liaison_pb2.WatchHandsfreeEvents_Request(), timeout=5)),
+                     "Liaison exposed hands-free events without login")
     for enabled in (True, False):
         expect_rpc_error(
             grpc.StatusCode.UNAUTHENTICATED,
@@ -354,6 +370,22 @@ with grpc.insecure_channel(liaison_endpoint) as channel:
             ),
             f"Liaison accepted unauthenticated hands-free enabled={enabled}",
         )
+    for credential in (token, user_token):
+        assert set_handsfree.SetHandsfree(liaison_pb2.SetHandsfree_Request(
+            enabled=True, session_token=credential, mic_provider_id="test-mic",
+            speaker_provider_id="test-speaker"), timeout=5).enabled
+        assert status(liaison_pb2.GetHandsfreeStatus_Request(session_token=credential), timeout=5).enabled
+        if credential == token:
+            admin_events = watch(liaison_pb2.WatchHandsfreeEvents_Request(session_token=token), timeout=5)
+            admin_events.initial_metadata()
+        else:
+            assert list(admin_events) == [], "old observer survived the switch"
+            expect_rpc_error(grpc.StatusCode.PERMISSION_DENIED,
+                             lambda: status(liaison_pb2.GetHandsfreeStatus_Request(session_token=token), timeout=5),
+                             "administrator could read another account's hands-free status")
+            expect_rpc_error(grpc.StatusCode.PERMISSION_DENIED,
+                             lambda: list(watch(liaison_pb2.WatchHandsfreeEvents_Request(session_token=token), timeout=5)),
+                             "administrator could observe another account's hands-free events")
     disabled = set_handsfree.SetHandsfree(
         liaison_pb2.SetHandsfree_Request(enabled=False, session_token=token), timeout=5
     )
@@ -400,7 +432,15 @@ with grpc.insecure_channel(pilot_endpoint) as channel:
         timeout=5,
     ))
     assert response and response[0].status.session_id == "direct-pilot-test", response
-print("PASS Pilot authenticated direct task and stop requests")
+    for context in ('{"interaction_mode":"steer"}', '{"abort_turn":true}'):
+        expect_rpc_error(
+            grpc.StatusCode.PERMISSION_DENIED,
+            lambda: list(submit.SubmitTask(pilot_pb2.Task(
+                session_id="direct-pilot-test", auth_session_token=user_token,
+                context_json=context,
+            ), timeout=5)), "Pilot allowed another account to control the session",
+        )
+print("PASS Pilot authenticated direct tasks and restricted session controls to their owner")
 
 with grpc.insecure_channel(sentinel_endpoint) as channel:
     list_rules = contracts.RobonixSystemSentinelListRulesStub(channel)
@@ -521,6 +561,10 @@ with grpc.insecure_channel(executor_endpoint) as channel:
             ),
             "Executor accepted unauthenticated cancel_all",
         )
+    expect_rpc_error(grpc.StatusCode.PERMISSION_DENIED,
+                     lambda: cancel_all.CancelAll(
+                         executor_pb2.CancelAll_Request(session_token=user_token), timeout=5),
+                     "a regular account could cancel all plans")
     assert control_plan.ControlPlan(
         executor_pb2.ControlPlan_Request(session_token=token, action="cancel_all"),
         timeout=5,

@@ -277,12 +277,12 @@ async fn main() -> Result<()> {
             .await
             .with_context(|| format!("declare '{}'", capability.contract_id))?;
     }
-    let service_atlas = std::sync::Arc::new(tokio::sync::Mutex::new(atlas.clone()));
     let service = std::sync::Arc::new(KeystoneService::new(
         store,
-        service_atlas,
-        Some(config.bootstrap_credentials_file.clone()),
+        atlas.clone(),
+        config.bootstrap_credentials_file,
     ));
+    let recovery = service.clone();
     let server_shutdown = lifecycle.subscribe_shutdown();
     let server_lifecycle = lifecycle.clone();
     let mut server_task = tokio::spawn(async move {
@@ -351,6 +351,7 @@ async fn main() -> Result<()> {
         .await
         .context("activate Keystone lifecycle")?;
     drop(startup_driver);
+    tokio::spawn(async move { recovery.recover_voiceprints().await });
 
     spawn_heartbeat(atlas, config.provider_id.clone());
     info!(
@@ -368,41 +369,36 @@ fn bootstrap_admin(store: &KeystoneStore, config: &KeystoneConfig) -> Result<()>
     if store.has_users()? {
         return Ok(());
     }
-    let (password, generated) = match config.bootstrap_admin_password.clone() {
-        Some(password) if !password.is_empty() => (password, false),
-        _ => (random_bootstrap_password(), true),
-    };
-    if generated {
-        write_bootstrap_credentials(
-            &config.bootstrap_credentials_file,
+    let generated = config.bootstrap_admin_password.is_none();
+    let password = config
+        .bootstrap_admin_password
+        .clone()
+        .unwrap_or_else(random_bootstrap_password);
+    let file = generated.then_some(config.bootstrap_credentials_file.as_path());
+    let created = store
+        .bootstrap_admin(
             &config.bootstrap_admin_username,
+            &config.bootstrap_admin_display_name,
+            &config.bootstrap_admin_email,
             &password,
-        )?;
-    }
-    let created = match store.bootstrap_admin(
-        &config.bootstrap_admin_username,
-        &config.bootstrap_admin_display_name,
-        &config.bootstrap_admin_email,
-        &password,
-        true,
-    ) {
-        Ok(created) => created,
-        Err(error) => {
-            if generated {
-                let _ = std::fs::remove_file(&config.bootstrap_credentials_file);
-            }
-            return Err(error.into());
+            true,
+            file,
+        )
+        .with_context(|| {
+            format!(
+                "bootstrap Keystone administrator for '{}'",
+                config.database.display()
+            )
+        })?;
+    if created.is_some() {
+        if let Some(path) = file {
+            warn!(
+                "first administrator created; one-time credentials written to '{}'",
+                path.display()
+            );
+        } else {
+            info!("first administrator created from explicit bootstrap credentials");
         }
-    };
-    if created.is_some() && generated {
-        warn!(
-            "first administrator created; one-time credentials written to '{}'",
-            config.bootstrap_credentials_file.display()
-        );
-    } else if created.is_some() {
-        info!("first administrator created from explicit bootstrap credentials");
-    } else if generated {
-        let _ = std::fs::remove_file(&config.bootstrap_credentials_file);
     }
     Ok(())
 }
@@ -418,33 +414,6 @@ fn ensure_parent(path: &Path) -> Result<()> {
         std::fs::create_dir_all(parent)
             .with_context(|| format!("create data directory '{}'", parent.display()))?;
     }
-    Ok(())
-}
-
-fn write_bootstrap_credentials(path: &Path, username: &str, password: &str) -> Result<()> {
-    ensure_parent(path)?;
-    let contents =
-        format!("username={username}\npassword={password}\nchange_password_required=true\n");
-    #[cfg(unix)]
-    {
-        use std::io::Write;
-        use std::os::unix::fs::OpenOptionsExt;
-        use std::os::unix::fs::PermissionsExt;
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(path)
-            .with_context(|| format!("open bootstrap credentials '{}'", path.display()))?;
-        file.set_permissions(std::fs::Permissions::from_mode(0o600))
-            .with_context(|| format!("protect bootstrap credentials '{}'", path.display()))?;
-        file.write_all(contents.as_bytes())
-            .with_context(|| format!("write bootstrap credentials '{}'", path.display()))?;
-    }
-    #[cfg(not(unix))]
-    std::fs::write(path, contents)
-        .with_context(|| format!("write bootstrap credentials '{}'", path.display()))?;
     Ok(())
 }
 
@@ -466,36 +435,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn generated_bootstrap_credentials_are_private() {
-        let directory = tempfile::tempdir().expect("tempdir");
-        let path = directory.path().join("bootstrap.txt");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::write(&path, "stale").expect("existing credentials");
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644))
-                .expect("existing permissions");
-        }
-        write_bootstrap_credentials(&path, "admin", "one-time-secret").expect("write");
-        let contents = std::fs::read_to_string(&path).expect("read");
-        assert!(contents.contains("username=admin"));
-        assert!(contents.contains("password=one-time-secret"));
-        assert!(contents.contains("change_password_required=true"));
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            assert_eq!(
-                std::fs::metadata(&path)
-                    .expect("metadata")
-                    .permissions()
-                    .mode()
-                    & 0o777,
-                0o600
-            );
-        }
-    }
-
-    #[test]
     fn generated_bootstrap_password_is_not_reused() {
         let first = random_bootstrap_password();
         let second = random_bootstrap_password();
@@ -505,26 +444,74 @@ mod tests {
     }
 
     #[test]
+    fn concurrent_bootstrap_publishes_the_winning_password() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let database = directory.path().join("keystone.db");
+        let credentials = directory.path().join("bootstrap.txt");
+        std::fs::write(&credentials, "stale").expect("stale credentials");
+        let config = bootstrap_config(&database, &credentials);
+        let first =
+            KeystoneStore::open(&database, config.voice_threshold).expect("first connection");
+        let second =
+            KeystoneStore::open(&database, config.voice_threshold).expect("second connection");
+        let barrier = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            let boot = |store: &KeystoneStore| {
+                barrier.wait();
+                bootstrap_admin(store, &config).expect("bootstrap");
+            };
+            let other = scope.spawn(move || boot(&second));
+            boot(&first);
+            other.join().expect("concurrent boot");
+        });
+        let contents = std::fs::read_to_string(&credentials).expect("winning credentials");
+        let password = contents
+            .lines()
+            .find_map(|line| line.strip_prefix("password="))
+            .expect("password");
+        let admin = first
+            .login("admin", password)
+            .expect("generated password works");
+        assert!(admin.user.is_admin());
+        assert!(admin.user.password_change_required);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                std::fs::metadata(&credentials)
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o777,
+                0o600
+            );
+        }
+    }
+
+    #[test]
     fn credential_write_failure_does_not_create_administrator() {
         let directory = tempfile::tempdir().expect("tempdir");
         let credentials = directory.path().join("credentials");
         std::fs::create_dir(&credentials).expect("credentials directory");
         let store = KeystoneStore::open_in_memory(robonix_keystone::DEFAULT_VOICE_THRESHOLD)
             .expect("store");
-        let config = KeystoneConfig {
+        let config = bootstrap_config(&directory.path().join("keystone.db"), &credentials);
+        assert!(bootstrap_admin(&store, &config).is_err());
+        assert!(!store.has_users().expect("user count"));
+    }
+
+    fn bootstrap_config(database: &Path, credentials: &Path) -> KeystoneConfig {
+        KeystoneConfig {
             atlas_endpoint: String::new(),
             listen: String::new(),
             provider_id: String::new(),
-            database: directory.path().join("keystone.db"),
-            bootstrap_credentials_file: credentials,
+            database: database.to_owned(),
+            bootstrap_credentials_file: credentials.to_owned(),
             bootstrap_admin_username: "admin".to_string(),
             bootstrap_admin_display_name: "Administrator".to_string(),
             bootstrap_admin_email: String::new(),
             bootstrap_admin_password: None,
             voice_threshold: robonix_keystone::DEFAULT_VOICE_THRESHOLD,
-        };
-
-        assert!(bootstrap_admin(&store, &config).is_err());
-        assert!(!store.has_users().expect("user count"));
+        }
     }
 }

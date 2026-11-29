@@ -44,6 +44,7 @@ import logging
 import math
 import os
 import threading
+from collections.abc import Callable
 from pathlib import Path
 
 import numpy as np
@@ -144,14 +145,19 @@ class EnrolledDB:
             json.dump(self.data, fh, ensure_ascii=False, indent=2)
         os.replace(tmp, self.path)
 
-    def _identify_locked(self, query_emb: np.ndarray, threshold: float):
+    def _identify_locked(self, query_emb: np.ndarray, threshold: float, exclude_id: str = ""):
         best_id, best_name, best_score = "", "", -1.0
         q = np.asarray(query_emb, dtype=np.float32)
         q_norm = float(np.linalg.norm(q)) or 1.0
         for uid, entry in self.data.items():
+            if uid == exclude_id:
+                continue
             ref = np.asarray(entry["embedding"], dtype=np.float32)
             ref_norm = float(np.linalg.norm(ref)) or 1.0
             score = float(np.dot(q, ref) / (q_norm * ref_norm))
+            if not math.isfinite(score):
+                continue
+            score = max(-1.0, min(1.0, score))
             if score > best_score:
                 best_id, best_name, best_score = uid, entry.get("name", ""), score
         return best_id, best_name, best_score, best_score >= threshold
@@ -185,10 +191,12 @@ class EnrolledDB:
         user_name: str,
         embedding: np.ndarray,
         threshold: float,
+        replace_existing: bool = False,
+        is_active: Callable[[], bool] | None = None,
     ) -> tuple[bool, str]:
         """Atomically reject duplicates, mutate the snapshot, and persist it."""
         with self._lock:
-            if user_id in self.data:
+            if not replace_existing and user_id in self.data:
                 existing = self.data[user_id].get("name", "")
                 return (
                     False,
@@ -201,7 +209,7 @@ class EnrolledDB:
                     (
                         uid
                         for uid, entry in self.data.items()
-                        if entry.get("name", "") == user_name
+                        if uid != user_id and entry.get("name", "") == user_name
                     ),
                     None,
                 )
@@ -216,6 +224,7 @@ class EnrolledDB:
                 best_id, best_name, best_score, is_match = self._identify_locked(
                     embedding,
                     threshold,
+                    exclude_id=user_id,
                 )
                 if is_match:
                     return (
@@ -225,20 +234,9 @@ class EnrolledDB:
                         f"{threshold:.2f}); delete it first if you want to re-enrol",
                     )
 
-            self.data[user_id] = {
-                "name": user_name,
-                "model": _EMBEDDING_MODEL,
-                "embedding": [float(x) for x in embedding.tolist()],
-            }
-            try:
-                self._save_locked()
-            except Exception:
-                del self.data[user_id]
-                raise
-            log.info(
-                "Enrolled %s (%s); embedding_dim=%d",
-                user_id, user_name, len(embedding),
-            )
+            if is_active is not None and not is_active():
+                return False, "enrollment expired"
+            self.enroll(user_id, user_name, embedding)
             return True, ""
 
     def identify(self, query_emb: np.ndarray, threshold: float):
@@ -253,12 +251,14 @@ class EnrolledDB:
         with self._lock:
             return len(self.data)
 
-    def delete(self, user_id: str) -> bool:
+    def delete(self, user_id: str, is_active: Callable[[], bool] | None = None) -> bool:
         # Idempotent — returning True on an absent user_id matches what
         # callers want (delete-then-re-enrol flows shouldn't error if a
         # stale id was already gone). Only an existing row triggers a disk
         # write, avoiding spurious enrolled.json rewrites.
         with self._lock:
+            if is_active is not None and not is_active():
+                return False
             if user_id in self.data:
                 existing = self.data[user_id]
                 del self.data[user_id]
@@ -417,6 +417,8 @@ class _EnrollServicer(pb_grpc.RobonixServiceVoiceprintEnrollServicer):
                 request.user_name,
                 emb,
                 threshold,
+                replace_existing=getattr(request, "replace_existing", False),
+                is_active=context.is_active,
             )
             return vp.Enroll_Response(success=success, error=error)
         except Exception as exc:  # noqa: BLE001
@@ -437,7 +439,8 @@ class _DeleteServicer(pb_grpc.RobonixServiceVoiceprintDeleteServicer):
                 success=False, error="user_id is required",
             )
         try:
-            _db.delete(request.user_id)
+            if not _db.delete(request.user_id, context.is_active):
+                return vp.DeleteEnrolled_Response(success=False, error="deletion expired")
             return vp.DeleteEnrolled_Response(success=True, error="")
         except Exception as exc:  # noqa: BLE001
             log.exception("DeleteEnrolled failed")

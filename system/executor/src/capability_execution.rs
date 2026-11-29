@@ -412,7 +412,11 @@ mod tests {
                 }],
             )),
         );
-        executor.runtime.register_plan("p").await.unwrap();
+        executor
+            .runtime
+            .register_plan("p", Default::default())
+            .await
+            .unwrap();
         let execution = execute_call(
             &call,
             "",
@@ -452,7 +456,10 @@ mod tests {
         .await
         .expect("connect test Atlas");
         let runtime = PlanRuntime::default();
-        runtime.register_plan("p").await.unwrap();
+        runtime
+            .register_plan("p", Default::default())
+            .await
+            .unwrap();
         let (tx, mut rx) = tokio::sync::mpsc::channel(1);
         let target_call = call("p:1");
         let verifier = OverlapVerifier {
@@ -515,8 +522,14 @@ mod tests {
         .await
         .expect("connect test Atlas");
         let runtime = PlanRuntime::default();
-        runtime.register_plan("p").await.unwrap();
-        runtime.cancel_plan_control("p", 0).await;
+        runtime
+            .register_plan("p", Default::default())
+            .await
+            .unwrap();
+        runtime
+            .cancel_plan_control(&Default::default(), "p", 0)
+            .await
+            .unwrap();
         assert!(runtime.is_cancelled("p").await);
         let (tx, mut rx) = tokio::sync::mpsc::channel(1);
         let target_call = call("p:1");

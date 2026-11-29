@@ -24,6 +24,7 @@ serde_yaml.workspace = true
 robonix-scribe.workspace = true
 robonix-llm-metrics.workspace = true
 uuid.workspace = true
+tempfile = "3"
 rmcp = { workspace = true, features = ["client", "transport-streamable-http-client-reqwest"] }
 async-openai = { workspace = true, features = ["chat-completion"] }
 reqwest.workspace = true
@@ -34,11 +35,11 @@ jpeg-encoder = "0.6"
 robonix-atlas = { path = "../atlas" }
 robonix-llm-catalog = { path = "../llm-catalog" }
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [build-dependencies]
 robonix-codegen.workspace = true
 tonic-build.workspace = true
 tonic-prost-build.workspace = true
 protoc-bin-vendored.workspace = true
-
-[dev-dependencies]
-tempfile = "3"

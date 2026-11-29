@@ -212,6 +212,7 @@ async fn main() -> Result<()> {
     info!("robonix-pilot starting");
 
     let cfg = PilotConfig::resolve(parsed)?;
+    transcript::secure_existing_sessions().context("secure Pilot session files")?;
 
     // Resolve capacity before registering an Atlas capability. An unknown
     // window starts without pre-emptive compaction; it is never replaced by a

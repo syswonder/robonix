@@ -55,6 +55,7 @@ use crate::pb::contracts::{
     robonix_service_voiceprint_identify_client::RobonixServiceVoiceprintIdentifyClient,
     robonix_system_pilot_client::RobonixSystemPilotClient,
 };
+use crate::pb::keystone::User;
 use crate::pb::liaison::{StartVoiceSessionRequest, VoiceEvent};
 use crate::pb::pilot::{PilotEvent, Task};
 use crate::pb::tts;
@@ -113,24 +114,32 @@ const DEFAULT_AUDIO_SAMPLE_RATE: u32 = 16_000;
 /// finish request for an already-finished turn reports `ok=false` rather than
 /// resurrecting a dead session.
 static ACTIVE_CAPTURES: std::sync::LazyLock<
-    std::sync::Mutex<std::collections::HashMap<String, Arc<AtomicBool>>>,
+    std::sync::Mutex<std::collections::HashMap<String, ActiveCapture>>,
 > = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+
+/// One microphone capture that its owning account can finish early.
+struct ActiveCapture {
+    /// Authenticated Keystone user, absent when Liaison runs without Keystone.
+    owner: Option<String>,
+    /// Signals the running microphone pump to finish the captured utterance.
+    finish: Arc<AtomicBool>,
+}
 
 /// Request that the in-flight capture for `session_id` stop recording and
 /// submit what has been recognized so far. Returns false when no capture is
 /// registered under that id — the turn already ended on its own, which is a
 /// benign race rather than an error.
-pub fn finish_capture(session_id: &str) -> bool {
+pub fn finish_capture(session_id: &str, owner: Option<&str>) -> bool {
     let guard = match ACTIVE_CAPTURES.lock() {
         Ok(guard) => guard,
         Err(poisoned) => poisoned.into_inner(),
     };
     match guard.get(session_id) {
-        Some(flag) => {
-            flag.store(true, Ordering::Relaxed);
+        Some(capture) if capture.owner.as_deref() == owner => {
+            capture.finish.store(true, Ordering::Relaxed);
             true
         }
-        None => false,
+        _ => false,
     }
 }
 
@@ -138,12 +147,35 @@ pub fn finish_capture(session_id: &str) -> bool {
 /// by `stream_capture_and_recognize` so an early return cannot leak a stale
 /// id that would make a later `finish_capture` claim success against a
 /// session that is no longer recording.
-struct CaptureRegistration(String);
+struct CaptureRegistration<'a> {
+    /// Reserved id released as soon as the capture finishes or is dropped.
+    session_id: &'a str,
+    /// Shared signal also registered for the finish RPC.
+    finish: Arc<AtomicBool>,
+}
 
-impl Drop for CaptureRegistration {
+impl<'a> CaptureRegistration<'a> {
+    fn start(session_id: &'a str, owner: Option<&str>) -> Result<Self> {
+        use std::collections::hash_map::Entry;
+        let mut captures = ACTIVE_CAPTURES
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let Entry::Vacant(entry) = captures.entry(session_id.to_owned()) else {
+            anyhow::bail!("a voice capture is already running for this session");
+        };
+        let finish = Arc::new(AtomicBool::new(false));
+        entry.insert(ActiveCapture {
+            owner: owner.map(str::to_owned),
+            finish: Arc::clone(&finish),
+        });
+        Ok(Self { session_id, finish })
+    }
+}
+
+impl Drop for CaptureRegistration<'_> {
     fn drop(&mut self) {
         if let Ok(mut guard) = ACTIVE_CAPTURES.lock() {
-            guard.remove(&self.0);
+            guard.remove(self.session_id);
         }
     }
 }
@@ -230,14 +262,24 @@ pub(crate) async fn resolve_endpoint(
     };
 
     let provider = pick?;
-    let (_channel_id, endpoint, _params) = atlas
-        .connect_capability("liaison", &provider.id, contract_id, transport)
+    resolve_exact_endpoint(&mut atlas, contract_id, &provider.id)
         .await
-        .ok()?;
-    if endpoint.is_empty() {
-        return None;
-    }
-    Some(localhost_to_ipv4(&endpoint))
+        .ok()
+}
+
+pub(crate) async fn resolve_exact_endpoint(
+    atlas: &mut AtlasClient,
+    contract: &str,
+    provider: &str,
+) -> Result<String> {
+    let (_, endpoint, _) = atlas
+        .connect_capability("liaison", provider, contract, atlas_pb::Transport::Grpc)
+        .await?;
+    anyhow::ensure!(
+        !endpoint.is_empty(),
+        "provider '{provider}' has no endpoint for '{contract}'"
+    );
+    Ok(localhost_to_ipv4(&endpoint))
 }
 
 fn localhost_to_ipv4(ep: &str) -> String {
@@ -251,17 +293,31 @@ fn localhost_to_ipv4(ep: &str) -> String {
 
 // ── Public entry point ───────────────────────────────────────────────────────
 
+/// Resolve the account before suspending wake-word capture or opening a microphone.
+pub async fn authenticate(
+    gateway: Option<&Arc<KeystoneGateway>>,
+    token: &str,
+) -> Result<Option<(Arc<KeystoneGateway>, User)>, Status> {
+    match gateway {
+        Some(gateway) => Ok(Some((
+            Arc::clone(gateway),
+            gateway.resolve_session(token).await?,
+        ))),
+        None => Ok(None),
+    }
+}
+
 /// Run one voice session. Returns the receiver immediately; orchestration
 /// runs on a spawned task and pushes `VoiceEvent`s as it progresses.
 ///
 /// `pilot_endpoint_default` is the http URL Liaison was configured with at
-/// boot — used when Atlas does not yet know about Pilot.
+/// boot for anonymous turns when Pilot discovery is unavailable.
 pub async fn start_voice_session(
     req: StartVoiceSessionRequest,
     atlas: Arc<Mutex<AtlasClient>>,
     pilot_endpoint_default: String,
     access: Arc<AccessControlConfig>,
-    keystone: Option<Arc<KeystoneGateway>>,
+    keystone: Option<(Arc<KeystoneGateway>, User)>,
 ) -> Result<impl Stream<Item = Result<VoiceEvent, Status>>, Status> {
     let session_id = if req.session_id.is_empty() {
         Uuid::new_v4().to_string()
@@ -346,18 +402,10 @@ async fn run_session(
     atlas: Arc<Mutex<AtlasClient>>,
     pilot_endpoint_default: String,
     access: Arc<AccessControlConfig>,
-    keystone: Option<Arc<KeystoneGateway>>,
+    keystone: Option<(Arc<KeystoneGateway>, User)>,
     tx: mpsc::Sender<Result<VoiceEvent, Status>>,
 ) -> Result<()> {
     let mock = is_mock_mode();
-    // Reject an absent, expired, or disabled account before taking microphone
-    // ownership or invoking ASR. The resolved identity is reused after
-    // transcription so caller-supplied user fields never reach Pilot.
-    let keystone_account = if let Some(keystone) = keystone.as_ref() {
-        Some(keystone.resolve_session(&req.session_token).await?)
-    } else {
-        None
-    };
     let auth_session_token = req.session_token.clone();
     // `record_seconds` is now a hard-stop ceiling on streaming capture
     // (the silence detector ends the turn under most conditions; this just
@@ -404,6 +452,7 @@ async fn run_session(
             &language,
             max_seconds,
             &session_id,
+            keystone.as_ref().map(|(_, user)| user.user_id.as_str()),
             &tx,
             context_flag(&req.context_json, "barge_in"),
         )
@@ -429,126 +478,55 @@ async fn run_session(
         anyhow::bail!("empty transcript — nothing to send to Pilot");
     }
 
-    // 3. Resolve the login session and apply its per-user voice guard. When the
-    // guard is off, Voiceprint is deliberately not called. When it is on, a
-    // Voiceprint outage, unknown speaker, low-confidence result, or another
-    // enrolled user all reject before Pilot receives a task.
-    let principal = if let (Some(keystone), Some(account)) = (keystone.as_ref(), keystone_account) {
-        if account.voice_guard_enabled {
-            let identity = identify_user(
-                &atlas,
-                &req.voiceprint_node_id,
-                &audio_pcm,
-                "",
-                &session_id,
-                &tx,
-            )
-            .await?;
-            let identified = identity.response.ok_or_else(|| {
-                anyhow::anyhow!("voice guard requires an available Voiceprint result")
-            })?;
-            let verified = keystone
-                .client_verify_voice(
-                    &req.session_token,
-                    &identified.user_id,
-                    identified.confidence,
-                )
-                .await?;
-            let account = verified
-                .user
-                .ok_or_else(|| anyhow::anyhow!("Keystone returned no verified user"))?;
-            let _ = tx
-                .send(Ok(event_user(
-                    KIND_USER_IDENTIFIED,
-                    &session_id,
-                    &account.user_id,
-                    identified.confidence,
-                    "voiceprint matched logged-in account",
-                )?))
-                .await;
-            VoicePrincipal {
-                user_id: account.user_id,
-                username: account.username,
-                display_name: account.display_name,
-                roles: account.roles,
-                access: AccessContext {
-                    method: "voiceprint".to_string(),
-                    confidence: identified.confidence,
-                    reason: "voiceprint matched logged-in account".to_string(),
-                },
-            }
+    let contract = "robonix/service/voiceprint/identify";
+    let guarded = keystone
+        .as_ref()
+        .is_some_and(|(_, user)| user.voice_guard_enabled);
+    let identify = access.enabled || guarded || keystone.is_none();
+    let identity = if identify {
+        let endpoint = if access.enabled || guarded {
+            let provider = std::env::var("ROBONIX_VOICEPRINT_PROVIDER_ID")
+                .unwrap_or_else(|_| "voiceprint".into());
+            let mut client = atlas.lock().await.clone();
+            Some(resolve_exact_endpoint(&mut client, contract, &provider).await?)
         } else {
-            VoicePrincipal {
-                user_id: account.user_id,
-                username: account.username,
-                display_name: account.display_name,
-                roles: account.roles,
-                access: AccessContext {
-                    method: "session".to_string(),
-                    confidence: 1.0,
-                    reason: "voice guard disabled for logged-in account".to_string(),
-                },
-            }
-        }
+            resolve_endpoint(&atlas, contract, &req.voiceprint_node_id).await
+        };
+        identify_user(endpoint, &audio_pcm, &req.client_user_id, &session_id, &tx).await?
     } else {
-        let identity = identify_user(
-            &atlas,
-            &req.voiceprint_node_id,
-            &audio_pcm,
-            &req.client_user_id,
-            &session_id,
-            &tx,
-        )
-        .await?;
-        let decision = access.authorize_voice(&req.client_user_id, identity.response.as_ref());
-        match decision {
-            access::AccessDecision::Allow {
-                user_id,
-                method,
-                confidence,
-                reason,
-            } => {
-                info!(
-                    "[liaison/access] voice allow user={user_id} via {method:?} confidence={confidence:.2}: {reason}"
-                );
-                let _ = tx
-                    .send(Ok(event_user(
-                        KIND_USER_IDENTIFIED,
-                        &session_id,
-                        &user_id,
-                        confidence,
-                        &format!("access allowed: {reason}"),
-                    )?))
-                    .await;
-                VoicePrincipal {
-                    user_id,
-                    username: String::new(),
-                    display_name: String::new(),
-                    roles: Vec::new(),
-                    access: AccessContext {
-                        method: method.as_str().to_string(),
-                        confidence,
-                        reason,
-                    },
-                }
-            }
-            access::AccessDecision::Deny {
-                user_id,
-                confidence,
-                reason,
-            } => {
-                warn!(
-                    "[liaison/access] voice deny user={user_id} confidence={confidence:.2}: {reason}"
-                );
-                anyhow::bail!("access denied for voice user '{user_id}': {reason}");
-            }
-        }
+        None
     };
+    let account = match keystone {
+        Some((gateway, account)) if account.voice_guard_enabled => {
+            let matched = guarded_match(identity.as_ref())?;
+            let verified = gateway
+                .client_verify_voice(&req.session_token, &matched.user_id, matched.confidence)
+                .await?;
+            anyhow::ensure!(verified.verified, "Keystone did not verify this voice turn");
+            Some(
+                verified
+                    .user
+                    .ok_or_else(|| anyhow::anyhow!("Keystone returned no verified user"))?,
+            )
+        }
+        other => other.map(|(_, account)| account),
+    };
+    let principal = authorize_speaker(&access, &req.client_user_id, identity.as_ref(), account)?;
+    if identify {
+        let _ = tx
+            .send(Ok(event_user(
+                KIND_USER_IDENTIFIED,
+                &session_id,
+                &principal.user_id,
+                principal.access.confidence,
+                &principal.access.reason,
+            )?))
+            .await;
+    }
 
     // 4. Build Task and stream Pilot events.
-    let pilot_endpoint = resolve_endpoint(&atlas, "robonix/system/pilot", "")
-        .await
-        .unwrap_or(pilot_endpoint_default);
+    let pilot_endpoint =
+        crate::resolve_pilot_endpoint(&atlas, &auth_session_token, &pilot_endpoint_default).await?;
 
     let task = build_task(
         &session_id,
@@ -732,9 +710,11 @@ async fn stream_capture_and_recognize(
     language: &str,
     max_seconds: u32,
     session_id: &str,
+    owner: Option<&str>,
     tx: &mpsc::Sender<Result<VoiceEvent, Status>>,
     barge_in: bool,
 ) -> Result<(Vec<u8>, String)> {
+    let capture = CaptureRegistration::start(session_id, owner)?;
     let mic_endpoint = resolve_endpoint(atlas, "robonix/primitive/audio/mic", mic_pin)
         .await
         .ok_or_else(|| {
@@ -791,18 +771,7 @@ async fn stream_capture_and_recognize(
     let detected_rate_pump = Arc::clone(&detected_rate);
     let _language_owned = language.to_string();
 
-    // Publish this capture so `robonix/system/liaison/voice/finish` can end
-    // it early; the guard deregisters it however this function returns.
-    let finish_flag = Arc::new(AtomicBool::new(false));
-    {
-        let mut guard = match ACTIVE_CAPTURES.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        guard.insert(session_id.to_string(), Arc::clone(&finish_flag));
-    }
-    let _capture_registration = CaptureRegistration(session_id.to_string());
-    let finish_flag_pump = Arc::clone(&finish_flag);
+    let finish_flag_pump = Arc::clone(&capture.finish);
 
     // Mic pump — drains the mic gRPC stream into the asr_req sender,
     // accumulates raw PCM, runs silence-VAD on each chunk, stops on
@@ -1000,8 +969,14 @@ async fn stream_capture_and_recognize(
 
 // ── Voiceprint ───────────────────────────────────────────────────────────────
 
-struct VoiceIdentity {
-    response: Option<voiceprint::IdentifyResponse>,
+fn guarded_match(
+    result: Option<&voiceprint::IdentifyResponse>,
+) -> Result<&voiceprint::IdentifyResponse> {
+    result
+        .filter(|result| access::valid_voice_match(result))
+        .ok_or_else(|| {
+            anyhow::anyhow!("voice guard requires a known speaker and a valid Voiceprint score")
+        })
 }
 
 struct AccessContext {
@@ -1024,15 +999,68 @@ struct VoicePrincipal {
     access: AccessContext,
 }
 
+fn authorize_speaker(
+    access: &AccessControlConfig,
+    hint: &str,
+    identity: Option<&voiceprint::IdentifyResponse>,
+    account: Option<User>,
+) -> Result<VoicePrincipal> {
+    let (local_id, mut context) = match access.authorize_voice(hint, identity) {
+        access::AccessDecision::Deny {
+            user_id, reason, ..
+        } => {
+            anyhow::bail!("access denied for voice user '{user_id}': {reason}");
+        }
+        access::AccessDecision::Allow {
+            user_id,
+            method,
+            confidence,
+            reason,
+        } => (
+            user_id,
+            AccessContext {
+                method: method.as_str().into(),
+                confidence,
+                reason,
+            },
+        ),
+    };
+    if let Some(account) = account {
+        if account.voice_guard_enabled {
+            context.method = "voiceprint".into();
+            context.reason = "voiceprint matched logged-in account".into();
+        } else if !access.enabled {
+            context = AccessContext {
+                method: "session".into(),
+                confidence: 1.0,
+                reason: "voice guard disabled for logged-in account".into(),
+            };
+        }
+        return Ok(VoicePrincipal {
+            user_id: account.user_id,
+            username: account.username,
+            display_name: account.display_name,
+            roles: account.roles,
+            access: context,
+        });
+    }
+    Ok(VoicePrincipal {
+        user_id: local_id,
+        username: String::new(),
+        display_name: String::new(),
+        roles: Vec::new(),
+        access: context,
+    })
+}
+
 /// Resolve speaker identity and propagate timestamp failures before publishing events.
 async fn identify_user(
-    atlas: &Arc<Mutex<AtlasClient>>,
-    pin_provider_id: &str,
+    endpoint: Option<String>,
     audio_pcm: &[u8],
     fallback_hint: &str,
     session_id: &str,
     tx: &mpsc::Sender<Result<VoiceEvent, Status>>,
-) -> Result<VoiceIdentity> {
+) -> Result<Option<voiceprint::IdentifyResponse>> {
     let fallback = if fallback_hint.is_empty() {
         "voice:unknown".to_string()
     } else if fallback_hint.starts_with("voice:") || fallback_hint.starts_with("local:") {
@@ -1041,13 +1069,7 @@ async fn identify_user(
         format!("voice:{fallback_hint}")
     };
 
-    let endpoint = match resolve_endpoint(
-        atlas,
-        "robonix/service/voiceprint/identify",
-        pin_provider_id,
-    )
-    .await
-    {
+    let endpoint = match endpoint {
         Some(ep) => ep,
         None => {
             warn!("[voice] voiceprint provider unavailable; using hint {fallback}");
@@ -1060,7 +1082,7 @@ async fn identify_user(
                     "voiceprint provider unavailable",
                 )?))
                 .await;
-            return Ok(VoiceIdentity { response: None });
+            return Ok(None);
         }
     };
 
@@ -1077,7 +1099,7 @@ async fn identify_user(
                     "voiceprint connect failed",
                 )?))
                 .await;
-            return Ok(VoiceIdentity { response: None });
+            return Ok(None);
         }
     };
 
@@ -1111,9 +1133,7 @@ async fn identify_user(
                     detail,
                 )?))
                 .await;
-            Ok(VoiceIdentity {
-                response: Some(resp),
-            })
+            Ok(Some(resp))
         }
         Err(e) => {
             warn!("[voice] voiceprint RPC failed: {e}; using hint {fallback}");
@@ -1126,7 +1146,7 @@ async fn identify_user(
                     "voiceprint rpc failed",
                 )?))
                 .await;
-            Ok(VoiceIdentity { response: None })
+            Ok(None)
         }
     }
 }
@@ -1477,11 +1497,14 @@ fn write_wav(path: &Path, pcm: &[u8], sample_rate: u32) -> Result<(), std::io::E
     buf.extend_from_slice(&data_size.to_le_bytes());
     buf.extend_from_slice(pcm);
 
-    fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(path)?
-        .write_all(&buf)
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options.open(path)?.write_all(&buf)
 }
 
 /// Apply a partial delta or replace it with the complete final transcript.
@@ -1554,6 +1577,101 @@ mod tests {
     use super::*;
 
     #[test]
+    fn guarded_voice_requires_a_successful_known_match_with_a_valid_score() {
+        let matched = voiceprint::IdentifyResponse {
+            is_known: true,
+            user_id: "operator".into(),
+            confidence: 0.8,
+            ..Default::default()
+        };
+        assert!(guarded_match(Some(&matched)).is_ok());
+        assert!(guarded_match(None).is_err());
+        for invalid in [
+            voiceprint::IdentifyResponse {
+                is_known: false,
+                ..matched.clone()
+            },
+            voiceprint::IdentifyResponse {
+                error: "recognition unavailable".into(),
+                ..matched.clone()
+            },
+            voiceprint::IdentifyResponse {
+                user_id: String::new(),
+                ..matched.clone()
+            },
+            voiceprint::IdentifyResponse {
+                confidence: f32::NAN,
+                ..matched.clone()
+            },
+            voiceprint::IdentifyResponse {
+                confidence: f32::INFINITY,
+                ..matched
+            },
+        ] {
+            assert!(guarded_match(Some(&invalid)).is_err());
+        }
+    }
+
+    #[test]
+    fn signed_voice_requires_the_local_speaker_allowlist_when_enabled() {
+        let mut access = AccessControlConfig {
+            enabled: true,
+            allowed_users: ["voice:alice".to_string(), "local:bob".to_string()].into(),
+            voice_threshold: 0.7,
+        };
+        let account = User {
+            user_id: "account-id".into(),
+            ..Default::default()
+        };
+        let mut matched = voiceprint::IdentifyResponse {
+            user_id: "local:bob".into(),
+            confidence: 0.8,
+            is_known: true,
+            ..Default::default()
+        };
+        assert!(
+            authorize_speaker(
+                &access,
+                "voice:alice",
+                Some(&matched),
+                Some(account.clone())
+            )
+            .is_err()
+        );
+        matched.user_id = "alice".into();
+        let principal =
+            authorize_speaker(&access, "", Some(&matched), Some(account.clone())).unwrap();
+        assert_eq!(principal.user_id, "account-id");
+        assert_eq!(principal.access.method, "voiceprint");
+        matched.error = "recognition unavailable".into();
+        assert!(authorize_speaker(&access, "", Some(&matched), Some(account.clone())).is_err());
+        access.enabled = false;
+        assert_eq!(
+            authorize_speaker(&access, "", None, Some(account))
+                .unwrap()
+                .access
+                .method,
+            "session"
+        );
+    }
+
+    #[test]
+    fn finishing_a_capture_requires_its_owner_and_preserves_a_running_registration() {
+        let id = "capture-owner-test";
+        let alice = CaptureRegistration::start(id, Some("alice")).unwrap();
+        assert!(CaptureRegistration::start(id, Some("bob")).is_err());
+        assert!(!finish_capture(id, Some("bob")));
+        assert!(!finish_capture(id, None));
+        assert!(!alice.finish.load(Ordering::Relaxed));
+        assert!(finish_capture(id, Some("alice")));
+        assert!(alice.finish.load(Ordering::Relaxed));
+        drop(alice);
+        assert!(!finish_capture(id, Some("alice")));
+        let _anonymous = CaptureRegistration::start(id, None).unwrap();
+        assert!(finish_capture(id, None));
+    }
+
+    #[test]
     fn final_asr_replaces_partial_words_and_can_clear_them() {
         let mut transcript = String::new();
         accumulate_asr_text(&mut transcript, "open the ", false);
@@ -1585,6 +1703,8 @@ mod tests {
                 ] {
                     let path = save_voice_recording(session, &[0, 0], 16_000).unwrap();
                     assert_eq!(path.parent(), Some(dump.as_path()));
+                    use std::os::unix::fs::PermissionsExt;
+                    assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o077, 0);
                     assert!(
                         path.file_name()
                             .unwrap()

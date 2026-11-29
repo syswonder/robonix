@@ -122,5 +122,6 @@ properties:
     default: false
     description: >-
       Require a live Keystone session for direct SubmitTask calls. This setting
-      is independent of Liaison and Executor. --require-keystone or
+      is independent of Liaison and Executor. Pilot validates any supplied token
+      and binds the session to the verified account. --require-keystone or
       ROBONIX_PILOT_REQUIRE_KEYSTONE overrides the manifest value.

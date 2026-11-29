@@ -68,7 +68,7 @@ impl PlanScheduler {
     ) -> Result<ReceiverStream<Result<RtdlEvent, Status>>, Status> {
         executor
             .runtime
-            .register_plan(&input.plan().plan_id)
+            .register_plan(&input.plan().plan_id, identity.clone())
             .await
             .map_err(Status::invalid_argument)?;
         let (tx, rx) = mpsc::channel(1024);
@@ -97,8 +97,9 @@ impl PlanScheduler {
         self.input.seal();
         self.executor
             .runtime
-            .cancel_plan_control(&self.input.plan().plan_id, 0)
-            .await;
+            .cancel_plan_control(&self.identity, &self.input.plan().plan_id, 0)
+            .await
+            .expect("a plan may always cancel itself");
     }
 
     /// Return whether the parent permits execution and whether an earlier sequence child failed.
@@ -693,6 +694,122 @@ mod scheduling_tests {
         atlas_server.abort();
     }
 
+    /// Supplies authenticated account roles over Keystone's profile RPC.
+    struct TestProfiles;
+
+    #[tonic::async_trait]
+    impl crate::pb::contracts::robonix_system_keystone_get_profile_server::RobonixSystemKeystoneGetProfile for TestProfiles {
+        async fn get_profile(
+            &self,
+            request: Request<crate::pb::keystone::GetProfileRequest>,
+        ) -> Result<tonic::Response<crate::pb::keystone::GetProfileResponse>, Status> {
+            let token = request.into_inner().session_token;
+            let role = match token.as_str() {
+                "test-admin" => "admin",
+                "test-operator" => "user",
+                _ => return Err(Status::unauthenticated("invalid session")),
+            };
+            Ok(tonic::Response::new(crate::pb::keystone::GetProfileResponse {
+                user: Some(crate::pb::keystone::User {
+                    user_id: role.into(),
+                    roles: vec![role.into()],
+                    ..Default::default()
+                }),
+            }))
+        }
+    }
+
+    #[tokio::test]
+    async fn keystone_controls_executor_admission_and_sentinel_rule_replacement() {
+        use crate::pb::contracts::robonix_system_keystone_get_profile_server::RobonixSystemKeystoneGetProfileServer;
+        use crate::pb::contracts::robonix_system_sentinel_replace_rules_server::RobonixSystemSentinelReplaceRules;
+        use crate::pb::sentinel::ReplaceRulesRequest;
+        use crate::sentinel_runtime::{SentinelRuntime, SentinelServiceImpl};
+
+        let addr = reserve_address();
+        let atlas_server = tokio::spawn(serve_atlas(Arc::new(AtlasRegistry::default()), addr));
+        let mut atlas =
+            AtlasClient::connect_with_retry(addr.to_string(), 50, Duration::from_millis(10))
+                .await
+                .unwrap();
+        let incoming =
+            tonic::transport::server::TcpIncoming::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let profile_addr = incoming.local_addr().unwrap().to_string();
+        let keystone = tokio::spawn(
+            tonic::transport::Server::builder()
+                .add_service(RobonixSystemKeystoneGetProfileServer::new(TestProfiles))
+                .serve_with_incoming(incoming),
+        );
+        let provider_id =
+            std::env::var("ROBONIX_KEYSTONE_PROVIDER_ID").unwrap_or_else(|_| "keystone".into());
+        atlas
+            .register_service(&provider_id, "robonix/system/keystone", "")
+            .await
+            .unwrap();
+        atlas
+            .declare_capability(
+                &provider_id,
+                "robonix/system/keystone/get_profile",
+                robonix_atlas::pb::Transport::Grpc,
+                &profile_addr,
+                robonix_atlas::client::grpc_params(
+                    "capabilities/system/keystone/get_profile.v1.toml",
+                    "robonix.contracts.RobonixSystemKeystoneGetProfile",
+                    "/robonix.contracts.RobonixSystemKeystoneGetProfile/GetProfile",
+                ),
+            )
+            .await
+            .unwrap();
+
+        let path =
+            std::env::temp_dir().join(format!("executor-rules-{}.json", uuid::Uuid::new_v4()));
+        let policy = SentinelRuntime::load(path.clone()).unwrap();
+        let executor = ExecutorServiceImpl::new(
+            atlas.clone(),
+            "executor".into(),
+            policy.clone(),
+            true,
+            Arc::new(VerificationPolicy::new(false, vec![])),
+        );
+        let sentinel = SentinelServiceImpl::new(atlas, policy);
+        let plan = Plan {
+            plan_id: "admission".into(),
+            auth_session_token: "test-expired".into(),
+            nodes: vec![RtdlNode {
+                op_id: "root".into(),
+                description: "sequence".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let status = executor.execute(Request::new(plan)).await.unwrap_err();
+        assert_eq!(status.code(), tonic::Code::Unauthenticated);
+        let rules_json = r#"[{"id":"maintenance","effect":"deny","conditions":{},"reason":"disabled during maintenance"}]"#;
+        let replace = |token: &str| {
+            Request::new(ReplaceRulesRequest {
+                session_token: token.into(),
+                rules_json: rules_json.into(),
+            })
+        };
+        for (token, code) in [
+            ("test-expired", tonic::Code::Unauthenticated),
+            ("test-operator", tonic::Code::PermissionDenied),
+        ] {
+            let status = sentinel.replace_rules(replace(token)).await.unwrap_err();
+            assert_eq!(status.code(), code);
+            assert!(!path.exists());
+        }
+        let accepted = sentinel
+            .replace_rules(replace("test-admin"))
+            .await
+            .unwrap()
+            .into_inner();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), accepted.rules_json);
+        std::fs::remove_file(path).unwrap();
+        keystone.abort();
+        atlas_server.abort();
+    }
+
     #[tokio::test]
     async fn sentinel_denial_stops_dispatch_after_argument_evaluation() {
         let addr = reserve_address();
@@ -721,7 +838,11 @@ mod scheduling_tests {
             false,
             Arc::new(VerificationPolicy::new(false, vec![])),
         );
-        executor.runtime.register_plan("protected").await.unwrap();
+        executor
+            .runtime
+            .register_plan("protected", Default::default())
+            .await
+            .unwrap();
 
         let node = |op: &str, bind: &str, args: &str| RtdlNode {
             node_kind: RTDL_DO,

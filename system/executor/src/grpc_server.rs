@@ -135,9 +135,13 @@ impl RobonixSystemExecutorCancelAllPlans for ExecutorServiceImpl {
         &self,
         request: Request<crate::pb::executor::CancelAllRequest>,
     ) -> Result<Response<CancelAllResponse>, Status> {
-        self.authenticate_session(&request.into_inner().session_token)
+        let caller = self
+            .authenticate_session(&request.into_inner().session_token)
             .await?;
-        let success = self.runtime.cancel_all_plans().await;
+        let (_, success) = self
+            .runtime
+            .cancel_all_plans(&caller, crate::active_plans::DEFAULT_CANCEL_WAIT_MS)
+            .await?;
         Ok(Response::new(CancelAllResponse { success }))
     }
 }
@@ -165,18 +169,18 @@ impl RobonixSystemExecutorControlPlan for ExecutorServiceImpl {
         request: Request<crate::pb::executor::ControlPlanRequest>,
     ) -> Result<Response<ControlPlanResponse>, Status> {
         let request = request.into_inner();
-        self.authenticate_session(&request.session_token).await?;
+        let caller = self.authenticate_session(&request.session_token).await?;
+        let wait_ms = if request.wait_ms == 0 {
+            crate::active_plans::DEFAULT_CANCEL_WAIT_MS
+        } else {
+            request.wait_ms
+        };
         let response = match request.action.as_str() {
             "cancel" => {
-                let wait_ms = if request.wait_ms == 0 {
-                    5_000
-                } else {
-                    request.wait_ms
-                };
                 let (completed, message) = self
                     .runtime
-                    .cancel_plan_control(&request.plan_id, wait_ms)
-                    .await;
+                    .cancel_plan_control(&caller, &request.plan_id, wait_ms)
+                    .await?;
                 ControlPlanResponse {
                     success: true,
                     completed,
@@ -185,13 +189,8 @@ impl RobonixSystemExecutorControlPlan for ExecutorServiceImpl {
                 }
             }
             "cancel_all" => {
-                let wait_ms = if request.wait_ms == 0 {
-                    5_000
-                } else {
-                    request.wait_ms
-                };
                 let (target_count, completed) =
-                    self.runtime.cancel_all_plans_except(None, wait_ms).await;
+                    self.runtime.cancel_all_plans(&caller, wait_ms).await?;
                 ControlPlanResponse {
                     success: true,
                     completed,

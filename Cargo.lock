@@ -3462,6 +3462,7 @@ dependencies = [
  "clap",
  "futures-util",
  "jpeg-encoder",
+ "libc",
  "png",
  "prost",
  "protoc-bin-vendored",

@@ -38,6 +38,7 @@ use robonix_cli::launch::{
     RegistrationOutcome, contract_id_to_service_name, driver_register_timeout,
     resolve_runtime_driver_contract, snapshot_provider_ids, terminate_process_group,
 };
+use robonix_cli::manifest::KEYSTONE_BOOTSTRAP_PASSWORD_ENV;
 use robonix_cli::output;
 use robonix_llm_catalog::ModelCatalog;
 use robonix_pilot::config::{Args as PilotArgs, PilotConfig, VlmConfig};
@@ -889,6 +890,31 @@ sentinel_listen: 127.0.0.1:50061
         }
     }
 
+    #[tokio::test]
+    async fn only_keystone_receives_the_captured_bootstrap_password() {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, comparison) in [("keystone", "="), ("executor", "!=")] {
+            let args = [
+                "-c".to_owned(),
+                format!(
+                    "test \"$ROBONIX_KEYSTONE_BOOTSTRAP_ADMIN_PASSWORD\" {comparison} captured-for-this-test"
+                ),
+            ];
+            let mut process = spawn_system_binary(
+                dir.path(),
+                dir.path(),
+                name,
+                "sh",
+                &args,
+                None,
+                Some("captured-for-this-test".as_ref()),
+            )
+            .await
+            .unwrap();
+            assert!(process.child.wait().await.unwrap().success(), "{name}");
+        }
+    }
+
     #[test]
     fn a_consumer_key_is_forwarded_only_with_its_own_endpoint() {
         let env = catalog_env("key-endpoint", PILOT_CATALOG);
@@ -1575,12 +1601,18 @@ async fn spawn_system_binary(
     bin: &str,
     args: &[String],
     catalog: Option<&CatalogInfo>,
+    bootstrap_password: Option<&std::ffi::OsStr>,
 ) -> Result<Spawned> {
     // Run the installed binary directly.  Stdout / stderr are piped
     // through Scribe (tag = binary name, e.g. "executor") so nothing
     // escapes to the terminal.  Structured logs from within the binary
     // also go through Scribe via the `log` facade auto-init.
     let mut cmd = Command::new(bin);
+    if name == "keystone"
+        && let Some(password) = bootstrap_password
+    {
+        cmd.env(KEYSTONE_BOOTSTRAP_PASSWORD_ENV, password);
+    }
     for a in args {
         cmd.arg(a);
     }
@@ -2007,6 +2039,7 @@ pub async fn execute(
     skip_system: bool,
     no_update_check: bool,
     verbose: bool,
+    bootstrap_password: Option<std::ffi::OsString>,
 ) -> Result<()> {
     output::set_boot_verbose(verbose);
     let manifest_path = manifest_path
@@ -2023,6 +2056,11 @@ pub async fn execute(
         .with_context(|| format!("failed to parse {}", manifest_path.display()))?;
     let root = prepare_manifest(root, config.robonix_source_path.as_deref())
         .with_context(|| format!("failed to prepare {}", manifest_path.display()))?;
+    let bootstrap_password = root["env"][KEYSTONE_BOOTSTRAP_PASSWORD_ENV]
+        .as_str()
+        .filter(|password| !password.is_empty())
+        .map(std::ffi::OsString::from)
+        .or(bootstrap_password);
     robonix_cli::manifest::validate_deployment_instance_names(&root).with_context(|| {
         format!(
             "invalid deployment identities in {}",
@@ -2361,8 +2399,16 @@ pub async fn execute(
                     soma_stage_writer = Some(writer);
                     sp
                 } else {
-                    spawn_system_binary(&log_dir, &session_dir, name, bin, &args, catalog.as_ref())
-                        .await?
+                    spawn_system_binary(
+                        &log_dir,
+                        &session_dir,
+                        name,
+                        bin,
+                        &args,
+                        catalog.as_ref(),
+                        bootstrap_password.as_deref(),
+                    )
+                    .await?
                 };
                 children.push(sp);
                 persist_state(
@@ -2918,17 +2964,12 @@ fn system_boot_detail(name: &str, args: &[String], catalog: Option<&CatalogInfo>
     )
 }
 
-/// Translate a `system.<name>:` block into CLI args for the corresponding
-/// Rust binary. Per-binary mapping kept narrow — adding a new flag means
-/// touching exactly this function plus the binary's clap struct.
-///
-/// `atlas_listen` is the value of `system.atlas.listen` (already resolved
-/// elsewhere). Consumers that don't carry their own `atlas:` field inherit
-/// from this so the manifest doesn't have to repeat the address. An
-/// explicit per-block `atlas:` still wins.
+/// Socket that a built-in component will bind during this deployment.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct SystemListen {
+    /// Manifest field used in conflict diagnostics.
     field: &'static str,
+    /// Effective host and port checked before spawning the component.
     address: String,
 }
 
@@ -2947,11 +2988,12 @@ fn system_listens(name: &str, cfg: Option<&serde_yaml::Value>) -> Result<Vec<Sys
         .and_then(serde_yaml::Value::as_str)
         .map(str::trim)
         .filter(|value| !value.is_empty());
-    let effective_primary = if name == "executor" {
-        Some(configured_primary.unwrap_or(DEFAULT_EXECUTOR_LISTEN))
-    } else {
-        configured_primary
-    };
+    let effective_primary = configured_primary.or(match name {
+        "executor" => Some(DEFAULT_EXECUTOR_LISTEN),
+        "chronos" => Some("127.0.0.1:50094"),
+        "keystone" => Some("127.0.0.1:50095"),
+        _ => None,
+    });
     if let Some(primary) = effective_primary {
         listens.push(SystemListen {
             field: "listen",
@@ -3002,11 +3044,8 @@ fn adjacent_executor_listen(listen: &str) -> Result<String> {
 /// Checking ports one component at a time cannot catch two currently-free
 /// addresses that overlap each other, especially Executor's derived endpoint.
 fn validate_system_listen_plan(deploy: &DeployManifest) -> Result<()> {
-    const BUILTIN_ORDER: [&str; 7] = [
-        "atlas", "executor", "keystone", "soma", "vitals", "pilot", "liaison",
-    ];
     let mut planned: Vec<(&str, SystemListen)> = Vec::new();
-    for component in BUILTIN_ORDER {
+    for &component in robonix_cli::manifest::SYSTEM_BUILTINS {
         if !deploy.system.contains_key(component) {
             continue;
         }
@@ -3078,6 +3117,7 @@ fn port_is_free(listen: &str) -> std::result::Result<(), anyhow::Error> {
 }
 
 /// Translate supported `system:` manifest fields into CLI args for built-in binaries.
+/// Components inherit `system.atlas.listen` unless they configure their own Atlas endpoint.
 fn system_cli_args(
     name: &str,
     cfg: Option<&serde_yaml::Value>,

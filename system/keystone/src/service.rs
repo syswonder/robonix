@@ -5,9 +5,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use robonix_atlas::client::AtlasClient;
-use robonix_atlas::pb as atlas_pb;
 use robonix_scribe::warn;
-use tokio::sync::Mutex;
+use std::time::Duration;
+use tokio::sync::{Mutex, Notify, Semaphore};
 use tonic::{Request, Response, Status};
 
 use robonix_keystone::pb::contracts::{
@@ -44,96 +44,223 @@ use robonix_keystone::pb::keystone::{
 use robonix_keystone::pb::voiceprint::{DeleteEnrolledRequest, EnrollRequest};
 use robonix_keystone::{AuthSession, KeystoneError, KeystoneStore, User};
 
+/// Keystone gRPC handlers share the database and discover voiceprint services through Atlas.
 #[derive(Clone)]
 pub struct KeystoneService {
+    /// SQLite connection shared by account and session requests.
     store: KeystoneStore,
-    atlas: Arc<Mutex<AtlasClient>>,
-    bootstrap_credentials_file: Option<PathBuf>,
+    /// Limits concurrent blocking work, including Argon2's per-request memory use.
+    store_slots: Arc<Semaphore>,
+    /// Used to locate the configured voiceprint service.
+    atlas: AtlasClient,
+    /// Exact Voiceprint provider trusted for both enrollment and identification.
+    voiceprint_provider: String,
+    /// Keep recovery from undoing a replacement still awaiting its provider.
+    voiceprint_write: Arc<Mutex<()>>,
+    /// Wake the cleanup task as soon as account deletion or unbinding commits.
+    voiceprint_changed: Arc<Notify>,
+    /// One-time credentials to remove after the administrator changes the password.
+    bootstrap_credentials_file: PathBuf,
 }
 
 impl KeystoneService {
     pub fn new(
         store: KeystoneStore,
-        atlas: Arc<Mutex<AtlasClient>>,
-        bootstrap_credentials_file: Option<PathBuf>,
+        atlas: AtlasClient,
+        bootstrap_credentials_file: PathBuf,
     ) -> Self {
         Self {
             store,
+            store_slots: Arc::new(Semaphore::new(2)),
             atlas,
             bootstrap_credentials_file,
+            voiceprint_provider: std::env::var("ROBONIX_VOICEPRINT_PROVIDER_ID")
+                .unwrap_or_else(|_| "voiceprint".into()),
+            voiceprint_write: Arc::new(Mutex::new(())),
+            voiceprint_changed: Arc::new(Notify::new()),
         }
     }
 
-    fn remove_bootstrap_credentials(&self) {
-        let Some(path) = self.bootstrap_credentials_file.as_deref() else {
-            return;
-        };
-        match std::fs::remove_file(path) {
-            Ok(()) => {}
-            Err(error) if error.kind() == ErrorKind::NotFound => {}
-            Err(error) => warn!(
-                "remove bootstrap credentials '{}' failed: {error}",
-                path.display()
+    async fn with_store<T: Send + 'static>(
+        &self,
+        operation: impl FnOnce(&KeystoneStore) -> Result<T, KeystoneError> + Send + 'static,
+    ) -> Result<T, Status> {
+        let permit = self
+            .store_slots
+            .clone()
+            .acquire_owned()
+            .await
+            .map_err(|_| Status::unavailable("Keystone store is closed"))?;
+        let store = self.store.clone();
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            operation(&store)
+        })
+        .await
+        .map_err(|error| Status::internal(format!("Keystone store task failed: {error}")))?
+        .map_err(status)
+    }
+
+    async fn authenticate(&self, token: &str) -> Result<User, Status> {
+        let token = token.to_owned();
+        self.with_store(move |store| store.authenticate(&token))
+            .await
+    }
+
+    async fn voiceprint_rpc<I, T>(
+        &self,
+        provider: &str,
+        contract: &str,
+        input: I,
+        call: impl AsyncFnOnce(tonic::transport::Channel, Request<I>) -> Result<T, Status>,
+    ) -> Result<T, Status> {
+        if provider != self.voiceprint_provider {
+            return Err(Status::failed_precondition(
+                "Voiceprint binding belongs to a different provider",
+            ));
+        }
+        let mut atlas = self.atlas.clone();
+        let control_timeout = Duration::from_secs(2);
+        let (id, endpoint, _) = tokio::time::timeout(
+            control_timeout,
+            atlas.connect_capability(
+                "keystone",
+                provider,
+                contract,
+                robonix_atlas::pb::Transport::Grpc,
             ),
+        )
+        .await
+        .map_err(|_| Status::deadline_exceeded("resolve Voiceprint timed out"))?
+        .map_err(|error| Status::unavailable(format!("resolve Voiceprint: {error:#}")))?;
+        let response = async {
+            let endpoint = if endpoint.contains("://") {
+                endpoint
+            } else {
+                format!("http://{endpoint}")
+            };
+            let channel = tonic::transport::Endpoint::from_shared(endpoint)
+                .map_err(|error| {
+                    Status::unavailable(format!("invalid Voiceprint endpoint: {error}"))
+                })?
+                .connect_timeout(control_timeout)
+                .connect()
+                .await
+                .map_err(|error| Status::unavailable(format!("connect Voiceprint: {error}")))?;
+            let timeout = Duration::from_secs(15);
+            let mut request = Request::new(input);
+            request.set_timeout(timeout);
+            tokio::time::timeout(timeout, call(channel, request))
+                .await
+                .map_err(|_| Status::deadline_exceeded("Voiceprint RPC timed out"))?
+        }
+        .await;
+        match tokio::time::timeout(control_timeout, atlas.disconnect_capability(&id)).await {
+            Ok(Ok(_)) => {}
+            Ok(Err(error)) => warn!("disconnect Voiceprint channel {id}: {error:#}"),
+            Err(_) => warn!("disconnect Voiceprint channel {id} timed out"),
+        }
+        response
+    }
+
+    async fn enroll(
+        &self,
+        provider: &str,
+        input: EnrollRequest,
+    ) -> Result<robonix_keystone::pb::voiceprint::EnrollResponse, Status> {
+        self.voiceprint_rpc(
+            provider,
+            "robonix/service/voiceprint/enroll",
+            input,
+            async move |channel, input| {
+                Ok(RobonixServiceVoiceprintEnrollClient::new(channel)
+                    .enroll(input)
+                    .await?
+                    .into_inner())
+            },
+        )
+        .await
+    }
+
+    async fn reconcile_voiceprints(&self) {
+        let ids = match self
+            .with_store(|store| store.pending_voiceprint_ids())
+            .await
+        {
+            Ok(ids) => ids,
+            Err(error) => {
+                warn!("read pending Voiceprint changes: {error}");
+                return;
+            }
+        };
+        for (provider, subject) in ids {
+            let _guard = self.voiceprint_write.lock().await;
+            if let Err(error) = self.reconcile_voiceprint(provider, subject).await {
+                warn!("retry pending Voiceprint change: {error}");
+            }
         }
     }
 
-    async fn resolve_endpoint(
-        &self,
-        contract_id: &str,
-        provider_id: &str,
-    ) -> Result<String, Status> {
-        let mut atlas = self.atlas.lock().await;
-        let transport = atlas_pb::Transport::Grpc;
-        let providers = atlas
-            .query_capabilities("", contract_id, transport)
-            .await
-            .map_err(|error| Status::unavailable(format!("query Atlas: {error:#}")))?;
-        let provider = if provider_id.is_empty() {
-            providers.iter().find(|provider| {
-                provider.capabilities.iter().any(|capability| {
-                    capability.contract_id == contract_id
-                        && capability.transport == transport as i32
-                })
-            })
-        } else {
-            providers
-                .iter()
-                .find(|provider| provider.id == provider_id || provider.namespace == provider_id)
-        }
-        .ok_or_else(|| Status::unavailable(format!("no provider for '{contract_id}'")))?;
-        let (_, endpoint, _) = atlas
-            .connect_capability("keystone", &provider.id, contract_id, transport)
-            .await
-            .map_err(|error| Status::unavailable(format!("connect capability: {error:#}")))?;
-        Ok(normalize_endpoint(&endpoint))
-    }
-
-    async fn delete_external_voiceprint(
-        &self,
-        user_id: &str,
-        provider_id: &str,
-    ) -> Result<(), Status> {
-        let endpoint = self
-            .resolve_endpoint("robonix/service/voiceprint/delete", provider_id)
-            .await?;
-        let response = RobonixServiceVoiceprintDeleteClient::connect(endpoint.clone())
-            .await
-            .map_err(|error| {
-                Status::unavailable(format!("connect Voiceprint at {endpoint}: {error}"))
-            })?
-            .delete_enrolled(DeleteEnrolledRequest {
-                user_id: user_id.to_string(),
-            })
+    async fn reconcile_voiceprint(&self, provider: String, subject: String) -> Result<(), Status> {
+        let Some(pending) = self
+            .with_store(move |store| store.pending_voiceprint(provider, subject))
             .await?
-            .into_inner();
-        if response.success {
-            Ok(())
+        else {
+            return Ok(());
+        };
+        let provider = pending.provider_id;
+        let subject = pending.subject_id;
+        if let Some((name, previous)) = pending.previous {
+            let response = self
+                .enroll(
+                    &provider,
+                    EnrollRequest {
+                        user_id: subject.clone(),
+                        user_name: name,
+                        audio_data: previous.audio_data,
+                        encoding: "pcm_s16le".into(),
+                        sample_rate_hz: previous.sample_rate_hz,
+                        replace_existing: true,
+                    },
+                )
+                .await?;
+            if !response.success {
+                return Err(Status::failed_precondition(response.error));
+            }
         } else {
-            Err(Status::failed_precondition(format!(
-                "Voiceprint deletion failed: {}",
-                response.error
-            )))
+            let input = DeleteEnrolledRequest {
+                user_id: subject.clone(),
+            };
+            let response = self
+                .voiceprint_rpc(
+                    &provider,
+                    "robonix/service/voiceprint/delete",
+                    input,
+                    async move |channel, input| {
+                        Ok(RobonixServiceVoiceprintDeleteClient::new(channel)
+                            .delete_enrolled(input)
+                            .await?
+                            .into_inner())
+                    },
+                )
+                .await?;
+            if !response.success {
+                return Err(Status::failed_precondition(response.error));
+            }
+        }
+        self.with_store(move |store| store.finish_voiceprint(&provider, &subject))
+            .await
+    }
+
+    pub async fn recover_voiceprints(&self) {
+        let mut timer = tokio::time::interval(Duration::from_secs(10));
+        timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            tokio::select! {
+                _ = timer.tick() => {},
+                _ = self.voiceprint_changed.notified() => {},
+            }
+            self.reconcile_voiceprints().await;
         }
     }
 }
@@ -145,16 +272,17 @@ impl RobonixSystemKeystoneRegister for KeystoneService {
         request: Request<RegisterRequest>,
     ) -> Result<Response<RegisterResponse>, Status> {
         let input = request.into_inner();
-        self.store
-            .register(
-                &input.username,
-                &input.display_name,
-                &input.email,
-                &input.password,
-            )
-            .map(auth_register_response)
-            .map(Response::new)
-            .map_err(status)
+        let session = self
+            .with_store(move |store| {
+                store.register(
+                    &input.username,
+                    &input.display_name,
+                    &input.email,
+                    &input.password,
+                )
+            })
+            .await?;
+        Ok(Response::new(auth_register_response(session)))
     }
 }
 
@@ -165,11 +293,10 @@ impl RobonixSystemKeystoneLogin for KeystoneService {
         request: Request<LoginRequest>,
     ) -> Result<Response<LoginResponse>, Status> {
         let input = request.into_inner();
-        self.store
-            .login(&input.username, &input.password)
-            .map(auth_login_response)
-            .map(Response::new)
-            .map_err(status)
+        let session = self
+            .with_store(move |store| store.login(&input.username, &input.password))
+            .await?;
+        Ok(Response::new(auth_login_response(session)))
     }
 }
 
@@ -179,10 +306,10 @@ impl RobonixSystemKeystoneLogout for KeystoneService {
         &self,
         request: Request<LogoutRequest>,
     ) -> Result<Response<LogoutResponse>, Status> {
-        self.store
-            .logout(&request.into_inner().session_token)
-            .map(|()| Response::new(LogoutResponse {}))
-            .map_err(status)
+        let input = request.into_inner();
+        self.with_store(move |store| store.logout(&input.session_token))
+            .await?;
+        Ok(Response::new(LogoutResponse {}))
     }
 }
 
@@ -192,13 +319,12 @@ impl RobonixSystemKeystoneGetProfile for KeystoneService {
         &self,
         request: Request<GetProfileRequest>,
     ) -> Result<Response<GetProfileResponse>, Status> {
-        self.store
+        let user = self
             .authenticate(&request.into_inner().session_token)
-            .map(|user| GetProfileResponse {
-                user: Some(user_message(user)),
-            })
-            .map(Response::new)
-            .map_err(status)
+            .await?;
+        Ok(Response::new(GetProfileResponse {
+            user: Some(user_message(user)),
+        }))
     }
 }
 
@@ -209,13 +335,14 @@ impl RobonixSystemKeystoneUpdateProfile for KeystoneService {
         request: Request<UpdateProfileRequest>,
     ) -> Result<Response<UpdateProfileResponse>, Status> {
         let input = request.into_inner();
-        self.store
-            .update_profile(&input.session_token, &input.display_name, &input.email)
-            .map(|user| UpdateProfileResponse {
-                user: Some(user_message(user)),
+        let user = self
+            .with_store(move |store| {
+                store.update_profile(&input.session_token, &input.display_name, &input.email)
             })
-            .map(Response::new)
-            .map_err(status)
+            .await?;
+        Ok(Response::new(UpdateProfileResponse {
+            user: Some(user_message(user)),
+        }))
     }
 }
 
@@ -226,17 +353,25 @@ impl RobonixSystemKeystoneChangePassword for KeystoneService {
         request: Request<ChangePasswordRequest>,
     ) -> Result<Response<ChangePasswordResponse>, Status> {
         let input = request.into_inner();
-        let password_change_required = self
-            .store
-            .change_password(
+        let path = self.bootstrap_credentials_file.clone();
+        self.with_store(move |store| {
+            let bootstrap_password_changed = store.change_password(
                 &input.session_token,
                 &input.current_password,
                 &input.new_password,
-            )
-            .map_err(status)?;
-        if password_change_required {
-            self.remove_bootstrap_credentials();
-        }
+            )?;
+            if bootstrap_password_changed
+                && let Err(error) = std::fs::remove_file(&path)
+                && error.kind() != ErrorKind::NotFound
+            {
+                warn!(
+                    "remove bootstrap credentials '{}' failed: {error}",
+                    path.display()
+                );
+            }
+            Ok(())
+        })
+        .await?;
         Ok(Response::new(ChangePasswordResponse {}))
     }
 }
@@ -247,13 +382,13 @@ impl RobonixSystemKeystoneListUsers for KeystoneService {
         &self,
         request: Request<ListUsersRequest>,
     ) -> Result<Response<ListUsersResponse>, Status> {
-        self.store
-            .list_users(&request.into_inner().session_token)
-            .map(|users| ListUsersResponse {
-                users: users.into_iter().map(user_message).collect(),
-            })
-            .map(Response::new)
-            .map_err(status)
+        let input = request.into_inner();
+        let users = self
+            .with_store(move |store| store.list_users(&input.session_token))
+            .await?;
+        Ok(Response::new(ListUsersResponse {
+            users: users.into_iter().map(user_message).collect(),
+        }))
     }
 }
 
@@ -264,19 +399,20 @@ impl RobonixSystemKeystoneAdminUpdateUser for KeystoneService {
         request: Request<AdminUpdateUserRequest>,
     ) -> Result<Response<AdminUpdateUserResponse>, Status> {
         let input = request.into_inner();
-        self.store
-            .admin_update_user(
-                &input.session_token,
-                &input.target_user_id,
-                input.enabled,
-                &input.roles,
-                input.voice_guard_enabled,
-            )
-            .map(|user| AdminUpdateUserResponse {
-                user: Some(user_message(user)),
+        let user = self
+            .with_store(move |store| {
+                store.admin_update_user(
+                    &input.session_token,
+                    &input.target_user_id,
+                    input.enabled,
+                    &input.roles,
+                    input.voice_guard_enabled,
+                )
             })
-            .map(Response::new)
-            .map_err(status)
+            .await?;
+        Ok(Response::new(AdminUpdateUserResponse {
+            user: Some(user_message(user)),
+        }))
     }
 }
 
@@ -287,20 +423,13 @@ impl RobonixSystemKeystoneAdminDeleteUser for KeystoneService {
         request: Request<AdminDeleteUserRequest>,
     ) -> Result<Response<AdminDeleteUserResponse>, Status> {
         let input = request.into_inner();
-        let target = self
-            .store
-            .list_users(&input.session_token)
-            .map_err(status)?
-            .into_iter()
-            .find(|user| user.user_id == input.target_user_id)
-            .ok_or_else(|| Status::not_found("target user does not exist"))?;
-        if target.voiceprint_enrolled {
-            self.delete_external_voiceprint(&target.user_id, "").await?;
-        }
-        self.store
-            .admin_delete_user(&input.session_token, &input.target_user_id)
-            .map(|()| Response::new(AdminDeleteUserResponse {}))
-            .map_err(status)
+        let _guard = self.voiceprint_write.lock().await;
+        self.with_store(move |store| {
+            store.admin_delete_user(&input.session_token, &input.target_user_id)
+        })
+        .await?;
+        self.voiceprint_changed.notify_one();
+        Ok(Response::new(AdminDeleteUserResponse {}))
     }
 }
 
@@ -336,56 +465,63 @@ impl RobonixSystemKeystoneReplaceVoiceprint for KeystoneService {
                 "voiceprint sample rate must be between 8000 and 96000 Hz",
             ));
         }
-        let user = self
-            .store
-            .authenticate(&input.session_token)
-            .map_err(status)?;
-        if user.voiceprint_enrolled {
-            self.delete_external_voiceprint(&user.user_id, &input.voiceprint_provider_id)
+        if !input.voiceprint_provider_id.is_empty()
+            && input.voiceprint_provider_id != self.voiceprint_provider
+        {
+            return Err(Status::invalid_argument(
+                "voiceprint_provider_id must match the configured Voiceprint provider",
+            ));
+        }
+        let guard = self.voiceprint_write.clone().lock_owned().await;
+        let service = self.clone();
+        // Finish recording the provider's answer even if the requesting client disconnects.
+        let user = tokio::spawn(async move {
+            let _guard = guard;
+            let provider = service.voiceprint_provider.clone();
+            let token = input.session_token.clone();
+            let (user, subject) = service
+                .with_store(move |store| store.prepare_voiceprint(&token, &provider))
                 .await?;
-        }
-        let endpoint = self
-            .resolve_endpoint(
-                "robonix/service/voiceprint/enroll",
-                &input.voiceprint_provider_id,
-            )
-            .await?;
-        let enrollment = RobonixServiceVoiceprintEnrollClient::connect(endpoint.clone())
-            .await
-            .map_err(|error| {
-                Status::unavailable(format!("connect Voiceprint at {endpoint}: {error}"))
-            })?
-            .enroll(EnrollRequest {
-                user_id: user.user_id.clone(),
-                user_name: user.display_name,
-                audio_data: input.audio_data.clone(),
-                encoding: "pcm_s16le".to_string(),
-                sample_rate_hz,
-            })
-            .await?
-            .into_inner();
-        if !enrollment.success {
-            return Err(Status::failed_precondition(format!(
-                "Voiceprint enrollment failed: {}",
-                enrollment.error
-            )));
-        }
-        match self.store.replace_voiceprint(
-            &input.session_token,
-            &user.user_id,
-            &input.audio_data,
-            sample_rate_hz,
-        ) {
-            Ok(user) => Ok(Response::new(ReplaceVoiceprintResponse {
-                user: Some(user_message(user)),
-            })),
-            Err(error) => {
-                let _ = self
-                    .delete_external_voiceprint(&user.user_id, &input.voiceprint_provider_id)
-                    .await;
-                Err(status(error))
+            let response = service
+                .enroll(
+                    &service.voiceprint_provider,
+                    EnrollRequest {
+                        user_id: subject.clone(),
+                        user_name: user.display_name,
+                        audio_data: input.audio_data.clone(),
+                        encoding: "pcm_s16le".into(),
+                        sample_rate_hz,
+                        replace_existing: user.voiceprint_enrolled,
+                    },
+                )
+                .await?;
+            let provider = service.voiceprint_provider.clone();
+            if !response.success {
+                service
+                    .with_store(move |store| store.finish_voiceprint(&provider, &subject))
+                    .await?;
+                return Err(Status::failed_precondition(format!(
+                    "Voiceprint enrollment failed: {}",
+                    response.error
+                )));
             }
-        }
+            service
+                .with_store(move |store| {
+                    store.replace_voiceprint_on(
+                        &input.session_token,
+                        &provider,
+                        &subject,
+                        &input.audio_data,
+                        sample_rate_hz,
+                    )
+                })
+                .await
+        })
+        .await
+        .map_err(|e| Status::internal(format!("Voiceprint replacement interrupted: {e}")))??;
+        Ok(Response::new(ReplaceVoiceprintResponse {
+            user: Some(user_message(user)),
+        }))
     }
 }
 
@@ -397,9 +533,8 @@ impl RobonixSystemKeystoneGetVoiceprintPreview for KeystoneService {
     ) -> Result<Response<GetVoiceprintPreviewResponse>, Status> {
         let input = request.into_inner();
         let preview = self
-            .store
-            .voiceprint_preview(&input.session_token)
-            .map_err(status)?;
+            .with_store(move |store| store.voiceprint_preview(&input.session_token))
+            .await?;
         Ok(Response::new(match preview {
             Some(preview) => GetVoiceprintPreviewResponse {
                 available: true,
@@ -424,20 +559,14 @@ impl RobonixSystemKeystoneUnbindVoiceprint for KeystoneService {
         request: Request<UnbindVoiceprintRequest>,
     ) -> Result<Response<UnbindVoiceprintResponse>, Status> {
         let input = request.into_inner();
+        let _guard = self.voiceprint_write.lock().await;
         let user = self
-            .store
-            .authenticate(&input.session_token)
-            .map_err(status)?;
-        if user.voiceprint_enrolled {
-            self.delete_external_voiceprint(&user.user_id, "").await?;
-        }
-        self.store
-            .unbind_voiceprint(&input.session_token)
-            .map(|user| UnbindVoiceprintResponse {
-                user: Some(user_message(user)),
-            })
-            .map(Response::new)
-            .map_err(status)
+            .with_store(move |store| store.unbind_voiceprint(&input.session_token))
+            .await?;
+        self.voiceprint_changed.notify_one();
+        Ok(Response::new(UnbindVoiceprintResponse {
+            user: Some(user_message(user)),
+        }))
     }
 }
 
@@ -448,23 +577,16 @@ impl RobonixSystemKeystoneAdminResetVoiceprint for KeystoneService {
         request: Request<AdminResetVoiceprintRequest>,
     ) -> Result<Response<AdminResetVoiceprintResponse>, Status> {
         let input = request.into_inner();
-        let target = self
-            .store
-            .list_users(&input.session_token)
-            .map_err(status)?
-            .into_iter()
-            .find(|user| user.user_id == input.target_user_id)
-            .ok_or_else(|| Status::not_found("target user does not exist"))?;
-        if target.voiceprint_enrolled {
-            self.delete_external_voiceprint(&target.user_id, "").await?;
-        }
-        self.store
-            .admin_reset_voiceprint(&input.session_token, &input.target_user_id)
-            .map(|user| AdminResetVoiceprintResponse {
-                user: Some(user_message(user)),
+        let _guard = self.voiceprint_write.lock().await;
+        let user = self
+            .with_store(move |store| {
+                store.admin_reset_voiceprint(&input.session_token, &input.target_user_id)
             })
-            .map(Response::new)
-            .map_err(status)
+            .await?;
+        self.voiceprint_changed.notify_one();
+        Ok(Response::new(AdminResetVoiceprintResponse {
+            user: Some(user_message(user)),
+        }))
     }
 }
 
@@ -475,18 +597,21 @@ impl RobonixSystemKeystoneVerifyVoice for KeystoneService {
         request: Request<VerifyVoiceRequest>,
     ) -> Result<Response<VerifyVoiceResponse>, Status> {
         let input = request.into_inner();
-        self.store
-            .verify_voice(
-                &input.session_token,
-                &input.external_subject_id,
-                input.confidence,
-            )
-            .map(|(user, verified)| VerifyVoiceResponse {
-                user: Some(user_message(user)),
-                verified,
+        let provider = self.voiceprint_provider.clone();
+        let (user, verified) = self
+            .with_store(move |store| {
+                store.verify_voice_on(
+                    &input.session_token,
+                    &provider,
+                    &input.external_subject_id,
+                    input.confidence,
+                )
             })
-            .map(Response::new)
-            .map_err(status)
+            .await?;
+        Ok(Response::new(VerifyVoiceResponse {
+            user: Some(user_message(user)),
+            verified,
+        }))
     }
 }
 
@@ -496,12 +621,14 @@ impl RobonixSystemKeystoneGetSystemConfig for KeystoneService {
         &self,
         request: Request<GetSystemConfigRequest>,
     ) -> Result<Response<GetSystemConfigResponse>, Status> {
-        self.store
-            .authenticate(&request.into_inner().session_token)
-            .and_then(|_| self.store.signup_enabled())
-            .map(|signup_enabled| GetSystemConfigResponse { signup_enabled })
-            .map(Response::new)
-            .map_err(status)
+        let input = request.into_inner();
+        let signup_enabled = self
+            .with_store(move |store| {
+                store.authenticate(&input.session_token)?;
+                store.signup_enabled()
+            })
+            .await?;
+        Ok(Response::new(GetSystemConfigResponse { signup_enabled }))
     }
 }
 
@@ -512,11 +639,12 @@ impl RobonixSystemKeystoneUpdateSystemConfig for KeystoneService {
         request: Request<UpdateSystemConfigRequest>,
     ) -> Result<Response<UpdateSystemConfigResponse>, Status> {
         let input = request.into_inner();
-        self.store
-            .set_signup_enabled(&input.session_token, input.signup_enabled)
-            .map(|signup_enabled| UpdateSystemConfigResponse { signup_enabled })
-            .map(Response::new)
-            .map_err(status)
+        let signup_enabled = self
+            .with_store(move |store| {
+                store.set_signup_enabled(&input.session_token, input.signup_enabled)
+            })
+            .await?;
+        Ok(Response::new(UpdateSystemConfigResponse { signup_enabled }))
     }
 }
 
@@ -558,7 +686,9 @@ fn status(error: KeystoneError) -> Status {
         | KeystoneError::UserDisabled
         | KeystoneError::VoiceprintMismatch
         | KeystoneError::VoiceprintConfidenceLow => Status::unauthenticated(error.to_string()),
-        KeystoneError::PasswordChangeRequired => Status::failed_precondition(error.to_string()),
+        KeystoneError::VoiceprintRecoveryUnavailable(_) | KeystoneError::PasswordChangeRequired => {
+            Status::failed_precondition(error.to_string())
+        }
         KeystoneError::AdminRequired | KeystoneError::LastAdmin => {
             Status::permission_denied(error.to_string())
         }
@@ -581,11 +711,237 @@ fn status(error: KeystoneError) -> Status {
     }
 }
 
-fn normalize_endpoint(endpoint: &str) -> String {
-    let endpoint = endpoint.replace("localhost", "127.0.0.1");
-    if endpoint.starts_with("http://") || endpoint.starts_with("https://") {
-        endpoint
-    } else {
-        format!("http://{endpoint}")
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use robonix_atlas::{
+        pb,
+        service::{AtlasRegistry, AtlasService},
+    };
+    use robonix_keystone::pb::contracts::{
+        robonix_service_voiceprint_delete_server::{
+            RobonixServiceVoiceprintDelete, RobonixServiceVoiceprintDeleteServer,
+        },
+        robonix_service_voiceprint_enroll_server::{
+            RobonixServiceVoiceprintEnroll, RobonixServiceVoiceprintEnrollServer,
+        },
+    };
+    use robonix_keystone::pb::voiceprint::{DeleteEnrolledResponse, EnrollResponse};
+    use tokio_stream::wrappers::TcpListenerStream;
+
+    /// Records the sample accepted by the provider across independent RPCs.
+    #[derive(Default, Clone)]
+    struct Voiceprint {
+        /// First PCM byte distinguishes old, new, and rejected samples in the fixture.
+        sample: Arc<Mutex<Option<u8>>>,
+    }
+
+    #[tonic::async_trait]
+    impl RobonixServiceVoiceprintEnroll for Voiceprint {
+        async fn enroll(
+            &self,
+            input: Request<EnrollRequest>,
+        ) -> Result<Response<EnrollResponse>, Status> {
+            let input = input.into_inner();
+            let mut sample = self.sample.lock().await;
+            if input.audio_data[0] == 2 || (sample.is_some() && !input.replace_existing) {
+                return Ok(Response::new(EnrollResponse {
+                    success: false,
+                    error: "duplicate".into(),
+                }));
+            }
+            *sample = Some(input.audio_data[0]);
+            if *sample == Some(3) {
+                return Err(Status::unavailable("lost enrollment response"));
+            }
+            Ok(Response::new(EnrollResponse {
+                success: true,
+                error: String::new(),
+            }))
+        }
+    }
+
+    #[tonic::async_trait]
+    impl RobonixServiceVoiceprintDelete for Voiceprint {
+        async fn delete_enrolled(
+            &self,
+            _: Request<DeleteEnrolledRequest>,
+        ) -> Result<Response<DeleteEnrolledResponse>, Status> {
+            self.sample.lock().await.take();
+            Ok(Response::new(DeleteEnrolledResponse {
+                success: true,
+                error: String::new(),
+            }))
+        }
+    }
+
+    #[tokio::test]
+    async fn voiceprint_handlers_preserve_and_recover_committed_enrollments() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = listener.local_addr().unwrap().to_string();
+        let registry = Arc::new(AtlasRegistry::default());
+        let provider = Voiceprint::default();
+        let grpc = tokio::spawn(
+            tonic::transport::Server::builder()
+                .add_service(pb::atlas_server::AtlasServer::new(AtlasService::new(
+                    registry.clone(),
+                )))
+                .add_service(RobonixServiceVoiceprintEnrollServer::new(provider.clone()))
+                .add_service(RobonixServiceVoiceprintDeleteServer::new(provider.clone()))
+                .serve_with_incoming(TcpListenerStream::new(listener)),
+        );
+        let mut atlas = AtlasClient::connect(&endpoint).await.unwrap();
+        atlas
+            .register_service("trusted", "robonix/service/voiceprint", "")
+            .await
+            .unwrap();
+        for contract in [
+            "robonix/service/voiceprint/enroll",
+            "robonix/service/voiceprint/delete",
+        ] {
+            atlas
+                .declare_capability(
+                    "trusted",
+                    contract,
+                    pb::Transport::Grpc,
+                    &endpoint,
+                    robonix_atlas::client::grpc_params("", "", ""),
+                )
+                .await
+                .unwrap();
+        }
+        let data = tempfile::tempdir().unwrap();
+        let db = data.path().join("keystone.db");
+        let store = KeystoneStore::open(&db, 0.25).unwrap();
+        store
+            .bootstrap_admin("admin", "Admin", "", "password1", false, None)
+            .unwrap();
+        let admin = store.login("admin", "password1").unwrap();
+        let mut service = KeystoneService::new(store, atlas.clone(), data.path().join("bootstrap"));
+        service.voiceprint_provider = "trusted".into();
+        let replace = |value| {
+            Request::new(ReplaceVoiceprintRequest {
+                audio_data: vec![value; 3200],
+                session_token: admin.token.clone(),
+                sample_rate_hz: 16000,
+                voiceprint_provider_id: String::new(),
+            })
+        };
+        let mut untrusted = replace(1).into_inner();
+        untrusted.voiceprint_provider_id = "other".into();
+        assert_eq!(
+            service
+                .replace_voiceprint(Request::new(untrusted))
+                .await
+                .unwrap_err()
+                .code(),
+            tonic::Code::InvalidArgument
+        );
+        service.replace_voiceprint(replace(1)).await.unwrap();
+        service
+            .store
+            .admin_update_user(
+                &admin.token,
+                &admin.user.user_id,
+                true,
+                &admin.user.roles,
+                true,
+            )
+            .unwrap();
+        let verify = || {
+            Request::new(VerifyVoiceRequest {
+                session_token: admin.token.clone(),
+                external_subject_id: admin.user.user_id.clone(),
+                confidence: 1.0,
+            })
+        };
+        assert!(
+            service
+                .verify_voice(verify())
+                .await
+                .unwrap()
+                .into_inner()
+                .verified
+        );
+        assert_eq!(
+            service
+                .admin_delete_user(Request::new(AdminDeleteUserRequest {
+                    session_token: admin.token.clone(),
+                    target_user_id: admin.user.user_id.clone()
+                }))
+                .await
+                .unwrap_err()
+                .code(),
+            tonic::Code::PermissionDenied
+        );
+        assert_eq!(
+            service
+                .replace_voiceprint(replace(2))
+                .await
+                .unwrap_err()
+                .code(),
+            tonic::Code::FailedPrecondition
+        );
+        service.reconcile_voiceprints().await;
+        assert_eq!(*provider.sample.lock().await, Some(1));
+        assert_eq!(
+            service
+                .replace_voiceprint(replace(3))
+                .await
+                .unwrap_err()
+                .code(),
+            tonic::Code::Unavailable
+        );
+        assert_eq!(*provider.sample.lock().await, Some(3));
+        assert_eq!(
+            service.verify_voice(verify()).await.unwrap_err().code(),
+            tonic::Code::Unauthenticated
+        );
+        drop(service);
+        let mut service = KeystoneService::new(
+            KeystoneStore::open(db, 0.25).unwrap(),
+            atlas,
+            data.path().join("bootstrap"),
+        );
+        service.voiceprint_provider = "trusted".into();
+        service.reconcile_voiceprints().await;
+        assert_eq!(*provider.sample.lock().await, Some(1));
+        assert!(
+            service
+                .verify_voice(verify())
+                .await
+                .unwrap()
+                .into_inner()
+                .verified
+        );
+        let (first, second) = tokio::join!(
+            service.replace_voiceprint(replace(4)),
+            service.replace_voiceprint(replace(5))
+        );
+        first.unwrap();
+        second.unwrap();
+        let accepted = provider.sample.lock().await.unwrap();
+        assert!([4, 5].contains(&accepted));
+        assert_eq!(
+            service
+                .store
+                .voiceprint_preview(&admin.token)
+                .unwrap()
+                .unwrap()
+                .audio_data,
+            vec![accepted; 3200]
+        );
+        service
+            .unbind_voiceprint(Request::new(UnbindVoiceprintRequest {
+                session_token: admin.token,
+            }))
+            .await
+            .unwrap();
+        service.reconcile_voiceprints().await;
+        assert_eq!(*provider.sample.lock().await, None);
+        let graph: serde_json::Value =
+            serde_json::from_str(&registry.inspect_json().await.unwrap()).unwrap();
+        assert!(graph["channels"].as_object().unwrap().is_empty());
+        grpc.abort();
     }
 }

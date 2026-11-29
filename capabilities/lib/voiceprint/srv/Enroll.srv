@@ -8,6 +8,7 @@ string  user_name        # human-friendly label (free-form)
 uint8[] audio_data       # raw PCM bytes, length >= 1 second is recommended
 string  encoding         # "pcm_s16le" | "wav"; empty -> pcm_s16le
 uint32  sample_rate_hz   # sample rate of audio_data; 0 -> 16000
+bool    replace_existing # permit replacing this user_id after duplicate checks
 ---
 bool    success
 string  error            # non-empty on failure

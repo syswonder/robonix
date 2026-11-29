@@ -312,7 +312,10 @@ mod tests {
             (CMD_SHUTDOWN, true, LifecycleState::StateTerminated, false),
         ] {
             if busy {
-                runtime.register_plan("busy").await.unwrap();
+                runtime
+                    .register_plan("busy", Default::default())
+                    .await
+                    .unwrap();
             }
             let idle_input = if matches!(command, CMD_DEACTIVATE | CMD_SHUTDOWN) && !busy {
                 let mut stream_client =
