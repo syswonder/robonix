@@ -293,6 +293,9 @@ Native and Jetson Docker builds also prepare DualMap when
 archive and applies `docker/dualmap-inference.patch`. The patch injects Scene's
 shared inference implementation and uses NumPy for association and point-cloud
 projection; DualMap keeps its local/global map and object lifecycle rules.
+These detection rules apply to both Torch and TensorRT. When YOLO filtering
+leaves no detections, surviving FastSAM masks remain available as unknown
+observations; `keep_unknown` enables their admission through the map filters.
 Duplicate-mask filtering ranks near-equal areas by detection confidence, then
 class ID. The tolerance is one pixel or 0.1% of the larger mask, whichever is
 greater; larger area differences retain DualMap's configured size preference.
@@ -303,6 +306,8 @@ selects that directory and its `rerun` executable automatically.
 Point-cloud subsampling uses frame-indexed pixel ranks so a small mask-boundary
 change does not reshuffle the whole sample. RGB remains the map/CLIP format;
 detector and segmenter calls convert to their BGR input format.
+Visual association multiplies row-normalized feature matrices directly, keeping
+temporary storage proportional to the inputs and the pairwise score matrix.
 
 Local CLIP checkpoints reuse published preprocessing when the model's pretrained
 variants agree. This preserves MobileCLIP-S2's zero mean, unit standard deviation

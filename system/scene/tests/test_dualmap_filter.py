@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MulanPSL-2.0
-"""Prepared DualMap mask filtering and point sampling; set SCENE_DUALMAP_ROOT."""
+"""Prepared DualMap filtering, sampling and matching; set SCENE_DUALMAP_ROOT."""
 import importlib
 import os
 
@@ -200,3 +200,50 @@ def test_standalone_detector_reuses_shared_torch_and_keeps_query_aliases(filter_
     assert injected.inference is fake
     assert injected.clip_model is injected.clip_tokenizer is injected.clip_preprocess is None
     create.assert_called_once()
+
+
+@pytest.mark.parametrize('dtype', [np.float32, np.float64])
+@pytest.mark.parametrize('sizes', [(5, 7), (1, 1), (0, 3), (4, 0)])
+def test_tracker_cosine_similarity_matches_torch(filter_type, dtype, sizes):
+    from types import SimpleNamespace
+    import torch
+
+    tracker_type = importlib.import_module('utils.tracker').Tracker
+    tracker = tracker_type(SimpleNamespace())
+    rng = np.random.default_rng(17)
+    left, right = [rng.normal(size=(n, 512)).astype(dtype) for n in sizes]
+    if sizes[0] and sizes[1]:
+        right[0] = left[0]
+        left[-1] = 0
+        right[-1] *= 1e-12
+    tracker.ref_map = [SimpleNamespace(clip_ft=row) for row in left]
+    tracker.curr_frame = [SimpleNamespace(clip_ft=row) for row in right]
+    expected = torch.nn.functional.cosine_similarity(
+        torch.from_numpy(left)[:, :, None], torch.from_numpy(right).T[None, :, :], dim=1,
+    ).numpy()
+    actual = tracker.compute_visual_sim()
+    assert actual.shape == sizes
+    np.testing.assert_allclose(actual, expected, atol=1e-6, rtol=1e-6)
+    np.testing.assert_array_equal(actual > .8, expected > .8)
+    if sizes[0] and sizes[1]:
+        np.testing.assert_array_equal(actual.argmax(axis=0), expected.argmax(axis=0))
+
+
+def test_tracker_similarity_bounds_temporary_memory(filter_type):
+    from types import SimpleNamespace
+    import tracemalloc
+
+    tracker_type = importlib.import_module('utils.tracker').Tracker
+    tracker = tracker_type(SimpleNamespace())
+    rng = np.random.default_rng(29)
+    tracker.ref_map = [SimpleNamespace(clip_ft=rng.normal(size=512).astype(np.float32)) for _ in range(300)]
+    tracker.curr_frame = [SimpleNamespace(clip_ft=rng.normal(size=512).astype(np.float32)) for _ in range(300)]
+    tracemalloc.start()
+    try:
+        similarities = tracker.compute_visual_sim()
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert similarities.shape == (300, 300)
+    assert np.isfinite(similarities).all()
+    assert peak < 16 * 1024 ** 2, f'temporary allocations reached {peak} bytes'

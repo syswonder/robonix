@@ -1007,7 +1007,7 @@
 +        right = np.stack([obs.clip_ft for obs in self.curr_frame])
 +        left = left / np.maximum(np.linalg.norm(left, axis=1, keepdims=True), 1e-8)
 +        right = right / np.maximum(np.linalg.norm(right, axis=1, keepdims=True), 1e-8)
-+        return np.sum(left[:, :, None] * right.T[None, :, :], axis=1)
++        return left @ right.T
 +
 +
 +    def update_obs_with_sim_mat(self, sim_mat: np.ndarray) -> None:
