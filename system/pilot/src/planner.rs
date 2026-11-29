@@ -5234,7 +5234,10 @@ actions:
         assert!(event.text_chunk.contains(active.to_str().unwrap()));
         assert!(event.text_chunk.contains("restart Pilot"));
         let final_event = rx.try_recv().unwrap().unwrap();
-        assert_eq!(final_event.final_text, format!("answer{}", event.text_chunk));
+        assert_eq!(
+            final_event.final_text,
+            format!("answer{}", event.text_chunk)
+        );
         super::send_final_with_correction_candidates(Some(&runtime), "s1", &tx, "answer".into())
             .await;
         assert_eq!(rx.try_recv().unwrap().unwrap().final_text, "answer");

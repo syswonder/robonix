@@ -633,7 +633,14 @@ impl VlmClient {
         });
         let url = format!("{}/chat/completions", self.api_base);
         let model = model_override.unwrap_or(&self.model);
-        let mut call = Call::start(self.metrics_dir.as_deref(), "pilot", "correction", &self.api_base, model, false);
+        let mut call = Call::start(
+            self.metrics_dir.as_deref(),
+            "pilot",
+            "correction",
+            &self.api_base,
+            model,
+            false,
+        );
         let response = self
             .inner
             .post(&url)
@@ -642,7 +649,14 @@ impl VlmClient {
             .send()
             .await
             .map_err(|error| {
-                call.finish(if error.is_timeout() { Status::Timeout } else { Status::TransportError }, None);
+                call.finish(
+                    if error.is_timeout() {
+                        Status::Timeout
+                    } else {
+                        Status::TransportError
+                    },
+                    None,
+                );
                 error
             })
             .context("open VLM chat completion")?;
@@ -651,7 +665,14 @@ impl VlmClient {
             .text()
             .await
             .map_err(|error| {
-                call.finish(if error.is_timeout() { Status::Timeout } else { Status::TransportError }, Some(status.as_u16()));
+                call.finish(
+                    if error.is_timeout() {
+                        Status::Timeout
+                    } else {
+                        Status::TransportError
+                    },
+                    Some(status.as_u16()),
+                );
                 error
             })
             .context("read VLM chat completion body")?;
@@ -659,10 +680,12 @@ impl VlmClient {
             call.finish(Status::HttpError, Some(status.as_u16()));
             bail!("VLM chat completion: HTTP {status}: {text}");
         }
-        let value: Value = serde_json::from_str(&text).map_err(|error| {
-            call.finish(Status::TransportError, Some(status.as_u16()));
-            error
-        }).context("parse VLM chat completion JSON")?;
+        let value: Value = serde_json::from_str(&text)
+            .map_err(|error| {
+                call.finish(Status::TransportError, Some(status.as_u16()));
+                error
+            })
+            .context("parse VLM chat completion JSON")?;
         call.observe(&value);
         call.finish(Status::Ok, Some(status.as_u16()));
         value

@@ -1097,7 +1097,11 @@ actions:
         let set = set_of(&[rule]);
         let history = vec![user_message(1, "go to the living room")];
         let mut state = CorrectionState::default();
-        assert!(set.evaluate(&history, 0, &mut state).unwrap().require_user_coordinates);
+        assert!(
+            set.evaluate(&history, 0, &mut state)
+                .unwrap()
+                .require_user_coordinates
+        );
         assert!(set.evaluate(&history, 0, &mut state).is_none());
         assert!(set.evaluate(&history, 0, &mut state).is_none());
     }
