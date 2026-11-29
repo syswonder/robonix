@@ -27,6 +27,7 @@ For the local Keystone-to-Executor test, including Liaison, Pilot, and `rbnx`,
 build the binaries and run:
 
 ```bash
+cargo build --workspace
 scripts/test_sentinel_keystone.sh
 ```
 

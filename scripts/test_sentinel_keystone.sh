@@ -18,6 +18,7 @@ EXECUTOR_BIN="${ROBONIX_EXECUTOR_BIN:-$ROOT/target/debug/robonix-executor}"
 PILOT_BIN="${ROBONIX_PILOT_BIN:-$ROOT/target/debug/robonix-pilot}"
 LIAISON_BIN="${ROBONIX_LIAISON_BIN:-$ROOT/target/debug/robonix-liaison}"
 RBNX_BIN="${RBNX_BIN:-$ROOT/target/debug/rbnx}"
+CODEGEN_BIN="${ROBONIX_CODEGEN_BIN:-$ROOT/target/debug/robonix-codegen}"
 WORK="$(mktemp -d /tmp/robonix-sentinel-keystone.XXXXXX)"
 ATLAS_LOG="$WORK/atlas.log"
 KEYSTONE_LOG="$WORK/keystone.log"
@@ -57,10 +58,10 @@ if ! command -v "$TEST_PYTHON" >/dev/null 2>&1; then
   echo "Python executable not found: $TEST_PYTHON" >&2
   exit 2
 fi
-for binary in "$ATLAS_BIN" "$KEYSTONE_BIN" "$EXECUTOR_BIN" "$PILOT_BIN" "$LIAISON_BIN" "$RBNX_BIN"; do
+for binary in "$ATLAS_BIN" "$KEYSTONE_BIN" "$EXECUTOR_BIN" "$PILOT_BIN" "$LIAISON_BIN" "$RBNX_BIN" "$CODEGEN_BIN"; do
   if [[ ! -x "$binary" ]]; then
     echo "missing executable: $binary" >&2
-    echo "build with: cargo build -p robonix-atlas -p robonix-keystone -p robonix-executor -p robonix-pilot -p robonix-liaison -p robonix-cli" >&2
+    echo "build with: cargo build --workspace" >&2
     exit 2
   fi
 done
@@ -100,6 +101,14 @@ export ROBONIX_DATA_DIR="$WORK/data"
 export SCRIBE_STDOUT_LEVEL=warn
 export SCRIBE_FILE_LEVEL=debug
 export ROBONIX_SESSION_DIR="$WORK/sessions"
+
+PROTO_GEN="$WORK/proto_gen"
+"$CODEGEN_BIN" -I "$ROOT/capabilities/lib" --contracts "$ROOT/capabilities" -o "$PROTO_GEN"
+"$TEST_PYTHON" -m grpc_tools.protoc \
+  -I "$PROTO_GEN" \
+  --python_out="$PROTO_GEN" \
+  --grpc_python_out="$PROTO_GEN" \
+  "$PROTO_GEN"/*.proto
 
 "$ATLAS_BIN" \
   --listen "$ATLAS_ADDR" \
@@ -221,22 +230,6 @@ wait_for_port "$PILOT_ADDR" "$PILOT_PID"
   >"$LIAISON_LOG" 2>&1 &
 LIAISON_PID=$!
 wait_for_port "$LIAISON_ADDR" "$LIAISON_PID"
-
-PROTO_SOURCE="$(find "$ROOT/target/debug/build" \
-  -path '*/robonix-executor-*/out/robonix_contracts.proto' \
-  -printf '%T@ %h\n' 2>/dev/null | sort -nr | head -1 | cut -d' ' -f2-)"
-if [[ -z "$PROTO_SOURCE" || ! -d "$PROTO_SOURCE" ]]; then
-  echo "Executor-generated protobuf sources were not found; build Executor first" >&2
-  exit 2
-fi
-PROTO_GEN="$WORK/proto_gen"
-mkdir -p "$PROTO_GEN"
-cp "$PROTO_SOURCE"/*.proto "$PROTO_GEN/"
-"$TEST_PYTHON" -m grpc_tools.protoc \
-  -I "$PROTO_GEN" \
-  --python_out="$PROTO_GEN" \
-  --grpc_python_out="$PROTO_GEN" \
-  "$PROTO_GEN"/*.proto
 
 PYTHONPATH="$PROTO_GEN${PYTHONPATH:+:$PYTHONPATH}" "$TEST_PYTHON" - \
   "$KEYSTONE_ADDR" "$SENTINEL_ADDR" "$EXECUTOR_ADDR" "$BOOTSTRAP_FILE" \
