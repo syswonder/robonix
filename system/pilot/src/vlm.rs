@@ -648,7 +648,7 @@ impl VlmClient {
             .json(&body)
             .send()
             .await
-            .map_err(|error| {
+            .inspect_err(|error| {
                 call.finish(
                     if error.is_timeout() {
                         Status::Timeout
@@ -657,14 +657,13 @@ impl VlmClient {
                     },
                     None,
                 );
-                error
             })
             .context("open VLM chat completion")?;
         let status = response.status();
         let text = response
             .text()
             .await
-            .map_err(|error| {
+            .inspect_err(|error| {
                 call.finish(
                     if error.is_timeout() {
                         Status::Timeout
@@ -673,7 +672,6 @@ impl VlmClient {
                     },
                     Some(status.as_u16()),
                 );
-                error
             })
             .context("read VLM chat completion body")?;
         if !status.is_success() {
@@ -681,9 +679,8 @@ impl VlmClient {
             bail!("VLM chat completion: HTTP {status}: {text}");
         }
         let value: Value = serde_json::from_str(&text)
-            .map_err(|error| {
+            .inspect_err(|_| {
                 call.finish(Status::TransportError, Some(status.as_u16()));
-                error
             })
             .context("parse VLM chat completion JSON")?;
         call.observe(&value);
