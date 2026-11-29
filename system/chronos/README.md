@@ -18,7 +18,7 @@ Start Atlas, then run `cargo run -p robonix-chronos -- --atlas 127.0.0.1:50051 -
 
 Select `core.reference.kind: ros_time` to follow ROS `/clock`. The reader needs an environment with `rclpy` and `rosgraph_msgs`. Chronos runs it with `python3` by default. To use another interpreter, set `reference_reader_command` in the process startup configuration and use `{script}` for Chronos's temporary script path. A container command must be able to read that same path or run a copy of `reference_ros.py` already installed inside the container. Keep stdin attached with `docker exec -i` so daemon exit stops the reader.
 
-The reference stream accepts zero and holds the last sample while the publisher is present and simulation pauses. The reader marks the clock unavailable when it detects publisher loss. Recovery after detected loss or a backward jump starts a new generation. Consumers use generated gRPC stubs to subscribe. Wall time and process deadlines continue to use the local clocks.
+The reference stream accepts zero and holds the last sample while the publisher is present and simulation pauses. The reader marks the clock unavailable when it detects publisher loss. Recovery after detected loss or a backward jump starts a new generation. Consumers use generated gRPC stubs to subscribe. The Python SDK subscriber retries failed Atlas channel cleanup before opening another channel. Wall time and process deadlines continue to use the local clocks.
 
 INIT constructs the runtime, ACTIVATE starts publication, DEACTIVATE ends existing streams, and SHUTDOWN joins workers and closes the server. Shutdown and communication budgets use real time. Snapshot quality retains read failures instead of inventing timestamps.
 

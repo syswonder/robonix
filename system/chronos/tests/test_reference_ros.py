@@ -83,6 +83,40 @@ class ReferenceReaderTest(unittest.TestCase):
         call.cancel.assert_called_once()
         clock._release.assert_called_once_with('owned-channel')
 
+    def test_subscriber_retries_cleanup_when_atlas_returns(self):
+        import asyncio
+        from unittest.mock import AsyncMock, call
+        from robonix_api import _reference_time as reference
+
+        clock = reference._ReferenceClock({}, "test/reference")
+        offline = reference.grpc.aio.AioRpcError(
+            reference.grpc.StatusCode.UNAVAILABLE, None, None,
+        )
+        first = SimpleNamespace(endpoint="127.0.0.1:1", channel_id="first-channel")
+        second = SimpleNamespace(endpoint="127.0.0.1:2", channel_id="second-channel")
+        actions = Mock()
+        actions.allocate.side_effect = [offline, first, second]
+        actions.release.side_effect = [offline, None, offline, None, None]
+        clock._release = actions.release
+
+        async def read(endpoint):
+            if endpoint == first.endpoint:
+                raise OSError("first stream ended")
+            self.assertEqual(endpoint, second.endpoint)
+            clock._closed.set()
+
+        clock._read_samples = read
+        atlas = SimpleNamespace(_allocate_channel=actions.allocate)
+        with patch.object(reference, "ATLAS", atlas), \
+                patch.object(reference.asyncio, "sleep", new_callable=AsyncMock):
+            asyncio.run(clock._follow())
+        allocate = call.allocate(clock.consumer, clock.provider, reference._CONTRACT, "grpc", timeout=2.0)
+        self.assertEqual(actions.mock_calls, [
+            allocate, call.release(None), call.release(None),
+            allocate, call.release(first.channel_id), call.release(first.channel_id),
+            allocate, call.release(second.channel_id),
+        ])
+
 
 if __name__ == "__main__":
     unittest.main()

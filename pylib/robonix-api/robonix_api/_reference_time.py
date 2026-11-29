@@ -85,6 +85,18 @@ class _ReferenceClock:
                     and channel["transport"] == "TRANSPORT_GRPC"):
                 stub.DisconnectCapability(wire.DisconnectCapabilityRequest(channel_id=channel_id), timeout=1.0)
 
+    async def _release_with_retry(self, channel_id):
+        # A failed disconnect may leave an edge open in Atlas.
+        while True:
+            try:
+                await asyncio.to_thread(self._release, channel_id)
+                return
+            except grpc.RpcError as exc:
+                log.warning("Chronos reference channel cleanup failed: %s", exc.code())
+            if self._closed.is_set():
+                return
+            await asyncio.sleep(1.0)
+
     def _run(self):
         try:
             asyncio.run(self._follow())
@@ -121,7 +133,7 @@ class _ReferenceClock:
                 finally:
                     with self._lock:
                         self._reading = None
-                    await asyncio.to_thread(self._release, edge.channel_id if edge else None)
+                    await self._release_with_retry(edge.channel_id if edge else None)
                 if not self._closed.is_set():
                     await asyncio.sleep(1.0)
         finally:
