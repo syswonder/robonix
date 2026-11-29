@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MulanPSL-2.0
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
@@ -48,8 +48,8 @@ pub(super) struct ObservationWorker {
 struct SourceIdentity {
     /// Session, device generation, and last consumed sequence.
     current: Option<(String, u64, u64)>,
-    /// Earlier sessions retained for stale-input rejection.
-    retired: BTreeSet<String>,
+    /// Most recent retired sessions, oldest first.
+    retired: VecDeque<String>,
 }
 
 impl ObservationWorker {
@@ -206,16 +206,14 @@ fn apply(
     }
     if changed {
         let old_session = &identity.current.as_ref().unwrap().0;
-        if old_session != &request.session_id && identity.retired.len() >= SESSION_HISTORY_LIMIT {
-            return Err(Status::resource_exhausted(
-                "device session history is full; restart Chronos",
-            ));
-        }
         runtime
             .reset_device_domain(&request.domain_id)
             .map_err(|error| Status::internal(error.to_string()))?;
         if old_session != &request.session_id {
-            identity.retired.insert(old_session.clone());
+            if identity.retired.len() == SESSION_HISTORY_LIMIT {
+                identity.retired.pop_front();
+            }
+            identity.retired.push_back(old_session.clone());
         }
         identity.current = Some((
             request.session_id,
@@ -350,6 +348,44 @@ mod tests {
             runtime.models_snapshot().unwrap().unwrap().domains[0].generation,
             old + 2
         );
+    }
+
+    #[test]
+    fn new_sessions_continue_past_the_retirement_window() {
+        let runtime = setup();
+        let mut identity = SourceIdentity::default();
+        for number in 0..SESSION_HISTORY_LIMIT + 3 {
+            let session = format!("boot-{number}");
+            let first = apply(
+                &runtime,
+                &mut identity,
+                request(&session, 1, 1),
+                runtime.snapshot().unwrap(),
+            )
+            .unwrap();
+            if number != 0 {
+                assert!(!first.accepted);
+                let fresh = apply(
+                    &runtime,
+                    &mut identity,
+                    request(&session, 1, 2),
+                    runtime.snapshot().unwrap(),
+                )
+                .unwrap();
+                assert!(fresh.accepted, "{}", fresh.reason);
+            }
+        }
+        let retired = format!("boot-{}", SESSION_HISTORY_LIMIT + 1);
+        let late = apply(
+            &runtime,
+            &mut identity,
+            request(&retired, 1, 3),
+            runtime.snapshot().unwrap(),
+        )
+        .unwrap_err();
+        assert_eq!(late.code(), tonic::Code::FailedPrecondition);
+        assert_eq!(identity.retired.len(), SESSION_HISTORY_LIMIT);
+        assert_eq!(identity.retired.front().map(String::as_str), Some("boot-2"));
     }
 
     #[test]

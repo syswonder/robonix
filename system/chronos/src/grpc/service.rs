@@ -8,7 +8,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, ensure};
 use jiff::{Timestamp, fmt::temporal::DateTimePrinter, tz::TimeZone};
 use robonix_atlas::{client::AtlasClient, pb as atlas_pb};
-use tokio::sync::{Mutex, Semaphore, oneshot, watch};
+use tokio::sync::{RwLock, Semaphore, oneshot, watch};
 use tokio_stream::{Stream, wrappers::WatchStream};
 use tonic::{Request, Response, Status};
 
@@ -27,7 +27,7 @@ const LIFECYCLE_CAPACITY: usize = 8;
 
 #[derive(Clone)]
 pub(super) struct ChronosService {
-    state: Arc<Mutex<State>>,
+    state: Arc<RwLock<State>>,
     atlas: AtlasClient,
     provider_id: String,
     quality: QualitySender,
@@ -63,7 +63,7 @@ impl ChronosService {
         let (reference, _) = watch::channel(None);
         let (shutdown, _) = watch::channel(false);
         Self {
-            state: Arc::new(Mutex::new(State {
+            state: Arc::new(RwLock::new(State {
                 config,
                 runtime: None,
                 publisher: None,
@@ -88,7 +88,7 @@ impl ChronosService {
 
     pub(super) async fn wall_datetime(&self) -> Result<String> {
         let reading = {
-            let state = self.state.lock().await;
+            let state = self.state.read().await;
             ensure!(state.active_session().is_some(), "Chronos is inactive");
             robonix_chronos_clock::wall_time().context("Read Chronos wall time")?
         };
@@ -116,7 +116,7 @@ impl ChronosService {
 
     /// Stop streams and both workers, retaining any cleanup error for the caller.
     pub async fn close(&self) -> Result<()> {
-        let mut state = self.state.lock().await;
+        let mut state = self.state.write().await;
         state.terminated = true;
         self.end_streams(&mut state);
         let publisher = state.publisher.take();
@@ -189,7 +189,7 @@ impl ChronosService {
 
     /// Finish lifecycle transactions even if the Driver caller disconnects during startup.
     async fn transition_owned(&self, request: DriverRequest) -> Result<&'static str> {
-        let mut state = self.state.lock().await;
+        let mut state = self.state.write().await;
         ensure!(!state.terminated, "Chronos has terminated");
         let (target, label) = match request.command {
             0 => {
@@ -347,7 +347,7 @@ impl ChronosService {
 
     /// Subscribe while holding the lifecycle lock so activation cannot race cache access.
     async fn quality_stream(&self) -> Result<SnapshotStream<wire::ClockQualitySnapshot>, Status> {
-        let state = self.state.lock().await;
+        let state = self.state.read().await;
         let session = state
             .active_session()
             .ok_or_else(|| Status::unavailable("Chronos is inactive"))?;
@@ -359,7 +359,7 @@ impl ChronosService {
 
     /// An initial missing report waits for real model evidence instead of synthesizing time.
     async fn models_stream(&self) -> Result<SnapshotStream<wire::ClockModelsSnapshot>, Status> {
-        let state = self.state.lock().await;
+        let state = self.state.read().await;
         let Some(session) = state.active_session() else {
             return Err(Status::unavailable("Chronos is inactive"));
         };
@@ -409,7 +409,7 @@ impl contracts::robonix_system_chronos_observe_device_timestamp_server::RobonixS
         observation::validate(&request)?;
         let _slot = self.observation_slots.clone().try_acquire_owned()
             .map_err(|_| Status::resource_exhausted("Chronos has 64 outstanding observations"))?;
-        let state = self.state.try_lock()
+        let state = self.state.try_read()
             .map_err(|_| Status::unavailable("Chronos lifecycle is changing"))?;
         let Some(session) = state.active_session() else {
             return Err(Status::unavailable("Chronos is inactive"));
@@ -542,7 +542,7 @@ impl contracts::robonix_system_chronos_reference_time_server::RobonixSystemChron
         &self,
         _request: Request<()>,
     ) -> Result<Response<Self::ReferenceTimeStream>, Status> {
-        let state = self.state.lock().await;
+        let state = self.state.read().await;
         let session = state
             .active_session()
             .ok_or_else(|| Status::unavailable("Chronos is inactive"))?;
@@ -593,7 +593,7 @@ mod tests {
             atlas,
             "cancel-test".into(),
         );
-        let locked = svc.state.lock().await;
+        let locked = svc.state.write().await;
         let mut callers = Vec::new();
         for _ in 0..LIFECYCLE_CAPACITY {
             let clone = svc.clone();
@@ -641,7 +641,7 @@ mod tests {
         })
         .await
         .unwrap();
-        assert!(svc.state.lock().await.runtime.is_some());
+        assert!(svc.state.read().await.runtime.is_some());
         svc.transition(DriverRequest {
             command: 0,
             config_json: "{}".into(),
@@ -649,7 +649,7 @@ mod tests {
         .await
         .unwrap();
         svc.close().await.unwrap();
-        let state = svc.state.lock().await;
+        let state = svc.state.read().await;
         assert!(state.runtime.is_none() && state.observations.is_none());
         server.abort();
     }
@@ -698,7 +698,12 @@ mod tests {
                 device_timestamp_ns: 1000,
             })
         };
-        let locked = svc.state.lock().await;
+        let reading = svc.state.read().await;
+        let inactive = svc.observe_device_timestamp(request()).await.unwrap_err();
+        assert_eq!(inactive.message(), "Chronos is inactive");
+        drop(reading);
+
+        let locked = svc.state.write().await;
         assert_eq!(
             tokio::time::timeout(
                 Duration::from_millis(100),
