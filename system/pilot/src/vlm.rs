@@ -423,8 +423,7 @@ pub enum ReplyShape {
     RtdlJsonObject,
 }
 
-/// The RTDL envelope schema retained for tests while response formats are disabled.
-#[cfg(test)]
+/// The RTDL envelope schema sent with planning requests.
 fn rtdl_envelope_schema() -> Value {
     let node = serde_json::json!({
         "type": "object",
