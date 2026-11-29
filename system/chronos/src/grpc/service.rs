@@ -8,16 +8,17 @@ use std::time::Duration;
 use anyhow::{Context, Result, ensure};
 use jiff::{Timestamp, fmt::temporal::DateTimePrinter, tz::TimeZone};
 use robonix_atlas::{client::AtlasClient, pb as atlas_pb};
-use tokio::sync::{Mutex, Semaphore, watch};
+use tokio::sync::{Mutex, Semaphore, oneshot, watch};
 use tokio_stream::{Stream, wrappers::WatchStream};
 use tonic::{Request, Response, Status};
 
 use super::config::parse_manifest;
+use super::observation::{self, ObservationJob, ObservationWorker};
 use super::pb::{
     chronos as wire, contracts,
     lifecycle::{DriverRequest, DriverResponse},
 };
-use super::publication::{PublicationWorker, QualitySender, ReferenceSender};
+use super::publication::{ModelsSender, PublicationWorker, QualitySender, ReferenceSender};
 use crate::{Chronos, ChronosConfig, ChronosSection, QualityRuntime};
 
 type SnapshotStream<T> = Pin<Box<dyn Stream<Item = Result<T, Status>> + Send>>;
@@ -30,8 +31,10 @@ pub(super) struct ChronosService {
     atlas: AtlasClient,
     provider_id: String,
     quality: QualitySender,
+    models: ModelsSender,
     reference: ReferenceSender,
     shutdown: watch::Sender<bool>,
+    observation_slots: Arc<Semaphore>,
     lifecycle_slots: Arc<Semaphore>,
 }
 
@@ -39,6 +42,7 @@ struct State {
     config: ChronosConfig,
     runtime: Option<Arc<QualityRuntime>>,
     publisher: Option<PublicationWorker>,
+    observations: Option<ObservationWorker>,
     session: Option<watch::Sender<bool>>,
     terminated: bool,
 }
@@ -55,6 +59,7 @@ impl ChronosService {
     /// Create an inactive service; Driver INIT constructs the sole runtime.
     pub fn new(config: ChronosConfig, atlas: AtlasClient, provider_id: String) -> Self {
         let (quality, _) = watch::channel(None);
+        let (models, _) = watch::channel(None);
         let (reference, _) = watch::channel(None);
         let (shutdown, _) = watch::channel(false);
         Self {
@@ -62,14 +67,17 @@ impl ChronosService {
                 config,
                 runtime: None,
                 publisher: None,
+                observations: None,
                 session: None,
                 terminated: false,
             })),
             atlas,
             provider_id,
             quality,
+            models,
             reference,
             shutdown,
+            observation_slots: Arc::new(Semaphore::new(64)),
             lifecycle_slots: Arc::new(Semaphore::new(LIFECYCLE_CAPACITY)),
         }
     }
@@ -112,9 +120,10 @@ impl ChronosService {
         state.terminated = true;
         self.end_streams(&mut state);
         let publisher = state.publisher.take();
+        let observations = state.observations.take();
         let runtime = state.runtime.take();
         self.shutdown.send_replace(true);
-        tokio::task::spawn_blocking(move || stop_workers(publisher, runtime))
+        tokio::task::spawn_blocking(move || stop_workers(publisher, observations, runtime))
             .await
             .context("join Chronos cleanup")?
     }
@@ -126,18 +135,37 @@ impl ChronosService {
         }
         self.quality
             .send_replace(Some(Err(Status::unavailable("Chronos is inactive"))));
+        self.models
+            .send_replace(Some(Err(Status::unavailable("Chronos is inactive"))));
         self.reference
             .send_replace(Some(Err(Status::unavailable("Chronos is inactive"))));
     }
 
+    /// Finish already-started inputs before a stopped activation can be replaced.
+    async fn quiesce_observations(&self, state: &State) -> Result<()> {
+        if let Some(worker) = &state.observations {
+            tokio::task::spawn_blocking(worker.quiesce())
+                .await
+                .context("join Chronos observation barrier")??;
+        }
+        Ok(())
+    }
+
     /// Always remove publication after cancellation, even if input synchronization failed.
     async fn stop_publication(&self, state: &mut State) -> Result<()> {
-        match state.publisher.take() {
+        let input_result = self.quiesce_observations(state).await;
+        let publication_result = match state.publisher.take() {
             Some(publisher) => tokio::task::spawn_blocking(move || publisher.stop())
                 .await
                 .context("join Chronos deactivation")
                 .and_then(|result| result),
             None => Ok(()),
+        };
+        match (input_result, publication_result) {
+            (Err(input), Err(publication)) => {
+                Err(input.context(format!("publication cleanup also failed: {publication:#}")))
+            }
+            (input, publication) => input.and(publication),
         }
     }
 
@@ -219,9 +247,24 @@ impl ChronosService {
                     ));
                     state.config = config;
                 }
+                if state.observations.is_none() {
+                    let runtime = state.runtime.clone().expect("initialized runtime");
+                    state.observations = Some(
+                        tokio::task::spawn_blocking(move || ObservationWorker::start(runtime))
+                            .await
+                            .context("join Chronos observation initialization")??,
+                    );
+                }
                 (atlas_pb::LifecycleState::StateInactive, "inactive")
             }
             1 => {
+                ensure!(
+                    state
+                        .observations
+                        .as_ref()
+                        .is_some_and(|worker| !worker.is_finished()),
+                    "Chronos observation worker has stopped; restart the process"
+                );
                 let runtime = state
                     .runtime
                     .clone()
@@ -242,13 +285,14 @@ impl ChronosService {
                     );
                     ensure!(
                         !state.config.chronos.collect_observations,
-                        "automatic collection is not available in this version"
+                        "automatic collection is not available in this version; submit observations through gRPC"
                     );
                     let quality = self.quality.clone();
+                    let models = self.models.clone();
                     let reference = self.reference.clone();
                     state.publisher = Some(
                         tokio::task::spawn_blocking(move || {
-                            PublicationWorker::start(runtime, quality, reference)
+                            PublicationWorker::start(runtime, quality, models, reference)
                         })
                         .await
                         .context("join Chronos activation")??,
@@ -270,12 +314,14 @@ impl ChronosService {
                 self.end_streams(&mut state);
                 state.terminated = true;
                 let publisher = state.publisher.take();
+                let observations = state.observations.take();
                 let runtime = state.runtime.take();
                 self.shutdown.send_replace(true);
-                let workers_result =
-                    tokio::task::spawn_blocking(move || stop_workers(publisher, runtime))
-                        .await
-                        .context("join Chronos shutdown")?;
+                let workers_result = tokio::task::spawn_blocking(move || {
+                    stop_workers(publisher, observations, runtime)
+                })
+                .await
+                .context("join Chronos shutdown")?;
                 workers_result?;
                 (atlas_pb::LifecycleState::StateTerminated, "terminated")
             }
@@ -310,21 +356,35 @@ impl ChronosService {
             session.subscribe(),
         )))
     }
+
+    /// An initial missing report waits for real model evidence instead of synthesizing time.
+    async fn models_stream(&self) -> Result<SnapshotStream<wire::ClockModelsSnapshot>, Status> {
+        let state = self.state.lock().await;
+        let Some(session) = state.active_session() else {
+            return Err(Status::unavailable("Chronos is inactive"));
+        };
+        Ok(Box::pin(SessionStream::new(
+            self.models.subscribe(),
+            session.subscribe(),
+        )))
+    }
 }
 
 /// Always attempt both joins, even when publication has failed.
 fn stop_workers(
     publisher: Option<PublicationWorker>,
+    observations: Option<ObservationWorker>,
     runtime: Option<Arc<QualityRuntime>>,
 ) -> Result<()> {
     let publication_result = publisher.map_or(Ok(()), PublicationWorker::stop);
+    let observation_result = observations.map_or(Ok(()), ObservationWorker::stop);
     let runtime_result = runtime.map_or(Ok(()), |runtime| {
         Arc::try_unwrap(runtime)
             .map_err(|_| anyhow::anyhow!("Chronos runtime still has an owner"))?
             .stop()
             .map_err(anyhow::Error::from)
     });
-    let errors: Vec<_> = [publication_result, runtime_result]
+    let errors: Vec<_> = [publication_result, observation_result, runtime_result]
         .into_iter()
         .filter_map(Result::err)
         .map(|error| format!("{error:#}"))
@@ -333,6 +393,53 @@ fn stop_workers(
         Ok(())
     } else {
         Err(anyhow::anyhow!(errors.join("; ")))
+    }
+}
+
+#[tonic::async_trait]
+impl contracts::robonix_system_chronos_observe_device_timestamp_server::RobonixSystemChronosObserveDeviceTimestamp
+    for ChronosService
+{
+    /// Sample the local reference before the fitting queue and wait for core acceptance.
+    async fn observe_device_timestamp(
+        &self,
+        request: Request<wire::ObserveDeviceTimestampRequest>,
+    ) -> Result<Response<wire::ObserveDeviceTimestampResponse>, Status> {
+        let request = request.into_inner();
+        observation::validate(&request)?;
+        let _slot = self.observation_slots.clone().try_acquire_owned()
+            .map_err(|_| Status::resource_exhausted("Chronos has 64 outstanding observations"))?;
+        let state = self.state.try_lock()
+            .map_err(|_| Status::unavailable("Chronos lifecycle is changing"))?;
+        let Some(session) = state.active_session() else {
+            return Err(Status::unavailable("Chronos is inactive"));
+        };
+        let Some(crate::DomainStrategyConfig::AffineModel { observation, .. }) = state
+            .config
+            .chronos
+            .core
+            .domains
+            .get(&request.domain_id)
+            .map(|domain| &domain.strategy)
+        else {
+            return Err(Status::invalid_argument("domain must be a configured affine time domain"));
+        };
+        if observation.query.is_some() {
+            return Err(Status::failed_precondition("hardware query domain requires a query clock pair from its configured adapter"));
+        }
+        let runtime = state.runtime.as_ref().expect("active runtime");
+        // Hand off Tokio work without putting the ingress clock read behind a queue.
+        let snapshot = tokio::task::block_in_place(|| runtime.try_observation_snapshot())
+            .map_err(|error| Status::unavailable(error.to_string()))?
+            .ok_or_else(|| Status::resource_exhausted("Chronos clock owner is busy; submit a fresh observation"))?;
+        let (reply, receiver) = oneshot::channel();
+        state.observations.as_ref().expect("initialized observation worker").submit(ObservationJob {
+            request, snapshot,
+            cancelled: session.subscribe(), reply,
+        })?;
+        drop(state);
+        let response = receiver.await.map_err(|_| Status::unavailable("Chronos observation worker stopped"))??;
+        Ok(Response::new(response))
     }
 }
 
@@ -441,5 +548,179 @@ impl contracts::robonix_system_chronos_reference_time_server::RobonixSystemChron
             .ok_or_else(|| Status::unavailable("Chronos is inactive"))?;
         let stream = SessionStream::new(self.reference.subscribe(), session.subscribe());
         Ok(Response::new(Box::pin(stream)))
+    }
+}
+
+#[tonic::async_trait]
+impl
+    contracts::robonix_system_chronos_conversion_models_server::RobonixSystemChronosConversionModels
+    for ChronosService
+{
+    type ConversionModelsStream = SnapshotStream<wire::ClockModelsSnapshot>;
+    async fn conversion_models(
+        &self,
+        _request: Request<()>,
+    ) -> Result<Response<Self::ConversionModelsStream>, Status> {
+        Ok(Response::new(self.models_stream().await?))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio_stream::StreamExt;
+
+    #[tokio::test]
+    /// Cancelled callers retain bounded admission until their transactions finish, then release it.
+    async fn cancelled_driver_calls_remain_bounded_and_finish() {
+        let reserved = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = reserved.local_addr().unwrap();
+        drop(reserved);
+        let server = tokio::spawn(robonix_atlas::service::serve_atlas(
+            Arc::new(robonix_atlas::service::AtlasRegistry::default()),
+            address,
+        ));
+        let mut atlas =
+            AtlasClient::connect_with_retry(address.to_string(), 50, Duration::from_millis(10))
+                .await
+                .unwrap();
+        atlas
+            .register_service("cancel-test", "robonix/system/chronos", "")
+            .await
+            .unwrap();
+        let svc = ChronosService::new(
+            super::super::tests::test_config(),
+            atlas,
+            "cancel-test".into(),
+        );
+        let locked = svc.state.lock().await;
+        let mut callers = Vec::new();
+        for _ in 0..LIFECYCLE_CAPACITY {
+            let clone = svc.clone();
+            callers.push(tokio::spawn(async move {
+                clone
+                    .transition(DriverRequest {
+                        command: 0,
+                        config_json: "{}".into(),
+                    })
+                    .await
+            }));
+        }
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while svc.lifecycle_slots.available_permits() != 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        for caller in callers {
+            caller.abort();
+            let _ = caller.await;
+        }
+        let response = tokio::time::timeout(
+            Duration::from_secs(1),
+            contracts::robonix_lifecycle_driver_server::RobonixLifecycleDriver::driver(
+                &svc,
+                Request::new(DriverRequest {
+                    command: 0,
+                    config_json: "{}".into(),
+                }),
+            ),
+        )
+        .await
+        .unwrap()
+        .unwrap()
+        .into_inner();
+        assert!(!response.ok);
+        assert!(response.error.contains("lifecycle request limit reached"));
+        drop(locked);
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while svc.lifecycle_slots.available_permits() != LIFECYCLE_CAPACITY {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(svc.state.lock().await.runtime.is_some());
+        svc.transition(DriverRequest {
+            command: 0,
+            config_json: "{}".into(),
+        })
+        .await
+        .unwrap();
+        svc.close().await.unwrap();
+        let state = svc.state.lock().await;
+        assert!(state.runtime.is_none() && state.observations.is_none());
+        server.abort();
+    }
+
+    #[tokio::test]
+    /// An unpolled old connection ends even if a new activation overwrites its cache.
+    async fn cancellation_survives_snapshot_overwrite() {
+        let (snapshots, receiver) = watch::channel(Some(Ok(1_u64)));
+        let (stop, stopped) = watch::channel(false);
+        let mut stream = SessionStream::new(receiver, stopped);
+        stop.send_replace(true);
+        snapshots.send_replace(Some(Ok(2)));
+        assert_eq!(
+            stream.next().await.unwrap().unwrap_err().code(),
+            tonic::Code::Unavailable
+        );
+        assert!(stream.next().await.is_none());
+    }
+
+    #[tokio::test]
+    /// Input refuses lifecycle contention and exhausted admission without delayed sampling.
+    async fn observation_admission_is_immediate() {
+        use contracts::robonix_system_chronos_observe_device_timestamp_server::RobonixSystemChronosObserveDeviceTimestamp;
+        let reserved = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = reserved.local_addr().unwrap();
+        drop(reserved);
+        let server = tokio::spawn(robonix_atlas::service::serve_atlas(
+            Arc::new(robonix_atlas::service::AtlasRegistry::default()),
+            address,
+        ));
+        let atlas =
+            AtlasClient::connect_with_retry(address.to_string(), 50, Duration::from_millis(10))
+                .await
+                .unwrap();
+        let svc = ChronosService::new(
+            super::super::tests::test_config(),
+            atlas,
+            "admission-test".into(),
+        );
+        let request = || {
+            Request::new(wire::ObserveDeviceTimestampRequest {
+                domain_id: "device".into(),
+                session_id: "a".into(),
+                device_generation: 1,
+                sequence_id: 1,
+                device_timestamp_ns: 1000,
+            })
+        };
+        let locked = svc.state.lock().await;
+        assert_eq!(
+            tokio::time::timeout(
+                Duration::from_millis(100),
+                svc.observe_device_timestamp(request())
+            )
+            .await
+            .unwrap()
+            .unwrap_err()
+            .code(),
+            tonic::Code::Unavailable
+        );
+        drop(locked);
+        let slots = svc.observation_slots.acquire_many(64).await.unwrap();
+        assert_eq!(
+            svc.observe_device_timestamp(request())
+                .await
+                .unwrap_err()
+                .code(),
+            tonic::Code::ResourceExhausted
+        );
+        drop(slots);
+        svc.close().await.unwrap();
+        server.abort();
     }
 }
