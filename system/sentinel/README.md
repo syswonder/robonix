@@ -40,5 +40,7 @@ account, so only trusted providers should register stdio endpoints.
 Run `cargo test -p robonix-sentinel` from the repository root. To try a model
 case, set `SENTINEL_SUMMARIZE_API_KEY` and `SENTINEL_SUMMARIZE_MODEL`, then run
 `cargo run -p robonix-sentinel --example test -- container_explicit`.
-Set `SENTINEL_SUMMARIZE_BASE_URL` for a compatible endpoint. The
+Set `SENTINEL_SUMMARIZE_BASE_URL` to an HTTPS endpoint or a loopback HTTP server. The
 [fixture notes](examples/fixtures/README.md) describe the recorded cases.
+
+The five-second rule evaluation deadline includes time spent waiting for a free evaluation slot.

@@ -137,7 +137,7 @@ pub(crate) struct ExecutorHooks<'a> {
     /// Ends monitoring after capability completion without cancelling the plan.
     completed: Option<&'a watch::Receiver<bool>>,
     /// Shares stop feedback across a capability and its corrective calls.
-    stopped: Option<&'a AtomicBool>,
+    stopped: Option<&'a Arc<AtomicBool>>,
 }
 
 impl ExecutorHooks<'_> {
@@ -161,7 +161,7 @@ impl ExecutorHooks<'_> {
         tx: Option<&Sender<Result<RtdlEvent, Status>>>,
     ) -> (CapabilityCallResult, u32, String) {
         let (completed, completion) = watch::channel(false);
-        let requested_stop = AtomicBool::new(false);
+        let requested_stop = Arc::new(AtomicBool::new(false));
         // A corrective call's stop must remain visible in its caller's feedback.
         let stopped = self.stopped.unwrap_or(&requested_stop);
         let hooks = ExecutorHooks {
@@ -183,8 +183,7 @@ impl ExecutorHooks<'_> {
             biased;
             result = &mut execute => {
                 // Let active checks and hooks finish their cleanup before releasing exclusions.
-                if !self.runtime.is_cancelled(&self.node.plan_id).await
-                    && !stopped.load(Ordering::Acquire) {
+                if !self.runtime.is_cancelled(&self.node.plan_id).await {
                     completed.send_replace(true);
                 }
                 (result, monitor.await)
@@ -316,13 +315,12 @@ impl HookRuntime for ExecutorHooks<'_> {
         {
             return;
         }
-        if let Some(stopped) = self.stopped {
-            stopped.store(true, Ordering::Release);
-        }
+        let Some(stopped) = self.stopped else { return };
+        stopped.store(true, Ordering::Release);
         let mut atlas = self.atlas.clone();
         // Waiting for this plan to finish here would wait on the check making this request.
         self.runtime
-            .cancel_plan_control(&self.node.plan_id, 0, self.provider_id, &mut atlas)
+            .stop_for_sentinel(&self.node.plan_id, stopped, self.provider_id, &mut atlas)
             .await;
     }
 
@@ -348,10 +346,26 @@ impl HookRuntime for ExecutorHooks<'_> {
                 "capability hook nesting exceeds 8 calls".into(),
             ));
         }
+        let corrective;
+        let runtime = match self.stopped {
+            Some(owner)
+                if owner.load(Ordering::Acquire)
+                    && self.runtime.corrective_deadline().is_none() =>
+            {
+                corrective = self.runtime.for_corrective_calls(owner);
+                &corrective
+            }
+            _ => self.runtime,
+        };
+        let hooks = ExecutorHooks {
+            runtime,
+            depth: self.depth + 1,
+            ..*self
+        };
         let mut atlas = self.atlas.clone();
         let providers = tokio::select! {
             biased;
-            _ = self.cancelled() => {
+            _ = hooks.cancelled() => {
                 return Err(HookError::Runtime("capability hook cancelled".into()));
             }
             result = tokio::time::timeout(
@@ -376,10 +390,6 @@ impl HookRuntime for ExecutorHooks<'_> {
             provider_id: providers[0].id.clone(),
             contract_id: capability.to_owned(),
             args_json: "{}".into(),
-        };
-        let hooks = ExecutorHooks {
-            depth: self.depth + 1,
-            ..*self
         };
         let before = hooks
             .on_arrival(&call)

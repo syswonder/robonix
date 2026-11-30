@@ -10,6 +10,7 @@ use robonix_scribe::warn;
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 use tokio::sync::Mutex;
 
@@ -20,6 +21,8 @@ const DEFAULT_CANCEL_WAIT_MS: u64 = 5_000;
 pub struct PlanRuntime {
     /// Active executions keyed by plan ID, shared across RPC handlers and tasks.
     inner: Arc<Mutex<HashMap<String, PlanRun>>>,
+    /// Only the hook which requested the stop may finish its corrective calls.
+    corrective: Option<(Arc<AtomicBool>, tokio::time::Instant)>,
     /// Wakes waiters when cancellation is requested or a completed plan is removed.
     changed: Arc<tokio::sync::Notify>,
 }
@@ -41,6 +44,8 @@ pub struct RunningAsyncCall {
 struct PlanRun {
     /// Whether cancellation has been requested, even if calls are still draining.
     cancelled: bool,
+    /// Identifies the rule invocation that stopped the plan until the next cancellation.
+    stopped_by: Option<Arc<AtomicBool>>,
     /// Calls still available for cancellation, keyed by capability call ID.
     running_async: HashMap<String, RunningAsyncCall>,
     /// Plan-level description (the root node's description = the overall task),
@@ -123,6 +128,7 @@ impl PlanRuntime {
             plan_id.into(),
             PlanRun {
                 cancelled: false,
+                stopped_by: None,
                 running_async: HashMap::new(),
                 description: String::new(),
                 ops: Vec::new(),
@@ -283,13 +289,38 @@ impl PlanRuntime {
         cancelled
     }
 
-    /// Return whether a registered plan has been cancelled.
+    pub(crate) fn for_corrective_calls(&self, owner: &Arc<AtomicBool>) -> Self {
+        Self {
+            corrective: Some((
+                owner.clone(),
+                tokio::time::Instant::now() + Duration::from_secs(5),
+            )),
+            ..self.clone()
+        }
+    }
+
+    fn cancelled_for_call(&self, run: &PlanRun) -> bool {
+        run.cancelled
+            && !self.corrective.as_ref().is_some_and(|(owner, deadline)| {
+                tokio::time::Instant::now() < *deadline
+                    && run
+                        .stopped_by
+                        .as_ref()
+                        .is_some_and(|stopped_by| Arc::ptr_eq(stopped_by, owner))
+            })
+    }
+
+    pub(crate) fn corrective_deadline(&self) -> Option<tokio::time::Instant> {
+        self.corrective.as_ref().map(|(_, deadline)| *deadline)
+    }
+
+    /// Return whether cancellation applies to this caller.
     pub async fn is_cancelled(&self, plan_id: &str) -> bool {
         self.inner
             .lock()
             .await
             .get(plan_id)
-            .is_some_and(|run| run.cancelled)
+            .is_some_and(|run| self.cancelled_for_call(run))
     }
 
     /// Wait for cancellation without losing a notification between registration and checking.
@@ -301,7 +332,13 @@ impl PlanRuntime {
             if self.is_cancelled(plan_id).await {
                 return;
             }
-            changed.await;
+            if let Some(deadline) = self.corrective_deadline() {
+                if tokio::time::timeout_at(deadline, changed).await.is_err() {
+                    return;
+                }
+            } else {
+                changed.await;
+            }
         }
     }
 
@@ -322,7 +359,7 @@ impl PlanRuntime {
             let Some(run) = plans.get_mut(plan_id) else {
                 return true;
             };
-            if run.cancelled {
+            if self.cancelled_for_call(run) {
                 Some(call)
             } else {
                 run.running_async.insert(call.call_id.clone(), call);
@@ -357,7 +394,7 @@ impl PlanRuntime {
         let running = {
             let mut plans = self.inner.lock().await;
             plans.get_mut(plan_id).and_then(|run| {
-                if run.cancelled {
+                if self.cancelled_for_call(run) {
                     run.running_async.remove(call_id)
                 } else {
                     None
@@ -425,6 +462,31 @@ impl PlanRuntime {
                 );
             }
         };
+        self.finish_cancel(plan_id, wait_ms, self_provider_id, atlas, snapshot)
+            .await
+    }
+
+    pub(crate) async fn stop_for_sentinel(
+        &self,
+        plan_id: &str,
+        owner: &Arc<AtomicBool>,
+        provider_id: &str,
+        atlas: &mut AtlasClient,
+    ) {
+        if let Ok(snapshot) = self.begin_cancel_from(plan_id, Some(owner)).await {
+            self.finish_cancel(plan_id, 0, provider_id, atlas, snapshot)
+                .await;
+        }
+    }
+
+    async fn finish_cancel(
+        &self,
+        plan_id: &str,
+        wait_ms: u64,
+        self_provider_id: &str,
+        atlas: &mut AtlasClient,
+        snapshot: CancelSnapshot,
+    ) -> (bool, String) {
         let mut cancel_errors = Vec::new();
         for running in &snapshot.async_calls {
             if let Err(error) = cancel_async_call(self_provider_id, running, atlas).await {
@@ -486,10 +548,19 @@ impl PlanRuntime {
     /// can cover unknown-plan and cancellation-state behavior without a live
     /// atlas server.
     async fn begin_cancel(&self, plan_id: &str) -> Result<CancelSnapshot, String> {
+        self.begin_cancel_from(plan_id, None).await
+    }
+
+    async fn begin_cancel_from(
+        &self,
+        plan_id: &str,
+        owner: Option<&Arc<AtomicBool>>,
+    ) -> Result<CancelSnapshot, String> {
         let mut plans = self.inner.lock().await;
         let Some(run) = plans.get_mut(plan_id) else {
             return Err(format!("unknown plan_id '{plan_id}'"));
         };
+        run.stopped_by = if run.cancelled { None } else { owner.cloned() };
         run.cancelled = true;
         self.changed.notify_waiters();
         Ok(CancelSnapshot {
@@ -513,6 +584,7 @@ impl PlanRuntime {
                 continue;
             }
             run.cancelled = true;
+            run.stopped_by = None;
             plan_ids.push(plan_id.clone());
             async_calls.extend(run.running_async.drain().map(|(_, running)| running));
         }
@@ -571,16 +643,24 @@ async fn cancel_async_call(
         contract_id: running.cancel_contract.clone(),
         args_json: args,
     };
-    let (channel_id, endpoint, _) = atlas
-        .connect_capability(
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let (channel_id, endpoint, _) = crate::dispatch::with_deadline(
+        Some(deadline),
+        atlas.connect_capability(
             consumer_id,
             &running.provider_id,
             &running.cancel_contract,
             atlas_pb::Transport::Mcp,
-        )
-        .await?;
-    let result = crate::dispatch::mcp::execute(&cancel_call, &endpoint).await;
-    let _ = atlas.disconnect_capability(&channel_id).await;
+        ),
+    )
+    .await?;
+    let result = tokio::time::timeout_at(
+        deadline,
+        crate::dispatch::mcp::execute(&cancel_call, &endpoint),
+    )
+    .await;
+    crate::dispatch::release_channel(atlas, &channel_id).await;
+    let result = result?;
     if result.success {
         Ok(())
     } else {
@@ -667,6 +747,21 @@ mod tests {
             .await
             .unwrap();
         assert!(runtime.is_cancelled("p").await);
+    }
+
+    #[tokio::test]
+    async fn only_the_stopping_hook_can_finish_before_external_cancellation() {
+        let runtime = PlanRuntime::default();
+        runtime.register_plan("p").await.unwrap();
+        let owner = Arc::new(AtomicBool::new(true));
+        let corrective = runtime.for_corrective_calls(&owner);
+        let other = runtime.for_corrective_calls(&Arc::new(AtomicBool::new(true)));
+        runtime.begin_cancel_from("p", Some(&owner)).await.unwrap();
+        assert!(runtime.is_cancelled("p").await);
+        assert!(other.is_cancelled("p").await);
+        assert!(!corrective.is_cancelled("p").await);
+        runtime.begin_cancel("p").await.unwrap();
+        assert!(corrective.is_cancelled("p").await);
     }
 
     #[tokio::test]

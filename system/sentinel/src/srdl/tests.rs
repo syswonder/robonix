@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MulanPSL-2.0
+
 use super::ast::{
     BinaryOperator as B, EnforceBehavior, Expression as E, Identifier, InputType, Literal, Rule,
     SelectField, SelectStep, TriggerTarget, TriggerTiming, UnaryOperator as U,

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MulanPSL-2.0
+
 use std::{
     sync::atomic::{AtomicUsize, Ordering},
     time::Duration,
@@ -612,7 +614,7 @@ async fn rejects_type_mismatches_without_coercion_and_preserves_error_context() 
 #[tokio::test]
 async fn interpreter_checks_rules_concurrently_and_cancellation_releases_channels() {
     let mut fixture = AtlasFixture::new().await;
-    fixture.serve_mcp().await;
+    let entered = fixture.serve_mcp().await;
     let source = (0..MAX_CONCURRENT_BINDINGS + 1)
         .map(|index| {
             format!(
@@ -631,10 +633,10 @@ async fn interpreter_checks_rules_concurrently_and_cancellation_releases_channel
         tokio::select! {
             _ = async {
                 while fixture.calls.load(Ordering::SeqCst) < MAX_CONCURRENT_BINDINGS {
-                    tokio::task::yield_now().await;
+                    entered.notified().await;
                 }
             } => {},
-            result = &mut check => panic!("slow checks completed unexpectedly: {:?}", result.effect),
+            result = &mut check => panic!("slow checks completed unexpectedly: {:?}", result.reports),
         }
     })
     .await

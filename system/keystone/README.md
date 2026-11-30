@@ -21,7 +21,7 @@ rbnx-boot/data/keystone-bootstrap-admin.txt
 ```
 
 On Unix the file mode is `0600`. The administrator must change the password
-after the first login; Keystone then removes the credential file.
+to a different value after the first login; Keystone then removes the credential file.
 
 ## Deployment configuration
 
@@ -62,3 +62,16 @@ Run the focused tests from the repository root:
 ```bash
 cargo test -p robonix-keystone -p robonix-liaison
 ```
+
+
+A voiceprint replacement uses the same registered service as its original enrollment.
+Keystone retains the private preview so it can restore the old sample if enrollment
+fails. Existing bindings still work for verification after an upgrade.
+
+Before changing a legacy enrollment, stop Keystone and back up its database.
+Confirm which Voiceprint service holds the enrollment from the deployment records.
+Set `voiceprint_previews.provider_id` to that service's Atlas ID for that user.
+Keystone refuses changes to an existing enrollment until it has a recovery sample
+and its original provider ID. For bindings without a saved sample, first erase
+the enrollment at its original service, then remove the matching voiceprint
+credential from SQLite while Keystone is stopped. The user can enroll again.

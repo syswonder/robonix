@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MulanPSL-2.0
+
 use super::{Effect, EnforcementResult, Error, RuleReport};
 use crate::interpreter::evaluator;
 use crate::srdl::ast::TriggerTiming;

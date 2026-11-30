@@ -36,7 +36,6 @@ robonix-scribe.workspace = true
 [build-dependencies]
 robonix-codegen.workspace = true
 protoc-bin-vendored.workspace = true
-tonic-build.workspace = true
 tonic-prost-build.workspace = true
 
 [dev-dependencies]

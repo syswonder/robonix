@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MulanPSL-2.0
+
 use super::*;
 use crate::srdl::parse;
 use std::sync::{

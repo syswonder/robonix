@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MulanPSL-2.0
+
 //! Model-backed interpretation of observations into yield fields.
 
 use std::time::Duration;
@@ -48,6 +50,17 @@ impl Summarize {
         ensure!(
             matches!(endpoint.scheme(), "http" | "https") && endpoint.host().is_some(),
             "Summarize requires an HTTP API base URL"
+        );
+        let local = endpoint.host_str().is_some_and(|host| {
+            host.eq_ignore_ascii_case("localhost")
+                || host
+                    .trim_matches(['[', ']'])
+                    .parse::<std::net::IpAddr>()
+                    .is_ok_and(|ip| ip.is_loopback())
+        });
+        ensure!(
+            endpoint.scheme() == "https" || local,
+            "remote Summarize endpoints require HTTPS"
         );
         ensure!(
             endpoint.query().is_none()

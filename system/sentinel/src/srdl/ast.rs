@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MulanPSL-2.0
+
 //! The Abstract Syntax Tree (AST) for the Sentinel Rule Definition Language (SRDL).
 
 /// An SRDL file containing reusable rules and their capability associations.

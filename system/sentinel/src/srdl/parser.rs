@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MulanPSL-2.0
+
 use super::ast::*;
 use super::lexer::*;
 use super::{Error, ErrorKind};

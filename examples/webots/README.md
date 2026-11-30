@@ -117,9 +117,14 @@ the cache.
 | `complete_apartment.wbt`<br>![complete apartment](sim/thumbnails/complete_apartment.jpg) | `break_room.wbt`<br>![break room](sim/thumbnails/break_room.jpg) |
 | `kitchen.wbt`<br>![kitchen](sim/thumbnails/kitchen.jpg) |  |
 
-Then a third terminal for `rbnx chat`. `rbnx caps` lists the
-capabilities atlas knows about; `rbnx tools` lists the MCP tools
-the LLM agent can call.
+In a third terminal, run `rbnx login admin` before starting `rbnx chat`.
+With the default settings, Keystone writes the first-boot password to
+`${HOME}/.robonix/data/keystone-bootstrap-admin.txt`. Use it at the login
+prompt, then enter a new password when prompted. Keystone listens on
+loopback. Use an encrypted tunnel for remote login.
+
+`rbnx caps` lists the capabilities registered with Atlas. `rbnx tools`
+lists the MCP tools the model can call.
 
 ## Simulated hardware health
 

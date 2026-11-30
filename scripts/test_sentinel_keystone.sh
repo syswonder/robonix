@@ -12,12 +12,13 @@ PILOT_ADDR="${RBNX_TEST_PILOT_ADDR:-127.0.0.1:52071}"
 LIAISON_ADDR="${RBNX_TEST_LIAISON_ADDR:-127.0.0.1:52081}"
 VLM_ADDR="${RBNX_TEST_VLM_ADDR:-127.0.0.1:52091}"
 TEST_PYTHON="${RBNX_TEST_PYTHON:-python3}"
-ATLAS_BIN="${ROBONIX_ATLAS_BIN:-$ROOT/target/debug/robonix-atlas}"
-KEYSTONE_BIN="${ROBONIX_KEYSTONE_BIN:-$ROOT/target/debug/robonix-keystone}"
-EXECUTOR_BIN="${ROBONIX_EXECUTOR_BIN:-$ROOT/target/debug/robonix-executor}"
-PILOT_BIN="${ROBONIX_PILOT_BIN:-$ROOT/target/debug/robonix-pilot}"
-LIAISON_BIN="${ROBONIX_LIAISON_BIN:-$ROOT/target/debug/robonix-liaison}"
-RBNX_BIN="${RBNX_BIN:-$ROOT/target/debug/rbnx}"
+BUILD_DIR="$(realpath -m -- "${CARGO_TARGET_DIR:-$ROOT/target}/debug")"
+ATLAS_BIN="${ROBONIX_ATLAS_BIN:-$BUILD_DIR/robonix-atlas}"
+KEYSTONE_BIN="${ROBONIX_KEYSTONE_BIN:-$BUILD_DIR/robonix-keystone}"
+EXECUTOR_BIN="${ROBONIX_EXECUTOR_BIN:-$BUILD_DIR/robonix-executor}"
+PILOT_BIN="${ROBONIX_PILOT_BIN:-$BUILD_DIR/robonix-pilot}"
+LIAISON_BIN="${ROBONIX_LIAISON_BIN:-$BUILD_DIR/robonix-liaison}"
+RBNX_BIN="${RBNX_BIN:-$BUILD_DIR/rbnx}"
 WORK="$(mktemp -d /tmp/robonix-sentinel-keystone.XXXXXX)"
 ATLAS_LOG="$WORK/atlas.log"
 KEYSTONE_LOG="$WORK/keystone.log"
@@ -108,7 +109,8 @@ export ROBONIX_SESSION_DIR="$WORK/sessions"
 ATLAS_PID=$!
 wait_for_port "$ATLAS_ADDR" "$ATLAS_PID"
 
-"$KEYSTONE_BIN" \
+env -u ROBONIX_KEYSTONE_BOOTSTRAP_ADMIN_PASSWORD -u ROBONIX_KEYSTONE_BOOTSTRAP_ADMIN_USERNAME \
+  "$KEYSTONE_BIN" \
   --atlas "$ATLAS_ADDR" \
   --listen "$KEYSTONE_ADDR" \
   --database "$WORK/keystone.db" \
@@ -253,7 +255,7 @@ wait_for_port "$PILOT_ADDR" "$PILOT_PID"
 LIAISON_PID=$!
 wait_for_port "$LIAISON_ADDR" "$LIAISON_PID"
 
-PROTO_SOURCE="$(find "$ROOT/target/debug/build" \
+PROTO_SOURCE="$(find "$BUILD_DIR/build" \
   -path '*/robonix-executor-*/out/robonix_contracts.proto' \
   -printf '%T@ %h\n' 2>/dev/null | sort -nr | head -1 | cut -d' ' -f2-)"
 if [[ -z "$PROTO_SOURCE" || ! -d "$PROTO_SOURCE" ]]; then
@@ -262,7 +264,7 @@ if [[ -z "$PROTO_SOURCE" || ! -d "$PROTO_SOURCE" ]]; then
 fi
 PROTO_GEN="$WORK/proto_gen"
 mkdir -p "$PROTO_GEN"
-cp "$PROTO_SOURCE"/*.proto "$PROTO_GEN/"
+cp "$PROTO_SOURCE"/*.proto "$ROOT/system/atlas/proto/atlas.proto" "$PROTO_GEN/"
 "$TEST_PYTHON" -m grpc_tools.protoc \
   -I "$PROTO_GEN" \
   --python_out="$PROTO_GEN" \
@@ -271,7 +273,7 @@ cp "$PROTO_SOURCE"/*.proto "$PROTO_GEN/"
 
 PYTHONPATH="$PROTO_GEN${PYTHONPATH:+:$PYTHONPATH}" "$TEST_PYTHON" - \
   "$KEYSTONE_ADDR" "$SENTINEL_ADDR" "$EXECUTOR_ADDR" "$BOOTSTRAP_FILE" \
-  "$OPERATOR_PASSWORD_FILE" "$ADMIN_TOKEN_FILE" "$LIAISON_ADDR" "$PILOT_ADDR" <<'PY'
+  "$OPERATOR_PASSWORD_FILE" "$ADMIN_TOKEN_FILE" "$LIAISON_ADDR" "$PILOT_ADDR" "$ATLAS_ADDR" <<'PY'
 import json
 import os
 import pathlib
@@ -289,7 +291,7 @@ import sentinel_pb2
 if not __debug__:
     raise SystemExit("the test requires Python assertions")
 
-keystone_endpoint, sentinel_endpoint, executor_endpoint, bootstrap_file, operator_password_file, admin_token_file, liaison_endpoint, pilot_endpoint = sys.argv[1:]
+keystone_endpoint, sentinel_endpoint, executor_endpoint, bootstrap_file, operator_password_file, admin_token_file, liaison_endpoint, pilot_endpoint, atlas_endpoint = sys.argv[1:]
 bootstrap_path = pathlib.Path(bootstrap_file)
 credentials = dict(
     line.split("=", 1)
@@ -338,6 +340,10 @@ with grpc.insecure_channel(keystone_endpoint) as channel:
         ),
         "Keystone allowed a session that requires a password change",
     )
+    expect_rpc_error(grpc.StatusCode.FAILED_PRECONDITION,
+        lambda: change_password.ChangePassword(keystone_pb2.ChangePassword_Request(
+            session_token=token, current_password=password, new_password=password), timeout=5),
+        "bootstrap rotation accepted the old password")
     new_admin_password = secrets.token_urlsafe(24)
     change_password.ChangePassword(
         keystone_pb2.ChangePassword_Request(
@@ -368,6 +374,67 @@ assert "admin" in response.user.roles, response.user
 user_token = user_response.session_token
 assert user_token, "Keystone returned an empty user session token"
 assert "user" in user_response.user.roles, user_response.user
+from concurrent import futures
+import sqlite3
+import atlas_pb2
+import atlas_pb2_grpc
+import voiceprint_pb2
+
+class Voiceprints:
+    def __init__(self):
+        self.samples = {}
+
+    def Enroll(self, request, context):
+        if request.user_id in self.samples or request.audio_data == rejected:
+            return voiceprint_pb2.Enroll_Response(success=False, error="sample rejected")
+        self.samples[request.user_id] = request.audio_data
+        if request.audio_data == lost_reply:
+            context.abort(grpc.StatusCode.UNAVAILABLE, "enrollment reply lost")
+        return voiceprint_pb2.Enroll_Response(success=True)
+
+    def DeleteEnrolled(self, request, context):
+        self.samples.pop(request.user_id, None)
+        return voiceprint_pb2.DeleteEnrolled_Response(success=True)
+
+voice = Voiceprints()
+original, rejected, lost_reply = (bytes([value]) * 3200 for value in range(3))
+server = grpc.server(futures.ThreadPoolExecutor(max_workers=2))
+contracts.add_RobonixServiceVoiceprintEnrollServicer_to_server(voice, server)
+contracts.add_RobonixServiceVoiceprintDeleteServicer_to_server(voice, server)
+ports = {operation: server.add_insecure_port("127.0.0.1:0") for operation in ("enroll", "delete")}
+server.start()
+try:
+    with grpc.insecure_channel(atlas_endpoint) as channel, grpc.insecure_channel(keystone_endpoint) as accounts:
+        atlas = atlas_pb2_grpc.AtlasStub(channel)
+        atlas.RegisterService(atlas_pb2.RegisterRequest(id="test-voice", namespace="robonix/service/voiceprint"))
+        for operation, port in ports.items():
+            atlas.DeclareCapability(atlas_pb2.DeclareCapabilityRequest(provider_id="test-voice",
+                contract_id=f"robonix/service/voiceprint/{operation}", transport=atlas_pb2.TRANSPORT_GRPC,
+                endpoint=f"127.0.0.1:{port}", params=atlas_pb2.TransportParams(grpc=atlas_pb2.GrpcParams(
+                    service_name=f"RobonixServiceVoiceprint{operation.title()}", method="Enroll" if operation == "enroll" else "DeleteEnrolled", proto_file="robonix_contracts.proto"))))
+        replace = contracts.RobonixSystemKeystoneReplaceVoiceprintStub(accounts).ReplaceVoiceprint
+        def enroll(audio):
+            return replace(keystone_pb2.ReplaceVoiceprint_Request(session_token=token, audio_data=audio), timeout=8)
+        admin_id = enroll(original).user.user_id
+        expect_rpc_error(grpc.StatusCode.FAILED_PRECONDITION, lambda: enroll(rejected), "bad replacement accepted")
+        expect_rpc_error(grpc.StatusCode.UNAVAILABLE, lambda: enroll(lost_reply), "lost enrollment reply ignored")
+        assert voice.samples == {admin_id: original}
+        delete = contracts.RobonixSystemKeystoneAdminDeleteUserStub(accounts).AdminDeleteUser
+        expect_rpc_error(grpc.StatusCode.PERMISSION_DENIED,
+            lambda: delete(keystone_pb2.AdminDeleteUser_Request(session_token=token, target_user_id=admin_id), timeout=5),
+            "last enabled administrator was deleted")
+        assert voice.samples == {admin_id: original}
+        with sqlite3.connect(bootstrap_path.parent / "keystone.db") as db:
+            db.execute("UPDATE voiceprint_previews SET provider_id = '' WHERE user_id = ?", (admin_id,))
+        unbind = contracts.RobonixSystemKeystoneUnbindVoiceprintStub(accounts).UnbindVoiceprint
+        expect_rpc_error(grpc.StatusCode.FAILED_PRECONDITION,
+            lambda: unbind(keystone_pb2.UnbindVoiceprint_Request(session_token=token), timeout=5),
+            "Keystone modified an enrollment without a recorded provider")
+        assert voice.samples == {admin_id: original}
+        atlas.Unregister(atlas_pb2.UnregisterRequest(id="test-voice"))
+finally:
+    server.stop(0).wait()
+print("PASS Keystone retained the original voiceprint after rejected replacement and account deletion")
 print("PASS Keystone authenticated the bootstrap administrator")
 print("PASS Keystone registered and authenticated a normal user")
 admin_token_path = pathlib.Path(admin_token_file)
@@ -648,16 +715,18 @@ if [[ -e "$SESSION_FILE" ]]; then
 fi
 echo "PASS rbnx logged in through Keystone and revoked the saved session"
 
-# Reload the shipped Webots seed through a fresh Executor, without starting a simulator.
-kill "$EXECUTOR_PID"
-wait "$EXECUTOR_PID" 2>/dev/null || true
-ROBONIX_WORKSPACE="$WORK" "$EXECUTOR_BIN" \
-  --atlas "$ATLAS_ADDR" --listen "$EXECUTOR_ADDR" \
-  --sentinel-listen "$SENTINEL_ADDR" \
-  --sentinel-rules "$ROOT/examples/webots/sentinel-rules.v1.srdl" \
-  --require-keystone false --id executor >"$EXECUTOR_LOG" 2>&1 &
-EXECUTOR_PID=$!
-wait_for_port "$EXECUTOR_ADDR" "$EXECUTOR_PID"
+restart_executor() {
+  kill "$EXECUTOR_PID"
+  wait "$EXECUTOR_PID" 2>/dev/null || true
+  ROBONIX_WORKSPACE="$WORK" "$EXECUTOR_BIN" \
+    --atlas "$ATLAS_ADDR" --listen "$EXECUTOR_ADDR" \
+    --sentinel-listen "$SENTINEL_ADDR" --sentinel-rules "$1" \
+    --require-keystone false --id executor >"$EXECUTOR_LOG" 2>&1 &
+  EXECUTOR_PID=$!
+  wait_for_port "$EXECUTOR_ADDR" "$EXECUTOR_PID"
+}
+
+restart_executor "$ROOT/examples/webots/sentinel-rules.v1.srdl"
 PYTHONPATH="$PROTO_GEN${PYTHONPATH:+:$PYTHONPATH}" "$TEST_PYTHON" - "$EXECUTOR_ADDR" "$WORK" <<'PYDEMO'
 import json
 import pathlib
@@ -687,8 +756,6 @@ PYDEMO
 echo "PASS Keystone, Liaison, Pilot, Sentinel, and Executor are connected"
 
 # After checks report violations while successful writes and dependent work continue.
-kill "$EXECUTOR_PID"
-wait "$EXECUTOR_PID" 2>/dev/null || true
 cat >"$WORK/after.srdl" <<'RULES'
 trigger [write_before, additional_write_check] before "robonix/system/executor/builtin/write_file";
 trigger [write_after, additional_write_check] after "robonix/system/executor/builtin/write_file";
@@ -707,12 +774,7 @@ rule additional_write_check {
     enforce allow;
 }
 RULES
-ROBONIX_WORKSPACE="$WORK" "$EXECUTOR_BIN" \
-  --atlas "$ATLAS_ADDR" --listen "$EXECUTOR_ADDR" \
-  --sentinel-listen "$SENTINEL_ADDR" --sentinel-rules "$WORK/after.srdl" \
-  --require-keystone false --id executor >"$EXECUTOR_LOG" 2>&1 &
-EXECUTOR_PID=$!
-wait_for_port "$EXECUTOR_ADDR" "$EXECUTOR_PID"
+restart_executor "$WORK/after.srdl"
 PYTHONPATH="$PROTO_GEN${PYTHONPATH:+:$PYTHONPATH}" "$TEST_PYTHON" - "$EXECUTOR_ADDR" "$WORK" <<'PYAFTER'
 import json
 import pathlib
@@ -768,8 +830,6 @@ print("PASS before checks gated writes and after checks reported without blockin
 PYAFTER
 
 # Capability hooks run through Executor before admission and after successful writes.
-kill "$EXECUTOR_PID"
-wait "$EXECUTOR_PID" 2>/dev/null || true
 cat >"$WORK/hooks.srdl" <<'RULES'
 trigger [deny_write, call_before, fail_hook, allow_write] before "robonix/system/executor/builtin/write_file";
 trigger call_after after "robonix/system/executor/builtin/write_file";
@@ -795,13 +855,13 @@ rule call_after {
     require false;
     enforce [call "robonix/system/executor/builtin/get_all_plans", report "after call"];
 }
+trigger halt while "robonix/system/executor/builtin/run_command";
+rule halt {
+    require false;
+    enforce [stop, call "robonix/system/executor/builtin/get_all_plans"];
+}
 RULES
-ROBONIX_WORKSPACE="$WORK" "$EXECUTOR_BIN" \
-  --atlas "$ATLAS_ADDR" --listen "$EXECUTOR_ADDR" \
-  --sentinel-listen "$SENTINEL_ADDR" --sentinel-rules "$WORK/hooks.srdl" \
-  --require-keystone false --id executor >"$EXECUTOR_LOG" 2>&1 &
-EXECUTOR_PID=$!
-wait_for_port "$EXECUTOR_ADDR" "$EXECUTOR_PID"
+restart_executor "$WORK/hooks.srdl"
 PYTHONPATH="$PROTO_GEN${PYTHONPATH:+:$PYTHONPATH}" "$TEST_PYTHON" - "$EXECUTOR_ADDR" "$WORK" <<'PYHOOKS'
 import json
 import pathlib
@@ -847,21 +907,22 @@ with grpc.insecure_channel(sys.argv[1]) as channel:
                 after = details[-1]
                 assert after["messages"] == ["after call"], after
                 assert after["calls"][0]["success"] is True, after
+    node = pilot_pb2.RtdlNode(node_kind=2, op_id="wait", description="stop the command and inspect plans", call=pilot_pb2.CapabilityCall(
+        call_id="stop-with-call", provider_id="executor", contract_id="robonix/system/executor/builtin/run_command",
+        args_json=json.dumps({"command": "sleep 20"})))
+    for attempt in range(3):
+        events = list(execute.Execute(pilot_pb2.Plan(plan_id=f"stop-with-call-{attempt}", nodes=[node]), timeout=10))
+        terminal = next(event.node_state for event in events if event.HasField("node_state") and event.node_state.HasField("leaf_result"))
+        assert not terminal.leaf_result.success, terminal
+        assert json.loads(terminal.operator_detail)["calls"][0]["success"] is True, terminal
 print("PASS hook builders retained denial, executed recorded calls, and reported dispatch failures")
 PYHOOKS
 
 # Exclusions span real execution and are released on successful or failed completion.
-kill "$EXECUTOR_PID"
-wait "$EXECUTOR_PID" 2>/dev/null || true
 cat >"$WORK/exclude.srdl" <<'RULES'
 exclude mutual "robonix/system/executor/builtin/run_command" "robonix/system/executor/builtin/write_file";
 RULES
-ROBONIX_WORKSPACE="$WORK" "$EXECUTOR_BIN" \
-  --atlas "$ATLAS_ADDR" --listen "$EXECUTOR_ADDR" \
-  --sentinel-listen "$SENTINEL_ADDR" --sentinel-rules "$WORK/exclude.srdl" \
-  --require-keystone false --id executor >"$EXECUTOR_LOG" 2>&1 &
-EXECUTOR_PID=$!
-wait_for_port "$EXECUTOR_ADDR" "$EXECUTOR_PID"
+restart_executor "$WORK/exclude.srdl"
 PYTHONPATH="$PROTO_GEN${PYTHONPATH:+:$PYTHONPATH}" "$TEST_PYTHON" - "$EXECUTOR_ADDR" "$WORK" <<'PYEXCLUDE'
 import concurrent.futures
 import json

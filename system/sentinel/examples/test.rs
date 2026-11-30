@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MulanPSL-2.0
+
 //! Standalone model evaluation using synthetic and recorded observations.
 
 use std::{env, time::Instant};

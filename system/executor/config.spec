@@ -1,13 +1,8 @@
 # Configuration of the `system.executor:` block in robonix_manifest.yaml.
 #
-# rbnx boot passes the whole block to robonix-executor as `--config-json` and
-# derives `--listen`, `--atlas` and `--log` from it. Only string values are
-# turned into flags; a key with another type is dropped silently. Every string
-# in the manifest has `$VAR` / `${VAR}` expanded first, and an unset variable
-# becomes an empty string.
-#
-# Executor also reads `require_keystone` and `verification` from the JSON.
-# A wrong type for either stops Executor at startup.
+# rbnx boot passes this block through --config-json and derives --listen,
+# --atlas and --log from it. It removes the Summarize API key from the JSON
+# and supplies it to Executor through SENTINEL_SUMMARIZE_API_KEY.
 #
 # `status: enabled | disabled` is read by rbnx, not by Executor. Executor
 # cannot be disabled; `status: disabled` stops the boot.
@@ -55,6 +50,25 @@ properties:
       Optional initial Sentinel rule file. Executor copies it to
       sentinel_rules only when the active rule file does not exist.
       ROBONIX_SENTINEL_RULES_SEED overrides this value.
+
+  sentinel_strategies:
+    type: object
+    description: >-
+      Observation strategies available to SRDL yield clauses. An empty
+      mapping disables strategies configured in the Executor YAML file.
+    properties:
+      Summarize:
+        type: object
+        properties:
+          api_base:
+            type: string
+            description: Chat completions API base URL including its version prefix.
+          model:
+            type: string
+            description: Model identifier sent to the endpoint.
+          api_key:
+            type: string
+            description: Bearer credential for the configured endpoint.
 
   atlas:
     type: string

@@ -102,13 +102,18 @@ impl PlanScheduler {
         Ok(ReceiverStream::new(rx))
     }
 
+    // A notification observes an existing stop. Sending another cancellation interrupts its corrective calls.
+    fn seal_cancelled(&mut self) {
+        self.cancelled = true;
+        self.input.seal();
+    }
+
     /// Seal input on cancellation or transport loss and retain ownership until all work drains.
     async fn cancel(&mut self) {
         if self.cancelled {
             return;
         }
-        self.cancelled = true;
-        self.input.seal();
+        self.seal_cancelled();
         self.runtime
             .cancel_plan_control(
                 &self.input.plan().plan_id,
@@ -288,7 +293,7 @@ impl PlanScheduler {
                 )
                 .await;
                 if self.runtime.is_cancelled(&self.input.plan().plan_id).await {
-                    self.cancel().await;
+                    self.seal_cancelled();
                 }
             } else if self.execution[index].immediate.is_some() && !self.execution[index].verifying
             {
@@ -324,11 +329,11 @@ impl PlanScheduler {
         let mut tick = tokio::time::interval(std::time::Duration::from_millis(10));
         loop {
             if self.runtime.is_cancelled(&self.input.plan().plan_id).await {
-                self.cancel().await;
+                self.seal_cancelled();
             }
             let progressed = self.schedule().await;
             if !self.cancelled && self.runtime.is_cancelled(&self.input.plan().plan_id).await {
-                self.cancel().await;
+                self.seal_cancelled();
                 continue;
             }
             if self.input.ended()
@@ -375,7 +380,7 @@ impl PlanScheduler {
                                             self.execution.push(Execution::default());
                                         } else {
                                             self.input.discard_last_node();
-                                            self.cancel().await;
+                                            self.seal_cancelled();
                                         }
                                     }
                                 }

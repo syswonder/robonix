@@ -121,6 +121,33 @@ fn is_skill_namespace(ns: &str) -> bool {
         || matches!(first, Some("skill"))
 }
 
+pub(crate) async fn with_deadline<T>(
+    deadline: Option<tokio::time::Instant>,
+    work: impl Future<Output = Result<T>>,
+) -> Result<T> {
+    match deadline {
+        Some(deadline) => {
+            anyhow::ensure!(
+                tokio::time::Instant::now() < deadline,
+                "capability deadline expired"
+            );
+            tokio::time::timeout_at(deadline, work)
+                .await
+                .context("capability deadline expired")?
+        }
+        None => work.await,
+    }
+}
+
+pub(crate) async fn release_channel(atlas: &mut AtlasClient, channel: &str) {
+    if !matches!(
+        tokio::time::timeout(Duration::from_secs(2), atlas.disconnect_capability(channel)).await,
+        Ok(Ok(_))
+    ) {
+        robonix_scribe::warn!("[executor] could not release Atlas channel {channel}");
+    }
+}
+
 /// Dispatch a single CapabilityCall and return its result.
 ///
 /// `self_provider_id` is the executor's own provider_id (used to short-circuit
@@ -152,18 +179,21 @@ pub async fn dispatch_with_timeout(
         return builtin::execute(call, runtime, self_provider_id, atlas, plan_id).await;
     }
 
-    if let Err(e) = ensure_skill_active(atlas, &call.provider_id).await {
+    let deadline = runtime.corrective_deadline();
+    if let Err(e) = ensure_skill_active(atlas, &call.provider_id, deadline).await {
         return error_result(call, format!("Driver(CMD_ACTIVATE) failed: {e:#}"));
     }
 
-    let (channel_id, endpoint, _params) = match atlas
-        .connect_capability(
+    let (channel_id, endpoint, _params) = match with_deadline(
+        deadline,
+        atlas.connect_capability(
             self_provider_id,
             &call.provider_id,
             &call.contract_id,
             atlas_pb::Transport::Mcp,
-        )
-        .await
+        ),
+    )
+    .await
     {
         Ok(triple) => triple,
         Err(e) => {
@@ -171,19 +201,28 @@ pub async fn dispatch_with_timeout(
         }
     };
 
-    let result = match timeout {
-        Some(duration) => match tokio::time::timeout(duration, mcp::execute(call, &endpoint)).await
-        {
-            Ok(result) => result,
-            Err(_) => error_result(
-                call,
-                format!("MCP call timed out after {}s", duration.as_secs()),
-            ),
-        },
-        None => mcp::execute(call, &endpoint).await,
+    let execute = async {
+        match timeout {
+            Some(duration) => {
+                match tokio::time::timeout(duration, mcp::execute(call, &endpoint)).await {
+                    Ok(result) => result,
+                    Err(_) => error_result(
+                        call,
+                        format!("MCP call timed out after {}s", duration.as_secs()),
+                    ),
+                }
+            }
+            None => mcp::execute(call, &endpoint).await,
+        }
     };
 
-    let _ = atlas.disconnect_capability(&channel_id).await;
+    let result = tokio::select! {
+        biased;
+        _ = runtime.wait_cancelled(plan_id), if runtime.corrective_deadline().is_some() => error_result(call, "corrective call cancelled".into()),
+        result = execute => result,
+    };
+
+    release_channel(atlas, &channel_id).await;
     result
 }
 
@@ -192,15 +231,21 @@ pub async fn dispatch_with_timeout(
 /// No-op for primitives, services, system providers, skills already in
 /// ACTIVE (per atlas), and skills already activated in this executor
 /// process (sticky cache).
-async fn ensure_skill_active(atlas: &mut AtlasClient, provider_id: &str) -> Result<()> {
+async fn ensure_skill_active(
+    atlas: &mut AtlasClient,
+    provider_id: &str,
+    deadline: Option<tokio::time::Instant>,
+) -> Result<()> {
     if already_activated(provider_id) {
         debug!("[skill-activate] {provider_id}: already activated, skipping CMD_ACTIVATE");
         return Ok(());
     }
-    let providers = atlas
-        .query_capabilities(provider_id, "", atlas_pb::Transport::Unspecified)
-        .await
-        .with_context(|| format!("query_capabilities({provider_id})"))?;
+    let providers = with_deadline(
+        deadline,
+        atlas.query_capabilities(provider_id, "", atlas_pb::Transport::Unspecified),
+    )
+    .await
+    .with_context(|| format!("query_capabilities({provider_id})"))?;
     let Some(provider) = providers.into_iter().next() else {
         info!(
             "[skill-activate] {provider_id}: not in atlas, letting connect_capability surface the error"
@@ -240,21 +285,23 @@ async fn ensure_skill_active(atlas: &mut AtlasClient, provider_id: &str) -> Resu
         .map(|c| c.contract_id.clone())
         .ok_or_else(|| anyhow::anyhow!("skill {provider_id} has no */driver capability"))?;
     let svc_name = contract_id_to_service_name(&driver_contract);
-    let (channel_id, endpoint, _) = atlas
-        .connect_capability(
+    let (channel_id, endpoint, _) = with_deadline(
+        deadline,
+        atlas.connect_capability(
             DEPLOY_CONSUMER_ID,
             provider_id,
             &driver_contract,
             atlas_pb::Transport::Grpc,
-        )
-        .await
-        .with_context(|| format!("ConnectCapability({driver_contract})"))?;
+        ),
+    )
+    .await
+    .with_context(|| format!("ConnectCapability({driver_contract})"))?;
     let normalized = if endpoint.starts_with("http") {
         endpoint
     } else {
         format!("http://{endpoint}")
     };
-    let result = async {
+    let result = with_deadline(deadline, async {
         let channel = Endpoint::new(normalized.clone())
             .with_context(|| format!("invalid driver endpoint '{normalized}'"))?
             .connect()
@@ -284,9 +331,9 @@ async fn ensure_skill_active(atlas: &mut AtlasClient, provider_id: &str) -> Resu
         })?
         .with_context(|| "Driver(CMD_ACTIVATE) RPC failed")?;
         Ok::<_, anyhow::Error>(resp.into_inner())
-    }
+    })
     .await;
-    let _ = atlas.disconnect_capability(&channel_id).await;
+    release_channel(atlas, &channel_id).await;
     let r = result?;
     if !r.ok {
         anyhow::bail!(

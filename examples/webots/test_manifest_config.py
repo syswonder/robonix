@@ -26,12 +26,15 @@ class WebotsDeployConfigTest(unittest.TestCase):
         self.assertEqual(primitive["tiago_chassis"]["config"], {})
         self.assertEqual(primitive["audio_client_bridge"]["config"], {})
 
-    def test_mapping_uses_deploy_owned_file(self):
+    def test_mapping_configuration_matches_each_deployment(self):
         mapping = entries(self.document, "service")["mapping"]["config"]
-        self.assertEqual(mapping["params_file"], "config/rtabmap_params.yaml")
-        self.assertNotIn("rtabmap_profile", mapping)
-        self.assertNotIn("rtabmap_params", mapping)
-        self.assertTrue((ROOT / mapping["params_file"]).is_file())
+        self.assertEqual(mapping["algo"], "slam_toolbox")
+        for manifest in ("robonix_manifest.scene-eval.yaml", "robonix_manifest.scene-eval.nav.yaml"):
+            with self.subTest(manifest=manifest):
+                document = yaml.safe_load((ROOT / manifest).read_text())
+                config = entries(document, "service")["mapping"]["config"]
+                self.assertEqual(config["params_file"], "config/rtabmap_params.yaml")
+                self.assertTrue((ROOT / config["params_file"]).is_file())
 
     def test_navigation_uses_deploy_owned_file(self):
         navigation = entries(self.document, "service")["nav2"]["config"]

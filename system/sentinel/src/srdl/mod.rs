@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MulanPSL-2.0
+
 //! SRDL syntax trees, parsing, traversal and source-located diagnostics.
 
 pub mod ast;

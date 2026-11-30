@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MulanPSL-2.0
+
 //! Extensible JSON processing for yielded rule inputs.
 
 mod summarize;

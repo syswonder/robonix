@@ -60,6 +60,8 @@ pub struct AuthSession {
 /// A private, owner-readable voiceprint sample used for profile preview.
 #[derive(Clone, PartialEq, Eq)]
 pub struct VoiceprintPreview {
+    /// Atlas identity of the service that holds this enrollment, if recorded.
+    pub provider_id: String,
     pub audio_data: Vec<u8>,
     pub sample_rate_hz: u32,
     pub updated_at_ms: u64,
@@ -153,7 +155,7 @@ impl KeystoneStore {
     }
 
     fn from_connection(
-        connection: Connection,
+        mut connection: Connection,
         voice_threshold: f32,
     ) -> Result<Self, KeystoneError> {
         connection.execute_batch(
@@ -202,6 +204,7 @@ impl KeystoneStore {
 
             CREATE TABLE IF NOT EXISTS voiceprint_previews (
                 user_id TEXT PRIMARY KEY REFERENCES users(user_id) ON DELETE CASCADE,
+                provider_id TEXT NOT NULL DEFAULT '',
                 audio_data BLOB NOT NULL,
                 sample_rate_hz INTEGER NOT NULL,
                 updated_at_ms INTEGER NOT NULL
@@ -216,6 +219,19 @@ impl KeystoneStore {
             VALUES ('signup_enabled', 'true');
             "#,
         )?;
+        let migration =
+            connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let has_provider: bool = migration.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('voiceprint_previews') WHERE name = 'provider_id')",
+            [], |row| row.get(0),
+        )?;
+        if !has_provider {
+            migration.execute(
+                "ALTER TABLE voiceprint_previews ADD COLUMN provider_id TEXT NOT NULL DEFAULT ''",
+                [],
+            )?;
+        }
+        migration.commit()?;
         Ok(Self {
             connection: Arc::new(Mutex::new(connection)),
             session_ttl_ms: DEFAULT_SESSION_TTL_MS,
@@ -328,7 +344,7 @@ impl KeystoneStore {
             )?;
             transaction.commit()?;
         }
-        self.issue_session(&user_id)
+        self.issue_session(&user_id, &password_hash)
     }
 
     /// Validate credentials and issue a new opaque session token.
@@ -349,10 +365,14 @@ impl KeystoneStore {
         if !enabled {
             return Err(KeystoneError::UserDisabled);
         }
-        self.issue_session(&user_id)
+        self.issue_session(&user_id, &password_hash)
     }
 
-    fn issue_session(&self, user_id: &str) -> Result<AuthSession, KeystoneError> {
+    fn issue_session(
+        &self,
+        user_id: &str,
+        password_hash: &str,
+    ) -> Result<AuthSession, KeystoneError> {
         let mut token_bytes = [0_u8; 32];
         rand::rng().fill_bytes(&mut token_bytes);
         let token = URL_SAFE_NO_PAD.encode(token_bytes);
@@ -365,12 +385,22 @@ impl KeystoneStore {
             "DELETE FROM sessions WHERE revoked = 1 OR expires_at_ms <= ?1",
             params![created_at_ms],
         )?;
-        transaction.execute(
+        let inserted = transaction.execute(
             "INSERT INTO sessions(
                 token_hash, user_id, created_at_ms, expires_at_ms, last_seen_at_ms, revoked
-             ) VALUES (?1, ?2, ?3, ?4, ?3, 0)",
-            params![token_hash, user_id, created_at_ms, expires_at_ms],
+             ) SELECT ?1, user_id, ?3, ?4, ?3, 0 FROM users
+               WHERE user_id = ?2 AND enabled = 1 AND password_hash = ?5",
+            params![
+                token_hash,
+                user_id,
+                created_at_ms,
+                expires_at_ms,
+                password_hash
+            ],
         )?;
+        if inserted == 0 {
+            return Err(KeystoneError::AuthenticationFailed);
+        }
         transaction.commit()?;
         drop(connection);
         Ok(AuthSession {
@@ -440,16 +470,23 @@ impl KeystoneStore {
         if !verify_password(current_password, &password_hash)? {
             return Err(KeystoneError::AuthenticationFailed);
         }
+        if password_change_required && current_password == new_password {
+            return Err(KeystoneError::PasswordChangeRequired);
+        }
         let new_hash = hash_password(new_password)?;
         let current_token_hash = hash_session_token(token);
         let mut connection = self.connection()?;
         let transaction = connection.transaction()?;
-        transaction.execute(
+        authenticate_session_on(&transaction, token)?;
+        let changed = transaction.execute(
             "UPDATE users
                 SET password_hash = ?2, password_change_required = 0, updated_at_ms = ?3
-              WHERE user_id = ?1",
-            params![user.user_id, new_hash, now_ms()],
+              WHERE user_id = ?1 AND password_hash = ?4",
+            params![user.user_id, new_hash, now_ms(), password_hash],
         )?;
+        if changed == 0 {
+            return Err(KeystoneError::AuthenticationFailed);
+        }
         transaction.execute(
             "UPDATE sessions SET revoked = 1
               WHERE user_id = ?1 AND token_hash <> ?2",
@@ -527,12 +564,7 @@ impl KeystoneStore {
     ) -> Result<(), KeystoneError> {
         let mut connection = self.connection()?;
         let transaction = connection.transaction()?;
-        require_admin_on(&transaction, admin_token)?;
-        let target = user_by_id(&transaction, target_user_id)?
-            .ok_or_else(|| KeystoneError::UserNotFound(target_user_id.to_string()))?;
-        if target.is_admin() {
-            ensure_another_enabled_admin_on(&transaction, target_user_id)?;
-        }
+        admin_voiceprint_target(&transaction, admin_token, target_user_id, true)?;
         let changed = transaction.execute(
             "DELETE FROM users WHERE user_id = ?1",
             params![target_user_id],
@@ -563,7 +595,18 @@ impl KeystoneStore {
         audio_data: &[u8],
         sample_rate_hz: u32,
     ) -> Result<User, KeystoneError> {
-        let user = self.authenticate(token)?;
+        self.replace_voiceprint_from(token, external_subject_id, audio_data, sample_rate_hz, "")
+    }
+
+    /// Keep the Atlas identity with the sample so later changes reach the same service.
+    pub fn replace_voiceprint_from(
+        &self,
+        token: &str,
+        external_subject_id: &str,
+        audio_data: &[u8],
+        sample_rate_hz: u32,
+        provider_id: &str,
+    ) -> Result<User, KeystoneError> {
         let subject = external_subject_id.trim();
         if subject.is_empty() {
             return Err(KeystoneError::InvalidVoiceprintSubject);
@@ -571,6 +614,7 @@ impl KeystoneStore {
         let now = now_ms();
         let mut connection = self.connection()?;
         let transaction = connection.transaction()?;
+        let user = authenticate_on(&transaction, token)?;
         transaction.execute(
             "DELETE FROM credentials
               WHERE user_id = ?1 AND kind = 'voiceprint' AND provider_id = 'voiceprint'",
@@ -596,17 +640,19 @@ impl KeystoneStore {
         }
         transaction.execute(
             "INSERT INTO voiceprint_previews(
-                user_id, audio_data, sample_rate_hz, updated_at_ms
-             ) VALUES (?1, ?2, ?3, ?4)
+                user_id, audio_data, sample_rate_hz, updated_at_ms, provider_id
+             ) VALUES (?1, ?2, ?3, ?4, ?5)
              ON CONFLICT(user_id) DO UPDATE SET
+                provider_id = excluded.provider_id,
                 audio_data = excluded.audio_data,
                 sample_rate_hz = excluded.sample_rate_hz,
                 updated_at_ms = excluded.updated_at_ms",
-            params![user.user_id, audio_data, sample_rate_hz, now],
+            params![user.user_id, audio_data, sample_rate_hz, now, provider_id],
         )?;
+        let updated =
+            user_by_id(&transaction, &user.user_id)?.ok_or(KeystoneError::AuthenticationFailed)?;
         transaction.commit()?;
-        drop(connection);
-        self.get_user(&user.user_id)
+        Ok(updated)
     }
 
     /// Read only the logged-in account's saved voiceprint preview.
@@ -614,23 +660,25 @@ impl KeystoneStore {
         &self,
         token: &str,
     ) -> Result<Option<VoiceprintPreview>, KeystoneError> {
-        let user = self.authenticate(token)?;
-        self.connection()?
-            .query_row(
-                "SELECT audio_data, sample_rate_hz, updated_at_ms
-                   FROM voiceprint_previews
-                  WHERE user_id = ?1",
-                params![user.user_id],
-                |row| {
-                    Ok(VoiceprintPreview {
-                        audio_data: row.get(0)?,
-                        sample_rate_hz: row.get(1)?,
-                        updated_at_ms: row.get(2)?,
-                    })
-                },
-            )
-            .optional()
-            .map_err(Into::into)
+        let connection = self.connection()?;
+        let user = authenticate_on(&connection, token)?;
+        preview_on(&connection, &user.user_id)
+    }
+
+    /// Read the authorized account and its recovery sample before changing an external enrollment.
+    pub fn voiceprint_for_change(
+        &self,
+        token: &str,
+        target: Option<&str>,
+        delete_user: bool,
+    ) -> Result<(User, Option<VoiceprintPreview>), KeystoneError> {
+        let connection = self.connection()?;
+        let user = match target {
+            Some(id) => admin_voiceprint_target(&connection, token, id, delete_user)?,
+            None => authenticate_on(&connection, token)?,
+        };
+        let preview = preview_on(&connection, &user.user_id)?;
+        Ok((user, preview))
     }
 
     fn bind_voiceprint_for_user(
@@ -817,6 +865,44 @@ fn require_admin_on(connection: &Connection, token: &str) -> Result<User, Keysto
         return Err(KeystoneError::AdminRequired);
     }
     Ok(user)
+}
+
+fn preview_on(
+    connection: &Connection,
+    user_id: &str,
+) -> Result<Option<VoiceprintPreview>, KeystoneError> {
+    connection
+        .query_row(
+            "SELECT audio_data, sample_rate_hz, updated_at_ms, provider_id
+                   FROM voiceprint_previews
+                  WHERE user_id = ?1",
+            params![user_id],
+            |row| {
+                Ok(VoiceprintPreview {
+                    provider_id: row.get(3)?,
+                    audio_data: row.get(0)?,
+                    sample_rate_hz: row.get(1)?,
+                    updated_at_ms: row.get(2)?,
+                })
+            },
+        )
+        .optional()
+        .map_err(Into::into)
+}
+
+fn admin_voiceprint_target(
+    connection: &Connection,
+    admin_token: &str,
+    target_user_id: &str,
+    deleting: bool,
+) -> Result<User, KeystoneError> {
+    require_admin_on(connection, admin_token)?;
+    let target = user_by_id(connection, target_user_id)?
+        .ok_or_else(|| KeystoneError::UserNotFound(target_user_id.to_string()))?;
+    if deleting && target.is_admin() {
+        ensure_another_enabled_admin_on(connection, target_user_id)?;
+    }
+    Ok(target)
 }
 
 fn ensure_another_enabled_admin_on(
@@ -1072,14 +1158,14 @@ mod tests {
                 "admin",
                 "Administrator",
                 "admin@example.com",
-                ADMIN_PASSWORD,
+                USER_PASSWORD,
                 true,
             )
             .expect("bootstrap")
             .expect("created");
-        let admin = store.login("admin", ADMIN_PASSWORD).expect("admin login");
+        let admin = store.login("admin", USER_PASSWORD).expect("admin login");
         store
-            .change_password(&admin.token, ADMIN_PASSWORD, ADMIN_PASSWORD)
+            .change_password(&admin.token, USER_PASSWORD, ADMIN_PASSWORD)
             .expect("clear bootstrap password requirement");
         (store, admin)
     }
@@ -1302,6 +1388,19 @@ mod tests {
     }
 
     #[test]
+    fn opens_existing_voiceprint_previews_without_changing_the_sample() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch("CREATE TABLE voiceprint_previews (user_id TEXT PRIMARY KEY, audio_data BLOB, sample_rate_hz INTEGER, updated_at_ms INTEGER);
+            INSERT INTO voiceprint_previews VALUES ('existing', X'0102', 16000, 1);").unwrap();
+        let store = KeystoneStore::from_connection(db, DEFAULT_VOICE_THRESHOLD).unwrap();
+        let preview = preview_on(&store.connection().unwrap(), "existing")
+            .unwrap()
+            .unwrap();
+        assert_eq!(preview.audio_data, [1, 2]);
+        assert!(preview.provider_id.is_empty());
+    }
+
+    #[test]
     fn voiceprint_preview_is_private_and_removed_with_binding() {
         let (store, _) = store_with_admin();
         let alice = store
@@ -1372,8 +1471,12 @@ mod tests {
             Err(KeystoneError::PasswordChangeRequired)
         ));
 
+        assert!(matches!(
+            store.change_password(&admin.token, ADMIN_PASSWORD, ADMIN_PASSWORD),
+            Err(KeystoneError::PasswordChangeRequired)
+        ));
         store
-            .change_password(&admin.token, ADMIN_PASSWORD, ADMIN_PASSWORD)
+            .change_password(&admin.token, ADMIN_PASSWORD, USER_PASSWORD)
             .expect("change password");
         assert!(store.authenticate(&admin.token).is_ok());
     }

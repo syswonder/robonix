@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MulanPSL-2.0
+
 //! Shared input discovery and acquisition queue for SRDL lifecycle checks.
 
 mod context;

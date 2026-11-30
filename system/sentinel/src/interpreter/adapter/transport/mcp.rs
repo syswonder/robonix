@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MulanPSL-2.0
+
 //! MCP response acquisition without SRDL selection or type coercion.
 
 use std::future::Future;
@@ -76,6 +78,7 @@ async fn connect(endpoint: &str) -> Result<McpClient> {
         let program = parts.next().context("empty MCP stdio command")?;
         let mut command = tokio::process::Command::new(program);
         command
+            .env_remove("ROBONIX_KEYSTONE_BOOTSTRAP_ADMIN_PASSWORD")
             .env_remove("SENTINEL_SUMMARIZE_API_KEY")
             .args(parts)
             .kill_on_drop(true);

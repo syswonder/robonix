@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MulanPSL-2.0
+
 //! Runtime trigger matching of SRDL rules.
 
 use crate::srdl::ast::*;

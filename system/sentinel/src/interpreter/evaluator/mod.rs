@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MulanPSL-2.0
+
 //! Shared rule-check submission and atomic SRDL condition evaluation.
 
 pub mod expression;
@@ -140,6 +142,8 @@ pub(super) struct Check {
     key: CallKey,
     /// Generation rejecting late work when the same key is reused.
     check_id: u64,
+    /// End of the check budget, measured from submission.
+    deadline: Instant,
     /// Contract used to select rules for this event.
     capability: String,
     /// An explicit subset for independently scheduled while rules; None matches all triggers.
@@ -241,10 +245,10 @@ impl<'a> RuleEvaluator<'a> {
         rules: Option<Vec<usize>>,
     ) -> Result<Evaluation, Error> {
         let (sender, permits) = queue;
-        let permit = permits
-            .clone()
-            .acquire_owned()
+        let deadline = Instant::now() + RULE_TIMEOUT;
+        let permit = tokio::time::timeout_at(deadline, permits.clone().acquire_owned())
             .await
+            .map_err(|_| Error::Pool("Sentinel check timed out waiting for capacity"))?
             .expect("private check semaphore stays open");
         let check_id = NEXT_CHECK_ID.fetch_add(1, Ordering::Relaxed);
         // Keep cancellation ownership local so no state survives the check future.
@@ -253,6 +257,7 @@ impl<'a> RuleEvaluator<'a> {
         let check = Check {
             key: (plan_id.to_owned(), call_id.to_owned(), timing),
             check_id,
+            deadline,
             capability: capability.to_owned(),
             rules,
             consumer: consumer.to_owned(),
@@ -261,12 +266,17 @@ impl<'a> RuleEvaluator<'a> {
             reply,
             permit,
         };
-        if sender.send(check).await.is_err() {
-            return Err(Error::Pool("Sentinel check pool stopped"));
-        }
-        receive
-            .await
-            .unwrap_or_else(|_| Err(Error::Pool("Sentinel rule check stopped")))
+        tokio::time::timeout_at(deadline, async move {
+            sender
+                .send(check)
+                .await
+                .map_err(|_| Error::Pool("Sentinel check pool stopped"))?;
+            receive
+                .await
+                .unwrap_or(Err(Error::Pool("Sentinel rule check stopped")))
+        })
+        .await
+        .map_err(|_| Error::Pool("Sentinel overall check timed out"))?
     }
 
     fn new(program: &'a Program, adapter: &'a InputAdapter) -> Self {
@@ -330,6 +340,7 @@ impl<'a> RuleEvaluator<'a> {
         let Check {
             key,
             check_id,
+            deadline,
             capability,
             rules,
             consumer,
@@ -387,7 +398,7 @@ impl<'a> RuleEvaluator<'a> {
                 reply,
                 owner: cancel.clone(),
                 cancellation,
-                deadline: Instant::now() + RULE_TIMEOUT,
+                deadline,
             },
         );
         let cancelled_key = key.clone();

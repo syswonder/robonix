@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MulanPSL-2.0
+
 use super::{Error, ErrorKind};
 use logos::{Lexer, Logos};
 use nom::Input;

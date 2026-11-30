@@ -103,7 +103,12 @@ pub struct Args {
     pub sentinel_rules_seed: Option<PathBuf>,
 
     /// API key for an enabled Sentinel Summarize strategy.
-    #[arg(long, env = "SENTINEL_SUMMARIZE_API_KEY", hide_env_values = true)]
+    #[arg(
+        long,
+        env = "SENTINEL_SUMMARIZE_API_KEY",
+        hide = true,
+        hide_env_values = true
+    )]
     pub summarize_api_key: Option<String>,
 
     /// Require a live Keystone session for plan execution and plan-control requests.

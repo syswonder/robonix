@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MulanPSL-2.0
+
 //! Static checks for trigger references and binding types, without resolving source schemas.
 
 use std::collections::{BTreeMap, HashMap};

@@ -66,11 +66,27 @@ pub async fn run_until_terminal(
             &call.provider_id,
             &group.status_contract,
             &run_id,
+            runtime,
+            &node.plan_id,
             atlas,
         )
         .await
         {
             Ok(s) => s,
+            Err(_) if runtime.is_cancelled(&node.plan_id).await => {
+                runtime
+                    .cancel_async_call_for_plan(
+                        &node.plan_id,
+                        &call.call_id,
+                        self_provider_id,
+                        atlas,
+                    )
+                    .await;
+                return (
+                    canceled_result(call, "plan was cancelled"),
+                    RtdlNodeStateEnum::Canceled as u32,
+                );
+            }
             Err(e) => {
                 let error = format!("status poll failed for {}: {e:#}", call.contract_id);
                 warn!("[executor] {error}");
@@ -103,6 +119,8 @@ async fn poll_status(
     provider_id: &str,
     status_contract: &str,
     run_id: &str,
+    runtime: &PlanRuntime,
+    plan_id: &str,
     atlas: &mut AtlasClient,
 ) -> anyhow::Result<String> {
     let args = if run_id.is_empty() {
@@ -116,16 +134,23 @@ async fn poll_status(
         contract_id: status_contract.to_string(),
         args_json: args,
     };
-    let (channel_id, endpoint, _) = atlas
-        .connect_capability(
+    let (channel_id, endpoint, _) = dispatch::with_deadline(
+        runtime.corrective_deadline(),
+        atlas.connect_capability(
             consumer_id,
             provider_id,
             status_contract,
             atlas_pb::Transport::Mcp,
-        )
-        .await?;
-    let result = crate::dispatch::mcp::execute(&status_call, &endpoint).await;
-    let _ = atlas.disconnect_capability(&channel_id).await;
+        ),
+    )
+    .await?;
+    let result = tokio::select! {
+        biased;
+        _ = runtime.wait_cancelled(plan_id) => None,
+        result = crate::dispatch::mcp::execute(&status_call, &endpoint) => Some(result),
+    };
+    dispatch::release_channel(atlas, &channel_id).await;
+    let result = result.ok_or_else(|| anyhow::anyhow!("plan was cancelled"))?;
     if result.success {
         Ok(result.output)
     } else {

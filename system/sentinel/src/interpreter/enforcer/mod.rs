@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MulanPSL-2.0
+
 //! Ordered hook execution and accumulated capability-call feedback.
 
 mod builder;

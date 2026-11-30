@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MulanPSL-2.0
+
 //! Typed gRPC acquisition for the supported system snapshot contracts.
 
 use anyhow::{Context, Result, bail};

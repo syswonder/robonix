@@ -8,6 +8,7 @@ system:
     listen: 0.0.0.0:50051
     log: info
   executor:
+    sentinel_rules_seed: ../empty.srdl
     listen: 127.0.0.1:50061
     log: info
   soma:

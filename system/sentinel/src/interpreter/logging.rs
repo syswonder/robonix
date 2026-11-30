@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MulanPSL-2.0
+
 //! Best-effort check logging without synchronous writes on the evaluation path.
 
 use std::sync::{

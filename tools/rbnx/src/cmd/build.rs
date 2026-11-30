@@ -4,9 +4,9 @@
 use anyhow::{Context, Result};
 use robonix_cli::manifest;
 use robonix_cli::output;
+use robonix_cli::process::package_command;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 const RBNX_BUILD_DIR: &str = "rbnx-build";
 const RBNX_BUILT_STAMP: &str = "rbnx-build/.rbnx-built";
@@ -16,7 +16,7 @@ pub fn build_stamp_path(package_root: &Path) -> PathBuf {
 }
 
 fn run_build_shell(package_root: &Path, body: &str, clean: bool) -> Result<()> {
-    let mut cmd = Command::new("bash");
+    let mut cmd = package_command("bash");
     cmd.arg("-c").arg(body);
     cmd.current_dir(package_root);
     cmd.env("RBNX_PACKAGE_ROOT", package_root.as_os_str());

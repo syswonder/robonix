@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MulanPSL-2.0
+
 //! Capability transport calls and connection cleanup, independent of SRDL rules.
 
 use std::{future::Future, time::Duration};

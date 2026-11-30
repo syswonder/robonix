@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MulanPSL-2.0
+
 //! SRDL interpretation and enforcement decisions.
 
 pub mod adapter;
@@ -88,17 +90,7 @@ impl SrdlInterpreter {
         client: AtlasClient,
         strategy_config: StrategyConfig,
     ) -> Result<Self, LoadError> {
-        let program = Arc::new(srdl::parse(source)?);
-        TypeChecker::check(&program)?;
-        let strategies = Strategies::initialize(strategy_config)?;
-        strategies.validate(&program)?;
-        let adapter = InputAdapter::new(client).with_strategies(strategies);
-        Ok(Self {
-            exclusions: ExclusionChecker::new(&program.excludes),
-            evaluator: RuleEvaluator::start(adapter, program.clone()),
-            enforcer: Enforcer::new(&program),
-            program,
-        })
+        Self::load_using(source, client, || Strategies::initialize(strategy_config))
     }
 
     /// Load SRDL with strategy implementations supplied by the embedding runtime.
@@ -107,8 +99,17 @@ impl SrdlInterpreter {
         client: AtlasClient,
         strategies: Strategies,
     ) -> Result<Self, LoadError> {
+        Self::load_using(source, client, || Ok(strategies))
+    }
+
+    fn load_using(
+        source: &str,
+        client: AtlasClient,
+        strategies: impl FnOnce() -> anyhow::Result<Strategies>,
+    ) -> Result<Self, LoadError> {
         let program = Arc::new(srdl::parse(source)?);
         TypeChecker::check(&program)?;
+        let strategies = strategies()?;
         strategies.validate(&program)?;
         let adapter = InputAdapter::new(client).with_strategies(strategies);
         Ok(Self {

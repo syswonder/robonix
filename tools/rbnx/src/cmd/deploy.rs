@@ -181,7 +181,7 @@ mod tests {
     use super::*;
 
     fn git(dir: &Path, args: &[&str]) {
-        let ok = std::process::Command::new("git")
+        let ok = robonix_cli::process::package_command("git")
             .args(args)
             .current_dir(dir)
             .output()
@@ -225,7 +225,7 @@ mod tests {
         assert!(clean.contains("original:"), "{clean}");
         assert!(clean.contains("branch: main"), "{clean}");
         assert!(clean.contains("locked:"), "{clean}");
-        let head = std::process::Command::new("git")
+        let head = robonix_cli::process::package_command("git")
             .args(["rev-parse", "HEAD"])
             .current_dir(&pkg)
             .output()
@@ -846,7 +846,7 @@ struct ResolvedPackage {
 /// device the project's own reproducibility record uses for its overlays.
 fn git_state(dir: &Path) -> (Option<String>, Option<String>) {
     let run = |args: &[&str]| -> Option<String> {
-        std::process::Command::new("git")
+        robonix_cli::process::package_command("git")
             .args(args)
             .current_dir(dir)
             .output()
@@ -1190,6 +1190,9 @@ async fn spawn_system_binary(
     // escapes to the terminal.  Structured logs from within the binary
     // also go through Scribe via the `log` facade auto-init.
     let mut cmd = Command::new(bin);
+    if name != "keystone" {
+        cmd.env_remove("ROBONIX_KEYSTONE_BOOTSTRAP_ADMIN_PASSWORD");
+    }
     if name == "executor" {
         if let Some(key) = summarize_key {
             cmd.env(SUMMARIZE_KEY_ENV, key);
@@ -1300,8 +1303,7 @@ async fn spawn_soma_binary(
     // tokio::process::Command is a thin wrapper over std::process,
     // but pre_exec lives on the std side. We prime the std Command
     // via .as_std_mut() below.
-    let mut cmd = Command::new(bin);
-    cmd.env_remove(SUMMARIZE_KEY_ENV);
+    let mut cmd = Command::from(robonix_cli::process::package_command(bin));
     for a in args {
         cmd.arg(a);
     }
@@ -1514,9 +1516,8 @@ async fn spawn_package(
     // (0.0.0.0) is rewritten to a dialable loopback for the provider; an
     // in-container driver further overrides this via ROBONIX_SIM_ATLAS.
     let provider_atlas = env.atlas_endpoint.replacen("0.0.0.0", "127.0.0.1", 1);
-    let mut cmd = Command::new(&rbnx_bin);
-    cmd.env_remove(SUMMARIZE_KEY_ENV)
-        .arg("start")
+    let mut cmd = Command::from(robonix_cli::process::package_command(&rbnx_bin));
+    cmd.arg("start")
         .arg("-p")
         .arg(pkg_path.as_os_str())
         .arg("--endpoint")

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MulanPSL-2.0
+
 use super::*;
 use crate::srdl::ast::TriggerTiming;
 use robonix_atlas::{
@@ -35,6 +37,7 @@ fn register(
     evaluator.register(Check {
         key: key.clone(),
         check_id,
+        deadline: Instant::now() + RULE_TIMEOUT,
         capability: "robot/pick".into(),
         rules: None,
         consumer: "test".into(),
@@ -482,4 +485,24 @@ mod expression {
             Err(Error::AbsentOption)
         );
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn queue_contention_uses_the_rule_deadline() {
+    let (tx, _rx) = mpsc::channel(1);
+    let queue = (tx, Arc::new(Semaphore::new(0)));
+    let start = Instant::now();
+    let result = RuleEvaluator::check(
+        &queue,
+        "plan",
+        "call",
+        "capability",
+        "consumer",
+        &Value::Null,
+        TriggerTiming::Before,
+        None,
+    )
+    .await;
+    assert!(matches!(result, Err(Error::Pool(_))));
+    assert_eq!(Instant::now() - start, RULE_TIMEOUT);
 }

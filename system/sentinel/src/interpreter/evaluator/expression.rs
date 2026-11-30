@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MulanPSL-2.0
+
 //! Pure expression evaluation over already acquired scalar and optional inputs.
 
 use std::{collections::BTreeMap, sync::Arc};

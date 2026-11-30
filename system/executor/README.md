@@ -20,7 +20,7 @@ cargo build -p robonix-executor
 | `--sentinel-listen` | `ROBONIX_SENTINEL_LISTEN` | Loopback-only Sentinel management gRPC; port defaults to Executor's port plus one |
 | `--sentinel-rules` | `ROBONIX_SENTINEL_RULES` | Sentinel SRDL source; defaults to `$ROBONIX_DATA_DIR/sentinel-rules.srdl` |
 | `--sentinel-rules-seed` | `ROBONIX_SENTINEL_RULES_SEED` | Optional policy copied only when the active rule file is absent |
-| `--summarize-api-key` | `SENTINEL_SUMMARIZE_API_KEY` | Credential for an enabled Sentinel Summarize strategy |
+| — | `SENTINEL_SUMMARIZE_API_KEY` | Credential for an enabled Sentinel Summarize strategy |
 | `--require-keystone` | `ROBONIX_EXECUTOR_REQUIRE_KEYSTONE` | Require a live Keystone session for execution and plan control |
 | `--id` | `ROBONIX_EXECUTOR_PROVIDER_ID` | Provider id `executor` |
 | `--config` | `ROBONIX_CONFIG_PATH` | Optional YAML with a subset of the same settings |
@@ -59,13 +59,16 @@ system:
 
 `api_base` includes the version prefix, for example `https://api.openai.com/v1`.
 `rbnx` expands the variables and passes the key in Executor's environment. For a
-direct launch, `--summarize-api-key` takes precedence over the environment
-variable and the configured key. Direct YAML takes resolved values. An empty
+direct launch, set `SENTINEL_SUMMARIZE_API_KEY`. The deprecated
+`--summarize-api-key` argument exposes its value in the process list.
+Remote model endpoints require HTTPS. Loopback endpoints also accept HTTP. Direct YAML takes resolved values. An empty
 manifest mapping disables strategies configured in YAML.
 
 A `before` rule can deny dispatch. A `while` rule runs throughout the call.
 Its `interval` factor (default 5) multiplies the rule's average check time.
 A `stop`, an unavailable while check, or a failed while hook cancels the plan.
+When a rule combines `stop` and `call`, the plan stops first. Its corrective
+call has five seconds to finish and a later cancellation interrupts it.
 An `after` rule runs only on success and reports violations in node feedback.
 
 The `call` hook takes empty arguments and requires one matching MCP provider.

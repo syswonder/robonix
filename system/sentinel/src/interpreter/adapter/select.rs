@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MulanPSL-2.0
+
 //! Field traversal and unique array selection over capability response JSON.
 
 use serde_json::Value;
