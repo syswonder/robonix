@@ -21,10 +21,10 @@ Lead maintainer: Yulong Han ([@enkerewpo](https://github.com/enkerewpo), wheatfo
 | liaison | Human interaction (chat / voice / TUI) | `system/liaison` | Kaile Liu ([@kaileliu](https://github.com/kaileliu)) | [#70](https://github.com/syswonder/robonix/issues/70) |
 | scene | Scene state, semantic map, object registry | `system/scene` | Feiyang Li ([@HeartLinked](https://github.com/HeartLinked), lifeiyang@zju.edu.cn) | [#42](https://github.com/syswonder/robonix/issues/42) |
 | soma | Robot self-description (body model) | `system/soma` | Yanting Chen ([@Chenyantt](https://github.com/Chenyantt)) | - |
-| sentinel | Rule-based safety gate before dispatch | `system/sentinel` | Zhaobo Zhang ([@HustWolfzzb](https://github.com/HustWolfzzb), hustwolfzzb@gmail.com) | [#69](https://github.com/syswonder/robonix/issues/69) |
+| sentinel | Rule-based safety gate before dispatch | `system/sentinel` | Jingxuan Liu ([@PKTH-Jx](https://github.com/PKTH-Jx)) | [#69](https://github.com/syswonder/robonix/issues/69) |
 | scribe | Structured logging / replay / audit | `system/scribe` | Yunlong Hou ([@ohhhHwH](https://github.com/ohhhHwH)) | [#63](https://github.com/syswonder/robonix/issues/63) |
 | vitals | Power and component-health monitoring | `system/vitals` | Jinyang Xu ([@AuYang261](https://github.com/AuYang261)) | [#68](https://github.com/syswonder/robonix/issues/68) |
-| keystone | Identity, config, access policy | `system/keystone` | Kaile Liu ([@kaileliu](https://github.com/kaileliu)) | [#67](https://github.com/syswonder/robonix/issues/67) |
+| keystone | Identity, config, access policy | `system/keystone` | Jingxuan Liu ([@PKTH-Jx](https://github.com/PKTH-Jx)) | [#67](https://github.com/syswonder/robonix/issues/67) |
 | nexus | gRPC / MCP / ROS 2 comms libraries | `system/nexus` | Jun Zeng ([@ZZJJWarth](https://github.com/ZZJJWarth)) | - |
 | chronos | Unified clock / timestamp alignment | `system/chronos` | _unassigned_ | [#62](https://github.com/syswonder/robonix/issues/62) |
 
