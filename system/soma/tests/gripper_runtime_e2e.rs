@@ -48,6 +48,20 @@ async fn spawn_test_atlas() -> AtlasClient {
     atlas
         .declare_capability(
             "jodell_gripper",
+            "robonix/lifecycle/driver",
+            atlas_pb::Transport::Grpc,
+            "127.0.0.1:1",
+            atlas_client::grpc_params(
+                "capabilities/lifecycle/driver.v1.toml",
+                "robonix.contracts.RobonixLifecycleDriver",
+                "/robonix.contracts.RobonixLifecycleDriver/Driver",
+            ),
+        )
+        .await
+        .expect("declare gripper shared Driver");
+    atlas
+        .declare_capability(
+            "jodell_gripper",
             "robonix/primitive/gripper/state",
             atlas_pb::Transport::Ros2,
             "/jodell_gripper/state",
@@ -55,6 +69,14 @@ async fn spawn_test_atlas() -> AtlasClient {
         )
         .await
         .expect("declare gripper/state");
+    atlas
+        .set_lifecycle_state(
+            "jodell_gripper",
+            atlas_pb::LifecycleState::StateInactive,
+            "",
+        )
+        .await
+        .expect("initialize gripper provider");
     atlas
         .set_lifecycle_state("jodell_gripper", atlas_pb::LifecycleState::StateActive, "")
         .await
