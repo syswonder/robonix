@@ -1662,6 +1662,7 @@ fn apply_pilot_catalog_env(cmd: &mut Command, catalog: &CatalogInfo) {
     );
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn spawn_system_binary(
     log_dir: &Path,
     session_dir: &Path,
