@@ -30,7 +30,7 @@ use tonic::{Request, Response, Status};
 use crate::pb::contracts::robonix_system_keystone_get_profile_client::RobonixSystemKeystoneGetProfileClient;
 use crate::pb::contracts::robonix_system_sentinel_list_rules_server::RobonixSystemSentinelListRules;
 use crate::pb::contracts::robonix_system_sentinel_replace_rules_server::RobonixSystemSentinelReplaceRules;
-use crate::pb::keystone::{GetProfileRequest, User};
+use crate::pb::keystone::GetProfileRequest;
 use crate::pb::sentinel::{
     ListRulesRequest, ListRulesResponse, ReplaceRulesRequest, ReplaceRulesResponse,
 };
@@ -41,15 +41,21 @@ const ADMIN_RPC_TIMEOUT: Duration = Duration::from_secs(2);
 pub const SENTINEL_PROVIDER_ID: &str = "sentinel";
 pub const SENTINEL_NAMESPACE: &str = "robonix/system/sentinel";
 
-/// Identity established by Executor's configured session validation.
+/// Identity Keystone authenticated when the plan was admitted.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SentinelIdentity {
-    /// Whether a session identity has been verified, rather than supplied by a caller.
+    /// Whether Keystone authenticated the caller.
     pub known: bool,
-    /// Verified Keystone user ID; unavailable identities expose no user ID to SRDL.
+    /// Stable account ID, empty for an anonymous caller.
     pub user_id: String,
-    /// Roles returned by Keystone for the verified identity.
+    /// Account roles at authentication time.
     pub roles: Vec<String>,
+}
+
+impl SentinelIdentity {
+    pub fn is_admin(&self) -> bool {
+        self.known && self.roles.iter().any(|role| role == "admin")
+    }
 }
 
 /// Immutable SRDL policy and shared Atlas acquisition resources for all active plans.
@@ -317,10 +323,9 @@ impl HookRuntime for ExecutorHooks<'_> {
         }
         let Some(stopped) = self.stopped else { return };
         stopped.store(true, Ordering::Release);
-        let mut atlas = self.atlas.clone();
         // Waiting for this plan to finish here would wait on the check making this request.
         self.runtime
-            .stop_for_sentinel(&self.node.plan_id, stopped, self.provider_id, &mut atlas)
+            .stop_for_sentinel(&self.node.plan_id, stopped)
             .await;
     }
 
@@ -479,26 +484,20 @@ pub(crate) async fn resolve_session_identity(
     consumer_id: &str,
     token: &str,
 ) -> Result<SentinelIdentity, Status> {
-    let user = resolve_session_user(atlas, consumer_id, token).await?;
-    Ok(SentinelIdentity {
-        known: true,
-        user_id: user.user_id,
-        roles: user.roles,
-    })
-}
-
-async fn resolve_session_user(
-    atlas: &AtlasClient,
-    consumer_id: &str,
-    token: &str,
-) -> Result<User, Status> {
     if token.is_empty() {
         return Err(Status::unauthenticated("login session is required"));
     }
     let mut atlas = atlas.clone();
-    let (channel_id, _, channel) = tokio::time::timeout(
+    let provider_id =
+        std::env::var("ROBONIX_KEYSTONE_PROVIDER_ID").unwrap_or_else(|_| "keystone".into());
+    let (channel_id, channel) = tokio::time::timeout(
         ATLAS_CONTROL_TIMEOUT,
-        atlas_client::connect_to_capability(&mut atlas, consumer_id, KEYSTONE_GET_PROFILE),
+        atlas_client::connect_to_provider(
+            &mut atlas,
+            consumer_id,
+            &provider_id,
+            KEYSTONE_GET_PROFILE,
+        ),
     )
     .await
     .map_err(|_| Status::deadline_exceeded("resolve Keystone timed out"))?
@@ -517,9 +516,15 @@ async fn resolve_session_user(
         )),
     };
     disconnect_bounded(&mut atlas, &channel_id).await;
-    response?
+    let user = response?
         .user
-        .ok_or_else(|| Status::internal("Keystone returned an empty profile"))
+        .filter(|user| !user.user_id.is_empty())
+        .ok_or_else(|| Status::internal("Keystone returned an empty profile"))?;
+    Ok(SentinelIdentity {
+        known: true,
+        user_id: user.user_id,
+        roles: user.roles,
+    })
 }
 
 async fn disconnect_bounded(atlas: &mut AtlasClient, channel_id: &str) {
@@ -621,7 +626,10 @@ mod tests {
         ] {
             let sentinel = SentinelRuntime::new(source, atlas.clone()).unwrap();
             let runtime = PlanRuntime::default();
-            runtime.register_plan("plan").await.unwrap();
+            runtime
+                .register_plan("plan", Default::default())
+                .await
+                .unwrap();
             let node = node("plan");
             let call = CapabilityCall {
                 args_json: serde_json::json!({"command":command}).to_string(),
@@ -711,7 +719,7 @@ mod tests {
                 })
                 .serve(address),
         );
-        let mut atlas = AtlasClient::connect_with_retry(
+        let atlas = AtlasClient::connect_with_retry(
             format!("http://{address}"),
             50,
             Duration::from_millis(10),
@@ -727,12 +735,16 @@ mod tests {
         assert!(error.to_string().contains("timed out"));
         requested.notified().await;
 
-        runtime.register_plan(&node.plan_id).await.unwrap();
+        runtime
+            .register_plan(&node.plan_id, Default::default())
+            .await
+            .unwrap();
         let cancel = async {
             requested.notified().await;
             runtime
-                .cancel_plan_control(&node.plan_id, 0, "executor", &mut atlas)
-                .await;
+                .cancel_plan_control(&Default::default(), &node.plan_id, 0)
+                .await
+                .unwrap();
         };
         let check = hooks.call("missing");
         let (outcome, ()) = tokio::time::timeout(Duration::from_secs(1), async {
@@ -742,7 +754,10 @@ mod tests {
         .unwrap();
         assert!(outcome.unwrap_err().to_string().contains("cancelled"));
 
-        runtime.register_plan("dispatch").await.unwrap();
+        runtime
+            .register_plan("dispatch", Default::default())
+            .await
+            .unwrap();
         let node = NodeEventContext {
             plan_id: "dispatch".into(),
             ..node
@@ -757,8 +772,9 @@ mod tests {
         let cancel = async {
             requested.notified().await;
             runtime
-                .cancel_plan_control(&node.plan_id, 0, "executor", &mut atlas)
-                .await;
+                .cancel_plan_control(&Default::default(), &node.plan_id, 0)
+                .await
+                .unwrap();
         };
         let ((outcome, _), ()) = tokio::time::timeout(Duration::from_secs(1), async {
             tokio::join!(dispatch, cancel)

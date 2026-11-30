@@ -318,7 +318,7 @@ fn component_kind(component_type: &str) -> u32 {
         "leg" => KIND_LEG,
         "joint" => KIND_JOINT,
         "wheel" => KIND_WHEEL,
-        "gripper" => KIND_GRIPPER,
+        "gripper" | "parallel_jaw_gripper" => KIND_GRIPPER,
         "battery" => KIND_BATTERY,
         "computer" => KIND_COMPUTER,
         "controller" => KIND_CONTROLLER,

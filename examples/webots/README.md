@@ -47,6 +47,17 @@ bash examples/webots/boot.sh
 command. The wrapper is required when selecting the full variant because it
 keeps Soma and simulated health on the same robot description.
 
+The default deployment accepts tasks without login. To try Keystone login and
+Sentinel rules, use the [Sentinel demo](SENTINEL_DEMO.md).
+
+## Navigation recovery
+
+`config/nav2_params.yaml` and `config/navigate_to_pose.xml` configure Nav2 for
+this deployment. Recovery preserves a 2 m square centered on the robot when
+clearing costmaps, so remembered nearby obstacles remain blocked after they
+leave the head camera's view. Replanning, retries, spin, wait, and backup use
+the Nav2 Humble defaults.
+
 ## TIAGo variants
 
 The default `lite` variant is the existing TIAGo base and body without an arm:
@@ -117,13 +128,7 @@ the cache.
 | `complete_apartment.wbt`<br>![complete apartment](sim/thumbnails/complete_apartment.jpg) | `break_room.wbt`<br>![break room](sim/thumbnails/break_room.jpg) |
 | `kitchen.wbt`<br>![kitchen](sim/thumbnails/kitchen.jpg) |  |
 
-In a third terminal, run `rbnx login admin` before starting `rbnx chat`.
-With the default settings, Keystone writes the first-boot password to
-`${HOME}/.robonix/data/keystone-bootstrap-admin.txt`. Use it at the login
-prompt, then enter a new password when prompted. Keystone listens on
-loopback. Use an encrypted tunnel for remote login.
-
-`rbnx caps` lists the capabilities registered with Atlas. `rbnx tools`
+In a third terminal, run `rbnx chat`. `rbnx caps` lists the capabilities registered with Atlas. `rbnx tools`
 lists the MCP tools the model can call.
 
 ## Simulated hardware health

@@ -5,7 +5,13 @@ edition.workspace = true
 license.workspace = true
 description = "Chronos reference and steady clock readings without system service dependencies"
 
+[features]
+python = ["dep:pyo3"]
+serde = ["dep:serde"]
+
 [dependencies]
+pyo3 = { version = "0.29.3", optional = true, features = ["abi3-py310"] }
+serde = { workspace = true, optional = true }
 thiserror.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]

@@ -25,6 +25,7 @@ mod init;
 mod inspect;
 mod install;
 mod list;
+mod llm_usage;
 mod logs;
 mod package_new;
 mod path;
@@ -126,11 +127,14 @@ pub enum Commands {
     /// Boot the whole stack from a `robonix_manifest.yaml` (until Ctrl-C)
     ///
     /// Brings up declared built-in system components
-    /// (atlas/executor/keystone/soma/vitals/pilot/liaison), other system packages, and
+    /// (atlas/chronos/executor/keystone/soma/vitals/pilot/liaison), other system packages, and
     /// every package declared under `primitive`/`service`/`skill`.
     /// `rbnx deploy` is kept as an alias for back-compat.
     #[command(alias = "deploy")]
     Boot {
+        /// Password captured before the CLI starts deployment subprocesses.
+        #[arg(skip)]
+        bootstrap_password: Option<std::ffi::OsString>,
         /// Path to the deployment manifest (default: `./robonix_manifest.yaml`).
         #[arg(short = 'f', long, default_value = "robonix_manifest.yaml")]
         file: PathBuf,
@@ -221,6 +225,10 @@ pub enum Commands {
         /// transcripts, which restore sessions after a restart).
         #[arg(long)]
         sessions: bool,
+        /// With `-f`, also wipe `rbnx-boot/llm-metrics/` (per-request model
+        /// usage records, which `rbnx llm-usage` sums).
+        #[arg(long)]
+        llm_metrics: bool,
     },
     /// Install a package from GitHub or local path
     ///
@@ -288,7 +296,9 @@ pub enum Commands {
         #[arg(long)]
         out_dir: Option<PathBuf>,
         /// Python interpreter used for grpcio-tools generation and import validation.
-        /// Precedence: this flag, RBNX_CODEGEN_PYTHON, then `python3`.
+        /// Precedence: this flag, then RBNX_CODEGEN_PYTHON; it must have the pinned
+        /// protobuf, grpcio-tools and grpcio. Without either, rbnx uses the toolchain
+        /// it manages under the robonix home.
         #[arg(long, value_name = "PATH")]
         python: Option<PathBuf>,
     },
@@ -465,6 +475,20 @@ pub enum Commands {
         #[arg(long)]
         list_tags: bool,
     },
+    /// Sum the per-request model usage records by consumer, operation, host
+    /// and model: requests, outcomes and reported tokens.
+    LlmUsage {
+        /// Records directory (default: `$ROBONIX_LLM_METRICS_DIR`, else
+        /// `./rbnx-boot/llm-metrics`).
+        #[arg(short = 'd', long)]
+        dir: Option<PathBuf>,
+        /// Only records of this boot (`RBNX_BOOT_ID`, `boot_id` in a record).
+        #[arg(long)]
+        boot: Option<String>,
+        /// Print the totals as JSON lines instead of a table.
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 pub async fn execute(command: Commands, config: Config) -> Result<()> {
@@ -496,12 +520,24 @@ pub async fn execute(command: Commands, config: Config) -> Result<()> {
             .await
         }
         Commands::Boot {
+            bootstrap_password,
             file,
             log_dir,
             skip_system,
             no_update_check,
             verbose,
-        } => deploy::execute(config, file, log_dir, skip_system, no_update_check, verbose).await,
+        } => {
+            deploy::execute(
+                config,
+                file,
+                log_dir,
+                skip_system,
+                no_update_check,
+                verbose,
+                bootstrap_password,
+            )
+            .await
+        }
         Commands::WatchBoot {
             state,
             boot_pid,
@@ -521,7 +557,8 @@ pub async fn execute(command: Commands, config: Config) -> Result<()> {
             file,
             cache,
             sessions,
-        } => clean::execute(config, package, file, cache, sessions).await,
+            llm_metrics,
+        } => clean::execute(config, package, file, cache, sessions, llm_metrics).await,
         Commands::Install { github, path } => install::execute(config, github, path).await,
         Commands::List => list::execute(config).await,
         Commands::Info { name } => info::execute(config, &name).await,
@@ -582,5 +619,6 @@ pub async fn execute(command: Commands, config: Config) -> Result<()> {
             json,
             list_tags,
         } => logs::execute(log_dir, tag, level, follow, json, list_tags).await,
+        Commands::LlmUsage { dir, boot, json } => llm_usage::execute(dir, boot.as_deref(), json),
     }
 }

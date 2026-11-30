@@ -1,0 +1,10 @@
+# Return to the takeoff point and land.
+[contract]
+id      = "robonix/primitive/drone/rth"
+version = "1"
+kind    = "primitive"
+idl     = "drone/srv/Rth.srv"
+description = "Return to the takeoff point and land."
+
+[mode]
+type = "rpc"

@@ -3,7 +3,7 @@ name: CI
 
 on:
   push:
-    branches: [main, dev, dev-next, dev/**]
+    branches: [main, dev, dev-ci-test, dev-next, dev/**]
   pull_request:
     branches: [main, dev, dev-next, dev/**]
 
@@ -49,7 +49,8 @@ jobs:
       - name: Install focused Scene test dependencies
         run: >-
           python3 -m pip install pytest "numpy>=1.26,<2" "scipy>=1.11"
-          httpx Pillow
+          httpx Pillow regex starlette uvicorn "opencv-python-headless>=4.8,<4.12"
+          ./pylib/robonix-api
       - name: Test Scene logic that needs no service stack
         run: >-
           python3 -m pytest -q
@@ -58,6 +59,25 @@ jobs:
           system/scene/tests/test_perception_vlm_geometry.py
           system/scene/tests/test_image_relations.py
           system/scene/tests/test_annotations.py
+          system/scene/tests/test_identity.py
+          system/scene/tests/test_perception_dualmap.py
+          system/scene/tests/test_perception_concept_graphs.py
+          system/scene/tests/test_perception_models.py
+          system/scene/tests/test_prepare_dualmap.py
+          system/scene/tests/test_prepare_models.py
+          system/scene/tests/test_build_engines.py
+          system/scene/tests/test_prepare_viewer.py
+          system/scene/tests/test_inference_config.py
+          system/scene/tests/test_perception_engines.py::test_yolo_nms_keeps_only_the_best_class_per_anchor
+          system/scene/tests/test_perception_engines.py::test_instance_masks_keep_coefficients_aligned_and_discard_empty_masks
+          system/scene/tests/test_perception_engines.py::test_instance_segmentation_derives_class_count_from_the_prototypes
+
+      - name: Test Scene map save and load facade
+        env:
+          PYTHONPATH: system/scene
+        run: |
+          python3 -c 'import scene_service.web'
+          python3 -m pytest -q system/scene/tests/test_map_epoch.py system/scene/tests/test_map_binding.py system/scene/tests/test_map_operation_ui.py testing/test_capture_nav_diagnostics.py
 
       # The goal planner and the message-shape rule are pure and import neither
       # robonix_api nor the generated MCP types, so they run under the same
@@ -69,6 +89,103 @@ jobs:
           python3 -m pytest -q
           system/scene/tests/test_goal_planner.py
           system/scene/tests/test_malformed_grid_inputs.py
+          system/scene/tests/test_rerun_overview.py
+
+  robonix-api-tests:
+    name: robonix-api unit tests
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      # Installs the package the way a consumer gets it, so an import the
+      # tests rely on cannot pass by accident through PYTHONPATH alone.
+      - name: Install robonix-api
+        run: python3 -m pip install ./pylib/robonix-api
+      - name: Install test dependencies
+        run: python3 -m pip install pytest
+      - name: Test robonix-api
+        run: python3 -m pytest -q pylib/robonix-api/tests
+
+  chronos-python:
+    name: Chronos Python bindings
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - name: Check Rust bindings
+        run: cargo clippy --locked -p robonix-chronos-clock --features python --all-targets -- -D warnings
+      - name: Test Rust bindings
+        run: cargo test --locked -p robonix-chronos-clock --features python
+      - name: Build and install wheel
+        run: |
+          python -m pip install 'maturin>=1.12,<2'
+          maturin build --locked --release --manifest-path system/chronos/clock/Cargo.toml --out "$RUNNER_TEMP/chronos-wheels"
+          python -m pip install "$RUNNER_TEMP"/chronos-wheels/*.whl
+      - name: Test Python bindings
+        run: python -m unittest discover -s system/chronos/clock/tests -p test_python.py
+
+  atlas-python:
+    name: Atlas Python metadata
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install Python test dependencies
+        run: python -m pip install -e './pylib/robonix-api[codegen]' pytest
+      - name: Build Atlas
+        run: cargo build --locked -p robonix-atlas --bin robonix-atlas
+      - name: Generate Atlas Python bindings
+        run: |
+          mkdir -p "$RUNNER_TEMP/atlas-python"
+          python -m grpc_tools.protoc -Isystem/atlas/proto \
+            --python_out="$RUNNER_TEMP/atlas-python" \
+            --grpc_python_out="$RUNNER_TEMP/atlas-python" \
+            system/atlas/proto/atlas.proto
+      - name: Test Python metadata round trips
+        env:
+          PYTHONPATH: ${{ runner.temp }}/atlas-python
+        run: python -m pytest -q pylib/robonix-api/tests/test_atlas_time_descriptor.py
+
+  model-catalog:
+    name: Model catalog and consumer configuration tests
+    runs-on: ubuntu-22.04
+    env:
+      PYTHONPATH: pylib/robonix-api:services/verifiers/vlm_verifier:services/verifiers/vlm_verifier/tests
+      MEMGRAPH_KEEP_DATA: "1"
+      AGENT_MEMORY_DIR: /tmp/model-catalog-memory
+      SCRIBE_LOG_DIR: /tmp/model-catalog-logs
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install focused test dependencies
+        run: python3 -m pip install pytest "numpy>=1.26,<2" "scipy>=1.11" httpx Pillow PyYAML
+      - name: Test the shared catalog contract
+        run: python3 -m unittest discover -s pylib/robonix-api/tests -p 'test_llm_*.py'
+      - name: Test Memsearch lifecycle without preloaded consumers
+        run: python3 -m unittest discover -s services/memsearch/tests -p 'test_lifecycle.py'
+      - name: Test consumer configuration and Scene startup
+        run: >-
+          python3 -m pytest -q
+          services/memory/tests/test_llm_search.py
+          services/memory/tests/test_observe.py
+          services/memory/tests/test_service.py
+          system/scene/tests/test_llm_catalog.py
+          system/scene/tests/test_runtime_protobuf_contract.py
+      - name: Test verifier configuration and requests
+        run: python3 -m unittest test_verifier.ParsingTests test_verifier.RequestTests
 
   check:
     name: Rust (fmt + clippy + build + tests)
@@ -95,12 +212,20 @@ jobs:
       - name: cargo build
         run: cargo build --workspace
 
+      - name: Pilot RTDL controls through Executor
+        run: cargo test -p robonix-pilot planner::tests::rtdl_controls_cross_the_executor_rpc_boundary -- --ignored --exact
+
       # Unit tests: per-crate #[cfg(test)] mods (atlas registry, pilot helpers, …).
       # System tests: robonix-atlas/tests/end_to_end.rs spawns Atlas on an
       # ephemeral port and drives it through the SDK — exercises RegisterNode /
       # DeclareInterface / QueryNodes / NegotiateChannel end-to-end.
       - name: cargo test --workspace --all-targets
         run: cargo test --workspace --all-targets
+
+      - name: Test Keystone and Sentinel across the running services
+        run: |
+          python3 -m pip install "grpcio==1.80.0" "grpcio-tools==1.76.0"
+          bash scripts/test_sentinel_keystone.sh
 
       - name: Webots LaserScan normalization regression
         run: python3 examples/webots/primitives/tiago_lidar/tests/test_scan_normalize.py

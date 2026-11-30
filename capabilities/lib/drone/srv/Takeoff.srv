@@ -1,0 +1,3 @@
+float32 altitude  # target altitude relative to the takeoff point, in metres; a value <= 0 uses the provider default
+---
+std_msgs/String status

@@ -16,6 +16,8 @@ make install
 This builds the Cargo workspace and copies `rbnx` (plus the other system
 binaries) into `~/.cargo/bin`, then runs `rbnx setup` to register this
 clone as the Robonix source tree (`~/.robonix/config.yaml`).
+`CARGO_HOME` overrides the Cargo installation root; `ROBONIX_HOME` overrides
+the Robonix configuration directory.
 
 You can also install just `rbnx`:
 
@@ -41,8 +43,8 @@ Package build, start and stop commands receive neither credential.
 | `rbnx channels`           | List open consumer→provider channels                   |
 | `rbnx inspect`            | Dump atlas state for debugging                         |
 | `rbnx codegen [--mcp]`    | Generate proto + MCP type stubs for a package          |
-| `rbnx login [USERNAME]`   | Log in to Keystone and save the session                 |
-| `rbnx logout`             | Revoke the current Keystone session                     |
+| `rbnx login [USERNAME]`   | Log in to Keystone and save the session |
+| `rbnx logout`             | Revoke the session and remove the saved login for this Atlas endpoint |
 | `rbnx chat`               | Interactive TUI chat with the pilot                    |
 | `rbnx ask "..."`          | Single-turn task submission; `--session ID` continues or steers a session |
 | `rbnx path KEY`           | Resolve a registered source path (root / capabilities / interfaces-lib / runtime-proto / robonix-api) |
@@ -55,6 +57,7 @@ Package build, start and stop commands receive neither credential.
 | `rbnx init NAME [--path DIR]` | Create a robot deployment directory with a `robonix_manifest.yaml` |
 | `rbnx package-new NAME [-t primitive\|service\|skill] [--path DIR]` | Create a new package |
 | `rbnx logs [-d DIR] [-t TAG] [-l LEVEL] [-f] [--json] [--list-tags]` | Read Scribe log files, by default from `./rbnx-boot/logs` |
+| `rbnx llm-usage [-d DIR] [--boot ID] [--json]` | Sum model usage records by consumer, operation, host and model—requests, outcomes, tokens and latency percentiles—by default from `$ROBONIX_LLM_METRICS_DIR` or `./rbnx-boot/llm-metrics` |
 | `rbnx update [-y]`        | Fast-forward cloned `url:` packages; asks first unless `-y`, and refuses without a terminal |
 | `rbnx update --check [--json]` | Report which `url:` packages have upstream commits; pulls nothing |
 | `rbnx version [--json]`   | Version, git commit, build date, rustc, target; `--json` adds the source root |
@@ -72,15 +75,18 @@ manage system-installed packages. They are legacy commands, hidden from
 `rbnx --help`; deployment manifests with `rbnx build` and `rbnx boot` replace
 them.
 
-When Keystone is enabled, `rbnx login` reads a password without displaying it
-and saves the session in `~/.robonix/session.yaml` (mode `0600` on Unix).
-`rbnx chat` prompts for login; `rbnx ask` requires a saved session or
-`ROBONIX_SESSION_TOKEN`. `rbnx logout` revokes the session and removes the file.
-Without Keystone, both commands use the local OS user without login. Remote
-connections need a trusted network or encrypted tunnel because gRPC has no TLS.
-Liaison, Pilot, and Executor each control Keystone enforcement with their own
-`require_keystone` setting. `rbnx boot` passes these settings independently;
-CLI/environment overrides apply before manifest values.
+Set `ROBONIX_KEYSTONE_PROVIDER_ID` across the deployment if Keystone registers under a custom id. Signed-in `rbnx ask` and `rbnx chat` use the exact Atlas provider id `liaison`. A configured `ROBONIX_LIAISON_ENDPOINT` gives chat a trusted address directly.
+When Atlas lists Keystone, `rbnx login` prompts for a password without echoing it.
+It saves the session for that Atlas endpoint in `~/.robonix/session.yaml`
+(mode `0600` on Unix). Set `ROBONIX_HOME` to change the directory.
+With Keystone registered, `rbnx ask` requires a saved login or `ROBONIX_SESSION_TOKEN`.
+`rbnx chat` can also prompt for login. When Keystone is absent, both commands
+use the local OS user. In a deployment with only Pilot and no Liaison or Keystone, `rbnx ask` submits directly to Pilot. For remote connections, use a trusted network or an
+encrypted tunnel because the gRPC connection carries credentials in plaintext.
+
+`rbnx boot` passes each component its own `require_keystone` setting from
+`system.liaison`, `system.pilot`, or `system.executor`. Each component gives
+its CLI flag precedence over its environment variable, then its manifest value.
 
 `rbnx tools` follows contract metadata and omits entries marked
 `llm_callable = false`; `rbnx contracts` still lists those contracts and marks
@@ -88,6 +94,9 @@ them `pilot-hidden`, because they remain registered and callable by system
 consumers.
 
 ### What a boot leaves behind
+
+When boot prepares an unbuilt system package, it uses the deployment's
+`manifest:` selector, including Jetson Native and Docker variants.
 
 During boot, `rbnx` compares package manifest transport declarations with Atlas
 registrations, including Soma-managed primitives and skills. It warns once per
@@ -129,18 +138,32 @@ Next to the lock, `rbnx-boot/logs/` holds each component's log and
 `rbnx-boot/sessions/` holds session state: boot passes it to system
 components as `ROBONIX_SESSION_DIR` (an existing value wins), and Pilot keeps
 each session's transcript there so the session survives a restart. Boot clears
-old log files but never touches `sessions/`. `rbnx clean -f` removes
-everything under `rbnx-boot/` except `cache/` and `sessions/`; pass `--cache`
-or `--sessions` to remove those too.
+old log files but never touches `sessions/`. `rbnx-boot/llm-metrics/` holds
+one JSON line per model request (see `robonix_api.llm`); boot exports it as
+`ROBONIX_LLM_METRICS_DIR` (an existing value wins), never clears it, and
+`rbnx llm-usage` sums it. `rbnx clean -f` removes everything under
+`rbnx-boot/` except `cache/`, `sessions/` and `llm-metrics/`; pass
+`--cache`, `--sessions` or `--llm-metrics` to remove each of those too.
 
 ## Built-in system components
 
 `rbnx boot` launches each declared built-in component in dependency order:
-Atlas, Executor, Keystone, Soma, Vitals, Pilot, then Liaison. Their `system.<name>`
-manifest blocks are translated into CLI flags and also passed intact through
-`--config-json`. Components not present in the manifest are not started, except
-that Soma is added automatically when the deployment contains primitives or
-skills.
+Atlas, Chronos, Executor, Keystone, Soma, Vitals, Pilot, then Liaison. Their
+`system.<name>` manifest blocks are translated into CLI flags and also passed
+through `--config-json`, without rbnx's own `status` key. Components not
+present in the manifest are not started, except that Soma is added
+automatically when the deployment contains primitives or skills.
+
+Under `system.executor`, `rbnx boot` resolves relative paths for `sentinel_rules`
+and `sentinel_rules_seed` from the deployment manifest's directory.
+
+Liaison discovers Pilot through Atlas when submitting a task.
+
+Chronos registers `robonix/system/chronos/get_wall_time`. Pilot lists it like
+any other capability, so the model can read the current date and time.
+
+The optional `system.pilot.vlm.reasoning_effort` manifest setting is forwarded
+to Pilot's OpenAI-compatible request.
 
 For example, this enables Vitals without a separate terminal or global
 `RUST_LOG` setting:
@@ -152,16 +175,50 @@ system:
     log: info
 ```
 
+## Model catalog
+
+`rbnx boot` resolves the model catalog before spawning anything:
+
+1. `ROBONIX_LLM_CATALOG` when set (absolute path);
+2. the deployment manifest's optional `model_catalog:` path, relative to the
+   manifest;
+3. `~/.robonix/models.yaml` when that file exists.
+
+It loads and validates the catalog, resolves Pilot's target when Pilot has no
+explicit `vlm` block, and exports `ROBONIX_LLM_CATALOG` plus
+`ROBONIX_LLM_KEY_ENVS` (the exact `api_key_env` names the catalog uses).
+Pilot and the Python catalog consumers receive only the
+[runtime settings](../../pylib/robonix-api/robonix_api/llm/runtime_env.txt) and
+those key variables; a `VLM_API_KEY`/`MEMGRAPH_LLM_API_KEY` is forwarded only
+with its own endpoint. A selected explicit Pilot key is also retained.
+Python package hooks apply this through the
+[catalog launcher](../../pylib/robonix-api/robonix_api/llm/README.md#deployment).
+Other services inherit the deployment environment. Boot passes
+`ROBONIX_KEYSTONE_BOOTSTRAP_ADMIN_PASSWORD` only to Keystone. The CLI keeps
+`ROBONIX_SESSION_TOKEN` out of deployment subprocesses, including package build
+and start scripts. Both restrictions also apply to the manifest's `env` block.
+
+Pilot preflight uses the same configuration parser as the Pilot binary,
+including environment overrides, explicit keys and protocol validation.
+
+Explicit `system.pilot.vlm` config wins over the catalog. A `vlm` block with
+only `model` selects that catalog id; omit `vlm` to resolve by
+`ROBONIX_LLM_FEATURES` (default `vision,tools,stream`). A broken catalog fails
+boot before any component prints `[ OK ]`.
+Pilot's boot line includes the request model, redacted endpoint, catalog id
+when selected, and the configuration source.
+
 ## Environment
 
 - `ROBONIX_ATLAS` — atlas endpoint, default `localhost:50051`.
-- `ROBONIX_SESSION_TOKEN` — Keystone session token for automation; overrides `rbnx login` state.
-- `ROBONIX_LIAISON_REQUIRE_KEYSTONE`,
-  `ROBONIX_EXECUTOR_REQUIRE_KEYSTONE`, and
-  `ROBONIX_PILOT_REQUIRE_KEYSTONE` — override the corresponding component's
-  manifest `require_keystone` value.
-- `VLM_API_KEY` / `VLM_BASE_URL` / `VLM_MODEL` — VLM credentials forwarded
-  to pilot at boot.
+- `ROBONIX_SESSION_TOKEN` — Keystone session token for automation. It takes precedence over the saved login.
+- `ROBONIX_LIAISON_REQUIRE_KEYSTONE`, `ROBONIX_PILOT_REQUIRE_KEYSTONE`, and
+  `ROBONIX_EXECUTOR_REQUIRE_KEYSTONE` override the corresponding component's
+  manifest setting.
+- `ROBONIX_LLM_CATALOG` — model catalog path; overrides the manifest path and
+  the user-level default.
+- `VLM_API_KEY` / `VLM_BASE_URL` / `VLM_MODEL` — legacy values referenced by
+  explicit manifest `vlm` blocks, which take precedence even with a catalog.
 - `ROBONIX_DRIVER_INIT_TIMEOUT_S` — seconds `rbnx boot` waits for a package's
   `Driver(CMD_INIT)` reply. Default 90.
 - `RBNX_GH_MIRROR` — prefix tried before `https://github.com/` URLs when
@@ -174,7 +231,7 @@ system:
 `rbnx chat` also reads:
 
 - `ROBONIX_LIAISON_ENDPOINT` — Liaison address. Without it, chat discovers
-  Liaison through Atlas and falls back to `127.0.0.1:50081`.
+  Liaison through Atlas. Anonymous chat falls back to `127.0.0.1:50081`.
 - `ROBONIX_CHAT_MIC_NODE` / `ROBONIX_CHAT_SPEAKER_NODE` — provider ids of the
   microphone and speaker to use. They override `~/.robonix/chat.yaml`, which
   stores the choices made in the chat device picker (Ctrl+A reopens it).
@@ -197,10 +254,11 @@ sections. `rbnx boot` passes that
 identity to the package as `RBNX_INSTANCE_NAME`; the Python SDK uses it for
 registration, capability declaration, heartbeat, and lifecycle state while
 preserving the package's source-level id for standalone `rbnx start`. Startup
-waits only for a fresh registration of that exact id, so unrelated providers
-that register concurrently cannot receive the instance's lifecycle config. If
-that id is already live in Atlas before spawn, startup fails rather than taking
-over the existing provider.
+waits up to 60 seconds (override with `ROBONIX_DRIVER_REGISTER_TIMEOUT_S`) for
+a fresh registration of that exact id, so unrelated providers that register
+concurrently cannot receive the instance's lifecycle config. If that id is
+already live in Atlas before spawn, startup fails rather than taking over the
+existing provider.
 
 Package authors normally omit Driver from `capabilities`; rbnx and current
 codegen automatically select and register `robonix/lifecycle/driver`. Explicit

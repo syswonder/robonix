@@ -28,15 +28,14 @@ Four Voiceprint RPCs land on the same listener under one Atlas Service:
   * robonix/service/voiceprint/delete    — DeleteEnrolled(...)
       Idempotently removes one enrolled speaker.
 
-State storage is unchanged: a single JSON file (`<data_dir>/enrolled.json`)
-mapping `user_id -> {"name": str, "embedding": [float, ...]}`. No schema
-migration needed from the previous version.
+Enrollment records include model="campplus_zh". Legacy or incompatible
+embeddings are skipped on load; those users must enroll again.
 
 Environment variables consumed at startup:
 
   VOICEPRINT_DATA_DIR    default <pkg>/rbnx-build/data
-  VOICEPRINT_THRESHOLD   default 0.25 (cosine similarity gate)
-  VOICEPRINT_DEVICE      cuda:0 | cpu (auto-detected when unset)
+  VOICEPRINT_THRESHOLD   default 0.55 (cosine similarity gate, CAM++ calibration)
+  VOICEPRINT_MODEL       optional path to the CAM++ ONNX model
 """
 from __future__ import annotations
 
@@ -45,6 +44,7 @@ import logging
 import math
 import os
 import threading
+from collections.abc import Callable
 from pathlib import Path
 
 import numpy as np
@@ -73,7 +73,7 @@ except Exception as exc:  # noqa: BLE001 - generated modules raise version-speci
     ) from exc
 from robonix_api import Service, Ok, Err, scribe_logger  # noqa: E402
 
-from voiceprint_service.engine import EcapaTdnnEngine
+from voiceprint_service.engine import SpeakerEmbeddingEngine
 
 # Route all stdlib logging through Scribe so `rbnx logs -t voiceprint` sees the
 # full trace and the package owns no log file or stdout sink of its own.
@@ -83,7 +83,8 @@ log = logging.getLogger("voiceprint_service")
 
 _PKG_DIR = Path(__file__).resolve().parent.parent
 _DEFAULT_DATA_DIR = _PKG_DIR / "rbnx-build" / "data"
-_DEFAULT_THRESHOLD = 0.25
+_DEFAULT_THRESHOLD = 0.55
+_EMBEDDING_MODEL = "campplus_zh"
 
 
 def _data_dir() -> Path:
@@ -125,7 +126,13 @@ class EnrolledDB:
         with self._lock:
             if self.path.is_file():
                 with self.path.open("r", encoding="utf-8") as fh:
-                    self.data = json.load(fh)
+                    records = json.load(fh)
+                self.data = {}
+                for uid, entry in records.items():
+                    if entry.get("model") != _EMBEDDING_MODEL:
+                        log.warning("Skipping incompatible enrollment %s; re-enroll this user", uid)
+                        continue
+                    self.data[uid] = entry
                 log.info("Loaded %d enrolled users from %s", len(self.data), self.path)
             else:
                 self.data = {}
@@ -138,14 +145,19 @@ class EnrolledDB:
             json.dump(self.data, fh, ensure_ascii=False, indent=2)
         os.replace(tmp, self.path)
 
-    def _identify_locked(self, query_emb: np.ndarray, threshold: float):
+    def _identify_locked(self, query_emb: np.ndarray, threshold: float, exclude_id: str = ""):
         best_id, best_name, best_score = "", "", -1.0
         q = np.asarray(query_emb, dtype=np.float32)
         q_norm = float(np.linalg.norm(q)) or 1.0
         for uid, entry in self.data.items():
+            if uid == exclude_id:
+                continue
             ref = np.asarray(entry["embedding"], dtype=np.float32)
             ref_norm = float(np.linalg.norm(ref)) or 1.0
             score = float(np.dot(q, ref) / (q_norm * ref_norm))
+            if not math.isfinite(score):
+                continue
+            score = max(-1.0, min(1.0, score))
             if score > best_score:
                 best_id, best_name, best_score = uid, entry.get("name", ""), score
         return best_id, best_name, best_score, best_score >= threshold
@@ -157,6 +169,7 @@ class EnrolledDB:
             previous = self.data.get(user_id, missing)
             self.data[user_id] = {
                 "name": user_name,
+                "model": _EMBEDDING_MODEL,
                 "embedding": [float(x) for x in embedding.tolist()],
             }
             try:
@@ -178,10 +191,12 @@ class EnrolledDB:
         user_name: str,
         embedding: np.ndarray,
         threshold: float,
+        replace_existing: bool = False,
+        is_active: Callable[[], bool] | None = None,
     ) -> tuple[bool, str]:
         """Atomically reject duplicates, mutate the snapshot, and persist it."""
         with self._lock:
-            if user_id in self.data:
+            if not replace_existing and user_id in self.data:
                 existing = self.data[user_id].get("name", "")
                 return (
                     False,
@@ -194,7 +209,7 @@ class EnrolledDB:
                     (
                         uid
                         for uid, entry in self.data.items()
-                        if entry.get("name", "") == user_name
+                        if uid != user_id and entry.get("name", "") == user_name
                     ),
                     None,
                 )
@@ -209,6 +224,7 @@ class EnrolledDB:
                 best_id, best_name, best_score, is_match = self._identify_locked(
                     embedding,
                     threshold,
+                    exclude_id=user_id,
                 )
                 if is_match:
                     return (
@@ -218,19 +234,9 @@ class EnrolledDB:
                         f"{threshold:.2f}); delete it first if you want to re-enrol",
                     )
 
-            self.data[user_id] = {
-                "name": user_name,
-                "embedding": [float(x) for x in embedding.tolist()],
-            }
-            try:
-                self._save_locked()
-            except Exception:
-                del self.data[user_id]
-                raise
-            log.info(
-                "Enrolled %s (%s); embedding_dim=%d",
-                user_id, user_name, len(embedding),
-            )
+            if is_active is not None and not is_active():
+                return False, "enrollment expired"
+            self.enroll(user_id, user_name, embedding)
             return True, ""
 
     def identify(self, query_emb: np.ndarray, threshold: float):
@@ -245,12 +251,14 @@ class EnrolledDB:
         with self._lock:
             return len(self.data)
 
-    def delete(self, user_id: str) -> bool:
+    def delete(self, user_id: str, is_active: Callable[[], bool] | None = None) -> bool:
         # Idempotent — returning True on an absent user_id matches what
         # callers want (delete-then-re-enrol flows shouldn't error if a
         # stale id was already gone). Only an existing row triggers a disk
         # write, avoiding spurious enrolled.json rewrites.
         with self._lock:
+            if is_active is not None and not is_active():
+                return False
             if user_id in self.data:
                 existing = self.data[user_id]
                 del self.data[user_id]
@@ -269,17 +277,16 @@ class EnrolledDB:
 # Module-level state populated by lifecycle hooks.
 # ---------------------------------------------------------------------------
 
-_engine: EcapaTdnnEngine | None = None
+_engine: SpeakerEmbeddingEngine | None = None
 _db: EnrolledDB | None = None
 _threshold_value: float = _DEFAULT_THRESHOLD
-_configured_device: str | None = None
-_applied_config: tuple[Path, float, str | None] | None = None
+_applied_config: tuple[Path, float, str] | None = None
 _runtime_lock = threading.RLock()
 
 
 def _configure(cfg: dict) -> None:
     """Validate config and open the enrollment DB without loading the model."""
-    global _db, _threshold_value, _configured_device, _applied_config
+    global _db, _threshold_value, _applied_config
     threshold_raw = (
         cfg["threshold"]
         if "threshold" in cfg
@@ -287,18 +294,10 @@ def _configure(cfg: dict) -> None:
     )
     threshold = _validate_threshold(threshold_raw)
     data_dir = Path(cfg.get("data_dir", str(_data_dir())))
-    device_raw = (
-        cfg["device"]
-        if "device" in cfg
-        else os.environ.get("VOICEPRINT_DEVICE")
-    )
-    if device_raw is None:
-        device = None
-    elif not isinstance(device_raw, str) or not device_raw.strip():
-        raise ValueError("device must be a non-empty string or null")
-    else:
-        device = device_raw.strip()
-    resolved = (data_dir, threshold, device)
+    provider = str(cfg.get("provider", os.environ.get("VOICEPRINT_PROVIDER", "cpu"))).strip()
+    if not provider:
+        raise ValueError("provider must be a non-empty string")
+    resolved = (data_dir, threshold, provider)
 
     with _runtime_lock:
         if _db is not None:
@@ -311,8 +310,8 @@ def _configure(cfg: dict) -> None:
         db = EnrolledDB(data_dir / "enrolled.json")
         _db = db
         _threshold_value = threshold
-        _configured_device = device
         _applied_config = resolved
+        os.environ["VOICEPRINT_PROVIDER"] = provider
         log.info(
             "voiceprint init complete: data_dir=%s threshold=%.2f enrolled=%d",
             data_dir,
@@ -418,6 +417,8 @@ class _EnrollServicer(pb_grpc.RobonixServiceVoiceprintEnrollServicer):
                 request.user_name,
                 emb,
                 threshold,
+                replace_existing=getattr(request, "replace_existing", False),
+                is_active=context.is_active,
             )
             return vp.Enroll_Response(success=success, error=error)
         except Exception as exc:  # noqa: BLE001
@@ -438,7 +439,8 @@ class _DeleteServicer(pb_grpc.RobonixServiceVoiceprintDeleteServicer):
                 success=False, error="user_id is required",
             )
         try:
-            _db.delete(request.user_id)
+            if not _db.delete(request.user_id, context.is_active):
+                return vp.DeleteEnrolled_Response(success=False, error="deletion expired")
             return vp.DeleteEnrolled_Response(success=True, error="")
         except Exception as exc:  # noqa: BLE001
             log.exception("DeleteEnrolled failed")
@@ -516,7 +518,7 @@ def init(cfg: dict):
 
 @voiceprint.on_activate
 def activate():
-    """Load the ECAPA-TDNN model when the provider becomes active."""
+    """Load the speaker-embedding model when the provider becomes active."""
     global _engine
     with _runtime_lock:
         if _db is None or _applied_config is None:
@@ -524,7 +526,7 @@ def activate():
         if _engine is not None:
             return Ok()
         try:
-            _engine = EcapaTdnnEngine(device=_configured_device)
+            _engine = SpeakerEmbeddingEngine()
             log.info("voiceprint activation complete")
             return Ok()
         except Exception as exc:  # noqa: BLE001

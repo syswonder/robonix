@@ -8,7 +8,7 @@ covers Executor-managed calls. Before rules can also check the robot's observed 
 Set `system.executor.sentinel_rules` to the SRDL file. Executor loads it at
 startup. To use `Summarize`, configure its endpoint, model, and dedicated API
 key under `system.executor.sentinel_strategies`. See the
-[Executor configuration example](../executor/README.md#keystone-and-sentinel).
+[Executor configuration example](../executor/README.md#srdl-configuration).
 
 ## Writing a rule
 

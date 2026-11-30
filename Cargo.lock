@@ -1733,6 +1733,7 @@ dependencies = [
  "portable-atomic",
  "portable-atomic-util",
  "serde_core",
+ "windows-link",
 ]
 
 [[package]]
@@ -1804,6 +1805,12 @@ dependencies = [
  "getrandom 0.4.3",
  "libc",
 ]
+
+[[package]]
+name = "jpeg-encoder"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b454d911ac55068f53495488d8ccd0646eaa540c033a28ee15b07838afafb01f"
 
 [[package]]
 name = "js-sys"
@@ -2542,9 +2549,9 @@ dependencies = [
 
 [[package]]
 name = "process-wrap"
-version = "9.1.0"
+version = "9.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2e842efad9119158434d193c6682e2ebee4b44d6ad801d7b349623b3f57cdf55"
+checksum = "f95f6259ebd0640685b7cd26d635861f39208df0f89b2b61ff5cf76310fa54f6"
 dependencies = [
  "futures",
  "indexmap",
@@ -2689,6 +2696,63 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "50793def1b900256624a709439404384204a5dc3a6ec580281bfaac35e882e90"
 dependencies = [
  "pulldown-cmark",
+]
+
+[[package]]
+name = "pyo3"
+version = "0.29.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "700d18fa267b73b9b521fd7e13580e2f446916f176cacee1ab63fcc8191f1655"
+dependencies = [
+ "libc",
+ "once_cell",
+ "portable-atomic",
+ "pyo3-build-config",
+ "pyo3-ffi",
+ "pyo3-macros",
+]
+
+[[package]]
+name = "pyo3-build-config"
+version = "0.29.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7b3fc0c4d08f6bb10e71fe39dfb9e2f59c6eb6854e22ec8092f50c69a4499adb"
+dependencies = [
+ "target-lexicon",
+]
+
+[[package]]
+name = "pyo3-ffi"
+version = "0.29.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dfc0b8e19df29aad7086cf977bb0c2a2f143e30567eb113e9cf72b62ca698330"
+dependencies = [
+ "libc",
+ "pyo3-build-config",
+]
+
+[[package]]
+name = "pyo3-macros"
+version = "0.29.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6100e8a4b5eba53afaa5ed078364851a0b2499c553a44c31026b929049b49dc6"
+dependencies = [
+ "proc-macro2",
+ "pyo3-macros-backend",
+ "quote",
+ "syn 2.0.118",
+]
+
+[[package]]
+name = "pyo3-macros-backend"
+version = "0.29.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6143877a16e82b5a727b7127ff4cd86858a24a28d745d72f43e6f227c7b1bdb3"
+dependencies = [
+ "heck",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.118",
 ]
 
 [[package]]
@@ -3228,16 +3292,21 @@ dependencies = [
 
 [[package]]
 name = "robonix-atlas"
-version = "1.1.0-beta.1"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "futures-util",
  "prost",
  "protoc-bin-vendored",
+ "reqwest 0.13.4",
+ "rmcp",
+ "robonix-chronos-clock",
  "robonix-codegen",
  "robonix-scribe",
  "serde",
  "serde_json",
+ "tempfile",
  "tokio",
  "tokio-stream",
  "toml",
@@ -3250,17 +3319,47 @@ dependencies = [
 ]
 
 [[package]]
+name = "robonix-chronos"
+version = "1.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "jiff",
+ "libc",
+ "prost",
+ "protoc-bin-vendored",
+ "rmcp",
+ "robonix-atlas",
+ "robonix-chronos-clock",
+ "robonix-codegen",
+ "robonix-scribe",
+ "serde",
+ "serde_json",
+ "serde_yaml",
+ "tempfile",
+ "thiserror 2.0.18",
+ "tokio",
+ "tokio-stream",
+ "tonic",
+ "tonic-prost",
+ "tonic-prost-build",
+ "tower-http",
+]
+
+[[package]]
 name = "robonix-chronos-clock"
-version = "1.1.0-beta.1"
+version = "1.1.0"
 dependencies = [
  "libc",
+ "pyo3",
+ "serde",
  "tempfile",
  "thiserror 2.0.18",
 ]
 
 [[package]]
 name = "robonix-cli"
-version = "1.1.0-beta.1"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -3277,11 +3376,14 @@ dependencies = [
  "resvg",
  "robonix-atlas",
  "robonix-codegen",
+ "robonix-llm-catalog",
+ "robonix-pilot",
  "robonix-scribe",
  "serde",
  "serde_json",
  "serde_yaml",
  "sha2",
+ "tempfile",
  "tokio",
  "tokio-stream",
  "toml",
@@ -3295,10 +3397,11 @@ dependencies = [
 
 [[package]]
 name = "robonix-codegen"
-version = "1.1.0-beta.1"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "heck",
  "robonix-scribe",
  "serde",
  "serde_json",
@@ -3308,7 +3411,7 @@ dependencies = [
 
 [[package]]
 name = "robonix-executor"
-version = "1.1.0-beta.1"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -3336,7 +3439,7 @@ dependencies = [
 
 [[package]]
 name = "robonix-keystone"
-version = "1.1.0-beta.1"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "argon2",
@@ -3356,6 +3459,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.18",
  "tokio",
+ "tokio-stream",
  "tonic",
  "tonic-prost",
  "tonic-prost-build",
@@ -3364,7 +3468,7 @@ dependencies = [
 
 [[package]]
 name = "robonix-liaison"
-version = "1.1.0-beta.1"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -3372,10 +3476,12 @@ dependencies = [
  "prost",
  "protoc-bin-vendored",
  "robonix-atlas",
+ "robonix-chronos-clock",
  "robonix-codegen",
  "robonix-scribe",
  "serde",
  "serde_json",
+ "tempfile",
  "tokio",
  "tokio-stream",
  "tonic",
@@ -3387,19 +3493,46 @@ dependencies = [
 ]
 
 [[package]]
+name = "robonix-llm-catalog"
+version = "1.1.0"
+dependencies = [
+ "anyhow",
+ "serde",
+ "serde_json",
+ "serde_yaml",
+]
+
+[[package]]
+name = "robonix-llm-metrics"
+version = "1.1.0"
+dependencies = [
+ "robonix-scribe",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "robonix-pilot"
-version = "1.1.0-beta.1"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "async-openai",
+ "base64",
  "clap",
  "futures-util",
+ "jpeg-encoder",
+ "libc",
+ "png",
  "prost",
  "protoc-bin-vendored",
  "reqwest 0.13.4",
  "rmcp",
  "robonix-atlas",
+ "robonix-chronos-clock",
  "robonix-codegen",
+ "robonix-llm-catalog",
+ "robonix-llm-metrics",
  "robonix-scribe",
  "serde",
  "serde_json",
@@ -3416,9 +3549,10 @@ dependencies = [
 
 [[package]]
 name = "robonix-scribe"
-version = "1.1.0-beta.1"
+version = "1.1.0"
 dependencies = [
  "libc",
+ "robonix-chronos-clock",
  "serde",
  "serde_json",
  "tempfile",
@@ -3426,7 +3560,7 @@ dependencies = [
 
 [[package]]
 name = "robonix-sentinel"
-version = "1.1.0-beta.1"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -3451,7 +3585,7 @@ dependencies = [
 
 [[package]]
 name = "robonix-soma"
-version = "1.1.0-beta.1"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -3478,7 +3612,7 @@ dependencies = [
 
 [[package]]
 name = "robonix-vitals"
-version = "1.1.0-beta.1"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -3487,10 +3621,12 @@ dependencies = [
  "prost",
  "protoc-bin-vendored",
  "robonix-atlas",
+ "robonix-chronos-clock",
  "robonix-codegen",
  "serde",
  "serde_json",
  "serde_yaml",
+ "tempfile",
  "tokio",
  "tokio-stream",
  "tonic",
@@ -4113,6 +4249,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "target-lexicon"
+version = "0.13.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "adb6935a6f5c20170eeceb1a3835a49e12e19d792f6dd344ccc76a985ca5a6ca"
+
+[[package]]
 name = "tempfile"
 version = "3.27.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4371,6 +4513,7 @@ dependencies = [
  "futures-core",
  "pin-project-lite",
  "tokio",
+ "tokio-util",
 ]
 
 [[package]]
@@ -4523,6 +4666,7 @@ dependencies = [
  "futures-util",
  "http",
  "http-body",
+ "http-body-util",
  "pin-project-lite",
  "tower",
  "tower-layer",

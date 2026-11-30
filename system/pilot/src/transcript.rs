@@ -10,10 +10,11 @@ use crate::tasks::TaskTable;
 use crate::vlm::Message;
 use robonix_scribe::{ts_fmt, warn};
 use serde_json::{Value, json};
-use std::fs::OpenOptions;
+use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
-use std::path::PathBuf;
-use std::time::{SystemTime, UNIX_EPOCH};
+#[cfg(unix)]
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
 
 /// One session's transcript file, and how much of the session has already been
 /// written to it.
@@ -50,6 +51,11 @@ pub struct Restored {
 }
 
 impl Transcript {
+    /// Bind the session to its first verified account before accepting input.
+    pub fn authorize(session_id: &str, owner: Option<&str>) -> std::io::Result<bool> {
+        authorize_at(&path_for(session_id), owner)
+    }
+
     /// The transcript of a session whose current `history` and `task` are
     /// already on disk: a new, empty session, or one just restored from it.
     /// Keep one per session for as long as the session lives, so records a
@@ -65,8 +71,8 @@ impl Transcript {
     }
 
     /// Append every history message not yet in the file, then the task state
-    /// if it changed.
-    pub fn record(&mut self, history: &[Message], task: &TaskTable) {
+    /// if it changed. Clock failures return an error with records retained for retry.
+    pub fn record(&mut self, history: &[Message], task: &TaskTable) -> std::io::Result<()> {
         // History only shrinks through compaction, which resets `written`;
         // clamp anyway so a shorter history never skips new messages.
         let start = self.written.min(history.len());
@@ -75,10 +81,10 @@ impl Transcript {
         self.written = history.len();
         if &self.task != task {
             self.pending
-                .push(json!({ "ts": now(), "kind": "task_state", "task": task }));
+                .push(json!({ "kind": "task_state", "task": task }));
             self.task = task.clone();
         }
-        self.flush();
+        self.flush()
     }
 
     /// Note a compaction. Call [`Transcript::record`] first so the evicted
@@ -89,9 +95,8 @@ impl Transcript {
         evicted: usize,
         pinned: usize,
         summarized: bool,
-    ) {
+    ) -> std::io::Result<()> {
         let record = json!({
-            "ts": now(),
             "kind": "compaction",
             "evicted_messages": evicted,
             "pinned_messages": pinned,
@@ -100,7 +105,7 @@ impl Transcript {
         });
         self.pending.push(record);
         self.written = history.len();
-        self.flush();
+        self.flush()
     }
 
     /// Rebuild a session from its transcript, or `None` when it has none.
@@ -117,14 +122,21 @@ impl Transcript {
     /// All records go out in one append. If it fails, the file is cut back to
     /// its previous length so no half-written line or duplicate is left, the
     /// failure is logged, and the records stay queued for the next call; a
-    /// turn never stops for it. A file that does not end in a newline (a crash
+    /// turn never stops for file I/O failures. Clock failures propagate without
+    /// dropping pending records. A file that does not end in a newline (a crash
     /// mid-line) gets one first, so the fragment stays a line of its own that
     /// replay skips.
-    fn flush(&mut self) {
+    fn flush(&mut self) -> std::io::Result<()> {
         if self.pending.is_empty() {
-            return;
+            return Ok(());
         }
-        let result = self.try_append();
+        for record in &mut self.pending {
+            if record.get("ts").is_none() {
+                record["ts"] = Value::String(now()?);
+            }
+        }
+        let header_time = now()?;
+        let result = self.try_append(&header_time);
         match result {
             Ok(()) => self.pending.clear(),
             Err(error) => warn!(
@@ -133,22 +145,18 @@ impl Transcript {
                 self.pending.len()
             ),
         }
+        Ok(())
     }
 
-    fn try_append(&self) -> std::io::Result<()> {
-        if let Some(dir) = self.path.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
-        let mut file = OpenOptions::new()
-            .create(true)
-            .read(true)
-            .append(true)
-            .open(&self.path)?;
+    /// Append a complete batch and preserve the previous file length on write failure.
+    fn try_append(&self, header_time: &str) -> std::io::Result<()> {
+        private_session_dir(self.path.parent().expect("session directory"))?;
+        let mut file = session_file(&self.path, true)?;
         let length = file.metadata()?.len();
         let mut text = String::new();
         if length == 0 {
             let header = json!({
-                "ts": now(),
+                "ts": header_time,
                 "kind": "session",
                 "session_id": self.session_id,
                 "pilot_version": env!("CARGO_PKG_VERSION"),
@@ -175,7 +183,11 @@ impl Transcript {
 
 /// Rebuild a session by replaying the transcript at `path`.
 fn replay(path: &std::path::Path) -> Option<Restored> {
-    let text = std::fs::read_to_string(path).ok()?;
+    let mut text = String::new();
+    session_file(path, false)
+        .ok()?
+        .read_to_string(&mut text)
+        .ok()?;
     let mut restored = Restored {
         history: Vec::new(),
         task: TaskTable::default(),
@@ -221,6 +233,34 @@ fn replay(path: &std::path::Path) -> Option<Restored> {
     Some(restored)
 }
 
+fn authorize_at(transcript: &std::path::Path, owner: Option<&str>) -> std::io::Result<bool> {
+    let path = transcript.with_file_name("owner.json");
+    let dir = path.parent().expect("session directory");
+    private_session_dir(dir)?;
+    let read_owner = || -> std::io::Result<bool> {
+        let stored: Option<String> = serde_json::from_reader(session_file(&path, false)?)?;
+        Ok(stored.as_deref() == owner)
+    };
+    match read_owner() {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        result => return result,
+    }
+    // Older transcripts carry no verified account. Only an anonymous session
+    // can resume one, even when a signed-in caller supplies its exact id.
+    let stored = if transcript.try_exists()? {
+        None
+    } else {
+        owner
+    };
+    let mut record = tempfile::NamedTempFile::new_in(dir)?;
+    serde_json::to_writer(&mut record, &stored)?;
+    match record.persist_noclobber(&path) {
+        Ok(_) => Ok(stored == owner),
+        Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => read_owner(),
+        Err(error) => Err(error.error),
+    }
+}
+
 /// `<session dir>/<session_id>/transcript.jsonl`. Bytes of the session id
 /// other than ASCII letters, digits, `-`, and `_` are percent-encoded, so
 /// distinct session ids always get distinct directories.
@@ -233,10 +273,101 @@ fn path_for(session_id: &str) -> PathBuf {
             dir_name.push_str(&format!("%{byte:02X}"));
         }
     }
-    let root = std::env::var_os("ROBONIX_SESSION_DIR")
+    session_root().join(dir_name).join("transcript.jsonl")
+}
+
+fn session_root() -> PathBuf {
+    std::env::var_os("ROBONIX_SESSION_DIR")
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("sessions"));
-    root.join(dir_name).join("transcript.jsonl")
+        .unwrap_or_else(|| PathBuf::from("sessions"))
+}
+
+/// Restrict transcripts left by previous releases, including idle sessions.
+pub fn secure_existing_sessions() -> std::io::Result<()> {
+    secure_sessions_in(&session_root())
+}
+
+fn secure_sessions_in(root: &Path) -> std::io::Result<()> {
+    let entries = match fs::read_dir(root) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        result => result?,
+    };
+    for entry in entries {
+        let entry = entry?;
+        if !entry.file_type()?.is_dir() {
+            continue;
+        }
+        let dir = entry.path();
+        let mut secured = false;
+        for name in ["transcript.jsonl", "owner.json"] {
+            let path = dir.join(name);
+            match fs::symlink_metadata(&path) {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                result => result?,
+            };
+            if !secured {
+                private_session_dir(&dir)?;
+                secured = true;
+            }
+            session_file(&path, false)?;
+        }
+    }
+    Ok(())
+}
+
+fn private_session_dir(dir: &Path) -> std::io::Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    builder.mode(0o700);
+    builder.create(dir)?;
+    #[cfg(unix)]
+    {
+        let directory = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY)
+            .open(dir)?;
+        restrict_permissions(&directory, 0o700)?;
+    }
+    Ok(())
+}
+
+fn session_file(path: &Path, append: bool) -> std::io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.read(true).create(append).append(append);
+    #[cfg(unix)]
+    options
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    let file = options.open(path)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
+        return Err(std::io::Error::other("expected a regular session file"));
+    }
+    #[cfg(unix)]
+    {
+        if metadata.nlink() != 1 {
+            return Err(std::io::Error::other("expected an unshared session file"));
+        }
+        restrict_permissions(&file, 0o600)?;
+    }
+    Ok(file)
+}
+
+#[cfg(unix)]
+fn restrict_permissions(file: &File, mode: u32) -> std::io::Result<()> {
+    let metadata = file.metadata()?;
+    // A different owner could restore broader access after chmod.
+    if metadata.uid() != unsafe { libc::geteuid() } {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "session path belongs to another system user",
+        ));
+    }
+    if metadata.mode() & 0o7777 != mode {
+        file.set_permissions(fs::Permissions::from_mode(mode))?;
+    }
+    Ok(())
 }
 
 /// A message's fields as stored in the transcript: the image, if any, becomes
@@ -251,8 +382,9 @@ fn message_fields(message: &Message) -> Value {
     fields
 }
 
+/// Queue message fields; flush assigns timestamps before writing any records.
 fn message_record(message: &Message) -> Value {
-    let mut record = json!({ "ts": now(), "kind": "message" });
+    let mut record = json!({ "kind": "message" });
     if let (Some(record), Value::Object(fields)) = (record.as_object_mut(), message_fields(message))
     {
         record.extend(fields);
@@ -265,21 +397,67 @@ fn parse_message(record: &Value) -> Option<Message> {
     serde_json::from_value(record.clone()).ok()
 }
 
-fn now() -> String {
-    let ns = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos() as u64)
-        .unwrap_or(0);
-    ts_fmt(ns)
+fn now() -> std::io::Result<String> {
+    Ok(ts_fmt(robonix_chronos_clock::wall_timestamp_ns()?))
 }
 
 #[cfg(test)]
 mod tests {
+    #[cfg(target_os = "linux")]
+    mod clock_faults {
+        include!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../chronos/clock/tests/support/mod.rs"
+        ));
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    /// Retain queued messages on clock errors and accept valid timestamps with poor quality.
+    fn clock_errors_keep_transcript_records_for_retry() {
+        clock_faults::run_case(
+            "transcript::tests::clock_errors_keep_transcript_records_for_retry",
+            || {
+                for mode in [1, 2] {
+                    clock_faults::mode(0);
+                    let dir = tempfile::tempdir().unwrap();
+                    let mut transcript = transcript_in(dir.path());
+                    let history = vec![Message::user("preserve this message")];
+                    clock_faults::mode(mode);
+                    assert!(transcript.record(&history, &TaskTable::default()).is_err());
+                    assert_eq!(transcript.pending.len(), 1);
+                    assert!(!transcript.path.exists());
+                    clock_faults::mode(0);
+                    transcript.record(&history, &TaskTable::default()).unwrap();
+                    assert!(transcript.pending.is_empty());
+                    assert_eq!(
+                        contents(&replay(&transcript.path).unwrap().history),
+                        ["preserve this message"]
+                    );
+                    let text = std::fs::read_to_string(&transcript.path).unwrap();
+                    assert_eq!(text.matches("preserve this message").count(), 1);
+                }
+                let dir = tempfile::tempdir().unwrap();
+                let mut transcript = transcript_in(dir.path());
+                clock_faults::mode(4);
+                transcript
+                    .record(&[Message::user("quality warning")], &TaskTable::default())
+                    .unwrap();
+                assert!(transcript.pending.is_empty());
+                clock_faults::mode(0);
+                assert_eq!(
+                    contents(&replay(&transcript.path).unwrap().history),
+                    ["quality warning"]
+                );
+            },
+        );
+    }
+
     use super::*;
 
     fn transcript_in(dir: &std::path::Path) -> Transcript {
         Transcript {
-            path: dir.join("s.jsonl"),
+            path: dir.join("transcript.jsonl"),
             session_id: "s".to_string(),
             written: 0,
             task: TaskTable::default(),
@@ -295,6 +473,87 @@ mod tests {
     }
 
     #[test]
+    fn session_owner_survives_restart_and_concurrent_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("transcript.jsonl");
+        let barrier = std::sync::Barrier::new(2);
+        let open = |owner: &str| {
+            barrier.wait();
+            authorize_at(&path, Some(owner)).unwrap()
+        };
+        let (a, b) = std::thread::scope(|scope| {
+            let first = scope.spawn(|| open("a"));
+            let second = open("b");
+            (first.join().unwrap(), second)
+        });
+        assert_ne!(a, b);
+        assert_eq!(authorize_at(&path, Some("a")).unwrap(), a);
+        assert!(!authorize_at(&path, None).unwrap());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn new_and_existing_transcripts_are_private() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("alice");
+        let unrelated = root.path().join("unrelated");
+        fs::create_dir(&unrelated).unwrap();
+        fs::set_permissions(&unrelated, fs::Permissions::from_mode(0o755)).unwrap();
+        let mut transcript = transcript_in(&dir);
+        let owner = dir.join("owner.json");
+        let mode = |path: &Path| fs::metadata(path).unwrap().mode() & 0o777;
+        assert!(authorize_at(&transcript.path, Some("alice")).unwrap());
+        transcript
+            .record(&[Message::user("hello")], &TaskTable::default())
+            .unwrap();
+        assert_eq!(
+            (mode(&dir), mode(&owner), mode(&transcript.path)),
+            (0o700, 0o600, 0o600)
+        );
+        for (path, mode) in [(&dir, 0o755), (&owner, 0o644), (&transcript.path, 0o644)] {
+            fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+        }
+        secure_sessions_in(root.path()).unwrap();
+        assert_eq!(
+            (mode(&dir), mode(&owner), mode(&transcript.path)),
+            (0o700, 0o600, 0o600)
+        );
+        assert_eq!(mode(&unrelated), 0o755);
+        assert!(authorize_at(&transcript.path, Some("alice")).unwrap());
+        assert_eq!(
+            contents(&replay(&transcript.path).unwrap().history),
+            ["hello"]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn session_files_cannot_link_to_another_file() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("session");
+        fs::create_dir(&dir).unwrap();
+        let external = root.path().join("external");
+        fs::write(&external, "private").unwrap();
+        fs::set_permissions(&external, fs::Permissions::from_mode(0o644)).unwrap();
+        let path = dir.join("transcript.jsonl");
+        std::os::unix::fs::symlink(&external, &path).unwrap();
+        assert!(secure_sessions_in(root.path()).is_err());
+        fs::remove_file(&path).unwrap();
+        fs::hard_link(&external, &path).unwrap();
+        assert!(session_file(&path, true).is_err());
+        assert_eq!(fs::metadata(external).unwrap().mode() & 0o777, 0o644);
+    }
+
+    #[test]
+    fn legacy_session_stays_anonymous() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("transcript.jsonl");
+        std::fs::write(&path, "{}\n").unwrap();
+        assert!(!authorize_at(&path, Some("user")).unwrap());
+        assert!(authorize_at(&path, None).unwrap());
+    }
+
+    #[test]
     fn replaying_the_file_rebuilds_history_and_task_across_a_compaction() {
         let dir = tempfile::tempdir().unwrap();
         let mut transcript = transcript_in(dir.path());
@@ -302,16 +561,16 @@ mod tests {
         task.receive("fetch the cup");
 
         let mut history = vec![Message::user("task"), Message::assistant("step 1")];
-        transcript.record(&history, &task);
+        transcript.record(&history, &task).unwrap();
         history.push(Message::user_with_image("look", "aGVsbG8=".to_string()));
-        transcript.record(&history, &task);
-        transcript.record(&history, &task);
+        transcript.record(&history, &task).unwrap();
+        transcript.record(&history, &task).unwrap();
 
         // Compaction replaces all but the last message with a summary.
         history = vec![Message::user("summary"), Message::user("look")];
-        transcript.record_compaction(&history, 2, 0, true);
+        transcript.record_compaction(&history, 2, 0, true).unwrap();
         history.push(Message::assistant("step 2"));
-        transcript.record(&history, &task);
+        transcript.record(&history, &task).unwrap();
 
         let text = std::fs::read_to_string(&transcript.path).unwrap();
         let kinds: Vec<String> = text
@@ -365,9 +624,9 @@ mod tests {
             pending: Vec::new(),
         };
         let mut history = vec![Message::user("one")];
-        transcript.record(&history, &TaskTable::default());
+        transcript.record(&history, &TaskTable::default()).unwrap();
         history = vec![Message::user("summary")];
-        transcript.record_compaction(&history, 1, 0, false);
+        transcript.record_compaction(&history, 1, 0, false).unwrap();
         assert_eq!(transcript.pending.len(), 2);
 
         // The disk recovers; an earlier crash left half a line behind.
@@ -375,7 +634,7 @@ mod tests {
         std::fs::create_dir(&blocked).unwrap();
         std::fs::write(&transcript.path, "{\"kind\":\"session\"}\n{\"kind\":\"mess").unwrap();
         history.push(Message::assistant("two"));
-        transcript.record(&history, &TaskTable::default());
+        transcript.record(&history, &TaskTable::default()).unwrap();
         assert!(transcript.pending.is_empty());
 
         let restored = replay(&transcript.path).unwrap();

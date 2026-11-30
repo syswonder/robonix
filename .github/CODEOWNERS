@@ -8,25 +8,27 @@
 *                          @enkerewpo
 
 # --- System components ---
-/system/atlas/             @enkerewpo
+/system/atlas/             @enkerewpo @kouweilee
 /system/executor/          @kouweilee @1mujue
 /system/pilot/             @enkerewpo
 /system/liaison/           @kaileliu
-/system/scene/             @HeartLinked
+/system/scene/             @HeartLinked @ForeverYolo @li041
 /system/soma/              @Chenyantt
-/system/sentinel/          @HustWolfzzb
+/system/sentinel/          @PKTH-Jx
 /system/scribe/            @ohhhHwH
 /system/vitals/            @AuYang261
-/system/keystone/          @kaileliu
+/system/keystone/          @PKTH-Jx
 /system/nexus/             @ZZJJWarth
-# chronos: unassigned
+/system/chronos/           @ZZJJWarth
 
 # --- Services ---
+/services/memory/          @ohhhHwH
 /services/memsearch/       @ohhhHwH
 /services/speech/          @kaileliu
 /services/voiceprint/      @kaileliu
+/services/verifiers/       @kouweilee @1mujue
 
 # --- Tools & libraries ---
 /tools/rbnx/               @enkerewpo
 /tools/codegen/            @enkerewpo
-/pylib/robonix-api/        @enkerewpo
+/pylib/robonix-api/        @enkerewpo @kouweilee

@@ -25,8 +25,10 @@ serde.workspace = true
 serde_json.workspace = true
 serde_yaml.workspace = true
 sha2.workspace = true
+tempfile = "3"
 thiserror.workspace = true
 tokio.workspace = true
+tokio-stream = "0.1"
 tonic.workspace = true
 tonic-prost.workspace = true
 uuid.workspace = true
@@ -37,6 +39,3 @@ robonix-scribe.workspace = true
 robonix-codegen.workspace = true
 protoc-bin-vendored.workspace = true
 tonic-prost-build.workspace = true
-
-[dev-dependencies]
-tempfile = "3"

@@ -1,19 +1,25 @@
-# Chronos — unified time
+# Chronos
 
-One of the 12 Robonix system components. Provides a single monotonic
-time source plus PTP / IEEE-1588 alignment between hardware (lidar,
-camera, IMU, chassis odometry) and the runtime.
+The `robonix-chronos` Linux daemon exposes `quality`, `conversion_models` and `reference_time` snapshot streams, the `observe_device_timestamp` RPC, and the shared Driver lifecycle. Discover contracts through Atlas and connect with generated stubs. Streams start from the latest cache; slow consumers receive current values instead of an unbounded backlog.
 
-**Status — v0.1 stub.** Not yet implemented.
+Fitted rates outside the signed coefficient range are rejected, including a floating-point rate that rounds to the exclusive upper boundary.
 
-For now, components read system wall time / per-sensor timestamps
-directly. Scene / mapping fuse multimodal data on their own. Chronos
-will absorb that responsibility in v0.2.
+Refreshing a new generation preserves retained models from earlier generations; their freshness cannot be computed from the new observations.
 
-When implemented, Chronos will:
+A strictly newer reference generation clears `Fault` to `Reset` and replaces its diagnostic reason. A retained model becomes `Unsynced` with its old generation identity until refitting. Equal-generation updates are idempotent, and reference availability recovery preserves `Fault`.
 
-- expose a single `time/now` capability returning a monotonic, machine-
-  global time stamp consistent with sensor headers,
-- run a PTP master/slave loop (1588v2) to discipline NIC clocks across
-  the body's compute units,
-- emit drift / sync-quality metrics to [vitals](../vitals/).
+Outlier checks include the configured drift allowance over steady time since the last accepted observation, so permitted rate changes and observations within holdover uncertainty can update the model. Larger residuals remain rejected.
+
+`ChronosConfig::from_yaml()` parses and validates explicit direct/affine domain configuration, timestamp units, quality limits and observation policy. Configuration describes collection but does not start it. Linux clock types are re-exported from `robonix-chronos-clock`.
+
+`QualityRuntime::start(chronos)` runs periodic quality evaluation on an owned worker. Read failures retain historical diagnostics and mark data unavailable; recovery clears the failure. Call `stop()` to join the worker. The library does not require Atlas, gRPC or ROS.
+
+Start Atlas, then run `cargo run -p robonix-chronos -- --atlas 127.0.0.1:50051 --listen 127.0.0.1:50094`. `--config` loads Chronos YAML and `--config-json` supplies inline configuration. `--provider-id`, `--log`, and `ROBONIX_ATLAS` select identity, logging and discovery. Linux reference is supported; ROS input and automatic collection are explicitly rejected at activation. Submit device timestamps over gRPC to fit and stream conversion models.
+
+INIT constructs the runtime, ACTIVATE starts publication, DEACTIVATE ends existing streams, and SHUTDOWN joins workers and closes the server. Shutdown and communication budgets use real time. Snapshot quality retains read failures instead of inventing timestamps.
+
+Observation requests can read the active state concurrently. Chronos returns `RESOURCE_EXHAUSTED` when 64 observations are already outstanding, the queue is full, or sampling cannot acquire the clock lock. Chronos rejects observations from the 64 most recently retired sessions per domain. Older IDs fall out of the window, so producers must stop sending from a retired session.
+
+Pilot discovers `robonix/system/chronos/get_wall_time` through Atlas. Executor calls it over MCP at `/mcp` on the same listener as gRPC. The capability takes no arguments and returns `datetime` in RFC 3339. Chronos uses the host time zone unless `TZ` is set in its environment. The call returns an error if Chronos is inactive or cannot read the time or resolve its time zone.
+
+Run `cargo test -p robonix-chronos`; `grpc_process` launches a separate daemon and exercises discovery, observation submission, repeated stream delivery and lifecycle shutdown. Rebuild stubs from the Chronos contracts and message IDL before connecting.

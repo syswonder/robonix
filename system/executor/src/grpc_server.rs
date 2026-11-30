@@ -46,10 +46,10 @@ pub struct ExecutorServiceImpl {
     pub(crate) provider_id: String,
     /// Shared plan progress and cancellation state used by all RPC handlers.
     pub(crate) runtime: PlanRuntime,
-    /// Active robot-local policy checked before every capability dispatch.
+    /// Active policy shared with the Sentinel rule-management service.
     pub(crate) sentinel: SentinelRuntime,
-    /// Whether missing Keystone sessions are rejected instead of treated as local.
-    pub(crate) require_keystone: bool,
+    /// Whether execution and cancellation require a live Keystone session.
+    require_keystone: bool,
     /// Immutable verification timing and routing rules applied to submitted plans.
     pub(crate) verification: Arc<VerificationPolicy>,
 }
@@ -73,13 +73,9 @@ impl ExecutorServiceImpl {
         }
     }
 
-    /// Resolve a request credential while allowing anonymous local execution only when configured.
     async fn authenticate_session(&self, token: &str) -> Result<SentinelIdentity, Status> {
-        if !self.require_keystone {
+        if token.is_empty() && !self.require_keystone {
             return Ok(SentinelIdentity::default());
-        }
-        if token.is_empty() {
-            return Err(Status::unauthenticated("login session is required"));
         }
         resolve_session_identity(&self.atlas, &self.provider_id, token).await
     }
@@ -96,20 +92,10 @@ impl RobonixSystemExecutorExecute for ExecutorServiceImpl {
     ) -> Result<Response<Self::ExecuteStream>, Status> {
         let mut plan = request.into_inner();
         let token = std::mem::take(&mut plan.auth_session_token);
-        let identity = self.authenticate_session(&token).await?;
         let input = PlanInput::from_plan(plan).map_err(Status::invalid_argument)?;
+        let identity = self.authenticate_session(&token).await?;
         Ok(Response::new(
-            PlanScheduler::start(
-                self.atlas.clone(),
-                self.provider_id.clone(),
-                self.runtime.clone(),
-                self.sentinel.clone(),
-                identity,
-                self.verification.clone(),
-                input,
-                tokio_stream::empty(),
-            )
-            .await?,
+            PlanScheduler::start(self.clone(), identity, input, tokio_stream::empty()).await?,
         ))
     }
 }
@@ -124,28 +110,20 @@ impl RobonixSystemExecutorExecuteStream for ExecutorServiceImpl {
         request: Request<Streaming<ExecuteStreamInput>>,
     ) -> Result<Response<Self::ExecuteStreamStream>, Status> {
         let mut stream = request.into_inner();
-        let first = stream
-            .message()
-            .await?
-            .ok_or_else(|| Status::invalid_argument("missing START"))?;
-        let token = first.auth_session_token.clone();
-        let identity = self.authenticate_session(&token).await?;
-        let mut first = first;
-        first.auth_session_token.clear();
+        let mut admission = self.runtime.subscribe_admission();
+        // An idle input stream must not keep graceful shutdown waiting for START.
+        let mut first = tokio::select! {
+            _ = admission.wait_for(|closed| *closed) => {
+                return Err(Status::failed_precondition("Executor is not accepting plans; activate it before executing"));
+            }
+            message = stream.message() => message?.ok_or_else(|| Status::invalid_argument("missing START"))?,
+        };
         let mut input = PlanInput::default();
+        let token = std::mem::take(&mut first.auth_session_token);
         input.accept(first).map_err(Status::invalid_argument)?;
+        let identity = self.authenticate_session(&token).await?;
         Ok(Response::new(
-            PlanScheduler::start(
-                self.atlas.clone(),
-                self.provider_id.clone(),
-                self.runtime.clone(),
-                self.sentinel.clone(),
-                identity,
-                self.verification.clone(),
-                input,
-                stream,
-            )
-            .await?,
+            PlanScheduler::start(self.clone(), identity, input, stream).await?,
         ))
     }
 }
@@ -157,13 +135,13 @@ impl RobonixSystemExecutorCancelAllPlans for ExecutorServiceImpl {
         &self,
         request: Request<crate::pb::executor::CancelAllRequest>,
     ) -> Result<Response<CancelAllResponse>, Status> {
-        self.authenticate_session(&request.into_inner().session_token)
+        let caller = self
+            .authenticate_session(&request.into_inner().session_token)
             .await?;
-        let mut atlas = self.atlas.clone();
-        let success = self
+        let (_, success) = self
             .runtime
-            .cancel_all_plans(&self.provider_id, &mut atlas)
-            .await;
+            .cancel_all_plans(&caller, crate::active_plans::DEFAULT_CANCEL_WAIT_MS)
+            .await?;
         Ok(Response::new(CancelAllResponse { success }))
     }
 }
@@ -191,19 +169,18 @@ impl RobonixSystemExecutorControlPlan for ExecutorServiceImpl {
         request: Request<crate::pb::executor::ControlPlanRequest>,
     ) -> Result<Response<ControlPlanResponse>, Status> {
         let request = request.into_inner();
-        self.authenticate_session(&request.session_token).await?;
-        let mut atlas = self.atlas.clone();
+        let caller = self.authenticate_session(&request.session_token).await?;
+        let wait_ms = if request.wait_ms == 0 {
+            crate::active_plans::DEFAULT_CANCEL_WAIT_MS
+        } else {
+            request.wait_ms
+        };
         let response = match request.action.as_str() {
             "cancel" => {
-                let wait_ms = if request.wait_ms == 0 {
-                    5_000
-                } else {
-                    request.wait_ms
-                };
                 let (completed, message) = self
                     .runtime
-                    .cancel_plan_control(&request.plan_id, wait_ms, &self.provider_id, &mut atlas)
-                    .await;
+                    .cancel_plan_control(&caller, &request.plan_id, wait_ms)
+                    .await?;
                 ControlPlanResponse {
                     success: true,
                     completed,
@@ -212,15 +189,8 @@ impl RobonixSystemExecutorControlPlan for ExecutorServiceImpl {
                 }
             }
             "cancel_all" => {
-                let wait_ms = if request.wait_ms == 0 {
-                    5_000
-                } else {
-                    request.wait_ms
-                };
-                let (target_count, completed) = self
-                    .runtime
-                    .cancel_all_plans_except(&self.provider_id, &mut atlas, None, wait_ms)
-                    .await;
+                let (target_count, completed) =
+                    self.runtime.cancel_all_plans(&caller, wait_ms).await?;
                 ControlPlanResponse {
                     success: true,
                     completed,
@@ -249,13 +219,16 @@ impl RobonixSystemExecutorGetHealth for ExecutorServiceImpl {
         _request: Request<GetModuleHealthRequest>,
     ) -> Result<Response<GetModuleHealthResponse>, Status> {
         Ok(Response::new(GetModuleHealthResponse {
-            report: Some(executor_health_report(&self.provider_id)),
+            report: Some(executor_health_report(
+                &self.provider_id,
+                self.runtime.is_accepting_plans(),
+            )),
         }))
     }
 }
 
 /// Build the minimal module-health report served to Vitals.
-fn executor_health_report(provider_id: &str) -> ModuleHealthReport {
+fn executor_health_report(provider_id: &str, accepting_plans: bool) -> ModuleHealthReport {
     ModuleHealthReport {
         schema_version: MODULE_HEALTH_SCHEMA_VERSION,
         module: Some(ModuleHealth {
@@ -263,7 +236,12 @@ fn executor_health_report(provider_id: &str) -> ModuleHealthReport {
             module_id: "executor".to_string(),
             provider_id: provider_id.to_string(),
             health: MODULE_HEALTH_OK,
-            state: "active".to_string(),
+            state: if accepting_plans {
+                "active"
+            } else {
+                "inactive"
+            }
+            .to_string(),
             reason_code: "OK".to_string(),
             detail: "executor serving".to_string(),
             source: String::new(),
@@ -280,7 +258,7 @@ mod tests {
     /// Health responses retain the minimal schema and the configured provider identity.
     #[test]
     fn executor_health_report_uses_minimal_module_health_v1_fields() {
-        let report = executor_health_report("executor");
+        let report = executor_health_report("executor", true);
         assert_eq!(report.schema_version, MODULE_HEALTH_SCHEMA_VERSION);
 
         let module = report.module.expect("module health");

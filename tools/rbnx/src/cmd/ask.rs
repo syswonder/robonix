@@ -21,6 +21,7 @@ use tonic::Request;
 use uuid::Uuid;
 
 use crate::pb::contracts::robonix_system_liaison_submit_client::RobonixSystemLiaisonSubmitClient;
+use crate::pb::contracts::robonix_system_pilot_client::RobonixSystemPilotClient;
 use crate::pb::pilot::rtdl_node_state::RtdlNodeStateEnum;
 use crate::pb::pilot::{CapabilityCall, Plan};
 
@@ -33,7 +34,6 @@ const EVT_FINAL_TEXT: u32 = 4;
 
 const STATE_FAILED: u32 = 2;
 const CONSUMER_ID: &str = "rbnx-cli/ask";
-const LIAISON_CONTRACT: &str = "robonix/system/liaison/submit";
 
 pub async fn execute(
     server: &str,
@@ -46,23 +46,42 @@ pub async fn execute(
     let mut atlas = AtlasClient::connect(&atlas_endpoint)
         .await
         .with_context(|| format!("connect to atlas at '{server}'"))?;
-    let (channel_id, liaison_cap_id, channel) =
-        atlas_client::connect_to_capability(&mut atlas, CONSUMER_ID, LIAISON_CONTRACT)
-            .await
-            .context("locate Liaison via Atlas")?;
-    if !json {
-        eprintln!("[ask] connected to Liaison '{liaison_cap_id}' (channel {channel_id})");
-    }
-    let mut client = RobonixSystemLiaisonSubmitClient::new(channel);
-
     let session_id = session.unwrap_or_else(|| Uuid::new_v4().to_string());
     let task =
         super::chat::build_text_task(&session_id, &login.user_id, &login.session_token, prompt);
-    let mut stream = client
-        .submit_task(Request::new(task))
-        .await
-        .context("Liaison SubmitTask RPC failed")?
-        .into_inner();
+    let liaison =
+        super::chat::liaison_provider(&mut atlas, !login.session_token.is_empty()).await?;
+    let (channel_id, mut stream) = if let Some(liaison) = liaison {
+        let (id, channel) = atlas_client::connect_to_provider(
+            &mut atlas,
+            CONSUMER_ID,
+            &liaison,
+            super::chat::LIAISON_CONTRACT_ID,
+        )
+        .await?;
+        let stream = RobonixSystemLiaisonSubmitClient::new(channel)
+            .submit_task(Request::new(task))
+            .await
+            .context("Liaison SubmitTask RPC failed")?;
+        (id, stream.into_inner())
+    } else {
+        anyhow::ensure!(
+            login.session_token.is_empty(),
+            "authenticated tasks require Liaison"
+        );
+        let (id, _, channel) =
+            atlas_client::connect_to_capability(&mut atlas, CONSUMER_ID, "robonix/system/pilot")
+                .await
+                .context("locate Pilot via Atlas")?;
+        let stream = RobonixSystemPilotClient::new(channel)
+            .submit_task(Request::new(task))
+            .await
+            .context("Pilot SubmitTask RPC failed")?;
+        (id, stream.into_inner())
+    };
+    if !json {
+        eprintln!("[ask] submitted task on channel {channel_id}");
+    }
 
     let stdout = io::stdout();
     let mut out = stdout.lock();

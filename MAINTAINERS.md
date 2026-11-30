@@ -15,26 +15,28 @@ Lead maintainer: Yulong Han ([@enkerewpo](https://github.com/enkerewpo), wheatfo
 
 | Component | What it does | Path | Maintainer(s) | Issue |
 |-----------|--------------|------|---------------|-------|
-| atlas | Capability registry and discovery | `system/atlas` | Yulong Han ([@enkerewpo](https://github.com/enkerewpo), wheatfox17@icloud.com) | - |
+| atlas | Capability registry and discovery | `system/atlas` | Yulong Han ([@enkerewpo](https://github.com/enkerewpo), wheatfox17@icloud.com); Guowei Li ([@kouweilee](https://github.com/kouweilee), 2401213322@stu.pku.edu.cn) | - |
 | executor | RTDL plan execution and capability dispatch | `system/executor` | Guowei Li ([@kouweilee](https://github.com/kouweilee), 2401213322@stu.pku.edu.cn); Longchun Zhao ([@1mujue](https://github.com/1mujue)) | [#52](https://github.com/syswonder/robonix/issues/52) |
 | pilot | VLM planning and decision loop | `system/pilot` | Yulong Han ([@enkerewpo](https://github.com/enkerewpo), wheatfox17@icloud.com) | [#53](https://github.com/syswonder/robonix/issues/53) |
 | liaison | Human interaction (chat / voice / TUI) | `system/liaison` | Kaile Liu ([@kaileliu](https://github.com/kaileliu)) | [#70](https://github.com/syswonder/robonix/issues/70) |
-| scene | Scene state, semantic map, object registry | `system/scene` | Feiyang Li ([@HeartLinked](https://github.com/HeartLinked), lifeiyang@zju.edu.cn) | [#42](https://github.com/syswonder/robonix/issues/42) |
+| scene | Scene state, semantic map, object registry | `system/scene` | Feiyang Li ([@HeartLinked](https://github.com/HeartLinked), lifeiyang@zju.edu.cn); Hangqi Ren ([@ForeverYolo](https://github.com/ForeverYolo)); Xinhao Li ([@li041](https://github.com/li041), lxh050013@outlook.com) | [#42](https://github.com/syswonder/robonix/issues/42) |
 | soma | Robot self-description (body model) | `system/soma` | Yanting Chen ([@Chenyantt](https://github.com/Chenyantt)) | - |
-| sentinel | Rule-based safety gate before dispatch | `system/sentinel` | Zhaobo Zhang ([@HustWolfzzb](https://github.com/HustWolfzzb), hustwolfzzb@gmail.com) | [#69](https://github.com/syswonder/robonix/issues/69) |
+| sentinel | Rule-based safety gate before dispatch | `system/sentinel` | Jingxuan Liu ([@PKTH-Jx](https://github.com/PKTH-Jx)) | [#69](https://github.com/syswonder/robonix/issues/69) |
 | scribe | Structured logging / replay / audit | `system/scribe` | Yunlong Hou ([@ohhhHwH](https://github.com/ohhhHwH)) | [#63](https://github.com/syswonder/robonix/issues/63) |
 | vitals | Power and component-health monitoring | `system/vitals` | Jinyang Xu ([@AuYang261](https://github.com/AuYang261)) | [#68](https://github.com/syswonder/robonix/issues/68) |
-| keystone | Identity, config, access policy | `system/keystone` | Kaile Liu ([@kaileliu](https://github.com/kaileliu)) | [#67](https://github.com/syswonder/robonix/issues/67) |
+| keystone | Identity, config, access policy | `system/keystone` | Jingxuan Liu ([@PKTH-Jx](https://github.com/PKTH-Jx)) | [#67](https://github.com/syswonder/robonix/issues/67) |
 | nexus | gRPC / MCP / ROS 2 comms libraries | `system/nexus` | Jun Zeng ([@ZZJJWarth](https://github.com/ZZJJWarth)) | - |
-| chronos | Unified clock / timestamp alignment | `system/chronos` | _unassigned_ | [#62](https://github.com/syswonder/robonix/issues/62) |
+| chronos | Unified clock / timestamp alignment | `system/chronos` | Jun Zeng ([@ZZJJWarth](https://github.com/ZZJJWarth)) | [#62](https://github.com/syswonder/robonix/issues/62) |
 
 ## Services
 
 | Service | What it does | Path | Maintainer(s) |
 |---------|--------------|------|---------------|
-| memory | Long-term memory: search / save / compact | `services/memsearch` | Yunlong Hou ([@ohhhHwH](https://github.com/ohhhHwH)) |
+| memory | Structured memory graph built from Scribe logs | `services/memory` | Yunlong Hou ([@ohhhHwH](https://github.com/ohhhHwH)) |
+| memsearch | Long-term memory: search / save / compact | `services/memsearch` | Yunlong Hou ([@ohhhHwH](https://github.com/ohhhHwH)) |
 | speech | ASR / TTS / dialogue (one-shot and streaming) | `services/speech` | Kaile Liu ([@kaileliu](https://github.com/kaileliu)) |
 | voiceprint | Speaker enrollment and recognition | `services/voiceprint` | Kaile Liu ([@kaileliu](https://github.com/kaileliu)) |
+| verifiers | Post-execution result checks (scene, VLM) | `services/verifiers` | Guowei Li ([@kouweilee](https://github.com/kouweilee), 2401213322@stu.pku.edu.cn); Longchun Zhao ([@1mujue](https://github.com/1mujue)) |
 
 ## Tools and libraries
 
@@ -42,7 +44,7 @@ Lead maintainer: Yulong Han ([@enkerewpo](https://github.com/enkerewpo), wheatfo
 |--------|--------------|------|---------------|
 | rbnx | Robonix CLI: build / boot / codegen / chat / clean | `tools/rbnx` | Yulong Han ([@enkerewpo](https://github.com/enkerewpo), wheatfox17@icloud.com) |
 | codegen | Contract IDL to proto / Rust / MCP-type codegen | `tools/codegen` | Yulong Han ([@enkerewpo](https://github.com/enkerewpo), wheatfox17@icloud.com) |
-| robonix-api | Python framework: Primitive/Service/Skill bases, atlas client, Driver lifecycle | `pylib/robonix-api` | Yulong Han ([@enkerewpo](https://github.com/enkerewpo), wheatfox17@icloud.com) |
+| robonix-api | Python framework: Primitive/Service/Skill bases, atlas client, Driver lifecycle | `pylib/robonix-api` | Yulong Han ([@enkerewpo](https://github.com/enkerewpo), wheatfox17@icloud.com); Guowei Li ([@kouweilee](https://github.com/kouweilee), 2401213322@stu.pku.edu.cn) |
 
 ## Upstream packages
 
