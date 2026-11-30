@@ -639,8 +639,12 @@ mod scheduling_tests {
     /// Records simulated capability calls and returns the observation selected by the test.
     #[derive(Clone)]
     struct CarryProvider {
-        /// Whether the simulated carry operation has acknowledged cancellation.
-        canceled: Arc<std::sync::atomic::AtomicBool>,
+        /// An absent reply keeps the start request in flight until the test supplies a run ID.
+        start: tokio::sync::watch::Receiver<Option<&'static str>>,
+        /// Async state returned by the status tool, or "unavailable" for a failed read.
+        status: tokio::sync::watch::Sender<&'static str>,
+        /// Status observed after a cancellation request.
+        on_cancel: &'static str,
         /// Scene state returned by each new observation request.
         observation: tokio::sync::watch::Receiver<&'static str>,
         /// Capability names and arguments received by the provider.
@@ -664,15 +668,33 @@ mod scheduling_tests {
             use serde_json::{Value, json};
 
             let name = request.name.into_owned();
+            self.calls
+                .send((
+                    name.clone(),
+                    Value::Object(request.arguments.unwrap_or_default()),
+                ))
+                .unwrap();
             let result = match name.as_str() {
-                "carry" => json!({"run_id": "carry-run"}),
+                "carry" => {
+                    let mut start = self.start.clone();
+                    let id = *start.wait_for(Option::is_some).await.unwrap();
+                    json!({"run_id": id})
+                }
                 "status" => {
-                    json!({"state": if self.canceled.load(std::sync::atomic::Ordering::Acquire) { "CANCELED" } else { "RUNNING" }})
+                    let mut status = self.status.subscribe();
+                    let state = *status.wait_for(|s| *s != "stalled").await.unwrap();
+                    if state == "unavailable" {
+                        return Err(rmcp::ErrorData::internal_error("status unavailable", None));
+                    }
+                    if state == "unknown" {
+                        json!({"known":false,"state":"FAILED"})
+                    } else {
+                        json!({"state": state})
+                    }
                 }
                 "observe" => json!({"observation": *self.observation.borrow()}),
                 "cancel" => {
-                    self.canceled
-                        .store(true, std::sync::atomic::Ordering::Release);
+                    self.status.send_replace(self.on_cancel);
                     json!({"ok": true})
                 }
                 "finish" => json!({"ok": true}),
@@ -683,11 +705,45 @@ mod scheduling_tests {
                     ));
                 }
             };
-            self.calls
-                .send((name, Value::Object(request.arguments.unwrap_or_default())))
-                .unwrap();
             Ok(rmcp::model::CallToolResult::structured(result))
         }
+    }
+
+    fn carry_registry() -> Arc<AtlasRegistry> {
+        let directory = tempfile::tempdir().unwrap();
+        for id in CARRY_CONTRACTS {
+            std::fs::write(
+                directory
+                    .path()
+                    .join(format!("{}.toml", id.replace('/', "_"))),
+                format!("[contract]\nid = {id:?}\n[mode]\ntype = \"rpc\""),
+            )
+            .unwrap();
+        }
+        let contracts =
+            robonix_atlas::contract_registry::ContractRegistry::load_from_capabilities_dir(
+                directory.path(),
+            )
+            .unwrap();
+        Arc::new(AtlasRegistry::with_contracts(contracts))
+    }
+
+    async fn start_carry_atlas() -> (
+        Arc<AtlasRegistry>,
+        AtlasClient,
+        tokio::task::JoinHandle<anyhow::Result<()>>,
+    ) {
+        let registry = carry_registry();
+        let atlas_addr = reserve_address();
+        let atlas_server = tokio::spawn(serve_atlas(registry.clone(), atlas_addr));
+        let atlas = AtlasClient::connect_with_retry(
+            format!("http://{atlas_addr}"),
+            50,
+            Duration::from_millis(10),
+        )
+        .await
+        .unwrap();
+        (registry, atlas, atlas_server)
     }
 
     /// Start a simulated provider and model on the same loopback listener.
@@ -805,6 +861,382 @@ mod scheduling_tests {
         (endpoint, server)
     }
 
+    fn carry_leaf(name: &str, provider: &str, contract: &str, args: serde_json::Value) -> RtdlNode {
+        RtdlNode {
+            node_kind: RTDL_DO,
+            op_id: name.into(),
+            description: name.into(),
+            call: Some(CapabilityCall {
+                call_id: name.into(),
+                provider_id: provider.into(),
+                contract_id: contract.into(),
+                args_json: args.to_string(),
+            }),
+            ..Default::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn exclusions_outlive_status_failure_and_corrective_timeout() {
+        use tokio::sync::{mpsc, watch};
+        let builtin = "robonix/system/executor/builtin/run_command";
+        for initial_id in [Some("carry-run"), None, Some("")] {
+            let corrective = initial_id.is_none();
+            let (start_id, start) = watch::channel(initial_id);
+            let (registry, atlas, atlas_server) = start_carry_atlas().await;
+            let (status, _) = watch::channel(if corrective { "RUNNING" } else { "unavailable" });
+            let (calls, mut received) = mpsc::unbounded_channel();
+            let (_, provider_server) = start_carry_provider(
+                &registry,
+                CarryProvider {
+                    start,
+                    status: status.clone(),
+                    on_cancel: "unavailable",
+                    observation: watch::channel("held").1,
+                    calls,
+                },
+                mpsc::unbounded_channel().0,
+            )
+            .await;
+            let policy = format!(
+                r#"exclude "test/carry" "test/finish";
+                trigger guard while "{builtin}";
+                rule guard {{ require false; enforce [stop, call "test/carry"]; }}"#
+            );
+            let sentinel = SentinelRuntime::new(&policy, atlas.clone()).unwrap();
+            let service = ExecutorServiceImpl::new(
+                atlas,
+                "executor".into(),
+                sentinel,
+                false,
+                Arc::new(VerificationPolicy::new(false, Vec::new())),
+            );
+            let execute = |plan: String, contract: &str| {
+                let local = contract == builtin;
+                let request = Plan {
+                    plan_id: plan,
+                    nodes: vec![carry_leaf(
+                        "op",
+                        if local { "executor" } else { "carry-test" },
+                        contract,
+                        if local {
+                            serde_json::json!({"command":"sleep 30"})
+                        } else {
+                            serde_json::json!({})
+                        },
+                    )],
+                    ..Default::default()
+                };
+                let service = &service;
+                async move {
+                    let mut stream = service
+                        .execute(Request::new(request))
+                        .await
+                        .unwrap()
+                        .into_inner();
+                    let mut result = None;
+                    while let Some(event) = stream.next().await {
+                        if let Some(leaf) =
+                            event.unwrap().node_state.and_then(|node| node.leaf_result)
+                        {
+                            result = Some(leaf);
+                        }
+                    }
+                    result.expect("terminal call result")
+                }
+            };
+            tokio::time::timeout(Duration::from_secs(25), async {
+                let failed = execute(
+                    "first".into(),
+                    if corrective { builtin } else { "test/carry" },
+                )
+                .await;
+                assert!(!failed.success, "{failed:?}");
+                assert_eq!(received.recv().await.unwrap().0, "carry");
+                let blocked = execute("second".into(), "test/finish").await;
+                assert!(
+                    !blocked.success && blocked.error.contains("test/carry"),
+                    "{blocked:?}"
+                );
+                if initial_id == Some("") {
+                    assert!(failed.error.contains("empty run ID"), "{failed:?}");
+                    start_id.send_replace(Some("new-run"));
+                    status.send_replace("SUCCEEDED");
+                    assert!(execute("new".into(), "test/carry").await.success);
+                    // Even a terminal reply for the latest run cannot release the earlier one.
+                    tokio::time::sleep(Duration::from_millis(2200)).await;
+                    assert!(!execute("third".into(), "test/finish").await.success);
+                    while let Ok((name, args)) = received.try_recv() {
+                        if name == "status" {
+                            assert_eq!(args["run_id"], "new-run");
+                        }
+                        assert_ne!(name, "finish");
+                    }
+                    return;
+                }
+                if corrective {
+                    start_id.send_replace(Some("late-run"));
+                    let (name, args) = received.recv().await.unwrap();
+                    assert_eq!(name, "cancel");
+                    assert_eq!(args["run_id"], "late-run");
+                    assert_eq!(received.recv().await.unwrap().0, "status");
+                } else {
+                    let snapshot: serde_json::Value =
+                        serde_json::from_str(&registry.inspect_json().await.unwrap()).unwrap();
+                    assert_eq!(snapshot["channels"].as_object().unwrap().len(), 1);
+                    assert!(failed.error.contains("status unavailable"), "{failed:?}");
+                    assert_eq!(received.recv().await.unwrap().0, "status");
+                }
+                status.send_replace("unknown");
+                assert_eq!(received.recv().await.unwrap().0, "status");
+                assert!(!execute("unknown".into(), "test/finish").await.success);
+                status.send_replace("CANCELED");
+                for attempt in 0.. {
+                    if execute(format!("retry-{attempt}"), "test/finish")
+                        .await
+                        .success
+                    {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(400)).await;
+                }
+                assert!(
+                    std::iter::from_fn(|| received.try_recv().ok())
+                        .any(|(name, _)| name == "finish")
+                );
+            })
+            .await
+            .expect("exclusion should clear after provider termination");
+            provider_server.abort();
+            atlas_server.abort();
+        }
+    }
+
+    #[tokio::test]
+    async fn closing_an_excluded_sync_call_waits_for_the_provider_reply() {
+        use robonix_atlas::{client::channel::Mcp, pb::Transport};
+        use tokio::sync::{mpsc, watch};
+
+        let (registry, atlas, atlas_server) = start_carry_atlas().await;
+        let (calls, mut received) = mpsc::unbounded_channel();
+        let (status, _) = watch::channel("stalled");
+        let (_, provider) = start_carry_provider(
+            &registry,
+            CarryProvider {
+                start: watch::channel(None).1,
+                status: status.clone(),
+                on_cancel: "CANCELED",
+                observation: watch::channel("held").1,
+                calls,
+            },
+            mpsc::unbounded_channel().0,
+        )
+        .await;
+        // The status tool is a synchronous RPC whose reply the fixture can delay.
+        let channel = atlas
+            .connect_channel::<Mcp>(
+                "executor",
+                "carry-test",
+                "test/carry/status",
+                Transport::Mcp,
+            )
+            .await
+            .unwrap();
+        assert!(!channel.is_async());
+        channel.require_run_id();
+        let call = tokio::spawn({
+            let channel = channel.clone();
+            async move { channel.call(serde_json::json!({})).await }
+        });
+        assert_eq!(received.recv().await.unwrap().0, "status");
+        call.abort();
+        assert!(
+            channel
+                .close_with_timeout(Duration::from_millis(20))
+                .await
+                .is_err()
+        );
+        assert!(channel.is_active());
+        assert!(!channel.is_closed());
+        status.send_replace("RUNNING");
+        channel.close().await.unwrap();
+        assert!(!channel.is_active());
+        assert!(channel.is_closed());
+        provider.abort();
+        atlas_server.abort();
+    }
+
+    #[tokio::test]
+    async fn status_retries_bound_waiters_and_retained_companions() {
+        use axum::{
+            extract::Request as HttpRequest,
+            middleware::{Next, from_fn},
+        };
+        use robonix_atlas::{client::channel::Mcp, pb, service::AtlasService};
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use tokio::sync::{mpsc, watch};
+
+        let registry = carry_registry();
+        let refuse_disconnect = Arc::new(AtomicBool::new(false));
+        let failure = refuse_disconnect.clone();
+        let lose_connect_reply = Arc::new(AtomicBool::new(false));
+        let lose_reply = lose_connect_reply.clone();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let service = pb::atlas_server::AtlasServer::new(AtlasService::new(registry.clone()));
+        let router = tonic::service::Routes::new(service)
+            .into_axum_router()
+            .layer(from_fn(move |req: HttpRequest, next: Next| {
+                let refuse = failure.load(Ordering::Acquire)
+                    && req.uri().path().ends_with("/DisconnectCapability");
+                let lose = lose_reply.load(Ordering::Acquire)
+                    && req.uri().path().ends_with("/ConnectCapability");
+                async move {
+                    if refuse {
+                        return tonic::Status::unavailable("disconnect unavailable").into_http();
+                    }
+                    let response = next.run(req).await;
+                    if lose {
+                        return tonic::Status::unavailable("lost connect reply").into_http();
+                    }
+                    response
+                }
+            }));
+        let atlas_server =
+            tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let atlas = AtlasClient::connect_with_retry(
+            format!("http://{addr}"),
+            50,
+            Duration::from_millis(10),
+        )
+        .await
+        .unwrap();
+        let (calls, mut received) = mpsc::unbounded_channel();
+        let (status, _) = watch::channel("stalled");
+        let (_, provider) = start_carry_provider(
+            &registry,
+            CarryProvider {
+                start: watch::channel(Some("carry-run")).1,
+                status: status.clone(),
+                on_cancel: "CANCELED",
+                observation: watch::channel("held").1,
+                calls,
+            },
+            mpsc::unbounded_channel().0,
+        )
+        .await;
+        let channel = atlas
+            .connect_channel::<Mcp>("executor", "carry-test", "test/carry", pb::Transport::Mcp)
+            .await
+            .unwrap();
+        channel.require_run_id();
+        channel.call(serde_json::json!({})).await.unwrap();
+        assert_eq!(received.recv().await.unwrap().0, "carry");
+        let first = tokio::spawn({
+            let channel = channel.clone();
+            async move { channel.status().await }
+        });
+        assert_eq!(received.recv().await.unwrap().0, "status");
+        for _ in 0..3 {
+            assert!(
+                tokio::time::timeout(Duration::from_millis(20), channel.status())
+                    .await
+                    .is_err()
+            );
+        }
+        status.send_replace("RUNNING");
+        first.await.unwrap().unwrap();
+        channel.status().await.unwrap();
+        assert_eq!(received.recv().await.unwrap().0, "status");
+        assert!(
+            received.try_recv().is_err(),
+            "expired waiters issued extra reads"
+        );
+
+        let live = || async {
+            let snapshot: serde_json::Value =
+                serde_json::from_str(&registry.inspect_json().await.unwrap()).unwrap();
+            snapshot["channels"].as_object().unwrap().len()
+        };
+
+        // A terminal execution can release its exclusion while Atlas disconnect is down.
+        refuse_disconnect.store(true, Ordering::Release);
+        let sentinel =
+            SentinelRuntime::new(r#"exclude "test/finish" "test/carry";"#, atlas.clone()).unwrap();
+        let executor = ExecutorServiceImpl::new(
+            atlas.clone(),
+            "executor".into(),
+            sentinel,
+            false,
+            Arc::new(VerificationPolicy::new(false, Vec::new())),
+        );
+        let mut events = executor
+            .execute(Request::new(Plan {
+                plan_id: "cleanup".into(),
+                nodes: vec![carry_leaf(
+                    "op",
+                    "carry-test",
+                    "test/finish",
+                    serde_json::json!({}),
+                )],
+                ..Default::default()
+            }))
+            .await
+            .unwrap()
+            .into_inner();
+        while let Some(event) = events.next().await {
+            event.unwrap();
+        }
+        assert_eq!(received.recv().await.unwrap().0, "finish");
+        assert_eq!(live().await, 2);
+        refuse_disconnect.store(false, Ordering::Release);
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while live().await != 1 {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("terminal channel should retry its failed disconnect");
+
+        provider.abort();
+        let _ = provider.await;
+        refuse_disconnect.store(true, Ordering::Release);
+        for _ in 0..3 {
+            let error = channel.status().await.unwrap_err();
+            assert!(
+                format!("{error:#}").contains("disconnect unavailable"),
+                "{error:#}"
+            );
+            assert_eq!(
+                live().await,
+                2,
+                "one execution and one retained status allocation"
+            );
+        }
+        refuse_disconnect.store(false, Ordering::Release);
+        assert!(channel.status().await.is_err(), "provider is still offline");
+        assert_eq!(live().await, 1);
+        lose_connect_reply.store(true, Ordering::Release);
+        assert!(
+            format!("{:#}", channel.status().await.unwrap_err()).contains("lost connect reply")
+        );
+        lose_connect_reply.store(false, Ordering::Release);
+        assert!(
+            channel
+                .status()
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("allocation is unconfirmed")
+        );
+        assert_eq!(
+            live().await,
+            2,
+            "a lost allocation reply must not allocate twice"
+        );
+        atlas_server.abort();
+    }
+
     /// An allowed unknown observation keeps an async call running until SRDL detects a stop.
     #[tokio::test]
     async fn srdl_summarize_stops_a_running_async_call() {
@@ -814,31 +1246,7 @@ mod scheduling_tests {
         use tokio::sync::{mpsc, watch};
 
         for final_observation in ["dropped", "model-error"] {
-            let directory = tempfile::tempdir().unwrap();
-            for id in CARRY_CONTRACTS {
-                std::fs::write(
-                    directory
-                        .path()
-                        .join(format!("{}.toml", id.replace('/', "_"))),
-                    format!("[contract]\nid = {id:?}\n[mode]\ntype = \"rpc\""),
-                )
-                .unwrap();
-            }
-            let contracts =
-                robonix_atlas::contract_registry::ContractRegistry::load_from_capabilities_dir(
-                    directory.path(),
-                )
-                .unwrap();
-            let registry = Arc::new(AtlasRegistry::with_contracts(contracts));
-            let atlas_addr = reserve_address();
-            let atlas_server = tokio::spawn(serve_atlas(registry.clone(), atlas_addr));
-            let atlas = AtlasClient::connect_with_retry(
-                format!("http://{atlas_addr}"),
-                50,
-                Duration::from_millis(10),
-            )
-            .await
-            .unwrap();
+            let (registry, atlas, atlas_server) = start_carry_atlas().await;
 
             let (observation, observations) = watch::channel("held");
             let (calls, mut tool_calls) = mpsc::unbounded_channel();
@@ -846,8 +1254,10 @@ mod scheduling_tests {
             let (endpoint, provider_server) = start_carry_provider(
                 &registry,
                 CarryProvider {
-                    canceled: Default::default(),
+                    start: watch::channel(Some("carry-run")).1,
                     observation: observations,
+                    status: watch::channel("RUNNING").0,
+                    on_cancel: "CANCELED",
                     calls,
                 },
                 model_calls,
@@ -888,18 +1298,6 @@ mod scheduling_tests {
                 false,
                 Arc::new(VerificationPolicy::new(false, Vec::new())),
             );
-            let leaf = |name: &str, contract: &str, args: Value| RtdlNode {
-                node_kind: RTDL_DO,
-                op_id: name.into(),
-                description: name.into(),
-                call: Some(CapabilityCall {
-                    call_id: name.into(),
-                    provider_id: "carry-test".into(),
-                    contract_id: contract.into(),
-                    args_json: args.to_string(),
-                }),
-                ..Default::default()
-            };
             let plan = Plan {
                 plan_id: "srdl-test".into(),
                 nodes: vec![
@@ -910,8 +1308,13 @@ mod scheduling_tests {
                         description: "Carry the cup and then finish".into(),
                         ..Default::default()
                     },
-                    leaf("carry", "test/carry", json!({"target_id": "red-cup"})),
-                    leaf("finish", "test/finish", json!({})),
+                    carry_leaf(
+                        "carry",
+                        "carry-test",
+                        "test/carry",
+                        json!({"target_id": "red-cup"}),
+                    ),
+                    carry_leaf("finish", "carry-test", "test/finish", json!({})),
                 ],
                 ..Default::default()
             };

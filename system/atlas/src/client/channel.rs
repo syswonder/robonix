@@ -145,6 +145,10 @@ impl ChannelContract for Mcp {
     }
 
     fn status_state(response: &Value) -> Result<&str> {
+        ensure!(
+            response.get("known") != Some(&Value::Bool(false)),
+            "provider does not recognize the execution"
+        );
         response
             .get("state")
             .and_then(Value::as_str)
@@ -237,7 +241,7 @@ struct Execution {
     /// Status and cancellation contracts, both present or both absent.
     companions: Option<(String, String)>,
     /// Prevents a status or cancellation request from crossing into the next run.
-    companion_lock: AsyncMutex<()>,
+    companion_lock: Arc<AsyncMutex<()>>,
     /// Initialized session; locked while invoking or shutting down communication.
     session: AsyncMutex<Option<McpClient>>,
     /// Generated gRPC binding, prepared before exposing the channel.
@@ -252,6 +256,15 @@ struct Execution {
     progress: Mutex<Progress>,
 }
 
+/// Last status allocation for a parent execution. A lost reply has no ID to disconnect.
+#[derive(Clone, Default)]
+enum StatusAllocation {
+    #[default]
+    None,
+    Known(String),
+    Unconfirmed,
+}
+
 /// Locally known facts about execution completion and release.
 struct Progress {
     /// Identifies the run that a pending status or cancellation request belongs to.
@@ -260,6 +273,12 @@ struct Progress {
     started: bool,
     /// Confirmed start response ID; an empty string preserves legacy behavior.
     run_id: Option<String>,
+    /// An exclusion requires status and cancellation to address this specific run.
+    require_run_id: bool,
+    /// A close requested before the start reply must resume when the run ID arrives.
+    close_on_start: bool,
+    /// Last status allocation, including one retained during transport setup.
+    status_channel: StatusAllocation,
     /// Execution completed or the local gRPC response stream ended.
     terminal: bool,
     /// Atlas has acknowledged release of the allocation.
@@ -280,10 +299,6 @@ impl AtlasClient {
         transport: pb::Transport,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Channel<C>>> + Send + 'a>> {
         Box::pin(async move {
-            ensure!(
-                transport == C::TRANSPORT,
-                "transport does not match channel binding"
-            );
             let atlas = self.clone();
             let (consumer, provider, contract) = (
                 consumer_id.to_owned(),
@@ -295,7 +310,7 @@ impl AtlasClient {
             let (acknowledge, received) = tokio::sync::oneshot::channel();
             tokio::spawn(async move {
                 let result = atlas
-                    .prepare_channel::<C>(consumer, provider, contract, transport)
+                    .prepare_channel::<C>(consumer, provider, contract, transport, |_| {})
                     .await;
                 let cleanup = result.as_ref().ok().cloned();
                 if sender.send(result).is_ok() && received.await.is_ok() {
@@ -337,7 +352,12 @@ impl AtlasClient {
         provider: String,
         contract: String,
         transport: pb::Transport,
+        allocated: impl FnOnce(StatusAllocation),
     ) -> Result<Channel<C>> {
+        ensure!(
+            transport == C::TRANSPORT,
+            "transport does not match channel binding"
+        );
         let companion = matches!(contract.rsplit('/').next(), Some("status" | "cancel"));
         let plan_control = contract == "robonix/system/executor/control_plan";
         let ordinary = &self.channels.capacity;
@@ -401,13 +421,29 @@ impl AtlasClient {
         } else {
             None
         };
-        let (channel_id, endpoint, params) = tokio::time::timeout(
+        let allocation = tokio::time::timeout(
             Duration::from_secs(30),
             self.allocate_channel(&consumer, &provider, &contract, transport),
         )
         .await
-        .context("ConnectCapability allocation outcome unconfirmed after timeout")?
-        .context("ConnectCapability failed")?;
+        .context("ConnectCapability allocation outcome unconfirmed after timeout")
+        .and_then(|result| result.context("ConnectCapability failed"));
+        let (channel_id, endpoint, params) = match allocation {
+            Ok(reply) => reply,
+            Err(error) => {
+                // Atlas rejects these requests before it inserts an allocation.
+                if !matches!(
+                    error
+                        .downcast_ref::<tonic::Status>()
+                        .map(tonic::Status::code),
+                    Some(tonic::Code::InvalidArgument | tonic::Code::NotFound)
+                ) {
+                    allocated(StatusAllocation::Unconfirmed);
+                }
+                return Err(error);
+            }
+        };
+        allocated(StatusAllocation::Known(channel_id.clone()));
         let ch = Channel {
             contract: PhantomData,
             provider_id: provider,
@@ -423,7 +459,7 @@ impl AtlasClient {
                 channels: Arc::downgrade(&self.channels),
                 consumer_id: consumer,
                 companions,
-                companion_lock: AsyncMutex::new(()),
+                companion_lock: Default::default(),
                 session: AsyncMutex::new(None),
                 grpc: AsyncMutex::new(None),
                 call_slot: Arc::new(Semaphore::new(1)),
@@ -433,6 +469,9 @@ impl AtlasClient {
                     generation: 0,
                     started: false,
                     run_id: None,
+                    require_run_id: false,
+                    close_on_start: false,
+                    status_channel: StatusAllocation::None,
                     terminal: false,
                     closed: false,
                     closing: false,
@@ -484,6 +523,17 @@ impl<C: ChannelContract> Channel<C> {
         self.execution.progress.lock().unwrap().run_id.clone()
     }
 
+    /// Require status and cancellation to target this execution before submitting it.
+    pub fn require_run_id(&self) {
+        self.execution.progress.lock().unwrap().require_run_id = true;
+    }
+
+    /// A request was submitted and the provider has yet to confirm termination.
+    pub fn is_active(&self) -> bool {
+        let progress = self.execution.progress.lock().unwrap();
+        progress.started && !progress.terminal && !progress.closed
+    }
+
     pub fn is_terminal(&self) -> bool {
         let progress = self.execution.progress.lock().unwrap();
         progress.terminal && (self.is_async() || self.execution.stop_stream.receiver_count() == 0)
@@ -521,13 +571,19 @@ impl<C: ChannelContract> Channel<C> {
                     .await
                     .with_context(|| channel.retained_message("request failed"))
             };
-            tokio::select! {
+            let response = tokio::select! {
                 biased;
                 _ = stop.wait_for(|stopping| *stopping), if !channel.is_async() => {
                     Err(anyhow::anyhow!("channel closed during call"))
                 }
                 result = invoke => result,
+            };
+            let close =
+                std::mem::take(&mut channel.execution.progress.lock().unwrap().close_on_start);
+            if close && let Err(error) = channel.close().await {
+                robonix_scribe::warn!("late start cleanup failed: {error:#}");
             }
+            response
         })
         .await?
     }
@@ -559,8 +615,8 @@ impl<C: ChannelContract> Channel<C> {
         let mut p = self.execution.progress.lock().unwrap();
         ensure!(!p.closing && !p.closed, "channel is closing or closed");
         ensure!(
-            !self.is_async() || !p.started || p.terminal,
-            "channel already has an active async execution"
+            !(self.is_async() || p.require_run_id) || !p.started || p.terminal,
+            "channel already has an active execution"
         );
         p.started = true;
         p.generation = p.generation.wrapping_add(1);
@@ -635,9 +691,10 @@ impl<C: ChannelContract> Channel<C> {
 
     pub async fn status(&self) -> Result<C::StatusResponse> {
         let generation = self.execution.progress.lock().unwrap().generation;
+        let guard = self.execution.companion_lock.clone().lock_owned().await;
         let channel = self.clone();
         tokio::spawn(async move {
-            let _companion = channel.execution.companion_lock.lock().await;
+            let _companion = guard;
             channel.check_generation(generation)?;
             let response = C::status(channel.clone()).await?;
             let state = C::status_state(&response)?;
@@ -680,10 +737,15 @@ impl<C: ChannelContract> Channel<C> {
         let run_id = {
             let progress = self.execution.progress.lock().unwrap();
             ensure!(!progress.closed, "channel already closed");
-            progress
+            let id = progress
                 .run_id
-                .clone()
-                .ok_or_else(|| self.retained("no confirmed async execution"))?
+                .as_ref()
+                .ok_or_else(|| self.retained("no confirmed async execution"))?;
+            ensure!(
+                !progress.require_run_id || !id.is_empty(),
+                "provider returned an empty run ID for an excluded capability"
+            );
+            id.clone()
         };
         let (status_id, cancel_id) = self
             .execution
@@ -701,15 +763,50 @@ impl<C: ChannelContract> Channel<C> {
                 .upgrade()
                 .context("Atlas client no longer available")?,
         };
+        if status {
+            let previous = self
+                .execution
+                .progress
+                .lock()
+                .unwrap()
+                .status_channel
+                .clone();
+            match previous {
+                StatusAllocation::Known(id) => {
+                    if let Some(channel) = atlas.get_channel::<S>(&id)? {
+                        channel.close().await?;
+                    }
+                }
+                StatusAllocation::Unconfirmed => bail!("previous status allocation is unconfirmed"),
+                StatusAllocation::None => {}
+            }
+        }
         let channel = atlas
-            .connect_channel::<S>(
-                &self.execution.consumer_id,
-                &self.provider_id,
-                cid,
+            .prepare_channel::<S>(
+                self.execution.consumer_id.clone(),
+                self.provider_id.clone(),
+                cid.clone(),
                 self.transport,
+                |allocation| {
+                    if status {
+                        let mut progress = self.execution.progress.lock().unwrap();
+                        if progress.require_run_id
+                            || !matches!(allocation, StatusAllocation::Unconfirmed)
+                        {
+                            progress.status_channel = allocation;
+                        }
+                    }
+                },
             )
             .await?;
-        let result = channel.call(request).await;
+        let result = if status {
+            tokio::time::timeout(Duration::from_secs(30), channel.call(request))
+                .await
+                .context("status request timed out")
+                .and_then(|reply| reply)
+        } else {
+            channel.call(request).await
+        };
         let cleanup = channel.close().await;
         let response = result.map_err(|error| {
             self.retained(&format!(
@@ -752,10 +849,13 @@ impl<C: ChannelContract> Channel<C> {
     }
 
     async fn finish_close(&self, timeout: Duration) -> Result<()> {
-        self.execution.stop_stream.send_replace(true);
         if self.is_async() {
             let active = {
-                let p = self.execution.progress.lock().unwrap();
+                let mut p = self.execution.progress.lock().unwrap();
+                if p.started && !p.terminal && p.run_id.is_none() {
+                    p.close_on_start = true;
+                    bail!("awaiting async start response before cancellation");
+                }
                 p.started && !p.terminal
             };
             if active {
@@ -773,9 +873,17 @@ impl<C: ChannelContract> Channel<C> {
                 .context("timed out waiting for execution termination")??;
             }
         } else {
+            let excluded = self.execution.progress.lock().unwrap().require_run_id;
+            if !excluded {
+                self.execution.stop_stream.send_replace(true);
+            }
             tokio::time::timeout(timeout, self.execution.stop_stream.closed())
                 .await
                 .context("timed out waiting for local communication to end")?;
+            ensure!(
+                !excluded || !self.is_active(),
+                "provider termination is unconfirmed"
+            );
         }
         *self.execution.grpc.lock().await = None;
         {

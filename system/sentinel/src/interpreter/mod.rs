@@ -230,12 +230,23 @@ impl SrdlInterpreter {
         })
     }
 
-    /// Release all admissions owned by a failed plan task, including its corrective calls.
+    /// Bind a remote execution to its exclusion before dispatching it to the provider.
+    pub fn track_channel(
+        &self,
+        plan_id: &str,
+        call_id: &str,
+        id: u64,
+        channel: &robonix_atlas::client::channel::Channel,
+    ) {
+        self.exclusions.track_channel(plan_id, call_id, id, channel);
+    }
+
+    /// Finish admissions owned by a failed task, including its corrective calls.
     pub fn release_failed_task(&self, plan_id: &str, task: tokio::task::Id) {
         self.exclusions.finish_task(plan_id, task);
     }
 
-    /// Release a completed capability's admission, then check after rules only on success.
+    /// Finish local execution and check after rules only on success.
     pub async fn on_complete(
         &self,
         context: CheckContext<'_>,
@@ -243,7 +254,6 @@ impl SrdlInterpreter {
         admission_id: Option<u64>,
         succeeded: bool,
     ) -> EnforcementResult {
-        // Release even failed or cancelled work before acquiring any postcondition inputs.
         if let Some(id) = admission_id {
             self.exclusions.finish(context.plan_id, context.call_id, id);
         }

@@ -199,7 +199,7 @@ pub(crate) async fn execute_call(
     )
     .await
     {
-        Ok(()) => hooks.on_execution(call, Some(&tx)).await,
+        Ok(()) => hooks.on_execution(call, admission_id, Some(&tx)).await,
         Err(error) => (
             dispatch::error_result(
                 call,
@@ -210,7 +210,6 @@ pub(crate) async fn execute_call(
         ),
     };
 
-    // Completion releases exclusions for every outcome before checking after rules.
     let succeeded = result.success && state == RtdlNodeStateEnum::Succeeded as u32;
     let checked = hooks.on_complete(call, admission_id, succeeded).await;
     if succeeded {

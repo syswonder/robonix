@@ -34,6 +34,7 @@ pub async fn run_until_terminal(
     atlas: &mut AtlasClient,
     runtime: &PlanRuntime,
     node: &crate::rtdl_events::NodeEventContext,
+    connected: impl FnOnce(&Channel),
 ) -> (CapabilityCallResult, u32) {
     use crate::pb::pilot::rtdl_node_state::RtdlNodeStateEnum as State;
     let canceled = |reason: &str| (error_result(call, reason.into()), State::Canceled as u32);
@@ -56,6 +57,7 @@ pub async fn run_until_terminal(
             Err(error) => return (error_result(call, format!("{error:#}")), State::Failed as u32),
         },
     };
+    connected(&channel);
     let run = async_poll::run_until_terminal(call, &channel, node, runtime);
     if runtime.corrective_deadline().is_some() {
         tokio::select! {

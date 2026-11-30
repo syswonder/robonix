@@ -5,7 +5,10 @@
 use std::{
     collections::{BTreeSet, HashMap},
     sync::{Arc, Mutex, Weak},
+    time::Duration,
 };
+
+use robonix_atlas::client::channel::Channel;
 
 use super::{
     enforcer::{Effect, EnforcementBuilder},
@@ -26,8 +29,54 @@ struct Call {
     capability: String,
     /// A pending check holds its admission ID until it commits. Admitted calls wait for completion.
     pending: Option<Weak<u64>>,
+    /// Provider execution whose lifetime can extend beyond the local task.
+    channel: Option<Channel>,
+    /// Local execution ended while the channel was still active.
+    recovering: bool,
     /// A conflicting arrival invalidated this pending admission.
     conflict: Option<String>,
+}
+
+impl Call {
+    fn active(&self) -> bool {
+        self.channel.as_ref().is_some_and(Channel::is_active)
+    }
+
+    /// Return whether the provider still owns the exclusion after local completion.
+    fn retain_active(&mut self, state: &Arc<Mutex<State>>) -> bool {
+        let Some(channel) = &self.channel else {
+            return false;
+        };
+        let active = channel.is_active();
+        if !self.recovering && (active || (channel.is_terminal() && !channel.is_closed())) {
+            self.recovering = true;
+            let channel = channel.clone();
+            let state = Arc::downgrade(state);
+            tokio::spawn(async move {
+                let mut delay = Duration::from_secs(2);
+                while state.strong_count() > 0 && !channel.is_closed() {
+                    tokio::time::sleep(delay).await;
+                    if channel.is_active() && channel.is_async() {
+                        match channel.run_id().as_deref() {
+                            // An unaddressable run retains its exclusion without polling the latest run.
+                            Some("") => return,
+                            Some(_) => {
+                                let _ = channel.status().await;
+                            }
+                            None => {}
+                        }
+                    }
+                    if channel.is_terminal()
+                        && let Err(error) = channel.close().await
+                    {
+                        robonix_scribe::warn!("recovered channel cleanup failed: {error:#}");
+                    }
+                    delay = (delay * 2).min(Duration::from_secs(30));
+                }
+            });
+        }
+        active
+    }
 }
 
 /// Mutable admission state serialized across concurrent before checks.
@@ -44,7 +93,7 @@ pub(super) struct ExclusionChecker {
     /// Mutual declarations expand into two edges; duplicate declarations collapse here.
     relations: BTreeSet<(String, String)>,
     /// Only short admission and completion operations hold this lock.
-    state: Mutex<State>,
+    state: Arc<Mutex<State>>,
 }
 
 impl ExclusionChecker {
@@ -58,7 +107,7 @@ impl ExclusionChecker {
         }
         Self {
             relations,
-            state: Mutex::new(State::default()),
+            state: Default::default(),
         }
     }
 
@@ -83,9 +132,10 @@ impl ExclusionChecker {
         // Keep conflict detection and reservation atomic across concurrent checks.
         let mut state = self.state.lock().unwrap();
         // A discarded arrival can never dispatch. Reclaim it before checking conflicts or capacity.
-        state
-            .calls
-            .retain(|_, call| call.pending.as_ref().is_none_or(|id| id.strong_count() > 0));
+        state.calls.retain(|_, call| {
+            call.pending.as_ref().is_none_or(|id| id.strong_count() > 0)
+                && (!call.recovering || call.active())
+        });
         if state.calls.contains_key(&key) {
             builder.exclusion(Err(Error::Pool(
                 "Capability call already has an exclusion admission",
@@ -137,6 +187,8 @@ impl ExclusionChecker {
                 capability: capability.to_owned(),
                 pending: Some(Arc::downgrade(&id)),
                 conflict: None,
+                channel: None,
+                recovering: false,
             },
         );
         Some(id)
@@ -177,25 +229,38 @@ impl ExclusionChecker {
         }
     }
 
+    pub(super) fn track_channel(&self, plan_id: &str, call_id: &str, id: u64, channel: &Channel) {
+        let mut state = self.state.lock().unwrap();
+        let call = state
+            .calls
+            .get_mut(&(plan_id.into(), call_id.into()))
+            .expect("admitted call");
+        assert_eq!(call.id, id, "channel must belong to this admission");
+        if self
+            .relations
+            .iter()
+            .any(|(source, _)| source == &call.capability)
+        {
+            channel.require_run_id();
+            call.channel = Some(channel.clone());
+        }
+    }
+
     /// Completion must refer to the admission that actually executed, not a reused call ID.
     pub(super) fn finish(&self, plan_id: &str, call_id: &str, id: u64) {
         let key = (plan_id.to_owned(), call_id.to_owned());
         let mut state = self.state.lock().unwrap();
-        if state
-            .calls
-            .get(&key)
-            .is_some_and(|call| call.id == id && call.pending.is_none())
-        {
+        if state.calls.get_mut(&key).is_some_and(|call| {
+            call.id == id && call.pending.is_none() && !call.retain_active(&self.state)
+        }) {
             state.calls.remove(&key);
         }
     }
 
     pub(super) fn finish_task(&self, plan_id: &str, task: tokio::task::Id) {
-        self.state
-            .lock()
-            .unwrap()
-            .calls
-            .retain(|(plan, _), call| plan != plan_id || call.task != Some(task));
+        self.state.lock().unwrap().calls.retain(|(plan, _), call| {
+            plan != plan_id || call.task != Some(task) || call.retain_active(&self.state)
+        });
     }
 }
 

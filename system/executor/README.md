@@ -83,8 +83,11 @@ Nested corrective calls inherit the plan identity and checks, up to eight
 levels. Node feedback in `operator_detail` includes rule results, report messages
 and corrective call outcomes.
 
-Exclusions apply across plans until Executor finishes handling the call. If a
-call task panics, Executor releases its exclusions and cancels its plan. A
+Exclusions apply across plans. If a dispatched call loses status or outlives its
+corrective deadline, Executor denies conflicting calls until the provider confirms
+termination. An async call that owns an exclusion needs a nonempty run ID for
+status and cancellation. If the provider omits it, the exclusion stays in force.
+A task panic cancels its plan and preserves exclusions for active calls. A
 before rule can use measured speed to require standstill before manipulation.
 
 `robonix/system/sentinel/list_rules` and `replace_rules` are retained for

@@ -76,6 +76,8 @@ client setup with `channel.call(...)`.
 | `channel.close_with_timeout(duration).await` | Set the wait for local communication or async execution to end. |
 | `atlas.get_channel::<C>(channel_id)` | Return `Result<Option<Channel<C>>>` for a retained allocation; the binding must match. |
 | `channel.run_id()` / `channel.is_async()` | Inspect the execution ID or whether status/cancel companions are present. |
+| `channel.require_run_id()` | Require an explicit run ID for status and cancellation when the execution owns an exclusion. |
+| `channel.is_active()` | Check whether a submitted call still lacks confirmation of termination. |
 | `channel.is_terminal()` / `channel.is_closed()` | Check confirmed execution completion or allocation release. |
 
 MCP endpoints accept HTTP and HTTPS. A bare host and port use HTTP, and a
@@ -122,6 +124,12 @@ execution sends `/cancel` and polls
 stops local calls and streams and waits for them to exit. Provider work may
 continue after the client disconnects. Read a response stream through its end
 before closing if you need its final messages.
+
+A status read times out after 30 seconds. If Atlas loses the allocation reply
+for a status read on an excluded call, further reads fail because the allocation
+ID is unknown. For a synchronous MCP call that holds an exclusion, `close()`
+waits for the provider's reply. If termination remains unconfirmed, the
+allocation and exclusion stay in place.
 
 The default wait is five seconds. `close_with_timeout(Duration)` changes that
 wait. A failed close retains the allocation and reports the channel ID.

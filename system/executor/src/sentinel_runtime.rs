@@ -164,6 +164,7 @@ impl ExecutorHooks<'_> {
     pub(crate) async fn on_execution(
         &self,
         call: &CapabilityCall,
+        admission_id: Option<u64>,
         tx: Option<&Sender<Result<RtdlEvent, Status>>>,
     ) -> (CapabilityCallResult, u32, String) {
         let (completed, completion) = watch::channel(false);
@@ -183,6 +184,12 @@ impl ExecutorHooks<'_> {
             &mut atlas,
             self.runtime,
             self.node,
+            |channel| {
+                if let Some(id) = admission_id {
+                    self.interpreter
+                        .track_channel(&self.node.plan_id, &call.call_id, id, channel);
+                }
+            },
         );
         tokio::pin!(monitor, execute);
         let ((mut result, mut state), detail) = tokio::select! {
@@ -207,7 +214,7 @@ impl ExecutorHooks<'_> {
         (result, state, detail)
     }
 
-    /// Release admission for every outcome, then apply after rules only on success.
+    /// Report local completion even when the provider has yet to confirm termination.
     pub(crate) async fn on_complete(
         &self,
         call: &CapabilityCall,
@@ -219,7 +226,6 @@ impl ExecutorHooks<'_> {
         } else {
             Ok(Value::Null)
         };
-        // Release admission even if context construction prevents postcondition evaluation.
         let result = self
             .interpreter
             .on_complete(
@@ -412,7 +418,7 @@ impl HookRuntime for ExecutorHooks<'_> {
                 })
             )));
         }
-        let (result, _, _) = hooks.on_execution(&call, None).await;
+        let (result, _, _) = hooks.on_execution(&call, before.admission_id, None).await;
         // Nested corrective calls follow the same explicit completion path as plan calls.
         let after = hooks
             .on_complete(&call, before.admission_id, result.success)
@@ -641,7 +647,7 @@ mod tests {
                 Duration::from_secs(3),
                 sentinel
                     .hooks(&node, &SentinelIdentity::default(), &runtime, "executor")
-                    .on_execution(&call, Some(&tx)),
+                    .on_execution(&call, None, Some(&tx)),
             )
             .await
             .unwrap();
@@ -767,8 +773,14 @@ mod tests {
             ..call("target")
         };
         let mut dispatch_atlas = atlas.clone();
-        let dispatch =
-            dispatch::run_until_terminal(&call, "executor", &mut dispatch_atlas, &runtime, &node);
+        let dispatch = dispatch::run_until_terminal(
+            &call,
+            "executor",
+            &mut dispatch_atlas,
+            &runtime,
+            &node,
+            |_| {},
+        );
         let cancel = async {
             requested.notified().await;
             runtime
