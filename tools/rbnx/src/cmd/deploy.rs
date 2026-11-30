@@ -908,6 +908,7 @@ sentinel_listen: 127.0.0.1:50061
                 &args,
                 None,
                 Some("captured-for-this-test".as_ref()),
+                None,
             )
             .await
             .unwrap();
