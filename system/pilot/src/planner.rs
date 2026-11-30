@@ -1892,7 +1892,7 @@ pub async fn run_turn(
                                 }
                                 Ok(Some(crate::stream_execution::SubmissionInterrupt::Blocked)) => {
                                     drop(stream);
-                                    let cleanup = live.cancel(&mut executor.control).await;
+                                    let cleanup = live.cancel(&mut executor.control, &executor.auth_session_token).await;
                                     publish_stream(live, forest, history, tx, &session_id).await;
                                     cleanup?;
                                     history.push(Message::user("Pilot blocked navigation because the goal did not match explicit map coordinates in the latest user request. Ask the user for coordinates as x=<number>, y=<number>; do not retry navigation without them."));
@@ -3900,6 +3900,7 @@ mod tests {
             .await
             .unwrap();
         let mut executor = super::ExecutorConn {
+            auth_session_token: "test-turn-token".into(),
             streaming: super::RobonixSystemExecutorExecuteStreamClient::new(channel.clone()),
             graph: super::RobonixSystemExecutorExecuteClient::new(channel.clone()),
             control: super::RobonixSystemExecutorControlPlanClient::new(channel.clone()),
@@ -3917,6 +3918,7 @@ mod tests {
         let task = Task {
             session_id: uuid::Uuid::new_v4().to_string(),
             text: user_text.into(),
+            auth_session_token: executor.auth_session_token.clone(),
             ..Default::default()
         };
         let mut history = Vec::new();
