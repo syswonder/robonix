@@ -6,25 +6,34 @@ use robonix_atlas::client::AtlasClient;
 use robonix_atlas::pb as atlas_pb;
 use robonix_scribe::{info, warn};
 use serde::{Deserialize, Serialize};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, Command};
 use tokio::time::{Duration, timeout};
 
 const JOINT_STATES: &str = "robonix/primitive/arm/joint_states";
+const GRIPPER_STATE: &str = "robonix/primitive/gripper/state";
 const CHASSIS_ODOM: &str = "robonix/primitive/chassis/odom";
 
+/// One Atlas-resolved ROS 2 subscription target passed to `soma_runtime_ros.py`.
 #[derive(Debug, Serialize)]
 struct Source {
+    /// Event tag selecting the ROS 2 message type (`joint_state`, `gripper_state`, or `odom`).
     kind: &'static str,
+    /// Atlas provider identifier that owns this topic.
     provider_id: String,
+    /// Resolved ROS 2 topic name returned by Atlas.
     topic: String,
+    /// Requested ROS 2 reliability profile (`reliable` or `best_effort`).
     qos: String,
 }
 
+/// Handle to the child ROS 2 reader process and its open Atlas channels.
 pub struct RuntimeMonitor {
+    /// Background `soma_runtime_ros.py` child process.
     child: Child,
+    /// Atlas capability channels opened for the active ROS 2 subscriptions.
     channel_ids: Vec<String>,
 }
 
@@ -41,10 +50,15 @@ pub async fn start(
     state: RuntimeStateStore,
     runtime_dir: &Path,
     command_template: &[String],
+    package_dirs: &[PathBuf],
 ) -> Result<Option<RuntimeMonitor>> {
     let mut sources = Vec::new();
     let mut channel_ids = Vec::new();
-    for (contract_id, kind) in [(JOINT_STATES, "joint_state"), (CHASSIS_ODOM, "odom")] {
+    for (contract_id, kind) in [
+        (JOINT_STATES, "joint_state"),
+        (GRIPPER_STATE, "gripper_state"),
+        (CHASSIS_ODOM, "odom"),
+    ] {
         let providers = atlas
             .query_capabilities("", contract_id, atlas_pb::Transport::Ros2)
             .await
@@ -83,7 +97,9 @@ pub async fn start(
         }
     }
     if sources.is_empty() {
-        warn!("[soma/state] no ROS 2 arm joint-state or chassis odometry sources discovered");
+        warn!(
+            "[soma/state] no ROS 2 arm joint-state, gripper-state, or chassis odometry sources discovered"
+        );
         return Ok(None);
     }
 
@@ -106,6 +122,7 @@ pub async fn start(
             return Err(error);
         }
     };
+    apply_ros2_overlays(&mut command, package_dirs);
     let mut child = match command
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -210,6 +227,90 @@ fn build_command(template: &[String], script: &Path, config: &Path) -> Result<Co
     Ok(command)
 }
 
+/// Expose package-built `ros2_idl/install` overlays (such as `gripper/msg/GripperState`)
+/// to the spawned reader before dynamic linker startup.
+fn apply_ros2_overlays(command: &mut Command, package_dirs: &[PathBuf]) {
+    let (ament_prefixes, lib_dirs, python_dirs) = collect_ros2_overlay_paths(package_dirs);
+    prepend_env_paths(command, "AMENT_PREFIX_PATH", &ament_prefixes);
+    prepend_env_paths(command, "LD_LIBRARY_PATH", &lib_dirs);
+    prepend_env_paths(command, "PYTHONPATH", &python_dirs);
+}
+
+fn collect_ros2_overlay_paths(
+    package_dirs: &[PathBuf],
+) -> (Vec<PathBuf>, Vec<PathBuf>, Vec<PathBuf>) {
+    let mut ament_prefixes = Vec::new();
+    let mut lib_dirs = Vec::new();
+    let mut python_dirs = Vec::new();
+    for package_dir in package_dirs {
+        let install_root = package_dir.join("rbnx-build/codegen/ros2_idl/install");
+        if !install_root.is_dir() {
+            continue;
+        }
+        let mut prefixes = Vec::new();
+        if let Ok(entries) = std::fs::read_dir(&install_root) {
+            let mut subdirs: Vec<PathBuf> = entries
+                .filter_map(|entry| entry.ok().map(|e| e.path()))
+                .filter(|path| path.is_dir())
+                .collect();
+            subdirs.sort();
+            prefixes.extend(subdirs);
+        }
+        prefixes.push(install_root);
+        for prefix in prefixes {
+            if prefix.join("share/ament_index").is_dir() && !ament_prefixes.contains(&prefix) {
+                ament_prefixes.push(prefix.clone());
+            }
+            let lib = prefix.join("lib");
+            if lib.is_dir() && !lib_dirs.contains(&lib) {
+                lib_dirs.push(lib.clone());
+            }
+            for base in [prefix.join("local/lib"), lib] {
+                collect_python_site_dirs(&base, &mut python_dirs);
+            }
+        }
+    }
+    (ament_prefixes, lib_dirs, python_dirs)
+}
+
+fn collect_python_site_dirs(lib_base: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(lib_base) else {
+        return;
+    };
+    let mut py_dirs: Vec<PathBuf> = entries
+        .filter_map(|entry| entry.ok().map(|e| e.path()))
+        .filter(|path| {
+            path.is_dir()
+                && path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with("python"))
+        })
+        .collect();
+    py_dirs.sort();
+    for py_dir in py_dirs {
+        for leaf in ["dist-packages", "site-packages"] {
+            let candidate = py_dir.join(leaf);
+            if candidate.is_dir() && !out.contains(&candidate) {
+                out.push(candidate);
+            }
+        }
+    }
+}
+
+fn prepend_env_paths(command: &mut Command, key: &str, additions: &[PathBuf]) {
+    if additions.is_empty() {
+        return;
+    }
+    let mut combined = additions.to_vec();
+    if let Some(existing) = std::env::var_os(key) {
+        combined.extend(std::env::split_paths(&existing));
+    }
+    if let Ok(joined) = std::env::join_paths(combined) {
+        command.env(key, joined);
+    }
+}
+
 impl RuntimeMonitor {
     pub async fn shutdown(mut self, atlas: &mut AtlasClient) {
         let _ = self.child.kill().await;
@@ -249,6 +350,25 @@ mod tests {
                 "/tmp/reader.py",
                 "/tmp/sources.json"
             ]
+        );
+    }
+
+    #[test]
+    fn collects_isolated_colcon_ros2_idl_overlay_paths() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let pkg = dir.path().join("primitive-gripper");
+        let prefix = pkg.join("rbnx-build/codegen/ros2_idl/install/gripper");
+        std::fs::create_dir_all(prefix.join("share/ament_index")).expect("ament_index");
+        std::fs::create_dir_all(prefix.join("local/lib/python3.10/dist-packages"))
+            .expect("dist-packages");
+        std::fs::create_dir_all(prefix.join("lib")).expect("lib");
+
+        let (ament, libs, python) = collect_ros2_overlay_paths(&[pkg]);
+        assert_eq!(ament, vec![prefix.clone()]);
+        assert_eq!(libs, vec![prefix.join("lib")]);
+        assert_eq!(
+            python,
+            vec![prefix.join("local/lib/python3.10/dist-packages")]
         );
     }
 }

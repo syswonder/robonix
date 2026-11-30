@@ -13,7 +13,10 @@ use crate::pb::soma::{
     GetHealthResponse, GetUrdfRequest, GetUrdfResponse, GetYamlRequest, GetYamlResponse, Metric,
     Scalar, SomaHealthSnapshot, StreamHealthRequest, UrdfAsset,
 };
-use crate::runtime_state::RuntimeStateStore;
+use crate::runtime_state::{
+    FieldReading, GRASP_HOLDING, GRASP_NOT_HOLDING, GRASP_SLIPPING, MOTION_MOVING, MOTION_STOPPED,
+    RuntimeStateStore,
+};
 use crate::store::{SomaBody, StoreError};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -43,7 +46,7 @@ struct SnapshotState {
 impl SomaService {
     /// Initialize runtime fallback state and the broadcast channel for health clients.
     pub fn new(body: Arc<SomaBody>) -> Self {
-        let runtime = RuntimeStateStore::new(body.grippers.clone());
+        let runtime = RuntimeStateStore::new();
         let (snapshot_tx, _) = broadcast::channel(16);
         Self {
             body,
@@ -107,10 +110,25 @@ impl SomaService {
         const KIND_JOINT: u32 = 4;
         const KIND_GRIPPER: u32 = 6;
         const KIND_WHEEL: u32 = 5;
+        const OP_UNKNOWN: u32 = 0;
         const OP_IDLE: u32 = 3;
         const OP_ACTIVE: u32 = 4;
         const QUALITY_VALID: u32 = 0;
         const QUALITY_STALE: u32 = 1;
+        const QUALITY_UNAVAILABLE: u32 = 2;
+        const QUALITY_INVALID: u32 = 3;
+        let reading_scalar = |fresh: bool, reading: FieldReading<f64>, unit: &str| match reading {
+            FieldReading::Valid(v) if fresh => scalar(v, unit, QUALITY_VALID),
+            FieldReading::Valid(v) => scalar(v, unit, QUALITY_STALE),
+            FieldReading::Unavailable => scalar(0.0, unit, QUALITY_UNAVAILABLE),
+            FieldReading::Invalid if fresh => scalar(0.0, unit, QUALITY_INVALID),
+            FieldReading::Invalid => scalar(0.0, unit, QUALITY_STALE),
+        };
+        let enum_reading = |r: FieldReading<u8>| match r {
+            FieldReading::Valid(v) => FieldReading::Valid(f64::from(v)),
+            FieldReading::Unavailable => FieldReading::Unavailable,
+            FieldReading::Invalid => FieldReading::Invalid,
+        };
         let runtime = self.runtime.snapshot().await;
         let runtime_detail = runtime.warnings.join("; ");
         let mut components = vec![component(
@@ -142,62 +160,79 @@ impl SomaService {
             ));
             for (index, name) in arm.names.iter().enumerate() {
                 let joint_id = format!("{arm_id}/{name}");
-                let gripper = arm
-                    .grippers
-                    .iter()
-                    .find(|item| item.config.joint_name == *name);
                 components.push(component(
                     &joint_id,
                     &arm_id,
-                    if gripper.is_some() {
-                        KIND_GRIPPER
-                    } else {
-                        KIND_JOINT
-                    },
+                    KIND_JOINT,
                     name,
                     if arm.fresh { HEALTH_OK } else { HEALTH_STALE },
-                    if gripper.is_some_and(|item| item.likely_holding) {
-                        OP_ACTIVE
-                    } else {
-                        OP_IDLE
-                    },
-                    gripper.map(|item| item.state.as_str()).unwrap_or(""),
+                    OP_IDLE,
+                    "",
                 ));
-                actuators.push(ActuatorState {
-                    component_id: joint_id.clone(),
-                    joint_name: name.clone(),
-                    position: Some(scalar(
+                actuators.push(actuator(
+                    joint_id,
+                    name.clone(),
+                    scalar(
                         arm.positions.get(index).copied().unwrap_or_default(),
-                        if gripper.is_some() { "m" } else { "rad" },
+                        "rad",
                         quality,
-                    )),
-                    velocity: None,
-                    effort: None,
-                    current: None,
-                    voltage: None,
-                    motor_temp: None,
-                    driver_temp: None,
-                    torque_enabled: true,
-                    brake_engaged: false,
-                    communication_ok: arm.fresh,
-                    vendor_mode: 0,
-                    vendor_error_code: 0,
-                    status_flags: 0,
-                });
-                if let Some(gripper) = gripper {
-                    metrics.push(metric(
-                        &joint_id,
-                        "likely_holding",
-                        if gripper.likely_holding { 1.0 } else { 0.0 },
-                        "bool",
-                        if gripper.fresh {
-                            QUALITY_VALID
-                        } else {
-                            QUALITY_STALE
-                        },
-                    ));
-                }
+                    ),
+                    arm.fresh,
+                ));
             }
+        }
+        for gripper in runtime.grippers {
+            let id = format!("body/gripper/{}", gripper.provider_id);
+            let op_state = if !gripper.fresh
+                || matches!(gripper.grasp_state, FieldReading::Invalid)
+                || matches!(gripper.motion_state, FieldReading::Invalid)
+            {
+                OP_UNKNOWN
+            } else if gripper.motion_state == FieldReading::Valid(MOTION_MOVING)
+                || matches!(
+                    gripper.grasp_state,
+                    FieldReading::Valid(GRASP_HOLDING | GRASP_SLIPPING)
+                )
+            {
+                OP_ACTIVE
+            } else if gripper.motion_state == FieldReading::Valid(MOTION_STOPPED)
+                || gripper.grasp_state == FieldReading::Valid(GRASP_NOT_HOLDING)
+            {
+                OP_IDLE
+            } else {
+                OP_UNKNOWN
+            };
+            components.push(component(
+                &id,
+                "body",
+                KIND_GRIPPER,
+                &gripper.provider_id,
+                if gripper.fresh {
+                    HEALTH_OK
+                } else {
+                    HEALTH_STALE
+                },
+                op_state,
+                &format!("age_sec={:.3}", gripper.age_sec),
+            ));
+            actuators.push(actuator(
+                id.clone(),
+                gripper.provider_id,
+                reading_scalar(gripper.fresh, gripper.opening_width_m, "m"),
+                gripper.fresh,
+            ));
+            metrics.extend([
+                metric_from_scalar(
+                    &id,
+                    "grasp_state",
+                    reading_scalar(gripper.fresh, enum_reading(gripper.grasp_state), "enum"),
+                ),
+                metric_from_scalar(
+                    &id,
+                    "motion_state",
+                    reading_scalar(gripper.fresh, enum_reading(gripper.motion_state), "enum"),
+                ),
+            ]);
         }
         for chassis in runtime.chassis {
             let id = format!("body/chassis/{}", chassis.sample.provider_id);
@@ -267,6 +302,32 @@ impl SomaService {
     }
 }
 
+/// Build a position-only runtime actuator record for an arm joint or gripper.
+fn actuator(
+    component_id: String,
+    joint_name: String,
+    position: Scalar,
+    communication_ok: bool,
+) -> ActuatorState {
+    ActuatorState {
+        component_id,
+        joint_name,
+        position: Some(position),
+        velocity: None,
+        effort: None,
+        current: None,
+        voltage: None,
+        motor_temp: None,
+        driver_temp: None,
+        torque_enabled: true,
+        brake_engaged: false,
+        communication_ok,
+        vendor_mode: 0,
+        vendor_error_code: 0,
+        status_flags: 0,
+    }
+}
+
 /// Wrap a raw reading as a wire Scalar carrying its unit and quality flag.
 fn scalar(value: f64, unit: &str, quality: u32) -> Scalar {
     Scalar {
@@ -278,10 +339,14 @@ fn scalar(value: f64, unit: &str, quality: u32) -> Scalar {
 
 /// Build one named metric for a component from a single scalar reading.
 fn metric(component_id: &str, name: &str, value: f64, unit: &str, quality: u32) -> Metric {
+    metric_from_scalar(component_id, name, scalar(value, unit, quality))
+}
+
+fn metric_from_scalar(component_id: &str, name: &str, value: Scalar) -> Metric {
     Metric {
         component_id: component_id.into(),
         name: name.into(),
-        value: Some(scalar(value, unit, quality)),
+        value: Some(value),
         source_key: "soma_runtime_state".into(),
     }
 }
@@ -627,5 +692,97 @@ mod tests {
         assert!(yaml.yaml_text.contains("Soma v2 test fixture robot"));
         assert!(urdf.urdf_xml.contains("<link name=\"base_link\"/>"));
         assert_eq!(footprint.points.len(), 4);
+    }
+
+    #[tokio::test]
+    async fn projects_gripper_state_into_health_snapshot() {
+        let service = SomaService::new(fixture_body());
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs_f64();
+        service
+            .runtime()
+            .apply_line(&format!(
+                r#"{{"kind":"gripper_state","provider_id":"jodell_gripper","received_at_unix":{now},"opening_width_valid":true,"opening_width_m":0.018,"grasp_state":2,"motion_state":0}}"#
+            ))
+            .await
+            .unwrap();
+        service.publish_runtime_snapshot().await;
+        let snapshot = service
+            .get_health(Request::new(GetHealthRequest {}))
+            .await
+            .expect("get health")
+            .into_inner()
+            .snapshot
+            .expect("snapshot");
+
+        let comp = snapshot
+            .components
+            .iter()
+            .find(|c| c.id == "body/gripper/jodell_gripper")
+            .expect("gripper component");
+        assert_eq!(comp.kind, 6);
+        assert_eq!(comp.operational_state, 4);
+
+        let actuator = snapshot
+            .actuators
+            .iter()
+            .find(|a| a.component_id == "body/gripper/jodell_gripper")
+            .expect("gripper actuator");
+        let pos = actuator.position.as_ref().expect("position scalar");
+        assert!((pos.value - 0.018).abs() < 1e-9);
+        assert_eq!(pos.unit, "m");
+        assert_eq!(pos.quality, 0);
+
+        let grasp = snapshot
+            .metrics
+            .iter()
+            .find(|m| m.component_id == "body/gripper/jodell_gripper" && m.name == "grasp_state")
+            .expect("grasp_state metric")
+            .value
+            .as_ref()
+            .expect("grasp scalar");
+        assert_eq!(grasp.value, 2.0);
+        assert_eq!(grasp.quality, 0);
+
+        let motion = snapshot
+            .metrics
+            .iter()
+            .find(|m| m.component_id == "body/gripper/jodell_gripper" && m.name == "motion_state")
+            .expect("motion_state metric")
+            .value
+            .as_ref()
+            .expect("motion scalar");
+        assert_eq!(motion.quality, 2);
+
+        service
+            .runtime()
+            .apply_line(&format!(
+                r#"{{"kind":"gripper_state","provider_id":"bad_gripper","received_at_unix":{now},"opening_width_valid":true,"opening_width_m":null,"grasp_state":9,"motion_state":0}}"#
+            ))
+            .await
+            .unwrap();
+        service.publish_runtime_snapshot().await;
+        let bad = service
+            .get_health(Request::new(GetHealthRequest {}))
+            .await
+            .expect("get health")
+            .into_inner()
+            .snapshot
+            .expect("snapshot");
+        let bad_comp = bad
+            .components
+            .iter()
+            .find(|c| c.id == "body/gripper/bad_gripper")
+            .expect("bad gripper component");
+        assert_eq!(bad_comp.operational_state, 0);
+        let bad_pos = bad
+            .actuators
+            .iter()
+            .find(|a| a.component_id == "body/gripper/bad_gripper")
+            .and_then(|a| a.position.as_ref())
+            .expect("bad position");
+        assert_eq!(bad_pos.quality, 3);
     }
 }
