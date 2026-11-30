@@ -3468,6 +3468,7 @@ dependencies = [
  "png",
  "prost",
  "protoc-bin-vendored",
+ "regex",
  "reqwest 0.13.4",
  "rmcp",
  "robonix-atlas",
