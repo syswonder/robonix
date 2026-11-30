@@ -1,10 +1,10 @@
-# Full drone state (mission/mode/altitude/GPS/cruise/SDK).
+# Vehicle state: altitude, flight mode, and in-air status.
 [contract]
 id      = "robonix/primitive/drone/state"
 version = "1"
 kind    = "primitive"
 idl     = "drone/srv/State.srv"
-description = "Full drone state (mission/mode/altitude/GPS/cruise/SDK)."
+description = "Vehicle state: altitude, flight mode, and in-air status."
 
 [mode]
 type = "rpc"

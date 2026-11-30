@@ -1,10 +1,10 @@
-# Smart return-to-home to the takeoff point.
+# Return to the takeoff point and land.
 [contract]
 id      = "robonix/primitive/drone/rth"
 version = "1"
 kind    = "primitive"
 idl     = "drone/srv/Rth.srv"
-description = "Smart return-to-home to the takeoff point and land."
+description = "Return to the takeoff point and land."
 
 [mode]
 type = "rpc"
