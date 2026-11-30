@@ -2,12 +2,13 @@
 // Author: wheatfox <wheatfox17@icloud.com>
 //! Execute one RTDL do node, including async polling and result verification.
 use crate::active_plans::PlanRuntime;
-use crate::dispatch::leaf_terminal_state;
+use crate::dispatch;
+use crate::grpc_server::ExecutorServiceImpl;
 use crate::pb::executor::RtdlEvent;
 use crate::pb::pilot::rtdl_node_state::RtdlNodeStateEnum;
 use crate::pb::pilot::{CapabilityCall, CapabilityCallResult};
 use crate::rtdl_events::{self, NodeEventContext};
-use crate::sentinel_runtime::{self, SentinelIdentity, SentinelRuntime};
+use crate::sentinel_runtime::{self, SentinelIdentity};
 use crate::verification::{self, VerificationPolicy};
 use robonix_atlas::client::AtlasClient;
 use robonix_scribe::{info, warn};
@@ -64,22 +65,41 @@ struct OverlapVerifier {
     policy: Arc<VerificationPolicy>,
     /// Successful capability result retained as the basis for the verified result.
     original: CapabilityCallResult,
+    /// Already retained output shared by VERIFYING and the final event.
+    output_view: Option<String>,
+}
+
+/// Map a completed leaf call to its RTDL state. Cancellation wins over the
+/// provider result: a command terminated by cancel_plan normally returns
+/// success=false, but that is an expected CANCELED outcome, not a FAILED tool.
+pub(crate) fn leaf_terminal_state(success: bool, cancelled: bool) -> u32 {
+    if cancelled {
+        RtdlNodeStateEnum::Canceled as u32
+    } else if success {
+        RtdlNodeStateEnum::Succeeded as u32
+    } else {
+        RtdlNodeStateEnum::Failed as u32
+    }
 }
 
 /// Dispatch one RTDL `do` node and stream node_state events.
-#[allow(clippy::too_many_arguments)]
 pub(crate) async fn execute_call(
     call: &CapabilityCall,
+    bind: &str,
     node: NodeEventContext,
     tx: Sender<Result<RtdlEvent, Status>>,
-    mut atlas: AtlasClient,
-    provider_id: String,
-    runtime: PlanRuntime,
-    sentinel: SentinelRuntime,
-    identity: SentinelIdentity,
-    verification: Arc<VerificationPolicy>,
+    executor: ExecutorServiceImpl,
+    identity: &SentinelIdentity,
 ) -> NodeExecution {
-    let hooks = sentinel.hooks(&node, &identity, &runtime, &provider_id);
+    let ExecutorServiceImpl {
+        mut atlas,
+        provider_id,
+        runtime,
+        sentinel,
+        verification,
+        ..
+    } = executor;
+    let hooks = sentinel.hooks(&node, identity, &runtime, &provider_id);
     let checked = hooks.on_arrival(call).await;
     let cancelled = runtime.is_cancelled(&node.plan_id).await;
     let admission_id = checked.as_ref().ok().and_then(|value| value.admission_id);
@@ -141,7 +161,7 @@ pub(crate) async fn execute_call(
         ""
     };
     info!(
-        "[executor] dispatching call_id={} provider='{}' contract='{}' args={}{}",
+        "[executor] evaluating call_id={} provider='{}' contract='{}' args={}{}",
         call.call_id, call.provider_id, call.contract_id, args_preview, args_ellipsis,
     );
 
@@ -169,7 +189,26 @@ pub(crate) async fn execute_call(
             .await;
     }
 
-    let (mut result, mut state, mut sentinel_detail) = hooks.on_execution(call, Some(&tx)).await;
+    let (mut result, mut state, mut sentinel_detail) = match verification::capture_before(
+        verification.as_ref(),
+        call,
+        &node,
+        &provider_id,
+        &mut atlas,
+        &runtime,
+    )
+    .await
+    {
+        Ok(()) => hooks.on_execution(call, Some(&tx)).await,
+        Err(error) => (
+            dispatch::error_result(
+                call,
+                format!("result verification unavailable: capability was not dispatched. {error}"),
+            ),
+            RtdlNodeStateEnum::Failed as u32,
+            String::new(),
+        ),
+    };
 
     // Completion releases exclusions for every outcome before checking after rules.
     let succeeded = result.success && state == RtdlNodeStateEnum::Succeeded as u32;
@@ -196,7 +235,8 @@ pub(crate) async fn execute_call(
     let eligible_for_verification = result.success
         && state == RtdlNodeStateEnum::Succeeded as u32
         && !runtime.is_cancelled(&node.plan_id).await;
-    let overlap = eligible_for_verification
+    let overlap = bind.is_empty()
+        && eligible_for_verification
         && verification.overlap()
         && verification.rule_for(call).is_some();
 
@@ -208,12 +248,14 @@ pub(crate) async fn execute_call(
                 RtdlNodeStateEnum::Verifying as u32,
             )
             .await;
+        let view = crate::output_view::prepare(&result).await;
+        let output_view = Some(view.output.clone());
         let _ = tx
             .send(Ok(rtdl_events::node_state(
                 &node,
                 RtdlNodeStateEnum::Verifying as u32,
                 sentinel_detail,
-                Some(result.clone()),
+                Some(view),
             )))
             .await;
         log_success(call, &result);
@@ -228,6 +270,7 @@ pub(crate) async fn execute_call(
                 runtime,
                 policy: verification,
                 original: result,
+                output_view,
             }
             .run(),
         );
@@ -256,6 +299,21 @@ pub(crate) async fn execute_call(
     if runtime.is_cancelled(&node.plan_id).await {
         state = RtdlNodeStateEnum::Canceled as u32;
     }
+    if state == RtdlNodeStateEnum::Succeeded as u32 && !bind.is_empty() {
+        runtime
+            .context(&node.plan_id)
+            .await
+            .store(bind, &result.output)
+            .await;
+        info!(
+            "[executor/rtdl] plan_id={} node={} op_id={} kind=do bind stored name='{}' output_bytes={}",
+            node.plan_id,
+            node.node_index,
+            node.op_id,
+            bind,
+            result.output.len()
+        );
+    }
     runtime
         .record_op_state(&node.plan_id, &node.op_id, state)
         .await;
@@ -264,7 +322,7 @@ pub(crate) async fn execute_call(
             &node,
             state,
             sentinel_detail,
-            Some(result.clone()),
+            Some(crate::output_view::prepare(&result).await),
         )))
         .await;
     let failed = !result.success;
@@ -281,6 +339,7 @@ pub(crate) async fn execute_call(
 impl OverlapVerifier {
     /// Run the verifier and publish the leaf's final state without side effects.
     async fn run(mut self) -> bool {
+        let original_output = self.original.output.clone();
         let verified = verification::verify_result(
             self.policy.as_ref(),
             &self.call,
@@ -298,12 +357,19 @@ impl OverlapVerifier {
         self.runtime
             .record_op_state(&self.node.plan_id, &self.node.op_id, state)
             .await;
+        let mut view = verified.clone();
+        if let Some(output) = self
+            .output_view
+            .filter(|_| verified.output == original_output)
+        {
+            view.output = output;
+        } else {
+            view = crate::output_view::prepare(&verified).await;
+        }
         let _ = self
             .tx
             .send(Ok(rtdl_events::node_state_from_result(
-                &self.node,
-                verified.clone(),
-                state,
+                &self.node, view, state,
             )))
             .await;
         if !verified.success {
@@ -330,7 +396,6 @@ fn log_success(call: &CapabilityCall, result: &CapabilityCallResult) {
 mod tests {
     use super::*;
     use crate::config::VerificationRule;
-    use crate::sentinel_runtime::{SentinelIdentity, SentinelRuntime};
     use robonix_atlas::service::{AtlasRegistry, serve_atlas};
     use std::net::SocketAddr;
     use std::time::Duration;
@@ -350,6 +415,8 @@ mod tests {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("reserve port");
         listener.local_addr().expect("reserved address")
     }
+
+    use crate::sentinel_runtime::SentinelRuntime;
 
     fn sentinel_runtime(atlas: &AtlasClient) -> SentinelRuntime {
         SentinelRuntime::new("", atlas.clone()).expect("empty SRDL policy")
@@ -373,7 +440,10 @@ mod tests {
         ] {
             let cancelled = timing == "while";
             let runtime = PlanRuntime::default();
-            runtime.register_plan("plan").await.unwrap();
+            runtime
+                .register_plan("plan", Default::default())
+                .await
+                .unwrap();
             let sentinel = SentinelRuntime::new(
                 &format!(
                     r#"
@@ -405,14 +475,21 @@ mod tests {
                 async move {
                     execute_call(
                         &call,
+                        "",
                         node,
                         tx,
-                        atlas,
-                        "executor".into(),
-                        runtime,
-                        sentinel,
-                        SentinelIdentity::default(),
-                        Arc::new(VerificationPolicy::new(false, vec![])),
+                        {
+                            let mut svc = ExecutorServiceImpl::new(
+                                atlas,
+                                "executor".into(),
+                                sentinel,
+                                false,
+                                Arc::new(VerificationPolicy::new(false, vec![])),
+                            );
+                            svc.runtime = runtime;
+                            svc
+                        },
+                        &SentinelIdentity::default(),
                     )
                     .await
                 }
@@ -489,7 +566,10 @@ mod tests {
             ("missing", "false", false),
         ] {
             let runtime = PlanRuntime::default();
-            runtime.register_plan("postcondition-plan").await.unwrap();
+            runtime
+                .register_plan("postcondition-plan", Default::default())
+                .await
+                .unwrap();
             let contract = format!("robonix/system/executor/builtin/{name}");
             let sentinel = SentinelRuntime::new(&format!(
                 "exclude mutual \"{contract}\" other; trigger post after \"{contract}\"; rule post {{ require {condition}; enforce report \"postcondition violated\"; }}"
@@ -503,6 +583,7 @@ mod tests {
             let (tx, mut rx) = tokio::sync::mpsc::channel(4);
             let execution = execute_call(
                 &target,
+                "",
                 NodeEventContext {
                     plan_id: "postcondition-plan".into(),
                     node_index: 0,
@@ -511,12 +592,18 @@ mod tests {
                     description: "check completed call".into(),
                 },
                 tx,
-                atlas.clone(),
-                "executor".into(),
-                runtime,
-                sentinel.clone(),
-                SentinelIdentity::default(),
-                Arc::new(VerificationPolicy::new(false, Vec::new())),
+                {
+                    let mut svc = ExecutorServiceImpl::new(
+                        atlas.clone(),
+                        "executor".into(),
+                        sentinel.clone(),
+                        false,
+                        Arc::new(VerificationPolicy::new(false, vec![])),
+                    );
+                    svc.runtime = runtime;
+                    svc
+                },
+                &SentinelIdentity::default(),
             )
             .await;
             assert_eq!(execution.failed, !succeeds);
@@ -616,8 +703,6 @@ mod tests {
         )
         .await
         .expect("connect test Atlas");
-        let runtime = PlanRuntime::default();
-        runtime.register_plan("p").await.unwrap();
         let contract_id = "robonix/system/executor/builtin/get_all_plans";
         let call = CapabilityCall {
             call_id: "p:1".into(),
@@ -626,21 +711,11 @@ mod tests {
             args_json: "{}".into(),
         };
         let (tx, mut rx) = tokio::sync::mpsc::channel(2);
-        let execution = execute_call(
-            &call,
-            NodeEventContext {
-                plan_id: "p".into(),
-                node_index: 1,
-                node_kind: RTDL_DO,
-                op_id: "op_1".into(),
-                description: "verify synchronously".into(),
-            },
-            tx,
+        let executor = ExecutorServiceImpl::new(
             atlas.clone(),
             "executor".into(),
-            runtime,
             sentinel_runtime(&atlas),
-            SentinelIdentity::default(),
+            false,
             Arc::new(VerificationPolicy::new(
                 false,
                 vec![VerificationRule {
@@ -650,6 +725,25 @@ mod tests {
                     verifier_args: serde_json::json!({}),
                 }],
             )),
+        );
+        executor
+            .runtime
+            .register_plan("p", Default::default())
+            .await
+            .unwrap();
+        let execution = execute_call(
+            &call,
+            "",
+            NodeEventContext {
+                plan_id: "p".into(),
+                node_index: 1,
+                node_kind: RTDL_DO,
+                op_id: "op_1".into(),
+                description: "verify synchronously".into(),
+            },
+            tx,
+            executor,
+            &SentinelIdentity::default(),
         )
         .await;
 
@@ -657,6 +751,7 @@ mod tests {
         assert!(execution.verifier.is_none());
         let terminal = rx.recv().await.unwrap().unwrap().node_state.unwrap();
         assert_eq!(terminal.state, RtdlNodeStateEnum::Failed as u32);
+        assert!(!terminal.leaf_result.unwrap().output.is_empty());
         assert!(rx.try_recv().is_err());
         atlas_server.abort();
     }
@@ -675,10 +770,15 @@ mod tests {
         .await
         .expect("connect test Atlas");
         let runtime = PlanRuntime::default();
-        runtime.register_plan("p").await.unwrap();
+        runtime
+            .register_plan("p", Default::default())
+            .await
+            .unwrap();
         let (tx, mut rx) = tokio::sync::mpsc::channel(1);
         let target_call = call("p:1");
         let verifier = OverlapVerifier {
+            // Pilot gets the already-saved reference; the verifier saw the original.
+            output_view: Some("saved-reference".into()),
             call: target_call.clone(),
             node: NodeEventContext {
                 plan_id: "p".into(),
@@ -715,7 +815,9 @@ mod tests {
         let final_state = event.node_state.unwrap();
         assert_eq!(final_state.node_index, 1);
         assert_eq!(final_state.state, RtdlNodeStateEnum::Failed as u32);
-        assert!(!final_state.leaf_result.unwrap().success);
+        let leaf = final_state.leaf_result.unwrap();
+        assert!(!leaf.success);
+        assert_eq!(leaf.output, "saved-reference");
         assert!(rx.try_recv().is_err());
         atlas_server.abort();
     }
@@ -726,7 +828,7 @@ mod tests {
         let atlas_addr = reserve_address();
         let atlas_server =
             tokio::spawn(serve_atlas(Arc::new(AtlasRegistry::default()), atlas_addr));
-        let mut atlas = AtlasClient::connect_with_retry(
+        let atlas = AtlasClient::connect_with_retry(
             format!("http://{atlas_addr}"),
             50,
             Duration::from_millis(10),
@@ -734,14 +836,19 @@ mod tests {
         .await
         .expect("connect test Atlas");
         let runtime = PlanRuntime::default();
-        runtime.register_plan("p").await.unwrap();
         runtime
-            .cancel_plan_control("p", 0, "executor", &mut atlas)
-            .await;
+            .register_plan("p", Default::default())
+            .await
+            .unwrap();
+        runtime
+            .cancel_plan_control(&Default::default(), "p", 0)
+            .await
+            .unwrap();
         assert!(runtime.is_cancelled("p").await);
         let (tx, mut rx) = tokio::sync::mpsc::channel(1);
         let target_call = call("p:1");
         let verifier = OverlapVerifier {
+            output_view: None,
             call: target_call.clone(),
             node: NodeEventContext {
                 plan_id: "p".into(),

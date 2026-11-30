@@ -7,6 +7,7 @@ slotted to keep the runtime cost negligible.
 
 from __future__ import annotations
 
+from copy import deepcopy
 from dataclasses import dataclass, field
 from enum import IntEnum
 from typing import Any
@@ -57,6 +58,18 @@ class McpParams:
 
 
 @dataclass(frozen=True, slots=True)
+class CapabilityTimeDescriptor:
+    """Static binding between one sensor capability and its clock domain."""
+
+    domain_id: str
+    timestamp_semantics: str
+    is_hardware_timestamped: bool = False
+    pipeline_delay_ns: int | None = None
+    pipeline_uncertainty_ns: int = 0
+    supports_per_point_timestamp: bool = False
+
+
+@dataclass(frozen=True, slots=True)
 class FieldSpec:
     name: str
     type_name: str
@@ -79,6 +92,7 @@ class Capability:
     description: str = ""
     namespace_mismatch: bool = False
     params: GrpcParams | Ros2Params | McpParams | None = None
+    time_descriptor: CapabilityTimeDescriptor | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -120,9 +134,11 @@ class ContractDescriptor:
 
 @dataclass
 class Channel:
-    """Open consumer->provider edge returned by `ATLAS.connect_capability`.
-    Context-manager — `__exit__` calls `close()` (which fires
-    `DisconnectCapability` on atlas, idempotent)."""
+    """Atlas allocation with optional execution ownership from `connect_channel`.
+
+    `connect_capability` preserves endpoint-only behavior. Execution-owning
+    channels confirm termination before releasing their allocation.
+    """
 
     provider_id: str
     contract_id: str
@@ -130,8 +146,42 @@ class Channel:
     endpoint: str
     channel_id: str
     params: GrpcParams | Ros2Params | McpParams | None = None
+    time_descriptor: CapabilityTimeDescriptor | None = None
     _closer: Any = field(default=None, repr=False)
     _closed: bool = field(default=False, repr=False)
+    _execution: Any = field(default=None, repr=False, compare=False)
+
+    @property
+    def run_id(self) -> str | None:
+        return self._execution.run_id if self._execution else None
+
+    @property
+    def raw_response(self) -> dict | None:
+        """Decoded business response; protobuf responses include scalar defaults."""
+        if self._execution is None:
+            return None
+        with self._execution.lock:
+            return deepcopy(self._execution.raw_response)
+
+    def call(self, request, *, timeout: float | None = None):
+        return self._managed().call(request, timeout=timeout)
+
+    def publish(self, message) -> None:
+        self._managed().publish(message)
+
+    def subscribe(self, callback) -> None:
+        self._managed().subscribe(callback)
+
+    def status(self, *, timeout: float = 30.0):
+        return self._managed().companion("status", timeout=timeout)
+
+    def cancel(self, *, timeout: float = 30.0):
+        return self._managed().companion("cancel", timeout=timeout)
+
+    def _managed(self):
+        if self._execution is None:
+            raise RuntimeError("Use connect_channel() for capability execution")
+        return self._execution
 
     def __enter__(self) -> "Channel":
         return self
@@ -139,8 +189,12 @@ class Channel:
     def __exit__(self, *exc) -> None:
         self.close()
 
-    def close(self) -> None:
+    def close(self, *, timeout: float = 5.0) -> None:
         if self._closed:
+            return
+        if self._execution is not None:
+            self._execution.close(timeout=timeout)
+            self._closed = True
             return
         object.__setattr__(self, "_closed", True)
         if self._closer is not None:
@@ -194,6 +248,31 @@ def from_pb_capability(pb_cap) -> Capability:
         description=pb_cap.description,
         namespace_mismatch=getattr(pb_cap, "namespace_mismatch", False),
         params=from_pb_params(transport, pb_cap.params),
+        time_descriptor=from_pb_time_descriptor(
+            pb_cap.time_descriptor
+            if hasattr(pb_cap, "time_descriptor")
+            and pb_cap.HasField("time_descriptor")
+            else None
+        ),
+    )
+
+
+def from_pb_time_descriptor(pb_time) -> CapabilityTimeDescriptor | None:
+    """Convert optional timing metadata without requiring a new Atlas stub."""
+    if pb_time is None:
+        return None
+    has_delay = False
+    try:
+        has_delay = pb_time.HasField("pipeline_delay_ns")
+    except (ValueError, AttributeError):
+        has_delay = False
+    return CapabilityTimeDescriptor(
+        domain_id=pb_time.domain_id,
+        timestamp_semantics=pb_time.timestamp_semantics,
+        is_hardware_timestamped=pb_time.is_hardware_timestamped,
+        pipeline_delay_ns=pb_time.pipeline_delay_ns if has_delay else None,
+        pipeline_uncertainty_ns=int(pb_time.pipeline_uncertainty_ns),
+        supports_per_point_timestamp=pb_time.supports_per_point_timestamp,
     )
 
 

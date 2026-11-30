@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: MulanPSL-2.0
 
-use crate::pb::contracts::robonix_system_executor_execute_client::RobonixSystemExecutorExecuteClient;
 use crate::pb::executor::rtdl_event::RtdlEventEnum;
 use crate::pb::pilot::rtdl_node_state::RtdlNodeStateEnum;
 use crate::pb::pilot::{CapabilityCall, Plan, RtdlNode};
@@ -10,7 +9,6 @@ use robonix_atlas::pb as atlas_pb;
 use serde_json::{Value, json};
 use std::time::Duration;
 use tonic::Request;
-use tonic::transport::Channel;
 use uuid::Uuid;
 
 const RTDL_DO: u32 = 2;
@@ -26,14 +24,7 @@ pub async fn collect(
         .find(|(_, capability)| capability.contract_id == SCENE_CONTEXT)
         .map(|(provider_id, _)| provider_id.clone());
     let scene = match scene_target {
-        Some(provider_id) => {
-            query_scene(
-                executor.graph.clone(),
-                provider_id,
-                &executor.auth_session_token,
-            )
-            .await
-        }
+        Some(provider_id) => query_scene(executor, provider_id).await,
         None => json!({"available": false, "error": "Scene context contract is not registered"}),
     };
     let providers = match atlas
@@ -76,11 +67,7 @@ pub async fn collect(
     )
 }
 
-async fn query_scene(
-    mut graph: RobonixSystemExecutorExecuteClient<Channel>,
-    provider_id: String,
-    auth_session_token: &str,
-) -> Value {
+async fn query_scene(executor: &ExecutorConn, provider_id: String) -> Value {
     let plan_id = format!("state-prefetch-{}", Uuid::new_v4());
     let plan = Plan {
         plan_id: plan_id.clone(),
@@ -97,12 +84,18 @@ async fn query_scene(
             }),
             op_id: "scene_snapshot".into(),
             description: "Read Scene spatial context before planning".into(),
+            condition_json: "".to_string(),
+            bind: "".to_string(),
+            repeat_count: 0,
+            max_iterations: 0,
         }],
         root_index: 0,
-        auth_session_token: auth_session_token.to_owned(),
+        auth_session_token: executor.auth_session_token.clone(),
     };
     let query = async {
-        let mut stream = graph
+        let mut stream = executor
+            .graph
+            .clone()
             .execute(Request::new(plan))
             .await
             .map_err(|error| error.to_string())?

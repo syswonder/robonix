@@ -19,13 +19,7 @@ use uuid::Uuid;
 const RTDL_SEQUENCE: u32 = 0;
 const RTDL_DO: u32 = 2;
 
-fn single_call_plan(
-    plan_id: String,
-    session_id: String,
-    round: u32,
-    call: CapabilityCall,
-    auth_session_token: &str,
-) -> Plan {
+fn single_call_plan(plan_id: String, session_id: String, round: u32, call: CapabilityCall) -> Plan {
     Plan {
         plan_id,
         session_id,
@@ -37,6 +31,10 @@ fn single_call_plan(
                 call: None,
                 op_id: "memory_prefetch_sequence".to_string(),
                 description: "Run memory prefetch before planning".to_string(),
+                condition_json: "".to_string(),
+                bind: "".to_string(),
+                repeat_count: 0,
+                max_iterations: 0,
             },
             RtdlNode {
                 node_kind: RTDL_DO,
@@ -44,10 +42,14 @@ fn single_call_plan(
                 call: Some(call),
                 op_id: "memory_prefetch_search".to_string(),
                 description: "Search memory for context relevant to the user request".to_string(),
+                condition_json: "".to_string(),
+                bind: "".to_string(),
+                repeat_count: 0,
+                max_iterations: 0,
             },
         ],
         root_index: 0,
-        auth_session_token: auth_session_token.to_owned(),
+        auth_session_token: String::new(),
     }
 }
 
@@ -60,7 +62,7 @@ pub async fn prefetch(
     target: Option<(String, String)>,
 ) -> Option<String> {
     let (provider_id, contract_id) = target?;
-    let plan = single_call_plan(
+    let mut plan = single_call_plan(
         Uuid::new_v4().to_string(),
         "memory-prefetch".to_string(),
         0,
@@ -70,11 +72,11 @@ pub async fn prefetch(
             contract_id,
             args_json: serde_json::json!({ "data": query }).to_string(),
         },
-        &executor.auth_session_token,
     );
 
-    let mut submitted_plan = plan.clone();
-    submitted_plan.auth_session_token.clear();
+    let submitted_plan = plan.clone();
+    plan.auth_session_token
+        .clone_from(&executor.auth_session_token);
     let mut stream = executor
         .graph
         .execute(Request::new(plan))
@@ -115,7 +117,7 @@ pub async fn try_compact(executor: &mut ExecutorConn, atlas: &mut AtlasClient, _
         return;
     };
 
-    let plan = single_call_plan(
+    let mut plan = single_call_plan(
         Uuid::new_v4().to_string(),
         "memory-compact".to_string(),
         0,
@@ -125,11 +127,11 @@ pub async fn try_compact(executor: &mut ExecutorConn, atlas: &mut AtlasClient, _
             contract_id: cap.contract_id.clone(),
             args_json: "{}".to_string(),
         },
-        &executor.auth_session_token,
     );
 
-    let mut submitted_plan = plan.clone();
-    submitted_plan.auth_session_token.clear();
+    let submitted_plan = plan.clone();
+    plan.auth_session_token
+        .clone_from(&executor.auth_session_token);
     let Ok(mut stream) = executor
         .graph
         .execute(Request::new(plan))

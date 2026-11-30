@@ -19,6 +19,7 @@ EXECUTOR_BIN="${ROBONIX_EXECUTOR_BIN:-$BUILD_DIR/robonix-executor}"
 PILOT_BIN="${ROBONIX_PILOT_BIN:-$BUILD_DIR/robonix-pilot}"
 LIAISON_BIN="${ROBONIX_LIAISON_BIN:-$BUILD_DIR/robonix-liaison}"
 RBNX_BIN="${RBNX_BIN:-$BUILD_DIR/rbnx}"
+CODEGEN_BIN="${ROBONIX_CODEGEN_BIN:-$BUILD_DIR/robonix-codegen}"
 WORK="$(mktemp -d /tmp/robonix-sentinel-keystone.XXXXXX)"
 ATLAS_LOG="$WORK/atlas.log"
 KEYSTONE_LOG="$WORK/keystone.log"
@@ -58,10 +59,10 @@ if ! command -v "$TEST_PYTHON" >/dev/null 2>&1; then
   echo "Python executable not found: $TEST_PYTHON" >&2
   exit 2
 fi
-for binary in "$ATLAS_BIN" "$KEYSTONE_BIN" "$EXECUTOR_BIN" "$PILOT_BIN" "$LIAISON_BIN" "$RBNX_BIN"; do
+for binary in "$ATLAS_BIN" "$KEYSTONE_BIN" "$EXECUTOR_BIN" "$PILOT_BIN" "$LIAISON_BIN" "$RBNX_BIN" "$CODEGEN_BIN"; do
   if [[ ! -x "$binary" ]]; then
     echo "missing executable: $binary" >&2
-    echo "build with: cargo build -p robonix-atlas -p robonix-keystone -p robonix-executor -p robonix-pilot -p robonix-liaison -p robonix-cli" >&2
+    echo "build with: cargo build --workspace" >&2
     exit 2
   fi
 done
@@ -102,6 +103,14 @@ export SCRIBE_STDOUT_LEVEL=warn
 export SCRIBE_FILE_LEVEL=debug
 export ROBONIX_SESSION_DIR="$WORK/sessions"
 
+PROTO_GEN="$WORK/proto_gen"
+"$CODEGEN_BIN" -I "$ROOT/capabilities/lib" --contracts "$ROOT/capabilities" -o "$PROTO_GEN"
+"$TEST_PYTHON" -m grpc_tools.protoc \
+  -I "$PROTO_GEN" -I "$ROOT/system/atlas/proto" \
+  --python_out="$PROTO_GEN" \
+  --grpc_python_out="$PROTO_GEN" \
+  "$PROTO_GEN"/*.proto "$ROOT/system/atlas/proto/atlas.proto"
+
 "$ATLAS_BIN" \
   --listen "$ATLAS_ADDR" \
   --capabilities "$ROOT/capabilities" \
@@ -110,7 +119,7 @@ ATLAS_PID=$!
 wait_for_port "$ATLAS_ADDR" "$ATLAS_PID"
 
 env -u ROBONIX_KEYSTONE_BOOTSTRAP_ADMIN_PASSWORD -u ROBONIX_KEYSTONE_BOOTSTRAP_ADMIN_USERNAME \
-  "$KEYSTONE_BIN" \
+  ROBONIX_VOICEPRINT_PROVIDER_ID=test-voice "$KEYSTONE_BIN" \
   --atlas "$ATLAS_ADDR" \
   --listen "$KEYSTONE_ADDR" \
   --database "$WORK/keystone.db" \
@@ -255,22 +264,6 @@ wait_for_port "$PILOT_ADDR" "$PILOT_PID"
 LIAISON_PID=$!
 wait_for_port "$LIAISON_ADDR" "$LIAISON_PID"
 
-PROTO_SOURCE="$(find "$BUILD_DIR/build" \
-  -path '*/robonix-executor-*/out/robonix_contracts.proto' \
-  -printf '%T@ %h\n' 2>/dev/null | sort -nr | head -1 | cut -d' ' -f2-)"
-if [[ -z "$PROTO_SOURCE" || ! -d "$PROTO_SOURCE" ]]; then
-  echo "Executor-generated protobuf sources were not found; build Executor first" >&2
-  exit 2
-fi
-PROTO_GEN="$WORK/proto_gen"
-mkdir -p "$PROTO_GEN"
-cp "$PROTO_SOURCE"/*.proto "$ROOT/system/atlas/proto/atlas.proto" "$PROTO_GEN/"
-"$TEST_PYTHON" -m grpc_tools.protoc \
-  -I "$PROTO_GEN" \
-  --python_out="$PROTO_GEN" \
-  --grpc_python_out="$PROTO_GEN" \
-  "$PROTO_GEN"/*.proto
-
 PYTHONPATH="$PROTO_GEN${PYTHONPATH:+:$PYTHONPATH}" "$TEST_PYTHON" - \
   "$KEYSTONE_ADDR" "$SENTINEL_ADDR" "$EXECUTOR_ADDR" "$BOOTSTRAP_FILE" \
   "$OPERATOR_PASSWORD_FILE" "$ADMIN_TOKEN_FILE" "$LIAISON_ADDR" "$PILOT_ADDR" "$ATLAS_ADDR" <<'PY'
@@ -358,15 +351,19 @@ with grpc.insecure_channel(keystone_endpoint) as channel:
         keystone_pb2.GetProfile_Request(session_token=token), timeout=5
     )
     assert profile.user.username == "admin", profile.user
-    user_response = register.Register(
-        keystone_pb2.Register_Request(
-            username="operator",
-            display_name="Test Operator",
-            email="operator@example.invalid",
-            password=operator_password,
-        ),
+    registration = keystone_pb2.Register_Request(
+        username="operator", display_name="Test Operator",
+        email="operator@example.invalid", password=operator_password,
+    )
+    expect_rpc_error(grpc.StatusCode.FAILED_PRECONDITION,
+                     lambda: register.Register(registration, timeout=5),
+                     "Keystone allowed signup before the administrator enabled it")
+    config = contracts.RobonixSystemKeystoneUpdateSystemConfigStub(channel)
+    config.UpdateSystemConfig(
+        keystone_pb2.UpdateSystemConfig_Request(session_token=token, signup_enabled=True),
         timeout=5,
     )
+    user_response = register.Register(registration, timeout=5)
 
 assert token, "Keystone returned an empty session token"
 assert response.user.username == "admin", response.user
@@ -375,6 +372,7 @@ user_token = user_response.session_token
 assert user_token, "Keystone returned an empty user session token"
 assert "user" in user_response.user.roles, user_response.user
 from concurrent import futures
+import time
 import sqlite3
 import atlas_pb2
 import atlas_pb2_grpc
@@ -385,7 +383,7 @@ class Voiceprints:
         self.samples = {}
 
     def Enroll(self, request, context):
-        if request.user_id in self.samples or request.audio_data == rejected:
+        if (request.user_id in self.samples and not request.replace_existing) or request.audio_data == rejected:
             return voiceprint_pb2.Enroll_Response(success=False, error="sample rejected")
         self.samples[request.user_id] = request.audio_data
         if request.audio_data == lost_reply:
@@ -418,6 +416,9 @@ try:
         admin_id = enroll(original).user.user_id
         expect_rpc_error(grpc.StatusCode.FAILED_PRECONDITION, lambda: enroll(rejected), "bad replacement accepted")
         expect_rpc_error(grpc.StatusCode.UNAVAILABLE, lambda: enroll(lost_reply), "lost enrollment reply ignored")
+        deadline = time.monotonic() + 15
+        while voice.samples != {admin_id: original} and time.monotonic() < deadline:
+            time.sleep(0.05)
         assert voice.samples == {admin_id: original}
         delete = contracts.RobonixSystemKeystoneAdminDeleteUserStub(accounts).AdminDeleteUser
         expect_rpc_error(grpc.StatusCode.PERMISSION_DENIED,
@@ -425,7 +426,7 @@ try:
             "last enabled administrator was deleted")
         assert voice.samples == {admin_id: original}
         with sqlite3.connect(bootstrap_path.parent / "keystone.db") as db:
-            db.execute("UPDATE voiceprint_previews SET provider_id = '' WHERE user_id = ?", (admin_id,))
+            db.execute("UPDATE credentials SET provider_id = '' WHERE user_id = ? AND kind = 'voiceprint'", (admin_id,))
         unbind = contracts.RobonixSystemKeystoneUnbindVoiceprintStub(accounts).UnbindVoiceprint
         expect_rpc_error(grpc.StatusCode.FAILED_PRECONDITION,
             lambda: unbind(keystone_pb2.UnbindVoiceprint_Request(session_token=token), timeout=5),
@@ -443,7 +444,19 @@ os.chmod(admin_token_path, 0o600)
 
 with grpc.insecure_channel(liaison_endpoint) as channel:
     submit = contracts.RobonixSystemLiaisonSubmitStub(channel)
+    voice = contracts.RobonixSystemLiaisonVoiceStub(channel)
+    expect_rpc_error(grpc.StatusCode.UNAUTHENTICATED,
+                     lambda: list(voice.StartVoiceSession(liaison_pb2.StartVoiceSession_Request(), timeout=5)),
+                     "Liaison opened a voice session without login")
     set_handsfree = contracts.RobonixSystemLiaisonHandsfreeSetEnabledStub(channel)
+    status = contracts.RobonixSystemLiaisonHandsfreeStatusStub(channel).GetHandsfreeStatus
+    watch = contracts.RobonixSystemLiaisonHandsfreeEventsStub(channel).WatchHandsfreeEvents
+    expect_rpc_error(grpc.StatusCode.UNAUTHENTICATED,
+                     lambda: status(liaison_pb2.GetHandsfreeStatus_Request(), timeout=5),
+                     "Liaison exposed hands-free status without login")
+    expect_rpc_error(grpc.StatusCode.UNAUTHENTICATED,
+                     lambda: list(watch(liaison_pb2.WatchHandsfreeEvents_Request(), timeout=5)),
+                     "Liaison exposed hands-free events without login")
     for enabled in (True, False):
         expect_rpc_error(
             grpc.StatusCode.UNAUTHENTICATED,
@@ -452,6 +465,22 @@ with grpc.insecure_channel(liaison_endpoint) as channel:
             ),
             f"Liaison accepted unauthenticated hands-free enabled={enabled}",
         )
+    for credential in (token, user_token):
+        assert set_handsfree.SetHandsfree(liaison_pb2.SetHandsfree_Request(
+            enabled=True, session_token=credential, mic_provider_id="test-mic",
+            speaker_provider_id="test-speaker"), timeout=5).enabled
+        assert status(liaison_pb2.GetHandsfreeStatus_Request(session_token=credential), timeout=5).enabled
+        if credential == token:
+            admin_events = watch(liaison_pb2.WatchHandsfreeEvents_Request(session_token=token), timeout=5)
+            admin_events.initial_metadata()
+        else:
+            assert list(admin_events) == [], "old observer survived the switch"
+            expect_rpc_error(grpc.StatusCode.PERMISSION_DENIED,
+                             lambda: status(liaison_pb2.GetHandsfreeStatus_Request(session_token=token), timeout=5),
+                             "administrator could read another account's hands-free status")
+            expect_rpc_error(grpc.StatusCode.PERMISSION_DENIED,
+                             lambda: list(watch(liaison_pb2.WatchHandsfreeEvents_Request(session_token=token), timeout=5)),
+                             "administrator could observe another account's hands-free events")
     disabled = set_handsfree.SetHandsfree(
         liaison_pb2.SetHandsfree_Request(enabled=False, session_token=token), timeout=5
     )
@@ -498,7 +527,15 @@ with grpc.insecure_channel(pilot_endpoint) as channel:
         timeout=5,
     ))
     assert response and response[0].status.session_id == "direct-pilot-test", response
-print("PASS Pilot authenticated direct task and stop requests")
+    for context in ('{"interaction_mode":"steer"}', '{"abort_turn":true}'):
+        expect_rpc_error(
+            grpc.StatusCode.PERMISSION_DENIED,
+            lambda: list(submit.SubmitTask(pilot_pb2.Task(
+                session_id="direct-pilot-test", auth_session_token=user_token,
+                context_json=context,
+            ), timeout=5)), "Pilot allowed another account to control the session",
+        )
+print("PASS Pilot authenticated direct tasks and restricted session controls to their owner")
 
 
 def plan(plan_id, session_token):
@@ -605,6 +642,10 @@ with grpc.insecure_channel(executor_endpoint) as channel:
             ),
             "Executor accepted unauthenticated cancel_all",
         )
+    expect_rpc_error(grpc.StatusCode.PERMISSION_DENIED,
+                     lambda: cancel_all.CancelAll(
+                         executor_pb2.CancelAll_Request(session_token=user_token), timeout=5),
+                     "a regular account could cancel all plans")
     assert control_plan.ControlPlan(
         executor_pb2.ControlPlan_Request(session_token=token, action="cancel_all"),
         timeout=5,

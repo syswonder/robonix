@@ -24,13 +24,13 @@ pub struct ExecutorConfig {
     pub atlas_endpoint: String,
     /// Socket address on which Executor serves its gRPC capabilities.
     pub listen: String,
-    /// Loopback socket address for the Sentinel rule-management service.
+    /// Socket address for the Sentinel rule-management service.
     pub sentinel_listen: String,
     /// Executor's registered provider ID, also used as its consumer identity.
     pub id: String,
     /// SRDL source loaded and checked once at startup.
     pub sentinel_rules: PathBuf,
-    /// Optional versioned policy copied into place only when no active file exists.
+    /// Optional source for initializing the active rules file on first boot.
     pub sentinel_rules_seed: Option<PathBuf>,
     /// Enabled Sentinel strategies and their initialization settings.
     pub sentinel_strategies: StrategyConfig,
@@ -145,13 +145,13 @@ struct FileConfig {
     /// Executor provider ID supplied by the YAML file.
     #[serde(default)]
     id: Option<String>,
-    /// Sentinel management bind address supplied by the YAML file.
+    /// Bind address for Sentinel rule management.
     #[serde(default)]
     sentinel_listen: Option<String>,
-    /// Active Sentinel policy path supplied by the YAML file.
+    /// Path to the active Sentinel rules file.
     #[serde(default)]
     sentinel_rules: Option<PathBuf>,
-    /// Optional first-boot Sentinel policy seed supplied by the YAML file.
+    /// Seed file used only when the active Sentinel rules file is absent.
     #[serde(default)]
     sentinel_rules_seed: Option<PathBuf>,
     /// Strategy settings used when the manifest does not specify them.
@@ -168,13 +168,13 @@ struct FileConfig {
 /// Executor settings decoded from the manifest block passed through `--config-json`.
 #[derive(Default, Deserialize)]
 struct ManifestConfig {
-    /// Sentinel management bind address from the Executor manifest block.
+    /// Bind address for Sentinel rule management.
     #[serde(default)]
     sentinel_listen: Option<String>,
-    /// Active Sentinel policy path from the Executor manifest block.
+    /// Path to the active Sentinel rules file.
     #[serde(default)]
     sentinel_rules: Option<PathBuf>,
-    /// Optional first-boot Sentinel policy seed from the Executor manifest block.
+    /// Seed file used only when the active Sentinel rules file is absent.
     #[serde(default)]
     sentinel_rules_seed: Option<PathBuf>,
     /// Enabled strategies supplied by the Executor manifest block.

@@ -29,6 +29,11 @@ pub const MANIFEST_FILE: &str = "package_manifest.yaml";
 pub const LEGACY_MANIFEST_FILE: &str = "robonix_manifest.yaml";
 pub const SHARED_LIFECYCLE_DRIVER_CONTRACT: &str = "robonix/lifecycle/driver";
 
+/// First-boot password passed only to the Keystone process.
+pub const KEYSTONE_BOOTSTRAP_PASSWORD_ENV: &str = "ROBONIX_KEYSTONE_BOOTSTRAP_ADMIN_PASSWORD";
+/// Bearer credential for the operator's CLI session.
+pub const SESSION_TOKEN_ENV: &str = "ROBONIX_SESSION_TOKEN";
+
 /// Cache directory name for a URL-backed deploy package.
 ///
 /// The name comes from the repository, not the configured provider id: one
@@ -46,15 +51,14 @@ pub fn deploy_repo_dir_name(url: &str) -> String {
 /// Single source of truth for which `system:` keys are shipped binaries
 /// rather than packages under `<robonix_source>/system/<key>/`.
 pub const SYSTEM_BUILTINS: &[&str] = &[
-    "atlas", "executor", "keystone", "pilot", "liaison", "soma", "vitals",
+    "atlas", "chronos", "executor", "keystone", "pilot", "liaison", "soma", "vitals",
 ];
 
 pub fn is_builtin_system(name: &str) -> bool {
     SYSTEM_BUILTINS.contains(&name)
 }
 
-/// The built-in components nothing runs without: the registry, the executor
-/// and the body. The others (keystone, pilot, liaison, vitals) may be disabled.
+/// Deployment manifests may disable any built-in component outside this list.
 pub const SYSTEM_REQUIRED: &[&str] = &["atlas", "executor", "soma"];
 
 /// Whether a deployment entry says `status: disabled`. `enabled`, or no
@@ -139,6 +143,12 @@ pub fn prepare_deployment_manifest(
         .unwrap_or_default();
     let expanded: Vec<(&String, String)> = env
         .iter()
+        .filter(|(key, _)| {
+            !matches!(
+                key.as_str(),
+                KEYSTONE_BOOTSTRAP_PASSWORD_ENV | SESSION_TOKEN_ENV
+            )
+        })
         .map(|(key, value)| (key, expand_deployment_env(value)))
         .collect();
     for (key, value) in expanded {

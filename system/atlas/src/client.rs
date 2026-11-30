@@ -13,6 +13,8 @@ use robonix_scribe::{debug, warn};
 use std::time::Duration;
 use tonic::transport::{Channel, Endpoint};
 
+pub mod channel;
+
 /// Wrapped `pb::atlas_client::AtlasClient` with helpers.
 ///
 /// Cheap to clone — the inner generated client wraps a `Channel`, which
@@ -20,7 +22,10 @@ use tonic::transport::{Channel, Endpoint};
 /// tasks rather than wrapping in a `Mutex`.
 #[derive(Clone)]
 pub struct AtlasClient {
+    /// Generated control-plane client shared with execution handles.
     inner: pb::atlas_client::AtlasClient<Channel>,
+    /// Live executions shared across clones, including work whose caller timed out.
+    channels: std::sync::Arc<channel::Channels>,
 }
 
 impl AtlasClient {
@@ -34,6 +39,7 @@ impl AtlasClient {
             .with_context(|| format!("connect to Atlas at '{}'", normalized))?;
         Ok(Self {
             inner: pb::atlas_client::AtlasClient::new(channel),
+            channels: Default::default(),
         })
     }
 
@@ -208,6 +214,31 @@ impl AtlasClient {
         params: pb::TransportParams,
         description: &str,
     ) -> Result<String> {
+        self.declare_capability_with_description_and_time(
+            provider_id,
+            contract_id,
+            transport,
+            endpoint,
+            params,
+            description,
+            None,
+        )
+        .await
+    }
+
+    /// Declare one Capability with optional structured sensor timing while
+    /// preserving the metadata-free APIs used by existing providers.
+    #[allow(clippy::too_many_arguments)] // Mirrors the existing declaration wire fields.
+    pub async fn declare_capability_with_description_and_time(
+        &mut self,
+        provider_id: &str,
+        contract_id: &str,
+        transport: pb::Transport,
+        endpoint: &str,
+        params: pb::TransportParams,
+        description: &str,
+        time_descriptor: Option<pb::CapabilityTimeDescriptor>,
+    ) -> Result<String> {
         let resp = self
             .inner
             .declare_capability(pb::DeclareCapabilityRequest {
@@ -217,6 +248,7 @@ impl AtlasClient {
                 endpoint: endpoint.to_string(),
                 params: Some(params),
                 description: description.to_string(),
+                time_descriptor,
             })
             .await
             .with_context(|| {
@@ -361,6 +393,37 @@ impl AtlasClient {
         contract_id: &str,
         transport: pb::Transport,
     ) -> Result<(String, String, pb::TransportParams)> {
+        self.allocate_channel(consumer_id, provider_id, contract_id, transport)
+            .await
+    }
+
+    async fn allocate_channel(
+        &mut self,
+        consumer_id: &str,
+        provider_id: &str,
+        contract_id: &str,
+        transport: pb::Transport,
+    ) -> Result<(String, String, pb::TransportParams)> {
+        let (channel_id, endpoint, params, _) = self
+            .connect_capability_with_time(consumer_id, provider_id, contract_id, transport)
+            .await?;
+        Ok((channel_id, endpoint, params))
+    }
+
+    /// Open a channel and return the timing descriptor from the same Atlas
+    /// declaration record as the endpoint and transport parameters.
+    pub async fn connect_capability_with_time(
+        &mut self,
+        consumer_id: &str,
+        provider_id: &str,
+        contract_id: &str,
+        transport: pb::Transport,
+    ) -> Result<(
+        String,
+        String,
+        pb::TransportParams,
+        Option<pb::CapabilityTimeDescriptor>,
+    )> {
         let resp = self
             .inner
             .connect_capability(pb::ConnectCapabilityRequest {
@@ -377,7 +440,12 @@ impl AtlasClient {
                 )
             })?;
         let r = resp.into_inner();
-        Ok((r.channel_id, r.endpoint, r.params.unwrap_or_default()))
+        Ok((
+            r.channel_id,
+            r.endpoint,
+            r.params.unwrap_or_default(),
+            r.time_descriptor,
+        ))
     }
 
     /// Release a previously-opened channel. Idempotent: returns `false`
@@ -460,25 +528,34 @@ pub async fn connect_to_capability(
         .next()
         .expect("non-empty checked above")
         .provider_id;
+    let (channel_id, channel) =
+        connect_to_provider(atlas, consumer_id, &provider_id, contract_id).await?;
+    Ok((channel_id, provider_id, channel))
+}
+
+/// Dial the named provider's gRPC capability without selecting another provider.
+pub async fn connect_to_provider(
+    atlas: &mut AtlasClient,
+    consumer_id: &str,
+    provider_id: &str,
+    contract_id: &str,
+) -> Result<(String, Channel)> {
     let (channel_id, endpoint_str, _params) = atlas
-        .connect_capability(consumer_id, &provider_id, contract_id, pb::Transport::Grpc)
+        .connect_capability(consumer_id, provider_id, contract_id, pb::Transport::Grpc)
         .await?;
     let normalized = normalize_grpc_endpoint(&endpoint_str);
-    let channel = Endpoint::new(normalized.clone())
-        .with_context(|| {
-            format!(
-                "invalid endpoint '{}' for provider '{}'",
-                normalized, provider_id
-            )
-        })?
-        .connect()
-        .await
-        .with_context(|| {
-            format!(
+    let result = async { Endpoint::new(normalized.clone())?.connect().await }.await;
+    match result {
+        Ok(channel) => Ok((channel_id, channel)),
+        Err(error) => {
+            if let Err(error) = atlas.disconnect_capability(&channel_id).await {
+                warn!("disconnect failed gRPC channel {channel_id}: {error:#}");
+            }
+            Err(error).with_context(|| format!(
                 "connect to provider '{provider_id}' at '{normalized}' for contract '{contract_id}'"
-            )
-        })?;
-    Ok((channel_id, provider_id, channel))
+            ))
+        }
+    }
 }
 
 // ── TransportParams constructors ───────────────────────────────────────────

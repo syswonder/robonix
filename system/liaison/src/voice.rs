@@ -55,6 +55,7 @@ use crate::pb::contracts::{
     robonix_service_voiceprint_identify_client::RobonixServiceVoiceprintIdentifyClient,
     robonix_system_pilot_client::RobonixSystemPilotClient,
 };
+use crate::pb::keystone::User;
 use crate::pb::liaison::{StartVoiceSessionRequest, VoiceEvent};
 use crate::pb::pilot::{PilotEvent, Task};
 use crate::pb::tts;
@@ -113,24 +114,32 @@ const DEFAULT_AUDIO_SAMPLE_RATE: u32 = 16_000;
 /// finish request for an already-finished turn reports `ok=false` rather than
 /// resurrecting a dead session.
 static ACTIVE_CAPTURES: std::sync::LazyLock<
-    std::sync::Mutex<std::collections::HashMap<String, Arc<AtomicBool>>>,
+    std::sync::Mutex<std::collections::HashMap<String, ActiveCapture>>,
 > = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+
+/// One microphone capture that its owning account can finish early.
+struct ActiveCapture {
+    /// Authenticated Keystone user, absent when Liaison runs without Keystone.
+    owner: Option<String>,
+    /// Signals the running microphone pump to finish the captured utterance.
+    finish: Arc<AtomicBool>,
+}
 
 /// Request that the in-flight capture for `session_id` stop recording and
 /// submit what has been recognized so far. Returns false when no capture is
 /// registered under that id — the turn already ended on its own, which is a
 /// benign race rather than an error.
-pub fn finish_capture(session_id: &str) -> bool {
+pub fn finish_capture(session_id: &str, owner: Option<&str>) -> bool {
     let guard = match ACTIVE_CAPTURES.lock() {
         Ok(guard) => guard,
         Err(poisoned) => poisoned.into_inner(),
     };
     match guard.get(session_id) {
-        Some(flag) => {
-            flag.store(true, Ordering::Relaxed);
+        Some(capture) if capture.owner.as_deref() == owner => {
+            capture.finish.store(true, Ordering::Relaxed);
             true
         }
-        None => false,
+        _ => false,
     }
 }
 
@@ -138,12 +147,35 @@ pub fn finish_capture(session_id: &str) -> bool {
 /// by `stream_capture_and_recognize` so an early return cannot leak a stale
 /// id that would make a later `finish_capture` claim success against a
 /// session that is no longer recording.
-struct CaptureRegistration(String);
+struct CaptureRegistration<'a> {
+    /// Reserved id released as soon as the capture finishes or is dropped.
+    session_id: &'a str,
+    /// Shared signal also registered for the finish RPC.
+    finish: Arc<AtomicBool>,
+}
 
-impl Drop for CaptureRegistration {
+impl<'a> CaptureRegistration<'a> {
+    fn start(session_id: &'a str, owner: Option<&str>) -> Result<Self> {
+        use std::collections::hash_map::Entry;
+        let mut captures = ACTIVE_CAPTURES
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let Entry::Vacant(entry) = captures.entry(session_id.to_owned()) else {
+            anyhow::bail!("a voice capture is already running for this session");
+        };
+        let finish = Arc::new(AtomicBool::new(false));
+        entry.insert(ActiveCapture {
+            owner: owner.map(str::to_owned),
+            finish: Arc::clone(&finish),
+        });
+        Ok(Self { session_id, finish })
+    }
+}
+
+impl Drop for CaptureRegistration<'_> {
     fn drop(&mut self) {
         if let Ok(mut guard) = ACTIVE_CAPTURES.lock() {
-            guard.remove(&self.0);
+            guard.remove(self.session_id);
         }
     }
 }
@@ -230,14 +262,24 @@ pub(crate) async fn resolve_endpoint(
     };
 
     let provider = pick?;
-    let (_channel_id, endpoint, _params) = atlas
-        .connect_capability("liaison", &provider.id, contract_id, transport)
+    resolve_exact_endpoint(&mut atlas, contract_id, &provider.id)
         .await
-        .ok()?;
-    if endpoint.is_empty() {
-        return None;
-    }
-    Some(localhost_to_ipv4(&endpoint))
+        .ok()
+}
+
+pub(crate) async fn resolve_exact_endpoint(
+    atlas: &mut AtlasClient,
+    contract: &str,
+    provider: &str,
+) -> Result<String> {
+    let (_, endpoint, _) = atlas
+        .connect_capability("liaison", provider, contract, atlas_pb::Transport::Grpc)
+        .await?;
+    anyhow::ensure!(
+        !endpoint.is_empty(),
+        "provider '{provider}' has no endpoint for '{contract}'"
+    );
+    Ok(localhost_to_ipv4(&endpoint))
 }
 
 fn localhost_to_ipv4(ep: &str) -> String {
@@ -251,17 +293,31 @@ fn localhost_to_ipv4(ep: &str) -> String {
 
 // ── Public entry point ───────────────────────────────────────────────────────
 
+/// Resolve the account before suspending wake-word capture or opening a microphone.
+pub async fn authenticate(
+    gateway: Option<&Arc<KeystoneGateway>>,
+    token: &str,
+) -> Result<Option<(Arc<KeystoneGateway>, User)>, Status> {
+    match gateway {
+        Some(gateway) => Ok(Some((
+            Arc::clone(gateway),
+            gateway.resolve_session(token).await?,
+        ))),
+        None => Ok(None),
+    }
+}
+
 /// Run one voice session. Returns the receiver immediately; orchestration
 /// runs on a spawned task and pushes `VoiceEvent`s as it progresses.
 ///
 /// `pilot_endpoint_default` is the http URL Liaison was configured with at
-/// boot — used when Atlas does not yet know about Pilot.
+/// boot for anonymous turns when Pilot discovery is unavailable.
 pub async fn start_voice_session(
     req: StartVoiceSessionRequest,
     atlas: Arc<Mutex<AtlasClient>>,
     pilot_endpoint_default: String,
     access: Arc<AccessControlConfig>,
-    keystone: Option<Arc<KeystoneGateway>>,
+    keystone: Option<(Arc<KeystoneGateway>, User)>,
 ) -> Result<impl Stream<Item = Result<VoiceEvent, Status>>, Status> {
     let session_id = if req.session_id.is_empty() {
         Uuid::new_v4().to_string()
@@ -294,7 +350,7 @@ pub async fn start_voice_session(
                     &language
                 },
             ),
-        )))
+        )?))
         .await;
 
     let session_id_for_task = session_id.clone();
@@ -315,16 +371,17 @@ pub async fn start_voice_session(
         match outcome {
             Ok(()) => {
                 let _ = tx
-                    .send(Ok(event_status(
+                    .send(event_status(
                         KIND_SESSION_DONE,
                         &session_id_for_task,
                         "voice session done",
-                    )))
+                    ))
                     .await;
             }
             Err(e) => {
+                warn!("[liaison/voice] session '{session_id_for_task}' failed: {e:#}");
                 let _ = tx
-                    .send(Ok(event_error(&session_id_for_task, &format!("{e:#}"))))
+                    .send(event_error(&session_id_for_task, &format!("{e:#}")))
                     .await;
             }
         }
@@ -345,21 +402,13 @@ async fn run_session(
     atlas: Arc<Mutex<AtlasClient>>,
     pilot_endpoint_default: String,
     access: Arc<AccessControlConfig>,
-    keystone: Option<Arc<KeystoneGateway>>,
+    keystone: Option<(Arc<KeystoneGateway>, User)>,
     tx: mpsc::Sender<Result<VoiceEvent, Status>>,
 ) -> Result<()> {
     let mock = is_mock_mode();
-    // Reject an absent, expired, or disabled account before taking microphone
-    // ownership or invoking ASR. The resolved identity is reused after
-    // transcription so caller-supplied user fields never reach Pilot.
-    let keystone_account = if let Some(keystone) = keystone.as_ref() {
-        Some(keystone.resolve_session(&req.session_token).await?)
-    } else {
-        None
-    };
     let auth_session_token = req.session_token.clone();
     // `record_seconds` is now a hard-stop ceiling on streaming capture
-    // (FunASR's VAD ends the turn under most conditions; this just
+    // (the silence detector ends the turn under most conditions; this just
     // protects against a sensor that never goes silent). 0 / unset →
     // 30 s default. Whisper's old "record-then-recognize" pattern is
     // gone; voice goes through `asr_stream` end-to-end.
@@ -377,23 +426,23 @@ async fn run_session(
                 KIND_RECORDING_STARTED,
                 &session_id,
                 "mock mode — skipping mic capture",
-            )))
+            )?))
             .await;
         let _ = tx
             .send(Ok(event_status(
                 KIND_RECORDING_DONE,
                 &session_id,
                 &format!("mock transcript ready ({} bytes)", canned.len()),
-            )))
+            )?))
             .await;
         let _ = tx
-            .send(Ok(event_text(KIND_ASR_FINAL, &session_id, &canned, 1.0)))
+            .send(Ok(event_text(KIND_ASR_FINAL, &session_id, &canned, 1.0)?))
             .await;
         (Vec::new(), canned)
     } else {
         // Mic → AsrAudioChunk pump + asr_stream.RecognizeStream both
         // run inside `stream_capture_and_recognize`. It returns once
-        // FunASR emits is_final, the user hits max_seconds, or the
+        // ASR emits is_final, the user hits max_seconds, or the
         // mic stream drops. Voiceprint still gets the accumulated PCM
         // for downstream identification (currently fallback-only).
         stream_capture_and_recognize(
@@ -403,6 +452,7 @@ async fn run_session(
             &language,
             max_seconds,
             &session_id,
+            keystone.as_ref().map(|(_, user)| user.user_id.as_str()),
             &tx,
             context_flag(&req.context_json, "barge_in"),
         )
@@ -428,126 +478,55 @@ async fn run_session(
         anyhow::bail!("empty transcript — nothing to send to Pilot");
     }
 
-    // 3. Resolve the login session and apply its per-user voice guard. When the
-    // guard is off, Voiceprint is deliberately not called. When it is on, a
-    // Voiceprint outage, unknown speaker, low-confidence result, or another
-    // enrolled user all reject before Pilot receives a task.
-    let principal = if let (Some(keystone), Some(account)) = (keystone.as_ref(), keystone_account) {
-        if account.voice_guard_enabled {
-            let identity = identify_user(
-                &atlas,
-                &req.voiceprint_node_id,
-                &audio_pcm,
-                "",
-                &session_id,
-                &tx,
-            )
-            .await;
-            let identified = identity.response.ok_or_else(|| {
-                anyhow::anyhow!("voice guard requires an available Voiceprint result")
-            })?;
-            let verified = keystone
-                .client_verify_voice(
-                    &req.session_token,
-                    &identified.user_id,
-                    identified.confidence,
-                )
-                .await?;
-            let account = verified
-                .user
-                .ok_or_else(|| anyhow::anyhow!("Keystone returned no verified user"))?;
-            let _ = tx
-                .send(Ok(event_user(
-                    KIND_USER_IDENTIFIED,
-                    &session_id,
-                    &account.user_id,
-                    identified.confidence,
-                    "voiceprint matched logged-in account",
-                )))
-                .await;
-            VoicePrincipal {
-                user_id: account.user_id,
-                username: account.username,
-                display_name: account.display_name,
-                roles: account.roles,
-                access: AccessContext {
-                    method: "voiceprint".to_string(),
-                    confidence: identified.confidence,
-                    reason: "voiceprint matched logged-in account".to_string(),
-                },
-            }
+    let contract = "robonix/service/voiceprint/identify";
+    let guarded = keystone
+        .as_ref()
+        .is_some_and(|(_, user)| user.voice_guard_enabled);
+    let identify = access.enabled || guarded || keystone.is_none();
+    let identity = if identify {
+        let endpoint = if access.enabled || guarded {
+            let provider = std::env::var("ROBONIX_VOICEPRINT_PROVIDER_ID")
+                .unwrap_or_else(|_| "voiceprint".into());
+            let mut client = atlas.lock().await.clone();
+            Some(resolve_exact_endpoint(&mut client, contract, &provider).await?)
         } else {
-            VoicePrincipal {
-                user_id: account.user_id,
-                username: account.username,
-                display_name: account.display_name,
-                roles: account.roles,
-                access: AccessContext {
-                    method: "session".to_string(),
-                    confidence: 1.0,
-                    reason: "voice guard disabled for logged-in account".to_string(),
-                },
-            }
-        }
+            resolve_endpoint(&atlas, contract, &req.voiceprint_node_id).await
+        };
+        identify_user(endpoint, &audio_pcm, &req.client_user_id, &session_id, &tx).await?
     } else {
-        let identity = identify_user(
-            &atlas,
-            &req.voiceprint_node_id,
-            &audio_pcm,
-            &req.client_user_id,
-            &session_id,
-            &tx,
-        )
-        .await;
-        let decision = access.authorize_voice(&req.client_user_id, identity.response.as_ref());
-        match decision {
-            access::AccessDecision::Allow {
-                user_id,
-                method,
-                confidence,
-                reason,
-            } => {
-                info!(
-                    "[liaison/access] voice allow user={user_id} via {method:?} confidence={confidence:.2}: {reason}"
-                );
-                let _ = tx
-                    .send(Ok(event_user(
-                        KIND_USER_IDENTIFIED,
-                        &session_id,
-                        &user_id,
-                        confidence,
-                        &format!("access allowed: {reason}"),
-                    )))
-                    .await;
-                VoicePrincipal {
-                    user_id,
-                    username: String::new(),
-                    display_name: String::new(),
-                    roles: Vec::new(),
-                    access: AccessContext {
-                        method: method.as_str().to_string(),
-                        confidence,
-                        reason,
-                    },
-                }
-            }
-            access::AccessDecision::Deny {
-                user_id,
-                confidence,
-                reason,
-            } => {
-                warn!(
-                    "[liaison/access] voice deny user={user_id} confidence={confidence:.2}: {reason}"
-                );
-                anyhow::bail!("access denied for voice user '{user_id}': {reason}");
-            }
-        }
+        None
     };
+    let account = match keystone {
+        Some((gateway, account)) if account.voice_guard_enabled => {
+            let matched = guarded_match(identity.as_ref())?;
+            let verified = gateway
+                .client_verify_voice(&req.session_token, &matched.user_id, matched.confidence)
+                .await?;
+            anyhow::ensure!(verified.verified, "Keystone did not verify this voice turn");
+            Some(
+                verified
+                    .user
+                    .ok_or_else(|| anyhow::anyhow!("Keystone returned no verified user"))?,
+            )
+        }
+        other => other.map(|(_, account)| account),
+    };
+    let principal = authorize_speaker(&access, &req.client_user_id, identity.as_ref(), account)?;
+    if identify {
+        let _ = tx
+            .send(Ok(event_user(
+                KIND_USER_IDENTIFIED,
+                &session_id,
+                &principal.user_id,
+                principal.access.confidence,
+                &principal.access.reason,
+            )?))
+            .await;
+    }
 
     // 4. Build Task and stream Pilot events.
-    let pilot_endpoint = resolve_endpoint(&atlas, "robonix/system/pilot", "")
-        .await
-        .unwrap_or(pilot_endpoint_default);
+    let pilot_endpoint =
+        crate::resolve_pilot_endpoint(&atlas, &auth_session_token, &pilot_endpoint_default).await?;
 
     let task = build_task(
         &session_id,
@@ -556,7 +535,7 @@ async fn run_session(
         &audio_pcm,
         &req.context_json,
         &auth_session_token,
-    );
+    )?;
 
     let mut accumulated_text = String::new();
     // Track whether we've already spoken at least one per-plan answer, so the
@@ -626,7 +605,7 @@ async fn run_session(
                                 pilot: Some(ev),
                                 error: String::new(),
                                 status_message: String::new(),
-                                timestamp_ms: now_ms(),
+                                timestamp_ms: now_ms()?,
                             }))
                             .await;
                         if let Some(s) = say {
@@ -649,7 +628,7 @@ async fn run_session(
                                         KIND_TTS_DONE,
                                         &session_id,
                                         &format!("tts skipped: {e:#}"),
-                                    )))
+                                    )?))
                                     .await;
                             }
                             info!(
@@ -705,7 +684,7 @@ async fn run_session(
                 KIND_TTS_DONE,
                 &session_id,
                 &format!("tts skipped: {e:#}"),
-            )))
+            )?))
             .await;
     }
 
@@ -714,13 +693,13 @@ async fn run_session(
 
 // ── Mic capture + streaming ASR ─────────────────────────────────────────────
 //
-// Open the mic primitive AND `robonix/service/speech/asr_stream` (FunASR
-// paraformer-zh-streaming bidi) at the same time. Mic AudioChunks get
+// Open the mic primitive and `robonix/service/speech/asr_stream` together.
+// Mic AudioChunks get
 // wrapped as AsrAudioChunk and pumped up the request side; the response
 // side yields RecognizeStreamEvents (PARTIAL → … → FINAL). On FINAL,
 // stop both streams and return `(accumulated_pcm, final_text)`.
 //
-// `max_seconds` is a hard ceiling — FunASR's VAD usually ends the turn
+// `max_seconds` is a hard ceiling — the silence detector usually ends the turn
 // well before that, but we don't want to hang on a stuck mic.
 
 #[allow(clippy::too_many_arguments)]
@@ -731,9 +710,11 @@ async fn stream_capture_and_recognize(
     language: &str,
     max_seconds: u32,
     session_id: &str,
+    owner: Option<&str>,
     tx: &mpsc::Sender<Result<VoiceEvent, Status>>,
     barge_in: bool,
 ) -> Result<(Vec<u8>, String)> {
+    let capture = CaptureRegistration::start(session_id, owner)?;
     let mic_endpoint = resolve_endpoint(atlas, "robonix/primitive/audio/mic", mic_pin)
         .await
         .ok_or_else(|| {
@@ -757,7 +738,7 @@ async fn stream_capture_and_recognize(
             KIND_RECORDING_STARTED,
             session_id,
             &format!("streaming mic {mic_endpoint} → asr_stream {asr_endpoint}"),
-        )))
+        )?))
         .await;
 
     let mut mic_request = Request::new(());
@@ -790,18 +771,7 @@ async fn stream_capture_and_recognize(
     let detected_rate_pump = Arc::clone(&detected_rate);
     let _language_owned = language.to_string();
 
-    // Publish this capture so `robonix/system/liaison/voice/finish` can end
-    // it early; the guard deregisters it however this function returns.
-    let finish_flag = Arc::new(AtomicBool::new(false));
-    {
-        let mut guard = match ACTIVE_CAPTURES.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        guard.insert(session_id.to_string(), Arc::clone(&finish_flag));
-    }
-    let _capture_registration = CaptureRegistration(session_id.to_string());
-    let finish_flag_pump = Arc::clone(&finish_flag);
+    let finish_flag_pump = Arc::clone(&capture.finish);
 
     // Mic pump — drains the mic gRPC stream into the asr_req sender,
     // accumulates raw PCM, runs silence-VAD on each chunk, stops on
@@ -881,7 +851,7 @@ async fn stream_capture_and_recognize(
                     }
                     if has_spoken && silence_secs >= VAD_END_SILENCE_SECS {
                         // Drops asr_req_tx → server sees stream EOF →
-                        // FunASR emits its is_final flush → outer loop
+                        // ASR emits its final transcript → outer loop
                         // collects the final transcript and breaks.
                         break;
                     }
@@ -903,31 +873,15 @@ async fn stream_capture_and_recognize(
     });
     let _pump_abort_guard = AbortOnDrop(pump_handle.abort_handle());
 
-    // FunASR docs: AsrAudioChunk + ASR backend reads its own audio_config
-    // defaults (16 kHz mono pcm_s16le); language hint is on the bidi
-    // request metadata, not the per-chunk message. Tonic-codegen
-    // doesn't surface a separate header field here, so we just rely on
-    // FunASR's auto-detection — paraformer-zh-streaming is zh-only so
-    // this is fine. If a multi-lingual backend is ever wired in, the
-    // contract needs an extra preamble message.
+    // Audio chunks use the contract defaults: 16 kHz mono PCM s16le.
     let asr_resp = asr_client
         .recognize_stream(Request::new(asr_req_stream))
         .await
         .map_err(|e| anyhow::anyhow!("asr_stream rpc failed: {e}"))?;
     let mut asr_events = asr_resp.into_inner();
 
-    // FunASR's paraformer-zh-streaming emits *incremental* partials —
-    // each event carries only the words decoded from the most recent
-    // chunk window, not a cumulative transcript. The is_final flush
-    // (`recognize_chunk(b"", is_final=True)`) emits the residual
-    // window's text the same way (sometimes empty).
-    //
-    // Strategy: append every non-empty event text into `accumulated`,
-    // and use the accumulator as the final transcript. The server's
-    // is_final flag only tells us when to stop the loop — it does
-    // NOT mean "this event's text is the whole utterance"; treating
-    // it that way drops every prior partial and leaves the user with
-    // just the last syllable.
+    // Partials carry deltas; the final transcript replaces them, including
+    // revisions of words already displayed to the user.
     let mut accumulated = String::new();
     let mut last_confidence = 0.0_f32;
     while let Some(ev_or_err) = asr_events.next().await {
@@ -936,20 +890,20 @@ async fn stream_capture_and_recognize(
             anyhow::bail!("asr error: {}", ev.error);
         }
         let is_final = ev.is_final || ev.event_type == 1;
-        let text = ev.text.clone();
-        if !text.is_empty() {
-            accumulated.push_str(&text);
+        let text = ev.text;
+        accumulate_asr_text(&mut accumulated, &text, is_final);
+        if is_final {
             last_confidence = ev.confidence;
-            if !is_final {
-                let _ = tx
-                    .send(Ok(event_text(
-                        KIND_ASR_PARTIAL,
-                        session_id,
-                        &text,
-                        ev.confidence,
-                    )))
-                    .await;
-            }
+        } else if !text.is_empty() {
+            last_confidence = ev.confidence;
+            let _ = tx
+                .send(Ok(event_text(
+                    KIND_ASR_PARTIAL,
+                    session_id,
+                    &text,
+                    ev.confidence,
+                )?))
+                .await;
         }
         if is_final {
             break;
@@ -963,7 +917,7 @@ async fn stream_capture_and_recognize(
                 session_id,
                 &transcript,
                 last_confidence,
-            )))
+            )?))
             .await;
     }
 
@@ -993,7 +947,7 @@ async fn stream_capture_and_recognize(
                     sample_rate,
                     transcript,
                 ),
-            )))
+            )?))
             .await;
     } else {
         let _ = tx
@@ -1007,7 +961,7 @@ async fn stream_capture_and_recognize(
                     sample_rate,
                     transcript,
                 ),
-            )))
+            )?))
             .await;
     }
     Ok((pcm, transcript))
@@ -1015,8 +969,14 @@ async fn stream_capture_and_recognize(
 
 // ── Voiceprint ───────────────────────────────────────────────────────────────
 
-struct VoiceIdentity {
-    response: Option<voiceprint::IdentifyResponse>,
+fn guarded_match(
+    result: Option<&voiceprint::IdentifyResponse>,
+) -> Result<&voiceprint::IdentifyResponse> {
+    result
+        .filter(|result| access::valid_voice_match(result))
+        .ok_or_else(|| {
+            anyhow::anyhow!("voice guard requires a known speaker and a valid Voiceprint score")
+        })
 }
 
 struct AccessContext {
@@ -1025,22 +985,82 @@ struct AccessContext {
     reason: String,
 }
 
+/// Identity and access decision that Liaison attaches to a voice task for Pilot.
 struct VoicePrincipal {
+    /// User ID accepted by Keystone or the local voice access policy.
     user_id: String,
+    /// Keystone login name, empty for a locally authorized speaker.
     username: String,
+    /// Account name shown to people when supplied by Keystone.
     display_name: String,
+    /// Roles Keystone reports for the signed-in account.
     roles: Vec<String>,
+    /// How Liaison authorized this voice request.
     access: AccessContext,
 }
 
+fn authorize_speaker(
+    access: &AccessControlConfig,
+    hint: &str,
+    identity: Option<&voiceprint::IdentifyResponse>,
+    account: Option<User>,
+) -> Result<VoicePrincipal> {
+    let (local_id, mut context) = match access.authorize_voice(hint, identity) {
+        access::AccessDecision::Deny {
+            user_id, reason, ..
+        } => {
+            anyhow::bail!("access denied for voice user '{user_id}': {reason}");
+        }
+        access::AccessDecision::Allow {
+            user_id,
+            method,
+            confidence,
+            reason,
+        } => (
+            user_id,
+            AccessContext {
+                method: method.as_str().into(),
+                confidence,
+                reason,
+            },
+        ),
+    };
+    if let Some(account) = account {
+        if account.voice_guard_enabled {
+            context.method = "voiceprint".into();
+            context.reason = "voiceprint matched logged-in account".into();
+        } else if !access.enabled {
+            context = AccessContext {
+                method: "session".into(),
+                confidence: 1.0,
+                reason: "voice guard disabled for logged-in account".into(),
+            };
+        }
+        return Ok(VoicePrincipal {
+            user_id: account.user_id,
+            username: account.username,
+            display_name: account.display_name,
+            roles: account.roles,
+            access: context,
+        });
+    }
+    Ok(VoicePrincipal {
+        user_id: local_id,
+        username: String::new(),
+        display_name: String::new(),
+        roles: Vec::new(),
+        access: context,
+    })
+}
+
+/// Resolve speaker identity and propagate timestamp failures before publishing events.
 async fn identify_user(
-    atlas: &Arc<Mutex<AtlasClient>>,
-    pin_provider_id: &str,
+    endpoint: Option<String>,
     audio_pcm: &[u8],
     fallback_hint: &str,
     session_id: &str,
     tx: &mpsc::Sender<Result<VoiceEvent, Status>>,
-) -> VoiceIdentity {
+) -> Result<Option<voiceprint::IdentifyResponse>> {
     let fallback = if fallback_hint.is_empty() {
         "voice:unknown".to_string()
     } else if fallback_hint.starts_with("voice:") || fallback_hint.starts_with("local:") {
@@ -1049,13 +1069,7 @@ async fn identify_user(
         format!("voice:{fallback_hint}")
     };
 
-    let endpoint = match resolve_endpoint(
-        atlas,
-        "robonix/service/voiceprint/identify",
-        pin_provider_id,
-    )
-    .await
-    {
+    let endpoint = match endpoint {
         Some(ep) => ep,
         None => {
             warn!("[voice] voiceprint provider unavailable; using hint {fallback}");
@@ -1066,9 +1080,9 @@ async fn identify_user(
                     &fallback,
                     0.0,
                     "voiceprint provider unavailable",
-                )))
+                )?))
                 .await;
-            return VoiceIdentity { response: None };
+            return Ok(None);
         }
     };
 
@@ -1083,9 +1097,9 @@ async fn identify_user(
                     &fallback,
                     0.0,
                     "voiceprint connect failed",
-                )))
+                )?))
                 .await;
-            return VoiceIdentity { response: None };
+            return Ok(None);
         }
     };
 
@@ -1117,11 +1131,9 @@ async fn identify_user(
                     &user,
                     resp.confidence,
                     detail,
-                )))
+                )?))
                 .await;
-            VoiceIdentity {
-                response: Some(resp),
-            }
+            Ok(Some(resp))
         }
         Err(e) => {
             warn!("[voice] voiceprint RPC failed: {e}; using hint {fallback}");
@@ -1132,9 +1144,9 @@ async fn identify_user(
                     &fallback,
                     0.0,
                     "voiceprint rpc failed",
-                )))
+                )?))
                 .await;
-            VoiceIdentity { response: None }
+            Ok(None)
         }
     }
 }
@@ -1165,7 +1177,7 @@ async fn synthesize_and_play(
                 "synthesising {} chars via {tts_endpoint}",
                 text.chars().count()
             ),
-        )))
+        )?))
         .await;
 
     let mut tts_client = RobonixServiceSpeechTtsClient::connect(tts_endpoint.clone())
@@ -1196,13 +1208,15 @@ async fn synthesize_and_play(
         .audio_data
         .chunks(SLICE)
         .enumerate()
-        .map(|(i, slice)| AudioChunk {
-            timestamp_ns: now_ns(),
-            data: slice.to_vec(),
-            sequence: i as u32,
-            duration_s: 0.0,
+        .map(|(i, slice)| {
+            Ok(AudioChunk {
+                timestamp_ns: now_ns()?,
+                data: slice.to_vec(),
+                sequence: i as u32,
+                duration_s: 0.0,
+            })
         })
-        .collect();
+        .collect::<Result<Vec<_>, Status>>()?;
     let stream = futures::stream::iter(chunks);
     speaker_client
         .speaker(Request::new(stream))
@@ -1217,7 +1231,7 @@ async fn synthesize_and_play(
                 "played {} bytes via {speaker_endpoint}",
                 resp.audio_data.len()
             ),
-        )))
+        )?))
         .await;
     Ok(())
 }
@@ -1236,6 +1250,7 @@ pub(crate) async fn play_prompt(
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
+/// Attach voice identity and a Chronos timestamp before submitting a task.
 fn build_task(
     session_id: &str,
     transcript: &str,
@@ -1243,7 +1258,7 @@ fn build_task(
     audio_pcm: &[u8],
     extra_context_json: &str,
     auth_session_token: &str,
-) -> Task {
+) -> Result<Task> {
     let mut ctx: serde_json::Value = if extra_context_json.trim().is_empty() {
         serde_json::json!({})
     } else {
@@ -1282,16 +1297,16 @@ fn build_task(
             }),
         );
     }
-    Task {
+    Ok(Task {
         task_id: Uuid::new_v4().to_string(),
         session_id: session_id.to_string(),
         source: crate::INTENT_SOURCE_AUDIO,
         text: transcript.to_string(),
         audio_data: audio_pcm.to_vec(),
         context_json: ctx.to_string(),
-        timestamp_ms: now_ms(),
+        timestamp_ms: now_ms()?,
         auth_session_token: auth_session_token.to_string(),
-    }
+    })
 }
 
 fn context_flag(raw: &str, key: &str) -> bool {
@@ -1330,8 +1345,8 @@ fn is_narration_boundary(kind: u32) -> bool {
     matches!(kind, 1..=4)
 }
 
-fn event_status(kind: u32, session_id: &str, message: &str) -> VoiceEvent {
-    VoiceEvent {
+fn event_status(kind: u32, session_id: &str, message: &str) -> Result<VoiceEvent, Status> {
+    Ok(VoiceEvent {
         event_kind: kind,
         session_id: session_id.to_string(),
         text: String::new(),
@@ -1340,12 +1355,17 @@ fn event_status(kind: u32, session_id: &str, message: &str) -> VoiceEvent {
         pilot: None,
         error: String::new(),
         status_message: message.to_string(),
-        timestamp_ms: now_ms(),
-    }
+        timestamp_ms: now_ms()?,
+    })
 }
 
-fn event_text(kind: u32, session_id: &str, text: &str, confidence: f32) -> VoiceEvent {
-    VoiceEvent {
+fn event_text(
+    kind: u32,
+    session_id: &str,
+    text: &str,
+    confidence: f32,
+) -> Result<VoiceEvent, Status> {
+    Ok(VoiceEvent {
         event_kind: kind,
         session_id: session_id.to_string(),
         text: text.to_string(),
@@ -1354,8 +1374,8 @@ fn event_text(kind: u32, session_id: &str, text: &str, confidence: f32) -> Voice
         pilot: None,
         error: String::new(),
         status_message: String::new(),
-        timestamp_ms: now_ms(),
-    }
+        timestamp_ms: now_ms()?,
+    })
 }
 
 fn event_user(
@@ -1364,8 +1384,8 @@ fn event_user(
     user_id: &str,
     confidence: f32,
     status_message: &str,
-) -> VoiceEvent {
-    VoiceEvent {
+) -> Result<VoiceEvent, Status> {
+    Ok(VoiceEvent {
         event_kind: kind,
         session_id: session_id.to_string(),
         text: String::new(),
@@ -1374,12 +1394,15 @@ fn event_user(
         pilot: None,
         error: String::new(),
         status_message: status_message.to_string(),
-        timestamp_ms: now_ms(),
-    }
+        timestamp_ms: now_ms()?,
+    })
 }
 
-fn event_error(session_id: &str, error: &str) -> VoiceEvent {
-    VoiceEvent {
+/// Preserve the original failure when its event cannot be timestamped.
+pub(crate) fn event_error(session_id: &str, error: &str) -> Result<VoiceEvent, Status> {
+    let timestamp_ms = now_ms()
+        .map_err(|clock| Status::new(clock.code(), format!("{error}; {}", clock.message())))?;
+    Ok(VoiceEvent {
         event_kind: KIND_ERROR,
         session_id: session_id.to_string(),
         text: String::new(),
@@ -1388,8 +1411,8 @@ fn event_error(session_id: &str, error: &str) -> VoiceEvent {
         pilot: None,
         error: error.to_string(),
         status_message: String::new(),
-        timestamp_ms: now_ms(),
-    }
+        timestamp_ms,
+    })
 }
 
 fn is_mock_mode() -> bool {
@@ -1404,20 +1427,16 @@ fn mock_transcript() -> String {
         .unwrap_or_else(|_| "Hello, please introduce yourself.".to_string())
 }
 
-fn now_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as u64
+pub(crate) fn now_ms() -> Result<u64, Status> {
+    Ok(now_ns()? / 1_000_000)
 }
 
-fn now_ns() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos() as u64
+fn now_ns() -> Result<u64, Status> {
+    robonix_chronos_clock::reference_timestamp_ns()
+        .map_err(|error| Status::unavailable(format!("Chronos time read failed: {error}")))
 }
 
+// Diagnostic recording must not fail a voice turn when its clock is unavailable.
 fn save_voice_recording(session_id: &str, pcm: &[u8], sample_rate: u32) -> Option<PathBuf> {
     let dump_dir = std::env::var("ROBONIX_LIAISON_VOICE_SAVE_DIR")
         .ok()
@@ -1427,7 +1446,23 @@ fn save_voice_recording(session_id: &str, pcm: &[u8], sample_rate: u32) -> Optio
     if fs::create_dir_all(dir).is_err() {
         return None;
     }
-    let ts = now_ms();
+    let ts = match now_ms() {
+        Ok(timestamp) => timestamp,
+        Err(error) => {
+            warn!("[liaison/voice] skipping recording: {error}");
+            return None;
+        }
+    };
+    let session_id: String = session_id
+        .bytes()
+        .map(|byte| {
+            if byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-') {
+                char::from(byte).to_string()
+            } else {
+                format!("%{byte:02X}")
+            }
+        })
+        .collect();
     let file_name = format!("voice_{}_{}.wav", session_id, ts);
     let path = dir.join(file_name);
     if write_wav(&path, pcm, sample_rate).is_ok() {
@@ -1438,6 +1473,7 @@ fn save_voice_recording(session_id: &str, pcm: &[u8], sample_rate: u32) -> Optio
 }
 
 fn write_wav(path: &Path, pcm: &[u8], sample_rate: u32) -> Result<(), std::io::Error> {
+    use std::io::Write;
     const CHANNELS: u16 = 1;
     const BITS_PER_SAMPLE: u16 = 16;
     let data_size = pcm.len() as u32;
@@ -1461,11 +1497,26 @@ fn write_wav(path: &Path, pcm: &[u8], sample_rate: u32) -> Result<(), std::io::E
     buf.extend_from_slice(&data_size.to_le_bytes());
     buf.extend_from_slice(pcm);
 
-    fs::write(path, buf)
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options.open(path)?.write_all(&buf)
 }
 
-/// RMS amplitude of a 16-bit little-endian PCM buffer. Used by the
-/// silence-VAD in the mic pump. Returns 0.0 on empty / odd-length input.
+/// Apply a partial delta or replace it with the complete final transcript.
+fn accumulate_asr_text(accumulated: &mut String, text: &str, is_final: bool) {
+    if is_final {
+        accumulated.clear();
+    }
+    accumulated.push_str(text);
+}
+
+/// RMS amplitude used by the silence detector; ignores an incomplete trailing
+/// sample and returns 0.0 when there are no complete samples.
 fn pcm_rms_s16le(data: &[u8]) -> f32 {
     let n = data.len() / 2;
     if n == 0 {
@@ -1482,7 +1533,205 @@ fn pcm_rms_s16le(data: &[u8]) -> f32 {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(target_os = "linux")]
+    mod clock_faults {
+        include!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../chronos/clock/tests/support/mod.rs"
+        ));
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    /// Event and audio timestamps reject clock faults, including error-event timestamps.
+    fn clock_errors_return_status_without_events() {
+        clock_faults::run_case(
+            "voice::tests::clock_errors_return_status_without_events",
+            || {
+                for mode in [1, 2, 4] {
+                    clock_faults::mode(mode);
+                    assert_eq!(
+                        event_status(KIND_SESSION_STARTED, "s", "start")
+                            .unwrap_err()
+                            .code(),
+                        tonic::Code::Unavailable
+                    );
+                    let error = event_error("s", "voice error").unwrap_err();
+                    assert_eq!(error.code(), tonic::Code::Unavailable);
+                    assert!(error.message().contains("voice error"));
+                    assert!(error.message().contains("Chronos time read failed"));
+                    assert!(save_voice_recording("s", &[], 16_000).is_none());
+                    assert!(now_ns().is_err());
+                    clock_faults::mode(0);
+                    assert!(
+                        event_status(KIND_SESSION_STARTED, "s", "start")
+                            .unwrap()
+                            .timestamp_ms
+                            > 0
+                    );
+                }
+            },
+        );
+    }
+
     use super::*;
+
+    #[test]
+    fn guarded_voice_requires_a_successful_known_match_with_a_valid_score() {
+        let matched = voiceprint::IdentifyResponse {
+            is_known: true,
+            user_id: "operator".into(),
+            confidence: 0.8,
+            ..Default::default()
+        };
+        assert!(guarded_match(Some(&matched)).is_ok());
+        assert!(guarded_match(None).is_err());
+        for invalid in [
+            voiceprint::IdentifyResponse {
+                is_known: false,
+                ..matched.clone()
+            },
+            voiceprint::IdentifyResponse {
+                error: "recognition unavailable".into(),
+                ..matched.clone()
+            },
+            voiceprint::IdentifyResponse {
+                user_id: String::new(),
+                ..matched.clone()
+            },
+            voiceprint::IdentifyResponse {
+                confidence: f32::NAN,
+                ..matched.clone()
+            },
+            voiceprint::IdentifyResponse {
+                confidence: f32::INFINITY,
+                ..matched
+            },
+        ] {
+            assert!(guarded_match(Some(&invalid)).is_err());
+        }
+    }
+
+    #[test]
+    fn signed_voice_requires_the_local_speaker_allowlist_when_enabled() {
+        let mut access = AccessControlConfig {
+            enabled: true,
+            allowed_users: ["voice:alice".to_string(), "local:bob".to_string()].into(),
+            voice_threshold: 0.7,
+        };
+        let account = User {
+            user_id: "account-id".into(),
+            ..Default::default()
+        };
+        let mut matched = voiceprint::IdentifyResponse {
+            user_id: "local:bob".into(),
+            confidence: 0.8,
+            is_known: true,
+            ..Default::default()
+        };
+        assert!(
+            authorize_speaker(
+                &access,
+                "voice:alice",
+                Some(&matched),
+                Some(account.clone())
+            )
+            .is_err()
+        );
+        matched.user_id = "alice".into();
+        let principal =
+            authorize_speaker(&access, "", Some(&matched), Some(account.clone())).unwrap();
+        assert_eq!(principal.user_id, "account-id");
+        assert_eq!(principal.access.method, "voiceprint");
+        matched.error = "recognition unavailable".into();
+        assert!(authorize_speaker(&access, "", Some(&matched), Some(account.clone())).is_err());
+        access.enabled = false;
+        assert_eq!(
+            authorize_speaker(&access, "", None, Some(account))
+                .unwrap()
+                .access
+                .method,
+            "session"
+        );
+    }
+
+    #[test]
+    fn finishing_a_capture_requires_its_owner_and_preserves_a_running_registration() {
+        let id = "capture-owner-test";
+        let alice = CaptureRegistration::start(id, Some("alice")).unwrap();
+        assert!(CaptureRegistration::start(id, Some("bob")).is_err());
+        assert!(!finish_capture(id, Some("bob")));
+        assert!(!finish_capture(id, None));
+        assert!(!alice.finish.load(Ordering::Relaxed));
+        assert!(finish_capture(id, Some("alice")));
+        assert!(alice.finish.load(Ordering::Relaxed));
+        drop(alice);
+        assert!(!finish_capture(id, Some("alice")));
+        let _anonymous = CaptureRegistration::start(id, None).unwrap();
+        assert!(finish_capture(id, None));
+    }
+
+    #[test]
+    fn final_asr_replaces_partial_words_and_can_clear_them() {
+        let mut transcript = String::new();
+        accumulate_asr_text(&mut transcript, "open the ", false);
+        accumulate_asr_text(&mut transcript, "kitchen", false);
+        accumulate_asr_text(&mut transcript, "open the bedroom", true);
+        assert_eq!(transcript, "open the bedroom");
+        accumulate_asr_text(&mut transcript, "", true);
+        assert!(transcript.is_empty());
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn recording_ids_remain_in_save_directory() {
+        let directory = tempfile::tempdir().unwrap();
+        let dump = directory.path().join("dump");
+        clock_faults::run_case_with_env(
+            "voice::tests::recording_ids_remain_in_save_directory",
+            &[("ROBONIX_LIAISON_VOICE_SAVE_DIR", dump.as_os_str())],
+            || {
+                let dump =
+                    PathBuf::from(std::env::var_os("ROBONIX_LIAISON_VOICE_SAVE_DIR").unwrap());
+                fs::create_dir_all(dump.join("voice_probe")).unwrap();
+                for session in [
+                    "probe/../../escaped",
+                    "/tmp/escaped",
+                    "a\\b",
+                    "a%2Fb",
+                    "plain-id",
+                ] {
+                    let path = save_voice_recording(session, &[0, 0], 16_000).unwrap();
+                    assert_eq!(path.parent(), Some(dump.as_path()));
+                    use std::os::unix::fs::PermissionsExt;
+                    assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o077, 0);
+                    assert!(
+                        path.file_name()
+                            .unwrap()
+                            .to_string_lossy()
+                            .starts_with("voice_")
+                    );
+                    let bytes = fs::read(&path).unwrap();
+                    assert!(bytes.starts_with(b"RIFF"));
+                    assert!(write_wav(&path, &[1, 2], 16_000).is_err());
+                    assert_eq!(fs::read(&path).unwrap(), bytes);
+                }
+                assert!(!fs::read_dir(dump.parent().unwrap()).unwrap().any(|entry| {
+                    entry
+                        .unwrap()
+                        .file_name()
+                        .to_string_lossy()
+                        .starts_with("escaped_")
+                }));
+                let outside = dump.parent().unwrap().join("outside.wav");
+                fs::write(&outside, b"keep").unwrap();
+                let link = dump.join("linked.wav");
+                std::os::unix::fs::symlink(&outside, &link).unwrap();
+                assert!(write_wav(&link, &[0, 0], 16_000).is_err());
+                assert_eq!(fs::read(&outside).unwrap(), b"keep");
+            },
+        );
+    }
 
     #[test]
     fn fallback_user_id_normalises_hint() {
@@ -1516,7 +1765,8 @@ mod tests {
             &[],
             r#"{"foo":"bar","session_token":"caller-supplied-secret"}"#,
             "validated-session",
-        );
+        )
+        .unwrap();
         let v: serde_json::Value = serde_json::from_str(&task.context_json).unwrap();
         assert_eq!(v["user_id"], "user-alice");
         assert_eq!(v["username"], "alice");

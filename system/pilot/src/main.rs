@@ -19,8 +19,11 @@
 //   3. Serves RobonixSystemPilot on `listen`. Executor address is discovered
 //      through atlas at every Stream RPC, not configured statically.
 
-mod config;
 mod discovery;
+// Pilot shares Executor's expression grammar for admission.
+#[allow(dead_code)]
+#[path = "../../executor/src/expression.rs"]
+mod expression;
 mod history;
 mod memory;
 mod pb;
@@ -37,7 +40,6 @@ mod vlm;
 
 use anyhow::{Context, Result};
 use clap::Parser;
-use config::{Args, PILOT_NAMESPACE, PilotConfig};
 use pb::contracts::robonix_lifecycle_driver_client::RobonixLifecycleDriverClient;
 use pb::contracts::robonix_lifecycle_driver_server::{
     RobonixLifecycleDriver, RobonixLifecycleDriverServer,
@@ -47,6 +49,7 @@ use pb::contracts::robonix_system_pilot_server::RobonixSystemPilotServer;
 use pb::lifecycle::{DriverRequest, DriverResponse};
 use robonix_atlas::client::{self as atlas_client, AtlasClient};
 use robonix_atlas::pb as atlas_pb;
+use robonix_pilot::config::{self, Args, PILOT_NAMESPACE, PilotConfig};
 use robonix_scribe::{info, warn};
 use service::PilotServiceImpl;
 use std::time::Duration;
@@ -209,6 +212,7 @@ async fn main() -> Result<()> {
     info!("robonix-pilot starting");
 
     let cfg = PilotConfig::resolve(parsed)?;
+    transcript::secure_existing_sessions().context("secure Pilot session files")?;
 
     // Resolve capacity before registering an Atlas capability. An unknown
     // window starts without pre-emptive compaction; it is never replaced by a
@@ -223,6 +227,14 @@ async fn main() -> Result<()> {
         cfg.vlm.endpoint_for_log(),
         cfg.vlm.model
     );
+    // Without this line an unset variable loses every usage record silently.
+    match robonix_llm_metrics::directory_from_env() {
+        Some(directory) => info!("[pilot/vlm] usage records -> {}", directory.display()),
+        None => info!(
+            "[pilot/vlm] usage records off ({} unset)",
+            robonix_llm_metrics::DIRECTORY_ENV
+        ),
+    }
     info!(
         "[pilot/context_budget] {}",
         serde_json::json!({

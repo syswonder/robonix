@@ -9,6 +9,20 @@ voiceprint itself. Those are separate providers discovered through Atlas.
 
 ## Architecture
 
+Local task, voice-event, wake and speaker-output timestamps use the in-process
+Chronos reference clock. Read and quality failures are returned through the
+existing RPC or event error path without substituting a timestamp. Source audio
+stamps and monotonic timeout handling are preserved. No running Chronos service
+is required.
+
+Hands-free turn failures are reported through error events or `last_error`
+without ending unrelated observer streams. If an error event cannot be
+timestamped, its original cause remains in the returned status and logs.
+Returning to listening preserves `last_error` until a successful wake clears it.
+Diagnostic WAV recording is skipped on clock failure; session IDs are encoded
+as one filename component so they cannot escape the configured save directory.
+Existing files and symbolic links are never overwritten by recording writes.
+
 ```
 User
   │
@@ -70,9 +84,8 @@ dropping the `StartVoiceSession` stream is what discards a turn. Calling it
 for a session that already ended returns `ok=false`, which callers should
 treat as a benign race rather than an error.
 
-When `require_keystone` is enabled, `voice/finish` requires a live Keystone
-session. As with other controls, the authenticated account does not have to
-match the account that started the Pilot session.
+A signed-in capture can be finished only by its opening account.
+When `require_keystone` is enabled, every capture requires a live Keystone session.
 
 Clients should discover `voice/finish` through Atlas before offering a
 finish-capture control: a Liaison older than this contract simply never
@@ -91,18 +104,21 @@ normalised identity in `Task.context_json.user_id`:
 When `require_keystone` is enabled, text/API tasks require
 `context_json.session_token`; voice and hands-free requests use their
 `session_token` field. Both hands-free enable and disable require a valid
-session. Hands-free starts disabled until a client enables it. Liaison forwards
+session. Hands-free starts disabled until a client enables it. Status and event subscriptions for a signed-in hands-free session require the same account. Switching accounts closes the previous subscriptions and starts a separate Pilot session. Liaison forwards
 the authenticated account and token to Pilot. If the account enables voice
-guard, Voiceprint must identify that same account.
+guard, Liaison checks the match returned by the Atlas provider named in `ROBONIX_VOICEPRINT_PROVIDER_ID` (default `voiceprint`). Both Voiceprint and Keystone must accept the match for that account.
+Liaison sends signed-in text and voice turns only to the provider named in `ROBONIX_PILOT_PROVIDER_ID` (default `pilot`). Anonymous turns can use the configured Pilot fallback endpoint.
 
 Liaison, Pilot, and Executor configure `require_keystone` independently.
-Liaison's `keystone_endpoint` is only a connection fallback; Atlas discovery is
-tried first. When Liaison does not require Keystone, it forwards a supplied
-token without validating it so Pilot and Executor can apply their own settings.
+Liaison connects to the exact Atlas provider id in `ROBONIX_KEYSTONE_PROVIDER_ID`
+(default `keystone`), with `keystone_endpoint` as its fallback. When Liaison allows anonymous requests, it still validates supplied voice and
+hands-free credentials to identify the capture owner. On text submissions,
+it forwards a supplied token to Pilot for validation.
 
-Keystone does not bind a Pilot `session_id` to one account. An authenticated
-user with an existing id may continue or control that session. The local
-Liaison access policy applies when Liaison does not require Keystone.
+Pilot binds each authenticated `session_id` to its opening Keystone account. When
+Liaison allows anonymous requests, its local voice allowlist also applies to signed-in
+voice and hands-free turns. Liaison uses the configured Voiceprint provider for the
+allowlist and any account voice guard. Pilot receives the signed-in account ID.
 
 When Liaison does not require Keystone and
 `ROBONIX_LIAISON_ACCESS_ENABLED=1`:
@@ -145,8 +161,8 @@ robonix-liaison
 | `ROBONIX_LIAISON_SOURCE` | (unset) | Set to `text` to enable the stdin text loop (headless) |
 | `ROBONIX_LIAISON_ACCESS_ENABLED` | `0` | Set to `1` to require access before Pilot/TTS/action |
 | `ROBONIX_LIAISON_ALLOWED_USERS` | (empty) | Comma/space separated ids such as `local:alice,voice:alice` |
-| `ROBONIX_LIAISON_VOICE_THRESHOLD` | `0.25` | Minimum voiceprint confidence for a voice user to pass |
-| `ROBONIX_LIAISON_VOICE_SAVE_DIR` | (unset) | Directory for captured voice-session audio dumps |
+| `ROBONIX_LIAISON_VOICE_THRESHOLD` | `0.55` | Minimum voiceprint confidence for a voice user to pass |
+| `ROBONIX_LIAISON_VOICE_SAVE_DIR` | `/tmp` | Directory for captured voice-session WAV files. Liaison creates them with owner-only access on Unix. |
 
 ## TUI Shortcuts
 
@@ -173,3 +189,6 @@ robonix-liaison
 | 8 | TTS_DONE | TTS finished |
 | 9 | SESSION_DONE | Session ended normally |
 | 10 | ERROR | Error |
+
+Streaming ASR partials carry text deltas. The final event carries the complete
+transcript and replaces the accumulated partials, including recognition revisions.

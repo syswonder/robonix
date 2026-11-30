@@ -17,11 +17,6 @@ system:
   atlas:
     listen: 0.0.0.0:50051
     log: info
-  keystone:
-    listen: 127.0.0.1:50095
-    log: info
-    database: ${HOME}/.robonix/data/keystone.db
-    bootstrap_credentials_file: ${HOME}/.robonix/data/keystone-bootstrap-admin.txt
   soma:
     # Empty when boot is invoked directly, so rbnx falls back to ./soma.yaml.
     # examples/webots/boot.sh sets this to soma.full.yaml for the full model.
@@ -35,19 +30,16 @@ system:
       - bash
       - -lc
       - source /opt/ros/humble/setup.bash && exec python3 -u /robonix_runtime/soma/soma_runtime_ros.py /robonix_runtime/soma/soma_runtime_sources.json
+  # wall time for Pilot (robonix/system/chronos/get_wall_time)
+  chronos: {}
   # soma+scene layer
   scene: {}
   # execution layer
   executor:
+    sentinel_rules_seed: ../empty.srdl
     # robonix-client polls Executor for authoritative active RTDL plans.
     # Bind externally on trusted LAN/Tailscale deployments.
     listen: 0.0.0.0:50061
-    # Sentinel management remains local to the robot host.
-    sentinel_listen: 127.0.0.1:50062
-    # Active rules belong to this robot and survive source-tree rebuilds.
-    sentinel_rules: ${HOME}/.robonix/data/sentinel-rules.srdl
-    # The checked-in baseline is copied only when active rules are absent.
-    sentinel_rules_seed: sentinel-rules.v1.srdl
     # verifier.
     verification:
       overlap: true
@@ -58,7 +50,6 @@ system:
           verifier_args:
             scene_provider_id: scene
             check_yaw: true
-    require_keystone: true
   # interaction layer
   pilot:
     listen: 127.0.0.1:50071
@@ -66,15 +57,12 @@ system:
       upstream: ${VLM_BASE_URL}
       api_key: ${VLM_API_KEY}
       model: ${VLM_MODEL}
-    require_keystone: true
   # health monitoring layer
   vitals:
     listen: 127.0.0.1:50093
     log: info
   liaison:
     listen: 0.0.0.0:50081
-    require_keystone: true
-    keystone_endpoint: 127.0.0.1:50095
 
 # after booted all the system components, start the devices (primitives)
 # the robonix boot "device tree"
@@ -154,7 +142,7 @@ service:
   # speech — ASR + TTS. Provides robonix/service/speech/asr_stream + tts that
   # liaison's voice loop connects to. The selected audio provider is supplied
   # by the client for F2, voice steer, and hands-free turns.
-  # disable_whisper => FunASR-only (Paraformer) streaming ASR path.
+  # disable_whisper => sherpa-onnx streaming ASR without one-shot Whisper.
   - name: speech
     path: ${ROBONIX_SOURCE_PATH}/services/speech
     config:
@@ -162,17 +150,16 @@ service:
       # tencent before build+boot for the lightweight cloud path.
       speech_backend: ${SPEECH_BACKEND}
       disable_whisper: true
-      funasr_device: cuda
       tts_voice: zh-CN-XiaoxiaoNeural
       default_speaker_provider_id: audio_driver
       tencent_asr_appid: ${TENCENT_ASR_APPID}
       tencent_tts_voice_type: 502003
 
-  # voiceprint — ECAPA-TDNN speaker identification. Provides
+  # voiceprint — CAM++ speaker identification. Provides
   # robonix/service/voiceprint/{identify,enroll,list}: liaison's voice gate
   # stamps each Task with the identified user_id, and `rbnx chat`'s user
-  # modal enrolls/lists speakers. Config is env-driven (port 50092,
-  # threshold 0.25, device auto) so the manifest block stays empty.
+  # modal enrolls/lists speakers. Default threshold is 0.55; deployment
+  # configuration can override it.
   - name: voiceprint
     path: ${ROBONIX_SOURCE_PATH}/services/voiceprint
     config: {}
@@ -211,6 +198,7 @@ service:
     branch: main
     config:
       params_file: config/nav2_params.yaml
+      bt_xml_file: config/navigate_to_pose.xml
       use_sim_time: true
       action_wait_s: 240.0
       # Keep startup behavior at the controller's existing 0.26 m/s ceiling;

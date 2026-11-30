@@ -1,4 +1,5 @@
 # Subscribe to voice events emitted by Liaison's current robot-local
 # hands-free loop. This is observational; it does not own microphone input.
+string session_token  # Keystone session of the account observing its voice turns
 ---
 liaison/VoiceEvent event

@@ -9,9 +9,6 @@ uint32 END=3
 string plan_id
 string session_id
 uint32 round
-# Internal-only Keystone credential. Executor validates it before admitting the
-# plan and never copies it into execution events.
-string auth_session_token
 
 # NODE indices start at zero and increase by one. Only node zero has no parent.
 # Parents must already exist and be open sequence/parallel nodes.
@@ -25,3 +22,6 @@ pilot/RtdlNode node
 # CLOSE uses node_index, exactly once per operator, innermost first.
 # END requires a root and all operators closed. Invalid input terminates with
 # invalid_argument; capability failures remain ordinary RtdlEvent messages.
+
+# START only. Executor consumes the Keystone credential before admitting the plan.
+string auth_session_token

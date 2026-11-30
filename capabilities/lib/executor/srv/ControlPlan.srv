@@ -1,7 +1,7 @@
-string session_token
 string action
 string plan_id
 uint64 wait_ms
+string session_token
 ---
 bool success
 bool completed

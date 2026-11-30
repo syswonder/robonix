@@ -21,15 +21,24 @@ rbnx-boot/data/keystone-bootstrap-admin.txt
 ```
 
 On Unix the file mode is `0600`. The administrator must change the password
-to a different value after the first login; Keystone then removes the credential file.
+to a different value after the first login. Keystone then removes the credential file.
+
+New databases start with public signup disabled. To allow registration, an
+administrator calls `robonix/system/keystone/update_system_config` with their
+session token and `signup_enabled` set to `true`. Keystone preserves this
+setting across restarts.
 
 ## Deployment configuration
 
-Configure Keystone under `system.keystone` in the deployment manifest.
+Configure Keystone under `system.keystone` in the deployment manifest. Run
+one active Keystone process per database so enrollment and recovery share
+the same write lock.
 Liaison, Pilot, and Executor each have an independent `require_keystone`
 setting. Set `system.liaison.keystone_endpoint` when Liaison should use this
 instance as its connection fallback. Keystone gRPC has no TLS; remote
-connections need a trusted network or encrypted tunnel.
+connections need a trusted network or encrypted tunnel. Restrict access to Atlas
+registration as well. Clients pin the Keystone provider id, and Atlas lets a
+restarting service register again under its own id.
 
 Configuration fields:
 
@@ -50,28 +59,32 @@ When Liaison requires Keystone:
 - Text turns require a live session.
 - When a user's voice guard is off, authenticated voice turns skip Voiceprint.
 - When the guard is on, every voice turn must identify as that same logged-in
-  user above Keystone's configured confidence threshold.
+  user with a confidence score at or above Keystone's configured threshold.
 - A disabled user cannot log in, and disabling the account revokes its sessions.
 - Account and role management requires `admin`; Keystone prevents deleting,
   disabling, or demoting the last enabled administrator.
 - Changing a password keeps the current session and revokes the user's other
-  sessions.
+  sessions. Once the change commits, pending logins using the old password fail.
+
+Keystone enrolls and deletes voiceprints through the Atlas provider selected by
+`ROBONIX_VOICEPRINT_PROVIDER_ID` (default `voiceprint`). Configure Liaison
+with the same provider ID. Replacing a sample keeps the speaker's ID.
+For a legacy binding without a saved sample, unbind it before enrolling again.
+If Voiceprint rejects the sample, the previous enrollment remains active.
+If Keystone loses the provider's reply, voice verification for that enrollment
+resumes after Keystone restores the last committed sample. Removing a binding
+or deleting an account revokes it immediately in Keystone. Keystone retries
+provider cleanup when the change commits and every ten seconds until it
+succeeds, including after a restart.
+
+On upgrade, Keystone moves the provider ID from older preview records to the
+matching credentials. If an enrollment has no recorded provider, voice guard
+rejects it. To recover it, stop Keystone, back up its database, and set the matching
+voiceprint credential’s `provider_id` to the original service ID after checking
+the deployment records.
 
 Run the focused tests from the repository root:
 
 ```bash
 cargo test -p robonix-keystone -p robonix-liaison
 ```
-
-
-A voiceprint replacement uses the same registered service as its original enrollment.
-Keystone retains the private preview so it can restore the old sample if enrollment
-fails. Existing bindings still work for verification after an upgrade.
-
-Before changing a legacy enrollment, stop Keystone and back up its database.
-Confirm which Voiceprint service holds the enrollment from the deployment records.
-Set `voiceprint_previews.provider_id` to that service's Atlas ID for that user.
-Keystone refuses changes to an existing enrollment until it has a recovery sample
-and its original provider ID. For bindings without a saved sample, first erase
-the enrollment at its original service, then remove the matching voiceprint
-credential from SQLite while Keystone is stopped. The user can enroll again.

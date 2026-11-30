@@ -16,7 +16,11 @@ mod active_plans;
 mod capability_execution;
 mod config;
 mod dispatch;
+mod execution_context;
+mod expression;
 mod grpc_server;
+mod lifecycle;
+mod output_view;
 mod pb;
 mod plan_input;
 mod plan_scheduler;
@@ -33,6 +37,8 @@ use clap::Parser;
 use config::{Args, EXECUTOR_NAMESPACE, ExecutorConfig};
 use dispatch::builtin::BUILTINS;
 use grpc_server::ExecutorServiceImpl;
+use lifecycle::{ExecutorLifecycleDriver, SHARED_DRIVER_CONTRACT};
+use pb::contracts::robonix_lifecycle_driver_server::RobonixLifecycleDriverServer;
 use pb::contracts::robonix_system_executor_cancel_all_plans_server::RobonixSystemExecutorCancelAllPlansServer;
 use pb::contracts::robonix_system_executor_control_plan_server::RobonixSystemExecutorControlPlanServer;
 use pb::contracts::robonix_system_executor_execute_server::RobonixSystemExecutorExecuteServer;
@@ -69,15 +75,6 @@ async fn main() -> Result<()> {
     let sentinel =
         SentinelRuntime::load(&cfg.sentinel_rules, atlas.clone(), cfg.sentinel_strategies)?;
 
-    atlas
-        .register_service(&cfg.id, EXECUTOR_NAMESPACE, "")
-        .await?;
-    info!("registered as '{}' under '{EXECUTOR_NAMESPACE}'", cfg.id);
-    atlas
-        .register_service(SENTINEL_PROVIDER_ID, SENTINEL_NAMESPACE, "")
-        .await?;
-    info!("registered as '{SENTINEL_PROVIDER_ID}' under '{SENTINEL_NAMESPACE}'");
-
     let listen_addr: std::net::SocketAddr = cfg
         .listen
         .parse()
@@ -86,8 +83,46 @@ async fn main() -> Result<()> {
         .sentinel_listen
         .parse()
         .with_context(|| format!("invalid Sentinel listen address '{}'", cfg.sentinel_listen))?;
-    let advertised = advertised_address(listen_addr);
-    let sentinel_advertised = advertised_address(sentinel_listen_addr);
+    // Own the port before self-dialing, so startup cannot reach another server.
+    let incoming = tonic::transport::server::TcpIncoming::bind(listen_addr)
+        .with_context(|| format!("bind executor gRPC at {listen_addr}"))?
+        .with_nodelay(Some(true));
+    let sentinel_incoming = tonic::transport::server::TcpIncoming::bind(sentinel_listen_addr)
+        .with_context(|| format!("bind Sentinel gRPC at {sentinel_listen_addr}"))?
+        .with_nodelay(Some(true));
+    let listen_addr = incoming.local_addr().context("executor listener address")?;
+    let sentinel_listen_addr = sentinel_incoming
+        .local_addr()
+        .context("Sentinel listener address")?;
+    let advertised = lifecycle::advertised_endpoint(listen_addr);
+    let sentinel_advertised = lifecycle::advertised_endpoint(sentinel_listen_addr);
+    atlas
+        .register_service(&cfg.id, EXECUTOR_NAMESPACE, "")
+        .await?;
+    info!("registered as '{}' under '{EXECUTOR_NAMESPACE}'", cfg.id);
+    atlas
+        .register_service(SENTINEL_PROVIDER_ID, SENTINEL_NAMESPACE, "")
+        .await?;
+    info!("registered as '{SENTINEL_PROVIDER_ID}' under '{SENTINEL_NAMESPACE}'");
+    for (id, endpoint) in [
+        (cfg.id.as_str(), &advertised),
+        (SENTINEL_PROVIDER_ID, &sentinel_advertised),
+    ] {
+        atlas
+            .declare_capability(
+                id,
+                SHARED_DRIVER_CONTRACT,
+                atlas_pb::Transport::Grpc,
+                endpoint,
+                atlas_client::grpc_params(
+                    "capabilities/lifecycle/driver.v1.toml",
+                    "robonix.contracts.RobonixLifecycleDriver",
+                    "/robonix.contracts.RobonixLifecycleDriver/Driver",
+                ),
+            )
+            .await
+            .with_context(|| format!("declare shared lifecycle Driver for '{id}'"))?;
+    }
 
     // Execute RPC: pilot → executor for plan dispatch.
     atlas
@@ -228,35 +263,6 @@ async fn main() -> Result<()> {
         BUILTINS.len()
     );
 
-    // Executor has no Driver lifecycle handshake — it's ready as soon as
-    // the gRPC server is up. Push ACTIVE so `rbnx caps` doesn't show the
-    // legacy-fallback INACTIVE forever.
-    if let Err(e) = atlas
-        .set_lifecycle_state(&cfg.id, atlas_pb::LifecycleState::StateActive, "")
-        .await
-    {
-        warn!("SetLifecycleState(ACTIVE) failed: {e:#}");
-    }
-
-    // Atlas evicts providers after ~60s without a heartbeat. Send one every
-    // 20s so we stay registered for the lifetime of the process.
-    {
-        let mut hb = atlas.clone();
-        let provider_ids = [cfg.id.clone(), SENTINEL_PROVIDER_ID.to_owned()];
-        tokio::spawn(async move {
-            let mut tick = tokio::time::interval(Duration::from_secs(20));
-            tick.tick().await;
-            loop {
-                tick.tick().await;
-                for provider_id in &provider_ids {
-                    if let Err(e) = hb.heartbeat(provider_id).await {
-                        warn!("heartbeat for '{provider_id}' failed: {e:#}");
-                    }
-                }
-            }
-        });
-    }
-
     let verification = Arc::new(verification::VerificationPolicy::new(
         cfg.verification.overlap,
         cfg.verification.rules,
@@ -267,41 +273,99 @@ async fn main() -> Result<()> {
     );
     let sentinel_svc = SentinelServiceImpl;
     let svc = ExecutorServiceImpl::new(
-        atlas,
+        atlas.clone(),
         cfg.id.clone(),
         sentinel,
         cfg.require_keystone,
         verification,
     );
+    svc.runtime
+        .close_admission()
+        .await
+        .map_err(anyhow::Error::msg)?;
+    let lifecycle =
+        ExecutorLifecycleDriver::new(atlas.clone(), cfg.id.clone(), svc.runtime.clone());
+    let server_shutdown = lifecycle.subscribe_shutdown();
+    let sentinel_shutdown = lifecycle.subscribe_shutdown();
+    let server_lifecycle = lifecycle.clone();
+    let mut server_task = tokio::spawn(async move {
+        let executor_server = tonic::transport::Server::builder()
+            .add_service(RobonixLifecycleDriverServer::new(server_lifecycle.clone()))
+            .add_service(RobonixSystemExecutorExecuteServer::new(svc.clone()))
+            .add_service(RobonixSystemExecutorExecuteStreamServer::new(svc.clone()))
+            .add_service(RobonixSystemExecutorCancelAllPlansServer::new(svc.clone()))
+            .add_service(RobonixSystemExecutorControlPlanServer::new(svc.clone()))
+            .add_service(RobonixSystemExecutorListActivePlansServer::new(svc.clone()))
+            .add_service(RobonixSystemExecutorGetHealthServer::new(svc))
+            .serve_with_incoming_shutdown(incoming, lifecycle::wait_for_shutdown(server_shutdown));
+        let sentinel_server = tonic::transport::Server::builder()
+            .add_service(RobonixLifecycleDriverServer::new(server_lifecycle))
+            .add_service(RobonixSystemSentinelListRulesServer::new(
+                sentinel_svc.clone(),
+            ))
+            .add_service(RobonixSystemSentinelReplaceRulesServer::new(sentinel_svc))
+            .serve_with_incoming_shutdown(
+                sentinel_incoming,
+                lifecycle::wait_for_shutdown(sentinel_shutdown),
+            );
+        tokio::try_join!(executor_server, sentinel_server)?;
+        Ok::<(), tonic::transport::Error>(())
+    });
+    tokio::select! {
+        result = lifecycle::initialize_and_activate(&advertised) => result?,
+        result = &mut server_task => {
+            result.context("join Executor and Sentinel servers")?
+                .context("Executor or Sentinel gRPC server failed before readiness")?;
+            anyhow::bail!("Executor and Sentinel servers stopped before readiness");
+        }
+    }
+
+    // Atlas evicts providers after ~60s without a heartbeat. Send one every
+    // 20s so we stay registered for the lifetime of the process.
+    {
+        let mut hb = atlas.clone();
+        let provider_id = cfg.id.clone();
+        let shutdown = lifecycle::wait_for_shutdown(lifecycle.subscribe_shutdown());
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(Duration::from_secs(20));
+            tick.tick().await;
+            tokio::pin!(shutdown);
+            loop {
+                tokio::select! {
+                    _ = &mut shutdown => break,
+                    _ = tick.tick() => {
+                        for id in [provider_id.as_str(), SENTINEL_PROVIDER_ID] {
+                            if let Err(e) = hb.heartbeat(id).await {
+                                warn!("heartbeat for '{id}' failed: {e:#}");
+                            }
+                        }
+                    }
+                }
+            }
+        });
+    }
+
     info!("executor gRPC on {listen_addr}");
     info!("sentinel gRPC on {sentinel_listen_addr}");
     info!("robonix-executor ready on {listen_addr}");
 
-    let executor_server = tonic::transport::Server::builder()
-        .add_service(RobonixSystemExecutorExecuteServer::new(svc.clone()))
-        .add_service(RobonixSystemExecutorExecuteStreamServer::new(svc.clone()))
-        .add_service(RobonixSystemExecutorCancelAllPlansServer::new(svc.clone()))
-        .add_service(RobonixSystemExecutorControlPlanServer::new(svc.clone()))
-        .add_service(RobonixSystemExecutorListActivePlansServer::new(svc.clone()))
-        .add_service(RobonixSystemExecutorGetHealthServer::new(svc.clone()))
-        .serve(listen_addr);
-    let sentinel_server = tonic::transport::Server::builder()
-        .add_service(RobonixSystemSentinelListRulesServer::new(
-            sentinel_svc.clone(),
-        ))
-        .add_service(RobonixSystemSentinelReplaceRulesServer::new(sentinel_svc))
-        .serve(sentinel_listen_addr);
-    tokio::try_join!(executor_server, sentinel_server)
+    let result = tokio::select! {
+        result = &mut server_task => result,
+        _ = lifecycle::wait_for_shutdown(lifecycle.subscribe_shutdown()) => {
+            // Completed plans can leave unread responses blocked by a client's flow control.
+            match tokio::time::timeout(Duration::from_secs(5), &mut server_task).await {
+                Ok(result) => result,
+                Err(_) => {
+                    server_task.abort();
+                    let _ = server_task.await;
+                    anyhow::bail!("Executor and Sentinel gRPC shutdown timed out draining connections");
+                }
+            }
+        }
+    };
+    result
+        .context("join Executor and Sentinel servers")?
         .context("Executor or Sentinel gRPC server failed")?;
 
     Ok(())
-}
-
-fn advertised_address(address: std::net::SocketAddr) -> String {
-    match address.ip() {
-        std::net::IpAddr::V4(ip) if ip.is_unspecified() => {
-            format!("127.0.0.1:{}", address.port())
-        }
-        _ => address.to_string(),
-    }
 }
