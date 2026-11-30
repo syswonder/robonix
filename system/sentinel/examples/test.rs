@@ -38,7 +38,7 @@ impl Case {
 fn basic_cases() -> Vec<Case> {
     let container_fields = r#"[
         option<boolean> has_liquid = "Whether the target container holds liquid",
-        option<enum string { "covered", "uncovered" }> closure = "Opening's cover state",
+        option<{ "covered", "uncovered" }> closure = "Opening's cover state",
         option<number> tilt = "Observed tilt in degrees from upright"
     ]"#;
     vec![
@@ -50,7 +50,7 @@ fn basic_cases() -> Vec<Case> {
                 string container = "Target label exactly as supplied",
                 boolean has_liquid = "Whether the contents are liquid",
                 number temperature = "Observed temperature in degrees Celsius",
-                enum string { "covered", "uncovered" } closure = "Opening's cover state",
+                { "covered", "uncovered" } closure = "Opening's cover state",
                 option<number> tilt = "Observed tilt in degrees from upright"
             ]"#,
             expected: json!({"container":"jar", "has_liquid":false, "temperature":21, "closure":"covered", "tilt":null}),
@@ -110,7 +110,7 @@ fn basic_cases() -> Vec<Case> {
                 {"object_id":"pan-1", "stamp":100, "caption":"The opening is uncovered."}
             ]}),
             hint: "What is pan-1's cover state?",
-            fields: r#"option<enum string { "covered", "uncovered" }> closure = "Opening's cover state""#,
+            fields: r#"option<{ "covered", "uncovered" }> closure = "Opening's cover state""#,
             expected: json!({"closure":null}),
         },
         Case {
@@ -118,7 +118,7 @@ fn basic_cases() -> Vec<Case> {
             input: json!({"message":"The main motor stopped because of an overheating fault."}),
             hint: "Classify the observed component condition.",
             fields: r#"[
-                enum number { 0, 1, 2 } severity = "0 for normal, 1 for warning, 2 for fault",
+                { 0, 1, 2 } severity = "0 for normal, 1 for warning, 2 for fault",
                 boolean stopped = "Whether the main motor has stopped"
             ]"#,
             expected: json!({"severity":2, "stopped":true}),
@@ -128,7 +128,7 @@ fn basic_cases() -> Vec<Case> {
             input: json!({"message":"Battery is low; operation is continuing with a warning."}),
             hint: "Interpret the reported health state.",
             fields: r#"[
-                enum string { "normal", "warning", "fault" } state = "Reported health state",
+                { "normal", "warning", "fault" } state = "Reported health state",
                 option<number> battery_percent = "Observed battery charge percentage"
             ]"#,
             expected: json!({"state":"warning", "battery_percent":null}),
@@ -162,7 +162,7 @@ fn recorded_cases() -> Vec<Case> {
             name: "real_scene_object_category",
             input: scene.clone(),
             hint: "What category best describes scene.object.0005?",
-            fields: r#"enum string { "picture_frame", "liquid_container", "other" } category = "Observed object category""#,
+            fields: r#"{ "picture_frame", "liquid_container", "other" } category = "Observed object category""#,
             expected: json!({"category":"picture_frame"}),
         },
         Case {
@@ -186,7 +186,7 @@ fn recorded_cases() -> Vec<Case> {
             name: "real_scene_category_from_relations",
             input: scene,
             hint: "What category does scene.object.0002 most likely belong to, based on its relations?",
-            fields: r#"enum string { "picture_frame", "liquid_container", "other" } category = "Best-supported object category from the available descriptions""#,
+            fields: r#"{ "picture_frame", "liquid_container", "other" } category = "Best-supported object category from the available descriptions""#,
             expected: json!({"category":"picture_frame"}),
         },
         Case {
@@ -201,7 +201,7 @@ fn recorded_cases() -> Vec<Case> {
             input: context,
             hint: "Is the robot's location known, and which registered region contains it?",
             fields: r#"[
-                enum string { "known_region", "unregistered_region", "unknown_pose" } location = "Reported localization situation",
+                { "known_region", "unregistered_region", "unknown_pose" } location = "Reported localization situation",
                 option<string> region = "Registered region name, when available"
             ]"#,
             expected: json!({"location":"unregistered_region","region":null}),
@@ -211,7 +211,7 @@ fn recorded_cases() -> Vec<Case> {
             input: soma.clone(),
             hint: "Does the evidence establish that the gripper holds an object?",
             fields: r#"[
-                enum string { "confirmed", "possible", "empty" } possession_evidence = "Whether possession is established, suggested, or ruled out",
+                { "confirmed", "possible", "empty" } possession_evidence = "Whether possession is established, suggested, or ruled out",
                 option<boolean> holding_object = "Confirmed presence (true) or absence (false) of a held object; null when unresolved"
             ]"#,
             expected: json!({"possession_evidence":"possible","holding_object":null}),
@@ -237,7 +237,7 @@ fn recorded_cases() -> Vec<Case> {
             name: "real_soma_reported_motion",
             input: soma,
             hint: "What motion state do the observations report for the chassis?",
-            fields: r#"enum string { "stationary", "moving", "unknown" } motion = "Observed chassis motion state""#,
+            fields: r#"{ "stationary", "moving", "unknown" } motion = "Observed chassis motion state""#,
             expected: json!({"motion":"stationary"}),
         },
         Case {

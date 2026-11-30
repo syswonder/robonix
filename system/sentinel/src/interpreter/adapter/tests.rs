@@ -1795,7 +1795,7 @@ async fn summarize_calls_model_and_feeds_validated_yield_inputs() {
 
     use strategy::Strategy;
     let optional_program =
-        parse(&source.replace("yield number n", "yield option<enum number { 42 }> n")).unwrap();
+        parse(&source.replace("yield number n", "yield option<{ 42 }> n")).unwrap();
     let optional_fields = &optional_program.rules[0].inputs[0].yields[0].fields;
     let unknown = vec!["unknown".to_owned()];
     let output = model
@@ -1861,12 +1861,12 @@ fn validates_optional_selections_and_enum_membership() {
             number_none,
         ),
         (
-            "enum number { 1, 2 } n = value",
+            "{ 1, 2 } n = value",
             serde_json::json!({"value":2}),
             InputValue::Number(2.0),
         ),
         (
-            r#"option<enum string { "A", "B" }> n = value"#,
+            r#"option<{ "A", "B" }> n = value"#,
             serde_json::json!({"value":"B"}),
             InputValue::Some(Box::new(InputValue::String("B".into()))),
         ),
@@ -1891,12 +1891,9 @@ fn validates_optional_selections_and_enum_membership() {
             r#"option<number> n = items[id = "target"].value"#,
             serde_json::json!({"items":[{"id":"target","value":1},{"id":"target","value":2}]}),
         ),
+        ("{ 1, 2 } n = value", serde_json::json!({"value":3})),
         (
-            "enum number { 1, 2 } n = value",
-            serde_json::json!({"value":3}),
-        ),
-        (
-            r#"option<enum string { "A", "B" }> n = value"#,
+            r#"option<{ "A", "B" }> n = value"#,
             serde_json::json!({"value":"unknown"}),
         ),
     ] {
@@ -1910,7 +1907,7 @@ fn validates_optional_selections_and_enum_membership() {
             "{declaration}: {response}"
         );
     }
-    let program = parse(r#"rule r { input from "source" yield option<enum number { 1, 2 }> n = "Level" using Test(); require true; enforce deny; }"#).unwrap();
+    let program = parse(r#"rule r { input from "source" yield option<{ 1, 2 }> n = "Level" using Test(); require true; enforce deny; }"#).unwrap();
     let field = InputFieldRef::Yield(&program.rules[0].inputs[0].yields[0].fields[0]);
     assert_eq!(
         FieldValue::from_json(&serde_json::json!({"n":null}), field)
@@ -1932,8 +1929,8 @@ async fn optional_inputs_use_fallback_results_and_match_scopes_values() {
             context boolean healthy = arguments.healthy;
             input from "sensor/value" select [
                 option<number> absent = missing,
-                option<enum string { "42" }> label = label,
-                enum number { 42 } number = reading
+                option<{ "42" }> label = label,
+                { 42 } number = reading
             ];
             require healthy;
             require absent? > 0 | true;

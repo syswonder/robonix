@@ -322,47 +322,49 @@ fn input_type(input: Tokens<'_>) -> IResult<'_, (InputType, Vec<Literal>)> {
         let (input, _) = match_token(TokenKind::Gt)(input)?;
         return Ok((input, (InputType::Option(Box::new(inner)), allowed)));
     }
-    let enumeration = input.tok.first().is_some_and(|t| t.kind == TokenKind::Enum);
-    let input = if enumeration {
-        input.take_from(1)
-    } else {
-        input
-    };
     let data_type = match input.tok.first().map(|token| token.text()) {
+        Some("{") => return enum_type(input.take_from(1)),
         Some("number") => InputType::Number,
         Some("string") => InputType::String,
-        Some("boolean") if !enumeration => InputType::Boolean,
+        Some("boolean") => InputType::Boolean,
         _ => {
             return Err(Err::Error(expected(
                 &input,
-                "number, string, boolean, option<T>, or enum number/string",
+                "number, string, boolean, option<T>, or a brace-delimited enum",
             )));
         }
     };
-    let input = input.take_from(1);
-    if !enumeration {
-        return Ok((input, (data_type, Vec::new())));
-    }
-    let (input, _) = match_token(TokenKind::LBrace)(input)?;
-    let start = input.clone();
-    let (input, allowed) =
-        separated_list1(match_token(TokenKind::Comma), cut(literal)).parse(input)?;
-    for (index, value) in allowed.iter().enumerate() {
+    Ok((input.take_from(1), (data_type, Vec::new())))
+}
+
+fn enum_type(mut input: Tokens<'_>) -> IResult<'_, (InputType, Vec<Literal>)> {
+    let data_type = match input.tok.first().map(|token| token.kind) {
+        Some(TokenKind::StringLiteral) => InputType::String,
+        Some(TokenKind::NumberLiteral | TokenKind::Minus) => InputType::Number,
+        _ => return Err(Err::Failure(expected(&input, "a string or number literal"))),
+    };
+    let mut allowed = Vec::new();
+    loop {
+        let (rest, member) = cut(literal).parse(input.clone())?;
         if !matches!(
-            (&data_type, value),
-            (InputType::Number, Literal::Number(_)) | (InputType::String, Literal::String(_))
+            (&data_type, &member),
+            (InputType::String, Literal::String(_)) | (InputType::Number, Literal::Number(_))
         ) {
             return Err(Err::Failure(expected(
-                &start,
-                "enum literals matching the declared base type",
+                &input,
+                "enum members of the same type",
             )));
         }
-        if allowed[..index].contains(value) {
-            return Err(Err::Failure(expected(&start, "unique enum members")));
+        if allowed.contains(&member) {
+            return Err(Err::Failure(expected(&input, "unique enum members")));
         }
+        allowed.push(member);
+        if rest.tok.first().map(|token| token.kind) != Some(TokenKind::Comma) {
+            let (rest, _) = match_token(TokenKind::RBrace)(rest)?;
+            return Ok((rest, (data_type, allowed)));
+        }
+        input = rest.take_from(1);
     }
-    let (input, _) = match_token(TokenKind::RBrace)(input)?;
-    Ok((input, (data_type, allowed)))
 }
 
 // Start with a field, then append .field and [field = literal] operations in order.
@@ -635,7 +637,6 @@ fn is_identifier(kind: TokenKind) -> bool {
     matches!(
         kind,
         TokenKind::Identifier
-            | TokenKind::Enum
             | TokenKind::Option
             | TokenKind::Some
             | TokenKind::None

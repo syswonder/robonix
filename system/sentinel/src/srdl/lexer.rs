@@ -51,8 +51,6 @@ pub enum TokenKind {
     #[token("enforce")]
     Enforce,
 
-    #[token("enum")]
-    Enum,
     #[token("option")]
     Option,
     #[token("match")]

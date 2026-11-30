@@ -1,6 +1,7 @@
 # Sentinel
 
-Sentinel checks SRDL safety rules around Executor capability calls. A `before`
+Sentinel checks rules written in the Sentinel Rule Description Language (SRDL)
+around Executor capability calls. A `before`
 rule can deny dispatch, a `while` rule can stop the running plan, and an `after`
 rule can report a violation after a successful call. An `exclude` declaration
 covers Executor-managed calls. Before rules can also check the robot's observed state.
@@ -19,13 +20,20 @@ Use `select` to read a field directly from capability JSON. Use `yield` with
 ```text
 context string target_id = arguments.target_id;
 input from "robonix/system/scene/get_scene_graph"
-    yield option<enum string { "covered", "uncovered" }> closure = "Cover state"
+    yield option<{ "covered", "uncovered" }> closure = "Cover state"
         using Summarize("Describe the opening of container {target_id}.");
 require closure? = "covered" | false;
 enforce deny;
 ```
 
-The enum lists the allowed answers. Sentinel asks the model to return `null`
+An enum lists its allowed values in braces. Use quoted strings such as
+`{"covered", "uncovered"}` or numbers such as `{-1, 0, 2.5}`. The first
+literal determines the type. Each enum needs at least one value, and every
+value must be distinct and have the same type. To migrate an existing policy,
+remove the `enum string` or `enum number` prefix from each list in the active
+rules file, including lists inside `option<...>`.
+
+In this example, Sentinel asks the model to return `null`
 when the evidence is insufficient. If it does, `| false` makes the requirement fail.
 Use `match closure { some(state) => state = "covered", none => false }` to write
 both cases explicitly. See the [wheel-speed policy](test.srdl) for a complete

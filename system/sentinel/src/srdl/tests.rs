@@ -1011,7 +1011,7 @@ fn parses_only_basic_input_types() {
         assert_eq!(
             error.kind,
             ErrorKind::Expected {
-                expected: "number, string, boolean, option<T>, or enum number/string".into(),
+                expected: "number, string, boolean, option<T>, or a brace-delimited enum".into(),
                 found: format!("{data_type:?}"),
             }
         );
@@ -1187,8 +1187,8 @@ fn parses_optional_enums_and_option_expressions() {
     let parsed = rule(
         r#"
         input from "source" select [
-            option<enum string { "A", "B" }> label = label,
-            enum number { -1, 0, 2.5 } level = level,
+            option<{ "A", "B" }> label = label,
+            { -1, 0, 2.5 } level = level,
             option<boolean> ready = ready
         ], yield option<number> tilt = "Tilt" using Test();
         require match label { some(value) => value = "A", none => false, };
@@ -1206,6 +1206,15 @@ fn parses_optional_enums_and_option_expressions() {
         parsed.inputs[0].selects[0].allowed_values,
         [Literal::String("A".into()), Literal::String("B".into())]
     );
+    assert_eq!(parsed.inputs[0].selects[1].data_type, InputType::Number);
+    assert_eq!(
+        parsed.inputs[0].selects[1].allowed_values,
+        [
+            Literal::Number(-1.0),
+            Literal::Number(0.0),
+            Literal::Number(2.5)
+        ]
+    );
     assert!(matches!(
         parsed.requires[1].expression,
         E::Binary {
@@ -1214,11 +1223,15 @@ fn parses_optional_enums_and_option_expressions() {
         }
     ));
     for data_type in [
-        "enum string {}",
-        "enum number { 1, 1.0 }",
-        r#"enum string { "A", "A" }"#,
-        r#"enum number { 1, "2" }"#,
-        "enum boolean { true }",
+        "{}",
+        "{ 1, 1.0 }",
+        r#"{ "A", "A" }"#,
+        r#"{ 1, "2" }"#,
+        r#"option<{ "2", 1 }>"#,
+        "{ true }",
+        "{ 1, false }",
+        r#"enum string { "A" }"#,
+        "enum number { 1 }",
         "option<number",
         "option<>",
         "Option<number>",
@@ -1265,7 +1278,7 @@ fn bounds_postfix_option_expression_depth() {
 fn rejects_nested_option_declarations() {
     for declaration in [
         r#"input from "source" select option<option<number>> value = reading;"#,
-        r#"input from "source" yield option<option<enum string { "A", "B" }>> value = "State" using Test();"#,
+        r#"input from "source" yield option<option<{ "A", "B" }>> value = "State" using Test();"#,
         "context option<option<boolean>> ready = arguments.ready;",
         r#"input from "source" select option<option<option<string>>> value = label;"#,
     ] {

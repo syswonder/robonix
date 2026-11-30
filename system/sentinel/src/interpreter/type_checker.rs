@@ -782,8 +782,8 @@ mod tests {
     fn checks_enum_bases_and_optional_match_scopes() {
         let declarations = r#"
             input from "source" select [
-                enum number { 1, 2 } n = n,
-                enum string { "A", "B" } label = label,
+                { 1, 2 } n = n,
+                { "A", "B" } label = label,
                 option<number> tilt = tilt,
                 option<boolean> ready = ready
             ];
@@ -824,7 +824,7 @@ mod tests {
                     input from "source" select [
                         option<number> a, option<number> b,
                         option<string> label, option<boolean> ready,
-                        enum number {{ 1, 2 }} n
+                        {{ 1, 2 }} n
                     ];
                     require {expression}; enforce deny;
                 }}"#

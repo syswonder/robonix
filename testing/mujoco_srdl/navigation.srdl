@@ -22,7 +22,7 @@ rule navigation_boundary {
 trigger pose_postcondition after ["robonix/service/map/get_pose", "robonix/service/navigation/navigate"];
 rule pose_postcondition {
     input from "robonix/service/map/get_pose" select
-        option<enum string {"map", "odom"}> frame = result.frame_id;
+        option<{"map", "odom"}> frame = result.frame_id;
     require match frame { some(value) => value = "odom", none => true };
     enforce report "SRDL after observed a map-frame pose";
 }

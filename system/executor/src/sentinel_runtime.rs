@@ -922,7 +922,7 @@ mod tests {
             r#"
             trigger guard before "target";
             rule guard {
-                context option<enum number { 1, 2 }> observation = arguments.observation;
+                context option<{ 1, 2 }> observation = arguments.observation;
                 require observation? > 0 | false;
                 require match observation { some(value) => value > 0, none => true };
                 enforce deny;

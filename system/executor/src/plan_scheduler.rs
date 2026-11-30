@@ -854,17 +854,21 @@ mod scheduling_tests {
             )
             .await;
             let policy = tempfile::NamedTempFile::new().unwrap();
-            std::fs::write(policy.path(), r#"
+            std::fs::write(
+                policy.path(),
+                r#"
                 trigger hold_target while "test/carry" interval 2;
                 rule hold_target {
                     context string target = arguments.target_id;
                     input from "test/observe"
-                        yield option<enum string { "held", "dropped" }> held = "Whether the cup is held"
+                        yield option<{ "held", "dropped" }> held = "Whether the cup is held"
                             using Summarize("Is {target} still held?");
                     require match held { some(state) => state = "held", none => true };
                     enforce stop;
                 }
-            "#).unwrap();
+            "#,
+            )
+            .unwrap();
             let sentinel = SentinelRuntime::load(
                 policy.path(),
                 atlas.clone(),
