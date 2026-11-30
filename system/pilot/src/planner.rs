@@ -4053,6 +4053,8 @@ mod tests {
             upstream: format!("http://{model_address}"),
             api_key: String::new(),
             model: "test".into(),
+            reasoning_effort: None,
+            catalog_id: None,
             context_window_tokens: None,
             api_format: "openai".into(),
         });
@@ -5205,6 +5207,8 @@ actions:
                 upstream: "http://127.0.0.1:1".into(),
                 api_key: String::new(),
                 model: "test".into(),
+                reasoning_effort: None,
+                catalog_id: None,
                 context_window_tokens: None,
                 api_format: "openai".into(),
             },

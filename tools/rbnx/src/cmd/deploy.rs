@@ -3210,7 +3210,9 @@ fn system_cli_args(
         let mut v = v.clone();
         if let Some(m) = v.as_mapping_mut() {
             m.remove("status");
-            if name == "pilot" { m.remove("correction_learning_api_key"); }
+            if name == "pilot" {
+                m.remove("correction_learning_api_key");
+            }
         }
         v
     });
@@ -3219,7 +3221,6 @@ fn system_cli_args(
     {
         out.push("--config-json".into());
         out.push(json);
-
     }
 
     let s = |k: &str| -> Option<String> {
