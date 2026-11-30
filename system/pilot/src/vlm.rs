@@ -13,7 +13,7 @@ use async_openai::types::chat::{
     ChatCompletionRequestUserMessageArgs, ChatCompletionRequestUserMessageContent,
     ChatCompletionRequestUserMessageContentPart, ChatCompletionStreamOptions, ChatCompletionTool,
     ChatCompletionTools, CreateChatCompletionRequestArgs, FunctionCall, FunctionObject,
-    FunctionObjectArgs, ImageDetail, ImageUrl, ResponseFormat,
+    FunctionObjectArgs, ImageDetail, ImageUrl, ResponseFormat, ResponseFormatJsonSchema,
 };
 use futures_util::stream::{Stream, StreamExt};
 use robonix_llm_metrics::{Call, Status, Usage};
@@ -568,12 +568,18 @@ fn add_claude_cache_breakpoints(model: &str, body: &mut Value) {
 /// themselves mention JSON, so attaching it to a summarisation prompt turns
 /// every such request into a 400.
 fn response_format_for(shape: ReplyShape) -> Option<ResponseFormat> {
-    // Forced response_format disabled: the upstream rejects or mishandles the
-    // json_schema envelope (the bench chain always sent --drop-response-format;
-    // without a proxy the same must hold for direct connections). The RTDL
-    // reply is parsed and corrected regardless, so no schema is attached.
-    let _ = shape;
-    None
+    match shape {
+        ReplyShape::Text => None,
+        ReplyShape::RtdlEnvelope => Some(ResponseFormat::JsonSchema {
+            json_schema: ResponseFormatJsonSchema {
+                description: None,
+                name: "rtdl_envelope".to_string(),
+                schema: Some(rtdl_envelope_schema()),
+                strict: Some(false),
+            },
+        }),
+        ReplyShape::RtdlJsonObject => Some(ResponseFormat::JsonObject),
+    }
 }
 
 impl VlmClient {
@@ -626,6 +632,8 @@ impl VlmClient {
             "max_tokens": 4096,
         });
         let url = format!("{}/chat/completions", self.api_base);
+        let model = model_override.unwrap_or(&self.model);
+        let mut call = Call::start(self.metrics_dir.as_deref(), "pilot", "correction", &self.api_base, model, false);
         let response = self
             .inner
             .post(&url)
@@ -633,16 +641,30 @@ impl VlmClient {
             .json(&body)
             .send()
             .await
+            .map_err(|error| {
+                call.finish(if error.is_timeout() { Status::Timeout } else { Status::TransportError }, None);
+                error
+            })
             .context("open VLM chat completion")?;
         let status = response.status();
         let text = response
             .text()
             .await
+            .map_err(|error| {
+                call.finish(if error.is_timeout() { Status::Timeout } else { Status::TransportError }, Some(status.as_u16()));
+                error
+            })
             .context("read VLM chat completion body")?;
         if !status.is_success() {
+            call.finish(Status::HttpError, Some(status.as_u16()));
             bail!("VLM chat completion: HTTP {status}: {text}");
         }
-        let value: Value = serde_json::from_str(&text).context("parse VLM chat completion JSON")?;
+        let value: Value = serde_json::from_str(&text).map_err(|error| {
+            call.finish(Status::TransportError, Some(status.as_u16()));
+            error
+        }).context("parse VLM chat completion JSON")?;
+        call.observe(&value);
+        call.finish(Status::Ok, Some(status.as_u16()));
         value
             .get("choices")
             .and_then(|c| c.get(0))
@@ -1206,7 +1228,7 @@ mod tests {
 
     #[test]
     fn rtdl_schema_describes_plans_and_control_operations() {
-        assert!(response_format_for(ReplyShape::RtdlEnvelope).is_none());
+        assert!(response_format_for(ReplyShape::RtdlEnvelope).is_some());
         let schema = super::rtdl_envelope_schema();
         let node = &schema["$defs"]["node"];
         assert_eq!(node["properties"]["op"]["enum"][0], "sequence");

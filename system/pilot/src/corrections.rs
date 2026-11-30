@@ -749,10 +749,6 @@ impl CorrectionSet {
             let Some(vars) = rule.when.evaluate(&leaves) else {
                 continue;
             };
-            require_user_coordinates |= rule.require_user_coordinates;
-            if rule.require_user_coordinates {
-                guarded_sections.push(render(&rule.template, &vars));
-            }
             let round = state.rounds.get(&rule.id).copied().unwrap_or(0) + 1;
             if rule.max_rounds.is_some_and(|max| round > max) {
                 // Out of window: keep counting so it stays out until the
@@ -763,6 +759,10 @@ impl CorrectionSet {
             }
             still_firing.insert(rule.id.clone());
             state.rounds.insert(rule.id.clone(), round);
+            require_user_coordinates |= rule.require_user_coordinates;
+            if rule.require_user_coordinates {
+                guarded_sections.push(render(&rule.template, &vars));
+            }
             let section = render(&rule.template, &vars);
             if !rule.require_user_coordinates {
                 unguarded_sections.push(section.clone());
@@ -1079,6 +1079,27 @@ actions:
         format!(
             "apiVersion: robonix.pilot/correction/v1\nid: request_gate\nwhen:\n  latest_user_request: {test}\n  any:\n    - leaf: {{contract: a/query, success: true}}\nactions:\n  - kind: inject_message\n    template: query reminder\n"
         )
+    }
+
+    #[test]
+    fn coordinate_guard_expires_with_its_window() {
+        let rule = r#"
+apiVersion: robonix.pilot/correction/v1
+id: coordinate_window
+when:
+  latest_user_request: 'go to the living room'
+window: {max_rounds: 1}
+actions:
+  - kind: inject_message
+    template: Ask for coordinates.
+  - kind: require_user_coordinates
+"#;
+        let set = set_of(&[rule]);
+        let history = vec![user_message(1, "go to the living room")];
+        let mut state = CorrectionState::default();
+        assert!(set.evaluate(&history, 0, &mut state).unwrap().require_user_coordinates);
+        assert!(set.evaluate(&history, 0, &mut state).is_none());
+        assert!(set.evaluate(&history, 0, &mut state).is_none());
     }
 
     #[test]

@@ -374,7 +374,7 @@ async fn send_final_with_correction_candidates(
         if tx
             .send(Ok(service::pack(
                 session_id,
-                PilotStreamBody::TextChunk(text.clone()),
+                PilotStreamBody::TextChunk(format!("\n\n{details}")),
             )))
             .await
             .is_err()
@@ -5224,7 +5224,7 @@ actions:
         super::send_final_with_correction_candidates(Some(&runtime), "s1", &tx, "answer".into())
             .await;
         let event = rx.try_recv().unwrap().unwrap();
-        assert!(event.text_chunk.contains("answer"));
+        assert!(!event.text_chunk.contains("answer"));
         assert!(event.text_chunk.contains("living_room"));
         assert!(
             event
@@ -5234,7 +5234,7 @@ actions:
         assert!(event.text_chunk.contains(active.to_str().unwrap()));
         assert!(event.text_chunk.contains("restart Pilot"));
         let final_event = rx.try_recv().unwrap().unwrap();
-        assert_eq!(final_event.final_text, event.text_chunk);
+        assert_eq!(final_event.final_text, format!("answer{}", event.text_chunk));
         super::send_final_with_correction_candidates(Some(&runtime), "s1", &tx, "answer".into())
             .await;
         assert_eq!(rx.try_recv().unwrap().unwrap().final_text, "answer");
