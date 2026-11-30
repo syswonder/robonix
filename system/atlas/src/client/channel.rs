@@ -855,16 +855,29 @@ fn parse_tool_text(text: &str) -> serde_json::Result<Value> {
     serde_json::from_str(&json)
 }
 
-async fn connect_mcp(endpoint: &str) -> Result<McpClient> {
-    let base = if endpoint.starts_with("http://") || endpoint.starts_with("https://") {
+/// Resolve a discovered MCP endpoint, using HTTP for bare addresses and /mcp at the root.
+pub fn mcp_http_url(endpoint: &str) -> Result<reqwest::Url> {
+    let base = if endpoint
+        .split_once("://")
+        .is_some_and(|(scheme, _)| !scheme.contains(['/', '?', '#']))
+    {
         endpoint.to_owned()
     } else {
         format!("http://{endpoint}")
     };
     let mut uri = reqwest::Url::parse(&base).context("invalid MCP endpoint")?;
+    ensure!(
+        matches!(uri.scheme(), "http" | "https"),
+        "MCP endpoints require HTTP or HTTPS"
+    );
     if uri.path() == "/" {
         uri.set_path("/mcp");
     }
+    Ok(uri)
+}
+
+async fn connect_mcp(endpoint: &str) -> Result<McpClient> {
+    let uri = mcp_http_url(endpoint)?;
     // Reinitialization must not replay a business request with uncertain effects.
     let config =
         rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig::with_uri(
@@ -884,6 +897,24 @@ async fn connect_mcp(endpoint: &str) -> Result<McpClient> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn discovered_http_endpoints_preserve_explicit_paths() {
+        for (endpoint, url) in [
+            ("127.0.0.1:8000", "http://127.0.0.1:8000/mcp"),
+            ("https://example.org/", "https://example.org/mcp"),
+            (
+                "localhost:8000/mcp?resource=https://example.org",
+                "http://localhost:8000/mcp?resource=https://example.org",
+            ),
+            (
+                "https://example.org/api/tools?q=1",
+                "https://example.org/api/tools?q=1",
+            ),
+        ] {
+            assert_eq!(mcp_http_url(endpoint).unwrap().as_str(), url);
+        }
+    }
 
     #[test]
     fn tool_text_reads_non_finite_floats_as_null() {

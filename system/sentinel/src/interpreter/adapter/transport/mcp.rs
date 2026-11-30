@@ -70,36 +70,8 @@ pub(super) async fn acquire(
     }
 }
 
-/// Initialize MCP over a stdio child process or streamable HTTP.
-/// HTTP endpoints follow Executor's default /mcp convention; stdio arguments are whitespace-separated.
 async fn connect(endpoint: &str) -> Result<McpClient> {
-    if let Some(command) = endpoint.strip_prefix("stdio://") {
-        let mut parts = command.split_whitespace();
-        let program = parts.next().context("empty MCP stdio command")?;
-        let mut command = tokio::process::Command::new(program);
-        command
-            .env_remove("ROBONIX_KEYSTONE_BOOTSTRAP_ADMIN_PASSWORD")
-            .env_remove("SENTINEL_SUMMARIZE_API_KEY")
-            .args(parts)
-            .kill_on_drop(true);
-        return tokio::time::timeout(
-            CONTROL_TIMEOUT,
-            ().serve(rmcp::transport::TokioChildProcess::new(command)?),
-        )
-        .await
-        .context("MCP stdio initialization timed out")?
-        .context("MCP stdio initialization");
-    }
-    let base = if endpoint.contains("://") {
-        endpoint.to_owned()
-    } else {
-        format!("http://{endpoint}")
-    };
-    let uri = if base.trim_end_matches('/').ends_with("/mcp") {
-        base
-    } else {
-        format!("{}/mcp", base.trim_end_matches('/'))
-    };
+    let uri = robonix_atlas::client::channel::mcp_http_url(endpoint)?;
     let client = reqwest::Client::builder()
         .timeout(CONTROL_TIMEOUT)
         .pool_max_idle_per_host(0)
@@ -107,7 +79,7 @@ async fn connect(endpoint: &str) -> Result<McpClient> {
         .context("build MCP HTTP client")?;
     let transport = StreamableHttpClientTransport::with_client(
         client,
-        StreamableHttpClientTransportConfig::with_uri(uri),
+        StreamableHttpClientTransportConfig::with_uri(uri.as_str()),
     );
     ().serve(transport).await.context("MCP HTTP initialization")
 }
@@ -151,6 +123,13 @@ mod tests {
     };
 
     use super::*;
+
+    #[tokio::test]
+    async fn discovery_rejects_process_endpoints() {
+        assert!(
+            matches!(connect("stdio://local").await, Err(error) if error.to_string().contains("HTTP or HTTPS"))
+        );
+    }
 
     // A raw server lets the test observe socket closure without returning HTTP headers.
     async fn serve_request(

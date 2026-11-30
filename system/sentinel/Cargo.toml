@@ -19,7 +19,7 @@ nom = "8.0.0"
 anyhow.workspace = true
 futures = "0.3"
 reqwest.workspace = true
-rmcp = { workspace = true, features = ["transport-child-process", "transport-streamable-http-client-reqwest"] }
+rmcp = { workspace = true, features = ["transport-streamable-http-client-reqwest"] }
 robonix-atlas = { path = "../atlas" }
 robonix-scribe.workspace = true
 prost.workspace = true

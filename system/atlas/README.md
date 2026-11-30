@@ -78,6 +78,9 @@ client setup with `channel.call(...)`.
 | `channel.run_id()` / `channel.is_async()` | Inspect the execution ID or whether status/cancel companions are present. |
 | `channel.is_terminal()` / `channel.is_closed()` | Check confirmed execution completion or allocation release. |
 
+MCP endpoints accept HTTP and HTTPS. A bare host and port use HTTP, and a
+root URL uses `/mcp`. An explicit URL path is used as supplied.
+
 Include codegen's `contract_proto_modules.rs` for protobuf messages and their
 Channel bindings in the existing IDL modules. For example:
 

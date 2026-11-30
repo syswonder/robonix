@@ -39,9 +39,10 @@ Use `match closure { some(state) => state = "covered", none => false }` to write
 both cases explicitly. See the [wheel-speed policy](test.srdl) for a complete
 rule with a trigger and structured inputs.
 
-Use HTTPS for a remote model endpoint unless the network is trusted. With MCP
-stdio, Executor runs the command registered by the provider under its own
-account, so only trusted providers should register stdio endpoints.
+Remote model endpoints require HTTPS. Loopback model endpoints also accept HTTP.
+Sentinel reads MCP inputs over HTTP or HTTPS. Register the provider's listening
+address in Atlas. If your MCP service listens at `/api/mcp`, register that full
+path. A registration ending in `/api` now connects to `/api`.
 
 ## Tests
 
