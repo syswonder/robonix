@@ -49,9 +49,15 @@ keeps Soma and simulated health on the same robot description.
 The default deployment accepts tasks without login. To try Keystone login and
 Sentinel rules, use the [Sentinel demo](SENTINEL_DEMO.md).
 
-The manifest enables Pilot's correction learning. New disabled rules are written to `config/pilot-corrections/`, with candidate records under `examples/webots/rbnx-boot/correction-learning/candidates/`. See [Pilot's README](../../system/pilot/README.md) for review, activation and revocation.
+Pilot correction learning is off by default. To enable it, add the following under `system.pilot` in `robonix_manifest.yaml`:
 
-Set `CORRECTION_VLM_BASE_URL`, `CORRECTION_VLM_MODEL`, and `CORRECTION_VLM_API_KEY` before boot to use a separate correction model. Unset values use the planning configuration; a different endpoint requires its own explicit key.
+```yaml
+corrections_dir: ${ROBONIX_SOURCE_PATH}/examples/webots/rbnx-boot/pilot-corrections
+correction_learning: true
+correction_learning_dir: ${ROBONIX_SOURCE_PATH}/examples/webots/rbnx-boot/correction-learning
+```
+
+Create the `pilot-corrections` directory before boot. Learning sends each user message to the configured model and may incur additional calls. See [Pilot's README](../../system/pilot/README.md) for optional separate-model settings, review, activation and revocation.
 
 ## Navigation recovery
 

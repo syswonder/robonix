@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MulanPSL-2.0
 //
-// User-feedback correction learning — phase 1 of the plan in
-// docs/agent_fix/pilot_self_correction_skill_plan.md.
+// User-feedback correction learning.
 //
 // Pilot sends user messages and bounded history to a model through a side
 // channel that cannot reach the Executor. Validated drafts remain disabled
