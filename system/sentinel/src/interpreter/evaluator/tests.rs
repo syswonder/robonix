@@ -287,7 +287,7 @@ mod expression {
         for (source, expected) in [
             ("true", Boolean(true)),
             ("false", Boolean(false)),
-            (r#""盘子\n""#, String("盘子\n".into())),
+            (r#""盘子\n""#, String("盘子\n".into())), // i18n-ok
             ("label", String("safe".into())),
             ("ready", Boolean(true)),
             ("x + y * 2", Number(11.0)),

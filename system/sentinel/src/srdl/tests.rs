@@ -202,7 +202,7 @@ fn parses_fallbacks_with_lowest_precedence_and_right_associativity() {
 #[test]
 fn parses_calls_fields_and_literals() {
     assert_eq!(
-        condition(r#"clean(scene.target, "盘子\n\u0041", 2.5e-3, true, false, ready())"#).unwrap(),
+        condition(r#"clean(scene.target, "盘子\n\u0041", 2.5e-3, true, false, ready())"#).unwrap(), // i18n-ok
         E::Call {
             callee: Box::new(name("clean")),
             arguments: vec![
@@ -210,7 +210,7 @@ fn parses_calls_fields_and_literals() {
                     base: Box::new(name("scene")),
                     field: Identifier("target".into())
                 },
-                E::Literal(Literal::String("盘子\nA".into())),
+                E::Literal(Literal::String("盘子\nA".into())), // i18n-ok
                 number("2.5e-3"),
                 E::Literal(Literal::Boolean(true)),
                 E::Literal(Literal::Boolean(false)),
@@ -666,10 +666,10 @@ fn parses_ordered_enforcement_hooks() {
         ),
         (r#"report """#, vec![EnforceBehavior::Report("".into())]),
         (
-            r#"[deny, report "等待\n\"用户\"\u0041", allow, call "robot/stop", report "done"]"#,
+            r#"[deny, report "等待\n\"用户\"\u0041", allow, call "robot/stop", report "done"]"#, // i18n-ok
             vec![
                 EnforceBehavior::Deny,
-                EnforceBehavior::Report("等待\n\"用户\"A".into()),
+                EnforceBehavior::Report("等待\n\"用户\"A".into()), // i18n-ok
                 EnforceBehavior::Allow,
                 EnforceBehavior::Call("robot/stop".into()),
                 EnforceBehavior::Report("done".into()),
@@ -878,7 +878,7 @@ fn reports_eof_and_unicode_locations() {
             found: "end of input".into(),
         }
     );
-    let error = parse("rule r { require \"温度\" @ 1; enforce deny; }").unwrap_err();
+    let error = parse("rule r { require \"温度\" @ 1; enforce deny; }").unwrap_err(); // i18n-ok
     assert_eq!(error.kind, ErrorKind::InvalidToken);
     assert_eq!(error.span, 26..27);
     assert_eq!((error.line, error.column), (1, 23));
