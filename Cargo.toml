@@ -1,16 +1,4 @@
 [workspace]
-# Robonix system components live one-per-directory under `system/`.
-# These currently have a Rust implementation:
-#   - atlas    (capability discovery)
-#   - chronos  (device clock library)
-#   - executor (runs RTDL programs, dispatching each call to its provider)
-#   - liaison  (human-machine interaction)
-#   - llm-catalog (model catalog and resolver)
-#   - llm-metrics (per-request model usage records)
-#   - pilot    (turns a task into an RTDL program and validates it)
-#   - scribe   (structured logging library)
-#   - soma     (body description; launches primitive and skill packages)
-#   - vitals   (onboard health)
 # Repo-side dev tooling lives under `tools/` (rbnx CLI + codegen).
 # Python packages (system/scene, services/*, pylib/*) are uv workspace members
 # listed in the root pyproject.toml, not part of this Cargo workspace.
@@ -19,12 +7,14 @@ members = [
     "system/chronos/clock",
     "system/chronos",
     "system/executor",
+    "system/keystone",
     "system/liaison",
     # Shared model catalog for LLM consumers (Pilot and future users).
     "system/llm-catalog",
     # Per-request model usage records shared by LLM consumers.
     "system/llm-metrics",
     "system/pilot",
+    "system/sentinel",
     "system/scribe",
     "system/soma",
     "system/vitals",
@@ -45,6 +35,10 @@ tokio = { version = "1", features = ["full"] }
 # Serialization
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+argon2 = "0.5"
+base64 = "0.22"
+rand = "0.9"
+rusqlite = { version = "0.37", features = ["bundled"] }
 sha2 = "0.10"
 serde_yaml = "0.9"
 toml = "1.1"

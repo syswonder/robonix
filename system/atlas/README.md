@@ -47,7 +47,7 @@ expose `time_descriptor=None`; regenerate them to consume stored metadata.
 `AtlasRegistry::connect` returns `(channel_id, endpoint, params, time_descriptor)`;
 direct registry callers must handle the fourth value. The existing
 `AtlasClient::connect_capability` keeps its three-value return; callers that
-need metadata use `connect_capability_with_time`.
+need metadata use `connect_capability_with_time`. For a raw tonic client pinned to a specific provider, `client::connect_to_provider` returns the Atlas channel id and the connected gRPC channel.
 
 The `Atlas Python metadata` CI job builds Atlas, generates Python bindings from
 this schema, and runs `pylib/robonix-api/tests/test_atlas_time_descriptor.py`

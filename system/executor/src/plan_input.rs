@@ -658,6 +658,7 @@ mod complete_plan_tests {
             plan_id: "p".to_string(),
             session_id: "s".to_string(),
             round: 0,
+            auth_session_token: String::new(),
             nodes,
             root_index,
         }

@@ -46,7 +46,7 @@ User
         ├─ robonix/primitive/audio/mic_stream
         │    ▲ robonix/system/liaison/voice/finish ends capture early
         ├─ robonix/service/speech/asr_stream
-        ├─ robonix/service/voiceprint/identify
+        ├─ optional robonix/service/voiceprint/identify
         ├─ voice access gate before Pilot/TTS/action
         ├─ build pilot::Task with text + context_json.user_id/access
         ├─ Pilot SubmitTask
@@ -84,6 +84,9 @@ dropping the `StartVoiceSession` stream is what discards a turn. Calling it
 for a session that already ended returns `ok=false`, which callers should
 treat as a benign race rather than an error.
 
+A signed-in capture can be finished only by its opening account.
+When `require_keystone` is enabled, every capture requires a live Keystone session.
+
 Clients should discover `voice/finish` through Atlas before offering a
 finish-capture control: a Liaison older than this contract simply never
 registers it, and the control belongs hidden rather than failing with
@@ -94,10 +97,31 @@ registers it, and the control belongs hidden rather than failing with
 Pilot `Task` does not have a top-level `user_id` field. Liaison stores the
 normalised identity in `Task.context_json.user_id`:
 
-- text/API path: defaults to `local:<os_user>` when absent,
-- voice path: uses `voice:<speaker_id>` from voiceprint when available.
+- when Keystone is required, both paths use the canonical Keystone account;
+- otherwise, text/API defaults to `local:<os_user>` and voice uses
+  `voice:<speaker_id>` from Voiceprint when available.
 
-When `ROBONIX_LIAISON_ACCESS_ENABLED=1`:
+When `require_keystone` is enabled, text/API tasks require
+`context_json.session_token`; voice and hands-free requests use their
+`session_token` field. Both hands-free enable and disable require a valid
+session. Hands-free starts disabled until a client enables it. Status and event subscriptions for a signed-in hands-free session require the same account. Switching accounts closes the previous subscriptions and starts a separate Pilot session. Liaison forwards
+the authenticated account and token to Pilot. If the account enables voice
+guard, Liaison checks the match returned by the Atlas provider named in `ROBONIX_VOICEPRINT_PROVIDER_ID` (default `voiceprint`). Both Voiceprint and Keystone must accept the match for that account.
+Liaison sends signed-in text and voice turns only to the provider named in `ROBONIX_PILOT_PROVIDER_ID` (default `pilot`). Anonymous turns can use the configured Pilot fallback endpoint.
+
+Liaison, Pilot, and Executor configure `require_keystone` independently.
+Liaison connects to the exact Atlas provider id in `ROBONIX_KEYSTONE_PROVIDER_ID`
+(default `keystone`), with `keystone_endpoint` as its fallback. When Liaison allows anonymous requests, it still validates supplied voice and
+hands-free credentials to identify the capture owner. On text submissions,
+it forwards a supplied token to Pilot for validation.
+
+Pilot binds each authenticated `session_id` to its opening Keystone account. When
+Liaison allows anonymous requests, its local voice allowlist also applies to signed-in
+voice and hands-free turns. Liaison uses the configured Voiceprint provider for the
+allowlist and any account voice guard. Pilot receives the signed-in account ID.
+
+When Liaison does not require Keystone and
+`ROBONIX_LIAISON_ACCESS_ENABLED=1`:
 
 - text/API tasks must carry, or be normalised to, a user id listed in
   `ROBONIX_LIAISON_ALLOWED_USERS`;
@@ -128,6 +152,9 @@ robonix-liaison
 |------|--------|------|
 | `ROBONIX_ATLAS` | `127.0.0.1:50051` | Atlas address |
 | `ROBONIX_PILOT_ENDPOINT` | `127.0.0.1:50071` | Pilot address |
+| `ROBONIX_LIAISON_REQUIRE_KEYSTONE` | `false` | Require a live login session for external text, control, push-to-talk voice, and hands-free requests |
+| `ROBONIX_KEYSTONE_ENDPOINT` | (unset) | Optional Keystone connection fallback; it does not enable authentication |
+| `ROBONIX_SESSION_TOKEN` | (unset) | Keystone login token attached to text, control, and push-to-talk voice requests by `rbnx chat` and `rbnx ask` |
 | `ROBONIX_LIAISON_PORT` | `50081` | Liaison listen port |
 | `ROBONIX_LIAISON_VOICE_MOCK` | (unset) | Set to `1` to skip real mic+ASR and use preset text |
 | `ROBONIX_LIAISON_VOICE_MOCK_TEXT` | `Hello, please introduce yourself.` | Text used in mock mode |
@@ -135,7 +162,7 @@ robonix-liaison
 | `ROBONIX_LIAISON_ACCESS_ENABLED` | `0` | Set to `1` to require access before Pilot/TTS/action |
 | `ROBONIX_LIAISON_ALLOWED_USERS` | (empty) | Comma/space separated ids such as `local:alice,voice:alice` |
 | `ROBONIX_LIAISON_VOICE_THRESHOLD` | `0.55` | Minimum voiceprint confidence for a voice user to pass |
-| `ROBONIX_LIAISON_VOICE_SAVE_DIR` | (unset) | Directory for captured voice-session audio dumps |
+| `ROBONIX_LIAISON_VOICE_SAVE_DIR` | `/tmp` | Directory for captured voice-session WAV files. Liaison creates them with owner-only access on Unix. |
 
 ## TUI Shortcuts
 

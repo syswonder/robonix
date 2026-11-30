@@ -18,6 +18,7 @@ use crate::pb::module_health::{
 use crate::pb::pilot::Plan;
 use crate::plan_input::PlanInput;
 use crate::plan_scheduler::PlanScheduler;
+use crate::sentinel_runtime::{SentinelIdentity, SentinelRuntime, resolve_session_identity};
 use crate::verification::VerificationPolicy;
 use robonix_atlas::client::AtlasClient;
 use std::sync::Arc;
@@ -45,6 +46,10 @@ pub struct ExecutorServiceImpl {
     pub(crate) provider_id: String,
     /// Shared plan progress and cancellation state used by all RPC handlers.
     pub(crate) runtime: PlanRuntime,
+    /// Active policy shared with the Sentinel rule-management service.
+    pub(crate) sentinel: SentinelRuntime,
+    /// Whether execution and cancellation require a live Keystone session.
+    require_keystone: bool,
     /// Immutable verification timing and routing rules applied to submitted plans.
     pub(crate) verification: Arc<VerificationPolicy>,
 }
@@ -54,14 +59,25 @@ impl ExecutorServiceImpl {
     pub fn new(
         atlas: AtlasClient,
         provider_id: String,
+        sentinel: SentinelRuntime,
+        require_keystone: bool,
         verification: Arc<VerificationPolicy>,
     ) -> Self {
         Self {
             atlas,
             provider_id,
             runtime: PlanRuntime::default(),
+            sentinel,
+            require_keystone,
             verification,
         }
+    }
+
+    async fn authenticate_session(&self, token: &str) -> Result<SentinelIdentity, Status> {
+        if token.is_empty() && !self.require_keystone {
+            return Ok(SentinelIdentity::default());
+        }
+        resolve_session_identity(&self.atlas, &self.provider_id, token).await
     }
 }
 
@@ -74,17 +90,12 @@ impl RobonixSystemExecutorExecute for ExecutorServiceImpl {
         &self,
         request: Request<Plan>,
     ) -> Result<Response<Self::ExecuteStream>, Status> {
-        let input = PlanInput::from_plan(request.into_inner()).map_err(Status::invalid_argument)?;
+        let mut plan = request.into_inner();
+        let token = std::mem::take(&mut plan.auth_session_token);
+        let input = PlanInput::from_plan(plan).map_err(Status::invalid_argument)?;
+        let identity = self.authenticate_session(&token).await?;
         Ok(Response::new(
-            PlanScheduler::start(
-                self.atlas.clone(),
-                self.provider_id.clone(),
-                self.runtime.clone(),
-                self.verification.clone(),
-                input,
-                tokio_stream::empty(),
-            )
-            .await?,
+            PlanScheduler::start(self.clone(), identity, input, tokio_stream::empty()).await?,
         ))
     }
 }
@@ -101,24 +112,18 @@ impl RobonixSystemExecutorExecuteStream for ExecutorServiceImpl {
         let mut stream = request.into_inner();
         let mut admission = self.runtime.subscribe_admission();
         // An idle input stream must not keep graceful shutdown waiting for START.
-        let first = tokio::select! {
+        let mut first = tokio::select! {
             _ = admission.wait_for(|closed| *closed) => {
                 return Err(Status::failed_precondition("Executor is not accepting plans; activate it before executing"));
             }
             message = stream.message() => message?.ok_or_else(|| Status::invalid_argument("missing START"))?,
         };
         let mut input = PlanInput::default();
+        let token = std::mem::take(&mut first.auth_session_token);
         input.accept(first).map_err(Status::invalid_argument)?;
+        let identity = self.authenticate_session(&token).await?;
         Ok(Response::new(
-            PlanScheduler::start(
-                self.atlas.clone(),
-                self.provider_id.clone(),
-                self.runtime.clone(),
-                self.verification.clone(),
-                input,
-                stream,
-            )
-            .await?,
+            PlanScheduler::start(self.clone(), identity, input, stream).await?,
         ))
     }
 }
@@ -128,9 +133,15 @@ impl RobonixSystemExecutorCancelAllPlans for ExecutorServiceImpl {
     /// Cancel active plans and return whether they finished within the default wait.
     async fn cancel_all(
         &self,
-        _request: Request<crate::pb::executor::CancelAllRequest>,
+        request: Request<crate::pb::executor::CancelAllRequest>,
     ) -> Result<Response<CancelAllResponse>, Status> {
-        let success = self.runtime.cancel_all_plans().await;
+        let caller = self
+            .authenticate_session(&request.into_inner().session_token)
+            .await?;
+        let (_, success) = self
+            .runtime
+            .cancel_all_plans(&caller, crate::active_plans::DEFAULT_CANCEL_WAIT_MS)
+            .await?;
         Ok(Response::new(CancelAllResponse { success }))
     }
 }
@@ -158,17 +169,18 @@ impl RobonixSystemExecutorControlPlan for ExecutorServiceImpl {
         request: Request<crate::pb::executor::ControlPlanRequest>,
     ) -> Result<Response<ControlPlanResponse>, Status> {
         let request = request.into_inner();
+        let caller = self.authenticate_session(&request.session_token).await?;
+        let wait_ms = if request.wait_ms == 0 {
+            crate::active_plans::DEFAULT_CANCEL_WAIT_MS
+        } else {
+            request.wait_ms
+        };
         let response = match request.action.as_str() {
             "cancel" => {
-                let wait_ms = if request.wait_ms == 0 {
-                    5_000
-                } else {
-                    request.wait_ms
-                };
                 let (completed, message) = self
                     .runtime
-                    .cancel_plan_control(&request.plan_id, wait_ms)
-                    .await;
+                    .cancel_plan_control(&caller, &request.plan_id, wait_ms)
+                    .await?;
                 ControlPlanResponse {
                     success: true,
                     completed,
@@ -177,13 +189,8 @@ impl RobonixSystemExecutorControlPlan for ExecutorServiceImpl {
                 }
             }
             "cancel_all" => {
-                let wait_ms = if request.wait_ms == 0 {
-                    5_000
-                } else {
-                    request.wait_ms
-                };
                 let (target_count, completed) =
-                    self.runtime.cancel_all_plans_except(None, wait_ms).await;
+                    self.runtime.cancel_all_plans(&caller, wait_ms).await?;
                 ControlPlanResponse {
                     success: true,
                     completed,

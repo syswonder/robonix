@@ -17,13 +17,21 @@ cargo build -p robonix-executor
 |---|---|---|
 | `--atlas` | `ROBONIX_ATLAS_ENDPOINT` | Atlas at `127.0.0.1:50051` |
 | `--listen` | `ROBONIX_EXECUTOR_LISTEN` | gRPC on `127.0.0.1:50061` |
+| `--sentinel-listen` | `ROBONIX_SENTINEL_LISTEN` | Sentinel rule management must bind to `127.0.0.1`. The default port is the Executor port plus one (normally `50062`). |
+| `--sentinel-rules` | `ROBONIX_SENTINEL_RULES` | `$ROBONIX_DATA_DIR/sentinel-rules.json`, or `rbnx-boot/data/sentinel-rules.json` when the data directory is unset |
+| `--sentinel-rules-seed` | `ROBONIX_SENTINEL_RULES_SEED` | Optional seed file. Executor validates and copies it only when the active rules file is absent. |
+| `--require-keystone` | `ROBONIX_EXECUTOR_REQUIRE_KEYSTONE` | Require a live Keystone session for plan execution and control. Defaults to `false`. |
 | `--id` | `ROBONIX_EXECUTOR_PROVIDER_ID` | Provider id `executor` |
-| `--config` | `ROBONIX_CONFIG_PATH` | Optional YAML: `atlas_endpoint`, `listen`, `id`, `verification` |
+| `--config` | `ROBONIX_CONFIG_PATH` | Optional YAML file for connection, Sentinel, Keystone, and verification settings |
 | `--config-json` | — | `system.executor` manifest block passed by `rbnx` |
 
 Connection settings use CLI > flag environment variable > YAML > default.
 `ROBONIX_ATLAS` is an additional fallback before YAML. Manifest verification
 settings override YAML verification settings.
+
+Executor sets `require_keystone` independently of Liaison and Pilot. For this
+setting and the three Sentinel settings, Executor uses the first value supplied
+by the CLI flag, its environment variable, the manifest, or the YAML file.
 
 Logging uses Scribe: `system.executor.log` (via `--config-json`) overrides
 `SCRIBE_FILE_LEVEL` (default `info`); `SCRIBE_CONSOLE_LEVEL` defaults to `warn`.
@@ -132,6 +140,32 @@ was not dispatched.
   before final node/operator states and `plan_complete`. Verification failures
   do not stop later siblings. Canceling a plan does not cancel a leaf already
   in `VERIFYING` or overwrite its verification result.
+
+## Sentinel policy
+
+Executor validates each supplied session token with the Atlas provider named by
+`ROBONIX_KEYSTONE_PROVIDER_ID` (default `keystone`) and clears the token from
+the plan before execution. With `require_keystone` enabled, a missing token on
+`execute`, `execute_stream`, `control_plan`, or `cancel_all_plans` returns
+`UNAUTHENTICATED`. With `require_keystone` disabled, these RPCs accept requests
+without a session token. The read-only `list_active_plans` query accepts
+anonymous requests in either mode.
+
+A user can cancel their own plans through `control_plan` or the `cancel_plan`
+builtin. Administrators can cancel any plan or all plans. Anonymous callers
+can cancel anonymous plans, including a global cancellation when all active
+plans are anonymous.
+
+Before dispatching each `do` call, Executor checks
+its evaluated arguments against the active Sentinel rules using the plan's
+identity, local time, and any required state from Soma, Vitals, or Scene.
+A denied or indeterminate decision fails the node before its provider is called.
+
+Executor loads the active rules file at startup. If both the file and a seed
+are absent, it starts with an empty rule set. On the separate Sentinel endpoint,
+Keystone administrators can list the rules with `robonix/system/sentinel/list_rules`
+or atomically replace them with `robonix/system/sentinel/replace_rules`.
+Replacement rules persist across restarts.
 
 ## Builtin capabilities
 

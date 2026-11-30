@@ -46,6 +46,8 @@ Common configuration:
 - `--atlas` / `ROBONIX_ATLAS_ENDPOINT`: Atlas endpoint. Defaults to `127.0.0.1:50051`.
 - `--listen` / `ROBONIX_PILOT_LISTEN`: Pilot gRPC listen address. Defaults to `127.0.0.1:50071`.
 - `--id` / `ROBONIX_PILOT_PROVIDER_ID`: Pilot provider id registered with Atlas. Defaults to `pilot`.
+- `--require-keystone` / `ROBONIX_PILOT_REQUIRE_KEYSTONE` requires a Keystone token on every `SubmitTask` when enabled. Pilot validates every supplied token with the provider named by `ROBONIX_KEYSTONE_PROVIDER_ID` (default `keystone`). Pilot uses the CLI flag, environment variable, `system.pilot.require_keystone` in the manifest, or `require_keystone` in the YAML config, in that order. It defaults to `false` independently of Liaison and Executor.
+- `ROBONIX_EXECUTOR_PROVIDER_ID` selects the Executor that receives signed-in plans and control requests. Defaults to `executor`.
 - `--vlm-upstream` / `ROBONIX_VLM_UPSTREAM`: OpenAI-compatible API base URL.
 - `--vlm-api-key` / `ROBONIX_VLM_API_KEY`: VLM API key.
 - `--vlm-model` / `ROBONIX_VLM_MODEL`: VLM model name.
@@ -123,7 +125,7 @@ On every planning round the model sees, in this order:
 
 ## Tasks
 
-The user's messages arrive one at a time. A task is one piece of work the user asked for: the user's messages about it (the request, then every correction, addition or answer), the goal and success criterion the model has drawn from them, its status (`in_progress`, `done`, `failed`, `superseded`), and the RTDL trees dispatched for it. Several tasks can be open at once; every tree belongs to exactly one task. `src/tasks.rs` keeps them per session, and the transcript keeps them across a restart.
+The user's messages arrive one at a time. A task is one piece of work the user asked for: the user's messages about it (the request, then every correction, addition or answer), the goal and success criterion the model has drawn from them, its status (`in_progress`, `done`, `failed`, `superseded`), and the RTDL trees dispatched for it. Several tasks can be open at once; every tree belongs to exactly one task. `src/tasks.rs` keeps them per session, and the transcript keeps them across a restart. A failed node can trigger recovery while its tree is still running. When the task’s last tree finishes with a failure, Pilot can close the task or plan another action.
 
 Pilot owns identity and facts: message ids (`m1`, `m2`, …), task ids (`T1`, `T2`, …), the user's words, which task each message and tree is filed under, and how each tree ended. A message enters history once, as `User message m7 (filed under T2): …`, and a `Pilot task record` line is appended when a task changes. Compaction keeps the open tasks' messages before anything else, newest first when they do not all fit. The model owns the judgement, through three reply fields:
 
@@ -163,6 +165,10 @@ The `info` records above carry sizes and token counts, never prompt text. To see
 
 ## Session transcripts
 
+On Unix, Pilot creates each session directory with mode `0700` and its transcript and ownership files with mode `0600`. At startup it applies these permissions to existing sessions.
+
+Pilot records the opening account’s Keystone user id in `owner.json` beside the transcript. Pilot must be able to create or read this file before accepting input. Only the opening account can continue, steer, or stop the session, including after a restart or a new login. Anonymous sessions and transcripts created before ownership was recorded can be resumed anonymously when Pilot allows it. Use a new session id when signing in to a deployment that previously ran anonymously.
+
 Pilot keeps every session's conversation in an append-only JSON-lines file, `<session dir>/<session_id>/transcript.jsonl`. The session dir is `$ROBONIX_SESSION_DIR`, which `rbnx boot` sets to `<deploy>/rbnx-boot/sessions`, or `./sessions` when unset; each session has its own directory so records about it can live beside the transcript. Session state is not a log: boot clears old logs but never this directory, and `rbnx clean` keeps it unless given `--sessions`. History compaction removes old messages from what the model sees; the transcript keeps all of them, so no interaction is lost. Each line has `ts` and `kind`: `session` (the first line, with the session id and Pilot version), `message` (one history message; an image is recorded by size only, as `image_bytes`), `task_state` (the task state after it changed), and `compaction` (the full history that replaced the old one, with how many messages were evicted and pinned).
 
 When Pilot receives a task for a session it has no history for, such as after a restart, it rebuilds that session from the transcript: the last `compaction` record's history, or an empty one, followed by every later `message`, plus the last `task_state`. Images are not restored. A line that does not parse, such as one cut short by a crash, is skipped with a warning. A failed write is logged, its records stay queued for the next write, and it never stops the turn. There is no retention policy yet; delete old sessions by hand or with `rbnx clean --sessions`.
@@ -200,6 +206,10 @@ MVP RTDL supports only:
 - `do`: one capability call, where `cap` is the `capability_name` shown in the prompt, `<provider_id>.<area>_<name>` (for example `tiago_camera.camera_snapshot` for `robonix/primitive/camera/snapshot`), and `args` is a JSON object.
 
 Pilot parses RTDL incrementally and submits complete nodes to Executor through `execute_stream`, so execution can begin before the model finishes its response. User-visible text waits for the complete response to validate. Invalid model output, including malformed or truncated JSON, unknown capabilities, and invalid RTDL, triggers up to two correction requests per planning round. Pilot first cancels this attempt's submitted plan and records observed execution results, then sends the error and a short cancellation notice back to the model through the existing planning loop. Each correction refreshes runtime context and counts toward `ROBONIX_PILOT_MAX_TOOL_ROUNDS`.
+
+Executor node failures during generation, including Sentinel denials, cancel the unfinished plan and return through normal execution feedback before replanning.
+
+Pilot sends the opening task's `auth_session_token` on the first message of each Executor plan stream, including streams opened after a steer. Client-facing plan events omit the token.
 
 Pilot forwards `VERIFYING` node states for live visibility but does not put them in LLM history or `BatchResult`. Once verification finishes, the final leaf result is written to history exactly once; a final failure triggers replanning immediately. `BatchResult` contains only the latest final state for each node.
 

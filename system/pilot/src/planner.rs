@@ -51,6 +51,8 @@ pub struct ExecutorConn {
     pub control: RobonixSystemExecutorControlPlanClient<Channel>,
     /// Reads active plan state for the next planning request.
     pub active: RobonixSystemExecutorListActivePlansClient<Channel>,
+    /// Credential for this request's Executor plan submissions and cancellations.
+    pub auth_session_token: String,
 }
 
 pub(crate) type CapabilityTarget = (String, String);
@@ -530,9 +532,14 @@ async fn handle_interrupt(
             } else {
                 "succeeded"
             };
-            if let Some(task) = tasks.reap_tree(&plan_id, ended)
-                && let Some(record) = tasks.record(&task)
-            {
+            let owner = tasks.reap_tree(&plan_id, ended);
+            // A recovery reply can arrive before completion and be unable to close
+            // the task. Give it another turn when its last failed tree is reaped.
+            let owner_can_close = any_failed
+                && owner
+                    .as_ref()
+                    .is_some_and(|id| tasks.is_open(id) && tasks.running_trees(id).is_empty());
+            if let Some(record) = owner.as_deref().and_then(|id| tasks.record(id)) {
                 history.push(Message::user(&record));
                 send_task_state(tx, session_id, tasks).await;
             }
@@ -553,7 +560,7 @@ async fn handle_interrupt(
             // cancellation Pilot asked for is fulfilled. Unsolicited canceled
             // events stay quiet, preventing a self-feeding cancel storm across
             // unrelated sibling trees.
-            (replan || requested_cancellation)
+            (replan || requested_cancellation || owner_can_close)
                 && should_replan_after_plan_done(
                     canceled,
                     requested_cancellation,
@@ -693,6 +700,7 @@ async fn cancel_forest_plans(executor: &mut ExecutorConn, forest: &HashMap<Strin
                 action: "cancel".to_string(),
                 plan_id: target.clone(),
                 wait_ms: 5_000,
+                session_token: executor.auth_session_token.clone(),
             }));
         match tokio::time::timeout(std::time::Duration::from_secs(7), cancel).await {
             Ok(Ok(response)) => {
@@ -779,11 +787,13 @@ async fn execute_meta_plan_op(executor: &mut ExecutorConn, op: &MetaPlanOp) -> R
             action: "cancel".to_string(),
             plan_id: plan_id.clone(),
             wait_ms: *wait_ms,
+            session_token: executor.auth_session_token.clone(),
         },
         MetaPlanOp::CancelAll { wait_ms } => ControlPlanRequest {
             action: "cancel_all".to_string(),
             plan_id: String::new(),
             wait_ms: *wait_ms,
+            session_token: executor.auth_session_token.clone(),
         },
     };
     let timeout = Duration::from_millis(request.wait_ms.saturating_add(2_000).max(2_000));
@@ -1694,14 +1704,14 @@ pub async fn run_turn(
                 biased;
                 _ = term_signal.changed() => {
                     drop(stream);
-                    if let Err(error) = live.cancel(&mut executor.control).await { warn!("[pilot/stream] abort cleanup: {error:#}"); }
+                    if let Err(error) = live.cancel(&mut executor.control, &executor.auth_session_token).await { warn!("[pilot/stream] abort cleanup: {error:#}"); }
                     publish_stream(live, forest, history, tx, &session_id).await;
                     return_interrupted!(&forest.trees);
                 }
                 steer = steer_rx.recv(), if !steer_rx.is_closed() => {
                     if let Some(task) = steer {
                         drop(stream);
-                        let cleanup = live.cancel(&mut executor.control).await;
+                        let cleanup = live.cancel(&mut executor.control, &executor.auth_session_token).await;
                         publish_stream(live, forest, history, tx, &session_id).await;
                         append_steer(task, history, tasks);
                         cleanup?;
@@ -1727,7 +1737,13 @@ pub async fn run_turn(
                             if let Err(error) = parser.push(&delta) { invalid_output = true; stream_error = Some(error); break; }
                             // Submission checks execution feedback and revision;
                             // this loop handles steer and abort after the batch returns.
-                            let submission = live.submit(parser.take_messages(), crate::stream_execution::SubmissionGuard {
+                            let mut messages = parser.take_messages();
+                            for message in &mut messages {
+                                if message.message_kind == crate::rtdl_stream::EXECUTE_STREAM_START {
+                                    message.auth_session_token.clone_from(&executor.auth_session_token);
+                                }
+                            }
+                            let submission = live.submit(messages, crate::stream_execution::SubmissionGuard {
                                 client: &mut executor.streaming, forbidden: &forbidden,
                                 revision: &forest.revision, expected_revision: planning_revision,
                             }).await;
@@ -1747,7 +1763,7 @@ pub async fn run_turn(
                                 }
                                 Ok(Some(crate::stream_execution::SubmissionInterrupt::Stale)) => {
                                     drop(stream);
-                                    live.cancel(&mut executor.control).await?;
+                                    live.cancel(&mut executor.control, &executor.auth_session_token).await?;
                                     should_plan = true;
                                     continue 'supervisor;
                                 }
@@ -1770,7 +1786,9 @@ pub async fn run_turn(
         drop(stream);
         if execution_failed {
             let failed_plan_id = live.plan.plan_id.clone();
-            let cleanup = live.cancel(&mut executor.control).await;
+            let cleanup = live
+                .cancel(&mut executor.control, &executor.auth_session_token)
+                .await;
             let transport_failed = live.transport_failed;
             publish_stream(live, forest, history, tx, &session_id).await;
             cleanup?;
@@ -1822,7 +1840,9 @@ pub async fn run_turn(
         let (envelope, meta_op) = match generated {
             Ok(parsed) => parsed,
             Err(error) => {
-                let cleanup = live.cancel(&mut executor.control).await;
+                let cleanup = live
+                    .cancel(&mut executor.control, &executor.auth_session_token)
+                    .await;
                 let retry = invalid_output
                     && cleanup.is_ok()
                     && (live.plan.plan_id.is_empty() || (live.complete && !live.transport_failed))
@@ -2689,6 +2709,7 @@ mod tests {
                                     channel.clone(),
                                 ),
                                 control: RobonixSystemExecutorControlPlanClient::new(channel),
+                                auth_session_token: "clock-test-token".into(),
                             };
                             let mut atlas =
                                 AtlasClient::connect(address.to_string()).await.unwrap();
@@ -2715,6 +2736,7 @@ mod tests {
                             let task = Task {
                                 session_id: "clock-error".into(),
                                 text: "continue working".into(),
+                                auth_session_token: executor.auth_session_token.clone(),
                                 ..Default::default()
                             };
                             let mut history = Vec::new();
@@ -2758,6 +2780,7 @@ mod tests {
                                 .expect("cancel must precede the turn error");
                             assert_eq!(cancel.action, "cancel");
                             assert_eq!(cancel.plan_id, "running-plan");
+                            assert_eq!(cancel.session_token, task.auth_session_token);
                             assert_eq!(cancel.wait_ms, 5_000);
                             assert!(forest.kill_pending.contains("running-plan"));
                             server.abort();
@@ -3382,7 +3405,10 @@ mod tests {
             tokio::spawn(async move {
                 while let Some(message) = input.message().await.unwrap() {
                     if message.message_kind == crate::rtdl_stream::EXECUTE_STREAM_START {
+                        assert_eq!(message.auth_session_token, "test-turn-token");
                         *state.plan_id.lock().await = message.plan_id;
+                    } else {
+                        assert!(message.auth_session_token.is_empty());
                     }
                     if let Some(call) = message.node.and_then(|node| node.call) {
                         state.calls.lock().await.push(call.args_json.clone());
@@ -3413,6 +3439,7 @@ mod tests {
             let request = request.into_inner();
             assert_eq!(request.action, "cancel");
             assert_eq!(request.plan_id, *self.plan_id.lock().await);
+            assert_eq!(request.session_token, "test-turn-token");
             self.output.lock().await.as_ref().unwrap().send(Ok(crate::pb::executor::RtdlEvent {
                 event_kind: super::RtdlEventEnum::PlanComplete as u32,
                 plan_complete: Some(crate::pb::executor::RtdlPlanComplete { plan_id: request.plan_id, any_failed: true }),
@@ -3508,6 +3535,7 @@ mod tests {
             .await
             .unwrap();
         let mut executor = super::ExecutorConn {
+            auth_session_token: "test-turn-token".into(),
             streaming: super::RobonixSystemExecutorExecuteStreamClient::new(channel.clone()),
             graph: super::RobonixSystemExecutorExecuteClient::new(channel.clone()),
             control: super::RobonixSystemExecutorControlPlanClient::new(channel.clone()),
@@ -3525,6 +3553,7 @@ mod tests {
         let task = Task {
             session_id: uuid::Uuid::new_v4().to_string(),
             text: "recover a missing file".into(),
+            auth_session_token: executor.auth_session_token.clone(),
             ..Default::default()
         };
         let mut history = Vec::new();
@@ -3565,6 +3594,11 @@ mod tests {
         );
         let requests = requests.lock().await;
         assert_eq!(requests.len(), 2);
+        assert!(
+            requests
+                .iter()
+                .all(|body| !body.contains("test-turn-token"))
+        );
         assert!(requests[1].contains("No such file or directory"));
         assert!(requests[1].contains("completed action"));
         assert_eq!(
@@ -3575,6 +3609,9 @@ mod tests {
         let mut failed_leaf = false;
         while let Ok(event) = events.try_recv() {
             let event = event.unwrap();
+            if let Some(plan) = event.plan {
+                assert!(plan.auth_session_token.is_empty());
+            }
             failed_leaf |= event.batch_result.is_some_and(|batch| {
                 batch.results.iter().any(|node| {
                     node.leaf_result.as_ref().is_some_and(|result| {
@@ -3672,14 +3709,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn failed_tree_completion_does_not_restart_recovery() {
+    async fn failed_tree_completion_replans_when_its_task_can_close() {
         use crate::pb::executor::{RtdlEvent, RtdlPlanComplete};
-        for (leaf_failure, later_success, requested_cancellation) in [
-            (true, false, false),
-            (true, true, false),
-            (true, false, true),
-            (false, false, false),
-            (false, true, false),
+        for (leaf_failure, later_success, requested_cancellation, retry_running) in [
+            (true, false, false, false),
+            (true, false, false, true),
+            (true, true, false, true),
+            (true, false, true, true),
+            (false, false, false, true),
+            (false, true, false, true),
         ] {
             let mut execution = crate::stream_execution::StreamExecution::default();
             execution.plan.plan_id = "failed".into();
@@ -3781,9 +3819,10 @@ mod tests {
                 );
             }
 
-            // Recovery dispatch precedes the old tree's parent failure and completion.
-            forest.trees.insert("retry".into(), meta());
-            tasks.attach_tree("T1", "retry", "save corrected memory");
+            if retry_running {
+                forest.trees.insert("retry".into(), meta());
+                tasks.attach_tree("T1", "retry", "save corrected memory");
+            }
             if requested_cancellation {
                 forest.kill_pending.insert("failed".into());
             }
@@ -3802,7 +3841,7 @@ mod tests {
                 .await;
                 assert_eq!(
                     replan,
-                    completion && (later_success || requested_cancellation)
+                    completion && (later_success || requested_cancellation || !retry_running)
                 );
                 completion_seen |= completion;
             }
@@ -3814,7 +3853,7 @@ mod tests {
                     .is_some_and(|text| text.contains("failed because a child failed"))
             }));
             assert!(!forest.trees.contains_key("failed"));
-            assert!(forest.trees.contains_key("retry"));
+            assert_eq!(forest.trees.contains_key("retry"), retry_running);
             assert!(tasks.any_open());
             let mut batch_seen = false;
             while let Ok(event) = rx.try_recv() {
@@ -3962,6 +4001,7 @@ mod tests {
             audio_data: Vec::new(),
             context_json: ctx.into(),
             timestamp_ms: 0,
+            auth_session_token: String::new(),
         }
     }
 
@@ -4015,6 +4055,7 @@ mod tests {
                 description: "control action".into(),
                 ..Default::default()
             }],
+            auth_session_token: String::new(),
         }
     }
 
@@ -4078,6 +4119,14 @@ mod tests {
             .parent()
             .unwrap();
         let work = tempfile::tempdir().unwrap();
+        for (name, contents) in [
+            ("pending.json", r#"{"ready":false}"#),
+            ("ready.json", r#"{"ready":true,"path":"repeated.txt"}"#),
+            ("repeated.txt", "repeated"),
+            ("selected.txt", "selected"),
+        ] {
+            std::fs::write(work.path().join(name), contents).unwrap();
+        }
         let atlas_address = address();
         let executor_address = address();
         let mut processes = Processes(Vec::new());
@@ -4105,46 +4154,62 @@ mod tests {
                     &atlas_address.to_string(),
                     "--listen",
                     &executor_address.to_string(),
+                    "--sentinel-listen",
+                    "127.0.0.1:0",
                     "--id",
                     "executor-rtdl-test",
                     "--config-json",
                     r#"{"verification":{"rules":[]}}"#,
                 ])
                 .current_dir(work.path())
+                .env("ROBONIX_WORKSPACE", work.path())
+                .env("ROBONIX_DATA_DIR", work.path())
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null())
                 .spawn()
                 .unwrap(),
         );
         let endpoint = format!("http://{executor_address}");
-        let mut connection = None;
-        for _ in 0..100 {
-            match super::RobonixSystemExecutorExecuteClient::connect(endpoint.clone()).await {
-                Ok(client) => {
-                    connection = Some(client);
+        use crate::pb::contracts::robonix_system_executor_get_health_client::RobonixSystemExecutorGetHealthClient;
+        use crate::pb::module_health::GetModuleHealthRequest;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let Ok(mut health) =
+                    RobonixSystemExecutorGetHealthClient::connect(endpoint.clone()).await
+                    && health
+                        .get_module_health(GetModuleHealthRequest {})
+                        .await
+                        .unwrap()
+                        .into_inner()
+                        .report
+                        .and_then(|report| report.module)
+                        .is_some_and(|module| module.state == "active")
+                {
                     break;
                 }
-                Err(_) => tokio::time::sleep(Duration::from_millis(20)).await,
+                tokio::time::sleep(Duration::from_millis(20)).await;
             }
-        }
+        })
+        .await
+        .expect("Executor activation");
         let targets = HashMap::from([(
-            "executor.run_command".into(),
+            "executor.read_file".into(),
             (
                 "executor-rtdl-test".into(),
-                "robonix/system/executor/builtin/run_command".into(),
+                "robonix/system/executor/builtin/read_file".into(),
             ),
         )]);
         let tree = json!({"op":"sequence","children":[
-            {"op":"do","cap":"executor.run_command","bind":"observation",
-             "args":{"command":"printf '{\"ready\":false}'"}},
+            {"op":"do","cap":"executor.read_file","bind":"observation",
+             "args":{"path":"pending.json"}},
             {"op":"while","condition":{"op":"not","args":[{"var":"observation","path":["ready"]}]},"max_iterations":3,
-             "body":{"op":"do","cap":"executor.run_command","bind":"observation",
-                     "args":{"command":"printf '{\"ready\":true,\"command\":\"printf repeated\"}'"}}},
-            {"op":"repeat","count":3,"body":{"op":"do","cap":"executor.run_command",
-             "args":{"command":{"var":"observation","path":["command"]}}}},
+             "body":{"op":"do","cap":"executor.read_file","bind":"observation",
+                     "args":{"path":"ready.json"}}},
+            {"op":"repeat","count":3,"body":{"op":"do","cap":"executor.read_file",
+             "args":{"path":{"var":"observation","path":["path"]}}}},
             {"op":"if","condition":{"var":"observation","path":["ready"]},
-             "then":{"op":"do","cap":"executor.run_command","args":{"command":"printf selected"}},
-             "else":{"op":"do","cap":"executor.run_command","args":{}}}
+             "then":{"op":"do","cap":"executor.read_file","args":{"path":"selected.txt"}},
+             "else":{"op":"do","cap":"executor.read_file","args":{"path":"missing.txt"}}}
         ]});
         let plan = expand_rtdl_to_plan(
             &tree,
@@ -4155,8 +4220,9 @@ mod tests {
             "conditions and loops",
         )
         .unwrap();
-        let mut stream = connection
-            .expect("Executor startup")
+        let mut stream = super::RobonixSystemExecutorExecuteClient::connect(endpoint)
+            .await
+            .unwrap()
             .execute(tonic::Request::new(plan))
             .await
             .unwrap()

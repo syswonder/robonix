@@ -69,21 +69,20 @@ fn safe_resolve_in(workspace: &Path, user_path: &str) -> anyhow::Result<PathBuf>
 use crate::pb::pilot::CapabilityCall;
 
 /// One in-process builtin (no network, runs in executor's own process).
-/// `call.contract_id`'s last segment names the operation —
-/// e.g. `robonix/system/executor/builtin/read_file` → `read_file`.
 pub async fn execute(
     call: &CapabilityCall,
     runtime: &PlanRuntime,
     atlas: &mut AtlasClient,
     plan_id: &str,
 ) -> CapabilityCallResult {
-    let op = call
+    let Some(op) = call
         .contract_id
-        .rsplit_once('/')
-        .map(|(_, leaf)| leaf)
-        .unwrap_or(call.contract_id.as_str());
+        .strip_prefix("robonix/system/executor/builtin/")
+    else {
+        return super::error_result(call, "unknown Executor builtin contract".into());
+    };
     if op == "cancel_plan" {
-        return runtime.cancel_plan_builtin(call).await;
+        return runtime.cancel_plan_builtin(call, plan_id).await;
     }
     if op == "get_plan_status" {
         return runtime.get_plan_status_builtin(call).await;

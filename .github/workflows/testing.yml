@@ -1031,6 +1031,7 @@ jobs:
           system = manifest.setdefault("system", {})
           system.setdefault("atlas", {})["listen"] = f"0.0.0.0:{os.environ['ATLAS_PORT']}"
           system.setdefault("executor", {})["listen"] = f"127.0.0.1:{os.environ['EXECUTOR_PORT']}"
+          system["executor"]["sentinel_listen"] = "127.0.0.1:0"
           system.setdefault("soma", {})["listen"] = f"127.0.0.1:{os.environ['SOMA_PORT']}"
           system.setdefault("pilot", {})["listen"] = f"127.0.0.1:{os.environ['PILOT_PORT']}"
           system.setdefault("pilot", {}).setdefault("vlm", {}).update({

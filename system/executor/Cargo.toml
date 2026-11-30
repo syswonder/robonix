@@ -20,9 +20,11 @@ clap.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 serde_yaml.workspace = true
+chrono = "0.4"
 robonix-scribe.workspace = true
 uuid.workspace = true
 robonix-atlas = { path = "../atlas" }
+robonix-sentinel = { path = "../sentinel" }
 
 [target.'cfg(unix)'.dependencies]
 nix = { version = "0.31", features = ["signal", "process"] }

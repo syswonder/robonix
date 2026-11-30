@@ -19,6 +19,10 @@ The library API (`robonix_codegen::codegen::{msg_parser, contract_gen,
 proto_gen}`) is what Rust callers use; the CLI is what Python packages
 use via `rbnx codegen` (which wraps this binary).
 
+For a server-streaming RPC, a request with a single named message field
+uses that message directly. Other request shapes use the generated
+service request message, including requests with one primitive field.
+
 Contract reference generation also records `[contract].llm_callable` as
 whether Pilot may show implementations to its planning model. The field
 defaults to `true` and does not alter generated transport stubs.

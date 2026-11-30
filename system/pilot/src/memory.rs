@@ -49,6 +49,7 @@ fn single_call_plan(plan_id: String, session_id: String, round: u32, call: Capab
             },
         ],
         root_index: 0,
+        auth_session_token: String::new(),
     }
 }
 
@@ -61,7 +62,7 @@ pub async fn prefetch(
     target: Option<(String, String)>,
 ) -> Option<String> {
     let (provider_id, contract_id) = target?;
-    let plan = single_call_plan(
+    let mut plan = single_call_plan(
         Uuid::new_v4().to_string(),
         "memory-prefetch".to_string(),
         0,
@@ -74,6 +75,8 @@ pub async fn prefetch(
     );
 
     let submitted_plan = plan.clone();
+    plan.auth_session_token
+        .clone_from(&executor.auth_session_token);
     let mut stream = executor
         .graph
         .execute(Request::new(plan))
@@ -114,7 +117,7 @@ pub async fn try_compact(executor: &mut ExecutorConn, atlas: &mut AtlasClient, _
         return;
     };
 
-    let plan = single_call_plan(
+    let mut plan = single_call_plan(
         Uuid::new_v4().to_string(),
         "memory-compact".to_string(),
         0,
@@ -127,6 +130,8 @@ pub async fn try_compact(executor: &mut ExecutorConn, atlas: &mut AtlasClient, _
     );
 
     let submitted_plan = plan.clone();
+    plan.auth_session_token
+        .clone_from(&executor.auth_session_token);
     let Ok(mut stream) = executor
         .graph
         .execute(Request::new(plan))

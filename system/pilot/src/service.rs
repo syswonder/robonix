@@ -7,9 +7,11 @@ use crate::pb::contracts::{
     robonix_system_executor_control_plan_client::RobonixSystemExecutorControlPlanClient,
     robonix_system_executor_execute_client::RobonixSystemExecutorExecuteClient,
     robonix_system_executor_list_active_plans_client::RobonixSystemExecutorListActivePlansClient,
+    robonix_system_keystone_get_profile_client::RobonixSystemKeystoneGetProfileClient,
     robonix_system_pilot_get_health_server::RobonixSystemPilotGetHealth,
     robonix_system_pilot_server::RobonixSystemPilot,
 };
+use crate::pb::keystone::GetProfileRequest;
 use crate::pb::module_health::{
     GetModuleHealthRequest, GetModuleHealthResponse, ModuleHealth, ModuleHealthReport,
 };
@@ -20,12 +22,12 @@ use crate::planner::{self, ExecutorConn, HistoryBudget, SessionForest};
 use crate::tasks::TaskTable;
 use crate::transcript::Transcript;
 use crate::vlm::{Message, VlmClient};
-use anyhow::Context;
 use robonix_atlas::client::{self as atlas_client, AtlasClient};
-use robonix_scribe::{debug, error, info};
+use robonix_scribe::{debug, error, info, warn};
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 use tokio::sync::{Mutex, broadcast, mpsc, watch};
 use tokio_stream::wrappers::ReceiverStream;
 use tonic::{Request, Response, Status};
@@ -178,6 +180,8 @@ pub struct PilotServiceImpl {
     /// `ConnectCapability` so the channel record reflects who is using
     /// the executor.
     provider_id: String,
+    /// Whether SubmitTask must authenticate through Keystone.
+    require_keystone: bool,
     vlm: VlmClient,
     history_budget: HistoryBudget,
     histories: Histories,
@@ -207,12 +211,14 @@ impl PilotServiceImpl {
     pub fn new(
         atlas: AtlasClient,
         provider_id: String,
+        require_keystone: bool,
         vlm: VlmClient,
         history_budget: HistoryBudget,
     ) -> Self {
         Self {
             atlas,
             provider_id,
+            require_keystone,
             vlm,
             history_budget,
             histories: Arc::new(Mutex::new(HashMap::new())),
@@ -224,6 +230,71 @@ impl PilotServiceImpl {
             seen_task_ids: Arc::new(Mutex::new(HashMap::new())),
             plan_seq: Arc::new(AtomicU64::new(0)),
         }
+    }
+
+    async fn authenticate_task(&self, task: &mut Task) -> Result<Option<String>, Status> {
+        if task.auth_session_token.is_empty() {
+            return if self.require_keystone {
+                Err(Status::unauthenticated("login session is required"))
+            } else {
+                Ok(None)
+            };
+        }
+        let mut atlas = self.atlas.clone();
+        let (channel_id, channel) = tokio::time::timeout(
+            Duration::from_millis(250),
+            atlas_client::connect_to_provider(
+                &mut atlas,
+                &self.provider_id,
+                &std::env::var("ROBONIX_KEYSTONE_PROVIDER_ID")
+                    .unwrap_or_else(|_| "keystone".into()),
+                "robonix/system/keystone/get_profile",
+            ),
+        )
+        .await
+        .map_err(|_| Status::deadline_exceeded("resolve Keystone timed out"))?
+        .map_err(|error| Status::unavailable(format!("resolve Keystone: {error:#}")))?;
+        let response = match tokio::time::timeout(
+            Duration::from_secs(2),
+            RobonixSystemKeystoneGetProfileClient::new(channel).get_profile(GetProfileRequest {
+                session_token: task.auth_session_token.clone(),
+            }),
+        )
+        .await
+        {
+            Ok(result) => result,
+            Err(_) => Err(Status::deadline_exceeded(
+                "Keystone profile lookup timed out",
+            )),
+        };
+        match tokio::time::timeout(
+            Duration::from_millis(250),
+            atlas.disconnect_capability(&channel_id),
+        )
+        .await
+        {
+            Ok(Ok(_)) => {}
+            Ok(Err(error)) => warn!("disconnect Atlas channel '{channel_id}' failed: {error:#}"),
+            Err(_) => warn!("disconnect Atlas channel '{channel_id}' timed out"),
+        }
+        let response = response?.into_inner();
+        let user = response
+            .user
+            .ok_or_else(|| Status::internal("Keystone returned an empty user profile"))?;
+        if user.user_id.is_empty() {
+            return Err(Status::internal("Keystone returned an empty user id"));
+        }
+        let mut context = serde_json::from_str::<serde_json::Value>(&task.context_json)
+            .unwrap_or_else(|_| serde_json::json!({}));
+        let object = context
+            .as_object_mut()
+            .ok_or_else(|| Status::invalid_argument("Task.context_json must be a JSON object"))?;
+        object.insert("user_id".into(), serde_json::json!(user.user_id));
+        object.insert("username".into(), serde_json::json!(user.username));
+        object.insert("display_name".into(), serde_json::json!(user.display_name));
+        object.insert("roles".into(), serde_json::json!(user.roles));
+        task.context_json = context.to_string();
+        Ok(Some(user.user_id))
     }
 
     /// The history, task state, and transcript of a session, created on
@@ -283,14 +354,14 @@ impl PilotServiceImpl {
 
     /// Cancel the trees a session left running when no turn is active. A turn
     /// that holds the forest is stopped through its own cancel signal instead.
-    async fn kill_idle_trees(&self, session_id: &str) -> usize {
+    async fn kill_idle_trees(&self, session_id: &str, token: &str) -> usize {
         let Some(forest) = self.forests.lock().await.get(session_id).cloned() else {
             return 0;
         };
         let Ok(mut forest) = forest.try_lock() else {
             return 0;
         };
-        match build_executor_conn(self.atlas.clone(), &self.provider_id).await {
+        match build_executor_conn(self.atlas.clone(), &self.provider_id, token).await {
             Ok(mut executor) => forest.cancel_running(&mut executor).await,
             Err(error) => {
                 error!("[pilot] cannot reach Executor to stop session {session_id}: {error:#}");
@@ -365,9 +436,25 @@ impl RobonixSystemPilot for PilotServiceImpl {
         request: Request<Task>,
     ) -> Result<Response<Self::SubmitTaskStream>, Status> {
         let mut task = request.into_inner();
+        let owner = self.authenticate_task(&mut task).await?;
 
         if task.session_id.is_empty() {
             task.session_id = Uuid::new_v4().to_string();
+        }
+        let session_id = task.session_id.clone();
+        let allowed = tokio::task::spawn_blocking(move || {
+            Transcript::authorize(&session_id, owner.as_deref())
+        })
+        .await
+        .map_err(|_| Status::internal("session ownership check interrupted"))?
+        .map_err(|error| {
+            error!("[pilot] cannot check session ownership: {error}");
+            Status::unavailable("cannot check Pilot session ownership")
+        })?;
+        if !allowed {
+            return Err(Status::permission_denied(
+                "Pilot session belongs to another account",
+            ));
         }
         if task.task_id.is_empty() {
             task.task_id = Uuid::new_v4().to_string();
@@ -403,7 +490,7 @@ impl RobonixSystemPilot for PilotServiceImpl {
             let stopped = if turn_signaled {
                 0
             } else {
-                self.kill_idle_trees(&id).await
+                self.kill_idle_trees(&id, &task.auth_session_token).await
             };
             debug!(
                 "[pilot] session-scoped stop session {id} (turn_signaled={turn_signaled}, idle_plans_stopped={stopped})"
@@ -542,19 +629,20 @@ impl RobonixSystemPilot for PilotServiceImpl {
                 .await;
 
             let mut atlas_for_turn = atlas.clone();
-            let mut executor = match build_executor_conn(atlas, &provider_id).await {
-                Ok(e) => e,
-                Err(e) => {
-                    let _ = tx
-                        .send(Err(Status::unavailable(format!(
-                            "cannot reach Executor via atlas: {e:#}"
-                        ))))
-                        .await;
-                    term_signals.lock().await.remove(&session_id);
-                    steers.lock().await.remove(&session_id);
-                    return;
-                }
-            };
+            let mut executor =
+                match build_executor_conn(atlas, &provider_id, &task.auth_session_token).await {
+                    Ok(e) => e,
+                    Err(e) => {
+                        let _ = tx
+                            .send(Err(Status::unavailable(format!(
+                                "cannot reach Executor via atlas: {e:#}"
+                            ))))
+                            .await;
+                        term_signals.lock().await.remove(&session_id);
+                        steers.lock().await.remove(&session_id);
+                        return;
+                    }
+                };
 
             let mut history = history_arc.lock().await;
             let mut tasks = task_state_arc.lock().await;
@@ -633,55 +721,47 @@ fn pilot_health_report(provider_id: &str) -> ModuleHealthReport {
 async fn build_executor_conn(
     mut atlas: AtlasClient,
     consumer_id: &str,
+    auth_session_token: &str,
 ) -> anyhow::Result<ExecutorConn> {
-    let (_, executor_provider_id, exec_ch) = atlas_client::connect_to_capability(
+    let execute = "robonix/system/executor/execute";
+    let (executor_provider_id, exec_ch) = if auth_session_token.is_empty() {
+        let (_, provider, channel) =
+            atlas_client::connect_to_capability(&mut atlas, consumer_id, execute).await?;
+        (provider, channel)
+    } else {
+        let provider =
+            std::env::var("ROBONIX_EXECUTOR_PROVIDER_ID").unwrap_or_else(|_| "executor".into());
+        let (_, channel) =
+            atlas_client::connect_to_provider(&mut atlas, consumer_id, &provider, execute).await?;
+        (provider, channel)
+    };
+    let (_, control_ch) = atlas_client::connect_to_provider(
         &mut atlas,
         consumer_id,
-        "robonix/system/executor/execute",
-    )
-    .await
-    .context("connect_to_capability robonix/system/executor/execute")?;
-    let (_, control_provider_id, control_ch) = atlas_client::connect_to_capability(
-        &mut atlas,
-        consumer_id,
+        &executor_provider_id,
         "robonix/system/executor/control_plan",
     )
-    .await
-    .context("connect_to_capability robonix/system/executor/control_plan")?;
-    let (_, active_provider_id, active_ch) = atlas_client::connect_to_capability(
+    .await?;
+    let (_, active_ch) = atlas_client::connect_to_provider(
         &mut atlas,
         consumer_id,
+        &executor_provider_id,
         "robonix/system/executor/list_active_plans",
     )
-    .await
-    .context("connect_to_capability robonix/system/executor/list_active_plans")?;
-    if control_provider_id != executor_provider_id || active_provider_id != executor_provider_id {
-        anyhow::bail!(
-            "Executor execute/control/active capabilities resolved to different providers: {executor_provider_id} vs {control_provider_id} vs {active_provider_id}"
-        );
-    }
-    let (_, endpoint, _) = atlas
-        .connect_capability(
-            consumer_id,
-            &executor_provider_id,
-            "robonix/system/executor/execute_stream",
-            robonix_atlas::pb::Transport::Grpc,
-        )
-        .await
-        .context("connect same Executor execute_stream (required)")?;
-    let uri = if endpoint.starts_with("http") {
-        endpoint
-    } else {
-        format!("http://{endpoint}")
-    };
-    let stream_ch = tonic::transport::Endpoint::from_shared(uri)?
-        .connect()
-        .await?;
+    .await?;
+    let (_, stream_ch) = atlas_client::connect_to_provider(
+        &mut atlas,
+        consumer_id,
+        &executor_provider_id,
+        "robonix/system/executor/execute_stream",
+    )
+    .await?;
     Ok(ExecutorConn {
         streaming: crate::pb::contracts::robonix_system_executor_execute_stream_client::RobonixSystemExecutorExecuteStreamClient::new(stream_ch),
         graph: RobonixSystemExecutorExecuteClient::new(exec_ch),
         control: RobonixSystemExecutorControlPlanClient::new(control_ch),
         active: RobonixSystemExecutorListActivePlansClient::new(active_ch),
+        auth_session_token: auth_session_token.to_owned(),
     })
 }
 
@@ -704,6 +784,7 @@ mod tests {
             audio_data: Vec::new(),
             context_json: ctx.into(),
             timestamp_ms: 0,
+            auth_session_token: String::new(),
         }
     }
 

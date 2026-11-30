@@ -5,6 +5,7 @@
 
 use anyhow::Result;
 use clap::Parser;
+use robonix_cli::manifest::{KEYSTONE_BOOTSTRAP_PASSWORD_ENV, SESSION_TOKEN_ENV};
 use robonix_cli::{Config, build_info::BuildInfo};
 use robonix_scribe::warn;
 use std::path::{Path, PathBuf};
@@ -93,11 +94,38 @@ fn prepare_boot_log_dir(command: &cmd::Commands) -> Result<()> {
     Ok(())
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
+fn main() -> Result<()> {
     ensure_loopback_bypasses_proxy();
 
-    let cli = Cli::parse();
+    let mut cli = Cli::parse();
+    if let cmd::Commands::Boot {
+        bootstrap_password, ..
+    } = &mut cli.command
+    {
+        *bootstrap_password = std::env::var_os(KEYSTONE_BOOTSTRAP_PASSWORD_ENV);
+    }
+    let verbose_boot = matches!(&cli.command, cmd::Commands::Boot { verbose: true, .. });
+    prepare_boot_log_dir(&cli.command)?;
+    // Remove credentials before Tokio starts threads or a package, Git helper,
+    // or model catalog can inherit or expand them.
+    unsafe {
+        std::env::remove_var(KEYSTONE_BOOTSTRAP_PASSWORD_ENV);
+        if !matches!(
+            cli.command,
+            cmd::Commands::Ask { .. } | cmd::Commands::Chat { .. } | cmd::Commands::Logout { .. }
+        ) {
+            std::env::remove_var(SESSION_TOKEN_ENV);
+        }
+        std::env::set_var(
+            "SCRIBE_CONSOLE_LEVEL",
+            if verbose_boot { "info" } else { "error" },
+        );
+    }
+    run(cli)
+}
+
+#[tokio::main]
+async fn run(cli: Cli) -> Result<()> {
     // The detached boot watchdog must not depend on user config, package DB
     // sync, a terminal, or Scribe initialization. It only reads the persisted
     // boot state and performs teardown if the exact parent process vanishes.
@@ -116,20 +144,6 @@ async fn main() -> Result<()> {
         )
         .await;
     }
-    let verbose_boot = matches!(&cli.command, cmd::Commands::Boot { verbose: true, .. });
-    prepare_boot_log_dir(&cli.command)?;
-
-    // Select the Scribe console threshold before its LazyLock is initialized.
-    // Normal boot keeps package logs in files; verbose boot streams the same
-    // Scribe records to the terminal without introducing a second log path.
-    // Safety: no other threads exist yet (tokio runtime not started).
-    unsafe {
-        std::env::set_var(
-            "SCRIBE_CONSOLE_LEVEL",
-            if verbose_boot { "info" } else { "error" },
-        );
-    }
-
     robonix_scribe::init("rbnx");
 
     let config = Config::load()?;
@@ -233,6 +247,24 @@ mod tests {
         assert!(matches!(
             cli.command,
             cmd::Commands::Boot { verbose: true, .. }
+        ));
+    }
+
+    #[test]
+    fn login_accepts_an_optional_username() {
+        let cli =
+            Cli::try_parse_from(["rbnx", "login", "alice"]).expect("login username should parse");
+        assert!(matches!(
+            cli.command,
+            cmd::Commands::Login {
+                username: Some(ref username),
+                ..
+            } if username == "alice"
+        ));
+        let cli = Cli::try_parse_from(["rbnx", "login"]).expect("login prompt should parse");
+        assert!(matches!(
+            cli.command,
+            cmd::Commands::Login { username: None, .. }
         ));
     }
 

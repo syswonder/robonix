@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: MulanPSL-2.0
 //! Schedule RTDL sequence/parallel nodes and drain calls and verifiers before cleanup.
-use crate::active_plans::PlanRuntime;
 use crate::capability_execution;
+use crate::grpc_server::ExecutorServiceImpl;
 use crate::pb::executor::{ExecuteStreamInput, RtdlEvent};
 use crate::pb::pilot::rtdl_node_state::RtdlNodeStateEnum as State;
 use crate::plan_input::{EXECUTE_STREAM_NODE, PlanInput};
 use crate::rtdl_events;
-use crate::verification::VerificationPolicy;
-use robonix_atlas::client::AtlasClient;
+use crate::sentinel_runtime::SentinelIdentity;
 use robonix_scribe::info;
-use std::sync::Arc;
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 use tokio_stream::wrappers::ReceiverStream;
@@ -46,14 +44,10 @@ pub(crate) struct PlanScheduler {
     input: PlanInput,
     /// Scheduling progress indexed by the corresponding node's arena position.
     execution: Vec<Execution>,
-    /// Atlas connection cloned for capability dispatch and cancellation.
-    atlas: AtlasClient,
-    /// Executor's own provider ID used for consumer identity and builtin dispatch.
-    provider_id: String,
-    /// Shared active-plan state used to publish progress and observe cancellation.
-    runtime: PlanRuntime,
-    /// Rules and timing policy for verification of successful capability results.
-    verification: Arc<VerificationPolicy>,
+    /// Services and active-plan state shared by both execution RPCs.
+    executor: ExecutorServiceImpl,
+    /// Keystone identity resolved before this plan was admitted.
+    identity: SentinelIdentity,
     /// Sends execution events or a terminal error to the requesting RPC stream.
     tx: mpsc::Sender<Result<RtdlEvent, Status>>,
     /// In-flight capability calls and verification waits drained before plan cleanup.
@@ -67,15 +61,14 @@ pub(crate) struct PlanScheduler {
 impl PlanScheduler {
     /// Reserve active state before returning headers and own all work until cleanup finishes.
     pub(crate) async fn start(
-        atlas: AtlasClient,
-        provider_id: String,
-        runtime: PlanRuntime,
-        verification: Arc<VerificationPolicy>,
+        executor: ExecutorServiceImpl,
+        identity: SentinelIdentity,
         input: PlanInput,
         stream: impl Stream<Item = Result<ExecuteStreamInput, Status>> + Unpin + Send + 'static,
     ) -> Result<ReceiverStream<Result<RtdlEvent, Status>>, Status> {
-        runtime
-            .register_plan(&input.plan().plan_id)
+        executor
+            .runtime
+            .register_plan(&input.plan().plan_id, identity.clone())
             .await
             .map_err(Status::invalid_argument)?;
         let (tx, rx) = mpsc::channel(1024);
@@ -84,10 +77,8 @@ impl PlanScheduler {
                 .map(|_| Execution::default())
                 .collect(),
             input,
-            atlas,
-            provider_id,
-            runtime,
-            verification,
+            executor,
+            identity,
             tx,
             tasks: JoinSet::new(),
             cancelled: false,
@@ -104,9 +95,11 @@ impl PlanScheduler {
         }
         self.cancelled = true;
         self.input.seal();
-        self.runtime
-            .cancel_plan_control(&self.input.plan().plan_id, 0)
-            .await;
+        self.executor
+            .runtime
+            .cancel_plan_control(&self.identity, &self.input.plan().plan_id, 0)
+            .await
+            .expect("a plan may always cancel itself");
     }
 
     /// Return whether the parent permits execution and whether an earlier sequence child failed.
@@ -175,7 +168,13 @@ impl PlanScheduler {
         } else {
             let condition =
                 serde_json::from_str(&node.condition_json).expect("validated condition");
-            let vars = self.runtime.context(&ctx.plan_id).await.snapshot().await;
+            let vars = self
+                .executor
+                .runtime
+                .context(&ctx.plan_id)
+                .await
+                .snapshot()
+                .await;
             crate::expression::eval_condi(&condition, &vars)
                 .map_err(|error| format!("condition evaluation: {error}"))
                 .and_then(|value| {
@@ -231,7 +230,8 @@ impl PlanScheduler {
             Err(detail) => {
                 self.execution[index].immediate = Some(true);
                 self.execution[index].final_failed = Some(true);
-                rtdl_events::send_node_failure(&self.tx, &ctx, detail, &self.runtime).await;
+                rtdl_events::send_node_failure(&self.tx, &ctx, detail, &self.executor.runtime)
+                    .await;
             }
         }
         true
@@ -245,8 +245,9 @@ impl PlanScheduler {
     ) {
         let canceled = self.cancelled || self.execution[index].canceled;
         self.execution[index].final_failed = Some(failed || canceled);
-        rtdl_events::send_operator_final(&self.tx, ctx, failed, canceled, &self.runtime).await;
-        if self.runtime.is_cancelled(&ctx.plan_id).await {
+        rtdl_events::send_operator_final(&self.tx, ctx, failed, canceled, &self.executor.runtime)
+            .await;
+        if self.executor.runtime.is_cancelled(&ctx.plan_id).await {
             self.cancel().await;
         }
     }
@@ -283,7 +284,8 @@ impl PlanScheduler {
                 if !leaf && !controlled {
                     continue;
                 }
-                self.runtime
+                self.executor
+                    .runtime
                     .record_op_state(&ctx.plan_id, &ctx.op_id, State::Canceled as u32)
                     .await;
                 let _ = self
@@ -301,15 +303,14 @@ impl PlanScheduler {
             let node = &self.input.plan().nodes[index];
             if let Some(call) = node.call.clone() {
                 let bind = node.bind.clone();
-                let atlas = self.atlas.clone();
-                let provider_id = self.provider_id.clone();
-                let runtime = self.runtime.clone();
-                let verification = self.verification.clone();
+                let executor = self.executor.clone();
+                let identity = self.identity.clone();
                 let tx = self.tx.clone();
                 self.tasks.spawn(async move {
                     // Cancellation can race with task spawning. Check again before dispatch.
-                    if runtime.is_cancelled(&ctx.plan_id).await {
-                        runtime
+                    if executor.runtime.is_cancelled(&ctx.plan_id).await {
+                        executor
+                            .runtime
                             .record_op_state(&ctx.plan_id, &ctx.op_id, State::Canceled as u32)
                             .await;
                         let _ = tx
@@ -331,7 +332,12 @@ impl PlanScheduler {
                     let mut call = call;
                     let args: serde_json::Value =
                         serde_json::from_str(&call.args_json).expect("validated args");
-                    let vars = runtime.context(&ctx.plan_id).await.snapshot().await;
+                    let vars = executor
+                        .runtime
+                        .context(&ctx.plan_id)
+                        .await
+                        .snapshot()
+                        .await;
                     match crate::expression::eval_value(&args, &vars) {
                         Ok(value) => call.args_json = value.to_string(),
                         Err(error) => {
@@ -339,7 +345,7 @@ impl PlanScheduler {
                                 &tx,
                                 &ctx,
                                 format!("argument evaluation: {error}"),
-                                &runtime,
+                                &executor.runtime,
                             )
                             .await;
                             return Completion::Call(
@@ -352,14 +358,7 @@ impl PlanScheduler {
                         }
                     }
                     let result = capability_execution::execute_call(
-                        &call,
-                        &bind,
-                        ctx,
-                        tx,
-                        atlas,
-                        provider_id,
-                        runtime,
-                        verification,
+                        &call, &bind, ctx, tx, executor, &identity,
                     )
                     .await;
                     Completion::Call(index, result)
@@ -370,7 +369,7 @@ impl PlanScheduler {
                     &ctx,
                     State::Running as u32,
                     "running",
-                    &self.runtime,
+                    &self.executor.runtime,
                 )
                 .await;
             }
@@ -421,7 +420,7 @@ impl PlanScheduler {
                     &ctx,
                     State::Verifying as u32,
                     "waiting for descendant verification",
-                    &self.runtime,
+                    &self.executor.runtime,
                 )
                 .await;
             }
@@ -441,7 +440,10 @@ impl PlanScheduler {
             self.input.plan().session_id,
             self.input.plan().round
         );
-        self.runtime.record_plan_ops(self.input.plan()).await;
+        self.executor
+            .runtime
+            .record_plan_ops(self.input.plan())
+            .await;
         let _ = self
             .tx
             .send(Ok(rtdl_events::plan_started(
@@ -452,11 +454,22 @@ impl PlanScheduler {
         // Poll external cancellation while idle; locally runnable work never waits for this tick.
         let mut tick = tokio::time::interval(std::time::Duration::from_millis(10));
         loop {
-            if self.runtime.is_cancelled(&self.input.plan().plan_id).await {
+            if self
+                .executor
+                .runtime
+                .is_cancelled(&self.input.plan().plan_id)
+                .await
+            {
                 self.cancel().await;
             }
             let progressed = self.schedule().await;
-            if !self.cancelled && self.runtime.is_cancelled(&self.input.plan().plan_id).await {
+            if !self.cancelled
+                && self
+                    .executor
+                    .runtime
+                    .is_cancelled(&self.input.plan().plan_id)
+                    .await
+            {
                 self.cancel().await;
                 continue;
             }
@@ -502,7 +515,7 @@ impl PlanScheduler {
                                 Ok(()) => {
                                     if is_node {
                                         let node = self.input.plan().nodes.last().expect("accepted NODE");
-                                        if self.runtime.record_stream_node(&self.input.plan().plan_id, node).await {
+                                        if self.executor.runtime.record_stream_node(&self.input.plan().plan_id, node).await {
                                             self.execution.push(Execution::default());
                                         } else {
                                             self.input.discard_last_node();
@@ -529,7 +542,11 @@ impl PlanScheduler {
                 }
             }
         }
-        self.cancelled |= self.runtime.complete_plan(&self.input.plan().plan_id).await;
+        self.cancelled |= self
+            .executor
+            .runtime
+            .complete_plan(&self.input.plan().plan_id)
+            .await;
         let failed = self.cancelled
             || self
                 .execution
@@ -588,6 +605,7 @@ mod scheduling_tests {
         service::{AtlasRegistry, serve_atlas},
     };
     use std::net::SocketAddr;
+    use std::sync::Arc;
     use std::time::Duration;
     use tonic::Request;
     const RTDL_SEQUENCE: u32 = 0;
@@ -596,6 +614,291 @@ mod scheduling_tests {
     fn reserve_address() -> SocketAddr {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("reserve port");
         listener.local_addr().expect("reserved address")
+    }
+
+    #[tokio::test]
+    async fn execution_and_control_check_keystone_before_accepting_requests() {
+        use crate::pb::contracts::robonix_system_executor_cancel_all_plans_server::RobonixSystemExecutorCancelAllPlans;
+        use crate::pb::contracts::robonix_system_executor_control_plan_server::RobonixSystemExecutorControlPlan;
+        use crate::pb::executor::{CancelAllRequest, ControlPlanRequest};
+
+        let addr = reserve_address();
+        let atlas_server = tokio::spawn(serve_atlas(Arc::new(AtlasRegistry::default()), addr));
+        let atlas =
+            AtlasClient::connect_with_retry(addr.to_string(), 50, Duration::from_millis(10))
+                .await
+                .unwrap();
+        // Atlas has no Keystone provider. Any supplied token must therefore fail lookup.
+        for (required, token, expected) in [
+            (true, "", tonic::Code::Unauthenticated),
+            (true, "test-token", tonic::Code::Unavailable),
+            (false, "test-token", tonic::Code::Unavailable),
+        ] {
+            let svc = ExecutorServiceImpl::new(
+                atlas.clone(),
+                "executor".into(),
+                crate::sentinel_runtime::SentinelRuntime::for_test(),
+                required,
+                Arc::new(VerificationPolicy::new(false, vec![])),
+            );
+            let plan = Plan {
+                plan_id: "protected".into(),
+                auth_session_token: token.into(),
+                nodes: vec![RtdlNode {
+                    op_id: "root".into(),
+                    description: "sequence".into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            };
+            let error = svc.execute(Request::new(plan)).await.unwrap_err();
+            assert_eq!(error.code(), expected, "execute");
+            let control = ControlPlanRequest {
+                session_token: token.into(),
+                action: "cancel_all".into(),
+                ..Default::default()
+            };
+            let error = svc.control_plan(Request::new(control)).await.unwrap_err();
+            assert_eq!(error.code(), expected, "control_plan");
+            let cancel = CancelAllRequest {
+                session_token: token.into(),
+            };
+            let error = svc.cancel_all(Request::new(cancel)).await.unwrap_err();
+            assert_eq!(error.code(), expected, "cancel_all_plans");
+
+            let incoming =
+                tonic::transport::server::TcpIncoming::bind("127.0.0.1:0".parse().unwrap())
+                    .unwrap();
+            let url = format!("http://{}", incoming.local_addr().unwrap());
+            let server = tokio::spawn(
+                tonic::transport::Server::builder()
+                    .add_service(RobonixSystemExecutorExecuteStreamServer::new(svc))
+                    .serve_with_incoming(incoming),
+            );
+            let mut client = RobonixSystemExecutorExecuteStreamClient::connect(url)
+                .await
+                .unwrap();
+            let start = ExecuteStreamInput {
+                message_kind: EXECUTE_STREAM_START,
+                plan_id: "stream".into(),
+                auth_session_token: token.into(),
+                ..Default::default()
+            };
+            let error = client
+                .execute_stream(tokio_stream::iter([start]))
+                .await
+                .unwrap_err();
+            assert_eq!(error.code(), expected, "execute_stream");
+            server.abort();
+        }
+        atlas_server.abort();
+    }
+
+    /// Supplies authenticated account roles over Keystone's profile RPC.
+    struct TestProfiles;
+
+    #[tonic::async_trait]
+    impl crate::pb::contracts::robonix_system_keystone_get_profile_server::RobonixSystemKeystoneGetProfile for TestProfiles {
+        async fn get_profile(
+            &self,
+            request: Request<crate::pb::keystone::GetProfileRequest>,
+        ) -> Result<tonic::Response<crate::pb::keystone::GetProfileResponse>, Status> {
+            let token = request.into_inner().session_token;
+            let role = match token.as_str() {
+                "test-admin" => "admin",
+                "test-operator" => "user",
+                _ => return Err(Status::unauthenticated("invalid session")),
+            };
+            Ok(tonic::Response::new(crate::pb::keystone::GetProfileResponse {
+                user: Some(crate::pb::keystone::User {
+                    user_id: role.into(),
+                    roles: vec![role.into()],
+                    ..Default::default()
+                }),
+            }))
+        }
+    }
+
+    #[tokio::test]
+    async fn keystone_controls_executor_admission_and_sentinel_rule_replacement() {
+        use crate::pb::contracts::robonix_system_keystone_get_profile_server::RobonixSystemKeystoneGetProfileServer;
+        use crate::pb::contracts::robonix_system_sentinel_replace_rules_server::RobonixSystemSentinelReplaceRules;
+        use crate::pb::sentinel::ReplaceRulesRequest;
+        use crate::sentinel_runtime::{SentinelRuntime, SentinelServiceImpl};
+
+        let addr = reserve_address();
+        let atlas_server = tokio::spawn(serve_atlas(Arc::new(AtlasRegistry::default()), addr));
+        let mut atlas =
+            AtlasClient::connect_with_retry(addr.to_string(), 50, Duration::from_millis(10))
+                .await
+                .unwrap();
+        let incoming =
+            tonic::transport::server::TcpIncoming::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let profile_addr = incoming.local_addr().unwrap().to_string();
+        let keystone = tokio::spawn(
+            tonic::transport::Server::builder()
+                .add_service(RobonixSystemKeystoneGetProfileServer::new(TestProfiles))
+                .serve_with_incoming(incoming),
+        );
+        let provider_id =
+            std::env::var("ROBONIX_KEYSTONE_PROVIDER_ID").unwrap_or_else(|_| "keystone".into());
+        atlas
+            .register_service(&provider_id, "robonix/system/keystone", "")
+            .await
+            .unwrap();
+        atlas
+            .declare_capability(
+                &provider_id,
+                "robonix/system/keystone/get_profile",
+                robonix_atlas::pb::Transport::Grpc,
+                &profile_addr,
+                robonix_atlas::client::grpc_params(
+                    "capabilities/system/keystone/get_profile.v1.toml",
+                    "robonix.contracts.RobonixSystemKeystoneGetProfile",
+                    "/robonix.contracts.RobonixSystemKeystoneGetProfile/GetProfile",
+                ),
+            )
+            .await
+            .unwrap();
+
+        let path =
+            std::env::temp_dir().join(format!("executor-rules-{}.json", uuid::Uuid::new_v4()));
+        let policy = SentinelRuntime::load(path.clone()).unwrap();
+        let executor = ExecutorServiceImpl::new(
+            atlas.clone(),
+            "executor".into(),
+            policy.clone(),
+            true,
+            Arc::new(VerificationPolicy::new(false, vec![])),
+        );
+        let sentinel = SentinelServiceImpl::new(atlas, policy);
+        let plan = Plan {
+            plan_id: "admission".into(),
+            auth_session_token: "test-expired".into(),
+            nodes: vec![RtdlNode {
+                op_id: "root".into(),
+                description: "sequence".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let status = executor.execute(Request::new(plan)).await.unwrap_err();
+        assert_eq!(status.code(), tonic::Code::Unauthenticated);
+        let rules_json = r#"[{"id":"maintenance","effect":"deny","conditions":{},"reason":"disabled during maintenance"}]"#;
+        let replace = |token: &str| {
+            Request::new(ReplaceRulesRequest {
+                session_token: token.into(),
+                rules_json: rules_json.into(),
+            })
+        };
+        for (token, code) in [
+            ("test-expired", tonic::Code::Unauthenticated),
+            ("test-operator", tonic::Code::PermissionDenied),
+        ] {
+            let status = sentinel.replace_rules(replace(token)).await.unwrap_err();
+            assert_eq!(status.code(), code);
+            assert!(!path.exists());
+        }
+        let accepted = sentinel
+            .replace_rules(replace("test-admin"))
+            .await
+            .unwrap()
+            .into_inner();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), accepted.rules_json);
+        std::fs::remove_file(path).unwrap();
+        keystone.abort();
+        atlas_server.abort();
+    }
+
+    #[tokio::test]
+    async fn sentinel_denial_stops_dispatch_after_argument_evaluation() {
+        let addr = reserve_address();
+        let server = tokio::spawn(serve_atlas(Arc::new(AtlasRegistry::default()), addr));
+        let atlas =
+            AtlasClient::connect_with_retry(addr.to_string(), 50, Duration::from_millis(10))
+                .await
+                .unwrap();
+        let path =
+            std::env::temp_dir().join(format!("sentinel-deny-{}.json", uuid::Uuid::new_v4()));
+        std::fs::write(
+            &path,
+            r#"[{
+            "id":"protect-plan","effect":"deny","reason":"matched protected plan",
+            "conditions":{"contract":"robonix/system/executor/builtin/cancel_plan",
+                "args":[{"path":"/plan_id","kind":"string","operator":"eq","value":"protected"}]}
+        }]"#,
+        )
+        .unwrap();
+        let sentinel = crate::sentinel_runtime::SentinelRuntime::load(path.clone()).unwrap();
+        std::fs::remove_file(path).unwrap();
+        let executor = ExecutorServiceImpl::new(
+            atlas,
+            "executor".into(),
+            sentinel,
+            false,
+            Arc::new(VerificationPolicy::new(false, vec![])),
+        );
+        executor
+            .runtime
+            .register_plan("protected", Default::default())
+            .await
+            .unwrap();
+
+        let node = |op: &str, bind: &str, args: &str| RtdlNode {
+            node_kind: RTDL_DO,
+            op_id: op.into(),
+            description: op.into(),
+            bind: bind.into(),
+            call: Some(CapabilityCall {
+                call_id: op.into(),
+                provider_id: "executor".into(),
+                contract_id: format!("robonix/system/executor/builtin/{op}"),
+                args_json: args.into(),
+            }),
+            ..Default::default()
+        };
+        let plan = Plan {
+            plan_id: "check-policy".into(),
+            nodes: vec![
+                RtdlNode {
+                    node_kind: RTDL_SEQUENCE,
+                    op_id: "root".into(),
+                    description: "read then cancel".into(),
+                    children: vec![1, 2],
+                    ..Default::default()
+                },
+                node("get_plan_status", "status", r#"{"plan_id":"protected"}"#),
+                node(
+                    "cancel_plan",
+                    "",
+                    r#"{"plan_id":{"var":"status","path":["plan_id"]},"wait_ms":1}"#,
+                ),
+            ],
+            ..Default::default()
+        };
+        let mut events = executor
+            .execute(Request::new(plan))
+            .await
+            .unwrap()
+            .into_inner();
+        let mut denial = None;
+        while let Some(event) = events.next().await {
+            if let Some(result) = event
+                .unwrap()
+                .node_state
+                .and_then(|state| state.leaf_result)
+                && result.call_id == "cancel_plan"
+            {
+                assert!(!result.success);
+                denial = Some(result.error);
+            }
+        }
+        assert_eq!(
+            denial.as_deref(),
+            Some("Sentinel denied capability call by rule 'protect-plan': matched protected plan")
+        );
+        assert!(!executor.runtime.is_cancelled("protected").await);
+        server.abort();
     }
 
     /// A sequence uses the same verification policy inside and outside a loop.
@@ -674,6 +977,8 @@ mod scheduling_tests {
             let svc = ExecutorServiceImpl::new(
                 atlas,
                 "executor".into(),
+                crate::sentinel_runtime::SentinelRuntime::for_test(),
+                false,
                 Arc::new(VerificationPolicy::new(
                     overlap,
                     vec![VerificationRule {
@@ -889,6 +1194,8 @@ mod scheduling_tests {
         let service = ExecutorServiceImpl::new(
             atlas,
             "executor".into(),
+            crate::sentinel_runtime::SentinelRuntime::for_test(),
+            false,
             Arc::new(VerificationPolicy::new(
                 true,
                 vec![VerificationRule {
@@ -903,6 +1210,7 @@ mod scheduling_tests {
             plan_id: "overlap-plan".into(),
             session_id: "test".into(),
             round: 0,
+            auth_session_token: String::new(),
             nodes: vec![
                 RtdlNode {
                     node_kind: RTDL_SEQUENCE,

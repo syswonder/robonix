@@ -1,4 +1,5 @@
 # Read the current robot-local wake-word interaction state.
+string session_token  # Keystone session of the account reading its status
 ---
 bool enabled
 string state

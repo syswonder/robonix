@@ -1,3 +1,4 @@
+import json
 import os
 import subprocess
 import unittest
@@ -47,6 +48,27 @@ class WebotsDeployConfigTest(unittest.TestCase):
             self.document["system"]["vitals"]["listen"],
             self.document["system"]["soma"].get("listen", "127.0.0.1:50091"),
         )
+
+    def test_quickstart_accepts_tasks_without_login(self):
+        system = self.document["system"]
+        self.assertNotIn("keystone", system)
+        for name in ("executor", "pilot", "liaison"):
+            self.assertFalse(system[name].get("require_keystone", False), name)
+        self.assertNotIn("sentinel_rules_seed", system["executor"])
+
+    def test_sentinel_demo_requires_login_and_seeds_rules(self):
+        focused = yaml.safe_load(
+            (ROOT / "robonix_manifest.sentinel-demo.yaml").read_text()
+        )
+        self.assertEqual(focused["system"]["keystone"]["listen"], "127.0.0.1:50095")
+        executor = focused["system"]["executor"]
+        self.assertTrue(executor["require_keystone"])
+        self.assertEqual(executor["sentinel_listen"], "127.0.0.1:50062")
+        self.assertEqual(executor["sentinel_rules"], "${HOME}/.robonix/data/sentinel-rules.json")
+        seed = ROOT / executor["sentinel_rules_seed"]
+        rules = json.loads(seed.read_text())
+        self.assertTrue(rules)
+        self.assertEqual(len({rule["id"] for rule in rules}), len(rules))
 
     def test_documented_config_specs_exist(self):
         for relative in (

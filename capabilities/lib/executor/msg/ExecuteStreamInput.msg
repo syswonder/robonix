@@ -22,3 +22,6 @@ pilot/RtdlNode node
 # CLOSE uses node_index, exactly once per operator, innermost first.
 # END requires a root and all operators closed. Invalid input terminates with
 # invalid_argument; capability failures remain ordinary RtdlEvent messages.
+
+# START only. Executor consumes the Keystone credential before admitting the plan.
+string auth_session_token

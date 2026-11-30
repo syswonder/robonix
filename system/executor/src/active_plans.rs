@@ -3,6 +3,7 @@
 
 use crate::pb::pilot::rtdl_node_state::RtdlNodeStateEnum;
 use crate::pb::pilot::{CapabilityCall, CapabilityCallResult, Plan, RtdlNode};
+use crate::sentinel_runtime::SentinelIdentity;
 use robonix_atlas::client::channel::Channel;
 use robonix_scribe::warn;
 use serde::Deserialize;
@@ -11,7 +12,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::Mutex;
 
-const DEFAULT_CANCEL_WAIT_MS: u64 = 5_000;
+pub(crate) const DEFAULT_CANCEL_WAIT_MS: u64 = 5_000;
 
 /// Shared active-plan state used for progress queries and cancellation.
 #[derive(Clone, Default)]
@@ -35,6 +36,9 @@ pub struct RunningAsyncCall {
 
 /// Mutable progress and cancellation state retained for one active plan.
 struct PlanRun {
+    /// Keystone identity that submitted the plan, used to authorize its controls.
+    owner: SentinelIdentity,
+    /// Variables bound during execution.
     context: crate::execution_context::ExecutionContext,
     /// Whether cancellation has been requested, even if calls are still draining.
     cancelled: bool,
@@ -136,7 +140,11 @@ impl PlanRuntime {
     }
 
     /// Reserve a plan for either execution RPC without replacing an active execution.
-    pub async fn register_plan(&self, plan_id: &str) -> Result<(), String> {
+    pub async fn register_plan(
+        &self,
+        plan_id: &str,
+        owner: SentinelIdentity,
+    ) -> Result<(), String> {
         let mut plans = self.inner.lock().await;
         if !self.is_accepting_plans() {
             return Err("Executor is not accepting plans; activate it before executing".into());
@@ -147,6 +155,7 @@ impl PlanRuntime {
         plans.insert(
             plan_id.into(),
             PlanRun {
+                owner,
                 context: Default::default(),
                 cancelled: false,
                 running_async: HashMap::new(),
@@ -374,41 +383,53 @@ impl PlanRuntime {
     /// executor loop, and currently running async capability calls receive their
     /// required `<contract_id>/cancel` call. Synchronous calls already in
     /// progress are allowed to return naturally.
-    pub async fn cancel_plan_builtin(&self, call: &CapabilityCall) -> CapabilityCallResult {
+    pub async fn cancel_plan_builtin(
+        &self,
+        call: &CapabilityCall,
+        caller_plan_id: &str,
+    ) -> CapabilityCallResult {
         let args: CancelPlanArgs = match serde_json::from_str(&call.args_json) {
             Ok(args) => args,
             Err(e) => return error_result(call, format!("invalid cancel_plan args: {e}")),
         };
-        let (_, output) = self
+        let Some(caller) = self
+            .inner
+            .lock()
+            .await
+            .get(caller_plan_id)
+            .map(|run| run.owner.clone())
+        else {
+            return error_result(call, "calling plan is no longer active".into());
+        };
+        match self
             .cancel_plan_control(
+                &caller,
                 &args.plan_id,
                 args.wait_ms.unwrap_or(DEFAULT_CANCEL_WAIT_MS),
             )
-            .await;
-        CapabilityCallResult {
-            call_id: call.call_id.clone(),
-            provider_id: call.provider_id.clone(),
-            contract_id: call.contract_id.clone(),
-            success: true,
-            output,
-            error: String::new(),
+            .await
+        {
+            Ok((_, output)) => ok_result(call, output),
+            Err(status) => error_result(call, status.message().to_owned()),
         }
     }
 
     /// Out-of-band target cancellation used by Pilot meta ops and the legacy
     /// builtin wrapper. Returns whether the plan reached terminal state before
     /// the deadline plus a stable, idempotent message.
-    pub async fn cancel_plan_control(&self, plan_id: &str, wait_ms: u64) -> (bool, String) {
-        let snapshot = match self.begin_cancel(plan_id).await {
-            Ok(snapshot) => snapshot,
-            Err(_) => {
-                return (
-                    true,
-                    format!(
-                        "RTDL plan '{plan_id}' is not running (already finished or cancelled); nothing to cancel."
-                    ),
-                );
-            }
+    pub async fn cancel_plan_control(
+        &self,
+        caller: &SentinelIdentity,
+        plan_id: &str,
+        wait_ms: u64,
+    ) -> Result<(bool, String), tonic::Status> {
+        let Some(snapshot) = self.begin_cancel(caller, plan_id).await? else {
+            return Ok((
+                true,
+                format!(
+                    "RTDL plan '{plan_id}' is not running (already finished or cancelled); nothing to cancel."
+                ),
+            ));
         };
         let mut cancel_errors = Vec::new();
         for running in &snapshot.async_calls {
@@ -433,25 +454,16 @@ impl PlanRuntime {
             message.push_str(" Some async cancel requests failed: ");
             message.push_str(&cancel_errors.join("; "));
         }
-        (completed, message)
+        Ok((completed, message))
     }
 
-    /// Cancel every active plan and make best-effort cancel calls for running async work.
-    pub async fn cancel_all_plans(&self) -> bool {
-        let (_, completed) = self
-            .cancel_all_plans_except(None, DEFAULT_CANCEL_WAIT_MS)
-            .await;
-        completed
-    }
-
-    /// Cancel every active plan except an optional control plan and wait for
-    /// the targets to leave the active table.
-    pub async fn cancel_all_plans_except(
+    /// Cancel all active plans and wait for their local completion.
+    pub async fn cancel_all_plans(
         &self,
-        except_plan_id: Option<&str>,
+        caller: &SentinelIdentity,
         wait_ms: u64,
-    ) -> (usize, bool) {
-        let snapshot = self.begin_cancel_all(except_plan_id).await;
+    ) -> Result<(usize, bool), tonic::Status> {
+        let snapshot = self.begin_cancel_all(caller).await?;
         let target_count = snapshot.plan_ids.len();
         let mut confirmed = true;
         for running in &snapshot.async_calls {
@@ -466,7 +478,7 @@ impl PlanRuntime {
         let completed = self
             .wait_until_all_inactive(&snapshot.plan_ids, wait_ms)
             .await;
-        (
+        Ok((
             target_count,
             completed
                 && confirmed
@@ -474,7 +486,7 @@ impl PlanRuntime {
                     .async_calls
                     .iter()
                     .all(|call| call.channel.is_closed()),
-        )
+        ))
     }
 
     /// Mark a plan cancelled and return the state needed by `cancel_plan`.
@@ -482,42 +494,56 @@ impl PlanRuntime {
     /// This pure runtime step is separated from atlas/MCP cancel calls so tests
     /// can cover unknown-plan and cancellation-state behavior without a live
     /// atlas server.
-    async fn begin_cancel(&self, plan_id: &str) -> Result<CancelSnapshot, String> {
+    async fn begin_cancel(
+        &self,
+        caller: &SentinelIdentity,
+        plan_id: &str,
+    ) -> Result<Option<CancelSnapshot>, tonic::Status> {
         let mut plans = self.inner.lock().await;
         let Some(run) = plans.get_mut(plan_id) else {
-            return Err(format!("unknown plan_id '{plan_id}'"));
+            return Ok(None);
         };
+        if !caller.is_admin() && caller.user_id != run.owner.user_id {
+            return Err(tonic::Status::permission_denied(
+                "only the plan owner or an administrator may cancel it",
+            ));
+        }
         run.cancelled = true;
         self.changed.notify_waiters();
-        Ok(CancelSnapshot {
+        Ok(Some(CancelSnapshot {
             async_calls: run
                 .running_async
                 .drain()
                 .map(|(_, running)| running)
                 .collect(),
-        })
+        }))
     }
 
     /// Mark every active plan cancelled and drain their async cancel sets into
     /// one snapshot. Provider cancel calls happen after the runtime lock is
     /// released by `cancel_all_plans`.
-    async fn begin_cancel_all(&self, except_plan_id: Option<&str>) -> CancelAllSnapshot {
+    async fn begin_cancel_all(
+        &self,
+        caller: &SentinelIdentity,
+    ) -> Result<CancelAllSnapshot, tonic::Status> {
         let mut plans = self.inner.lock().await;
+        if !caller.is_admin() && (caller.known || plans.values().any(|run| run.owner.known)) {
+            return Err(tonic::Status::permission_denied(
+                "administrator role is required to cancel all authenticated plans",
+            ));
+        }
         let mut async_calls = Vec::new();
         let mut plan_ids = Vec::new();
         for (plan_id, run) in plans.iter_mut() {
-            if except_plan_id == Some(plan_id.as_str()) {
-                continue;
-            }
             run.cancelled = true;
             plan_ids.push(plan_id.clone());
             async_calls.extend(run.running_async.drain().map(|(_, running)| running));
         }
         self.changed.notify_waiters();
-        CancelAllSnapshot {
+        Ok(CancelAllSnapshot {
             async_calls,
             plan_ids,
-        }
+        })
     }
 
     async fn wait_until_inactive(&self, plan_id: &str, wait_ms: u64) -> bool {
@@ -609,63 +635,94 @@ mod tests {
         let runtime = PlanRuntime::default();
         let (closed, registered) = tokio::join!(
             runtime.close_admission(),
-            runtime.register_plan("racing-plan")
+            runtime.register_plan("racing-plan", Default::default())
         );
         assert_ne!(closed.is_ok(), registered.is_ok());
         if registered.is_ok() {
             runtime.complete_plan("racing-plan").await;
             runtime.close_admission().await.unwrap();
         }
-        assert!(runtime.register_plan("inactive-plan").await.is_err());
+        assert!(
+            runtime
+                .register_plan("inactive-plan", Default::default())
+                .await
+                .is_err()
+        );
         runtime.open_admission().await;
-        runtime.register_plan("reactivated-plan").await.unwrap();
+        runtime
+            .register_plan("reactivated-plan", Default::default())
+            .await
+            .unwrap();
         assert!(runtime.close_admission().await.is_err());
     }
 
     #[tokio::test]
-    async fn begin_cancel_unknown_plan_fails() {
+    async fn cancellation_requires_the_owner_or_an_administrator() {
         let runtime = PlanRuntime::default();
-        let err = match runtime.begin_cancel("missing").await {
-            Ok(_) => panic!("missing plan should not cancel"),
-            Err(err) => err,
+        let owner = SentinelIdentity {
+            known: true,
+            user_id: "owner".into(),
+            roles: vec![],
         };
-        assert!(err.contains("unknown plan_id"));
-    }
-
-    #[tokio::test]
-    async fn registered_plan_starts_uncancelled_then_flips() {
-        let runtime = PlanRuntime::default();
-        runtime.register_plan("p").await.unwrap();
-        assert!(!runtime.is_cancelled("p").await);
-
-        runtime.begin_cancel("p").await.unwrap();
-
-        assert!(runtime.is_cancelled("p").await);
-    }
-
-    #[tokio::test]
-    async fn begin_cancel_all_marks_every_plan() {
-        let runtime = PlanRuntime::default();
-        runtime.register_plan("p1").await.unwrap();
-        runtime.register_plan("p2").await.unwrap();
-        let snapshot = runtime.begin_cancel_all(None).await;
-
-        assert!(snapshot.async_calls.is_empty());
-        assert!(runtime.is_cancelled("p1").await);
-        assert!(runtime.is_cancelled("p2").await);
-    }
-
-    #[tokio::test]
-    async fn begin_cancel_all_excludes_control_plan() {
-        let runtime = PlanRuntime::default();
-        runtime.register_plan("task").await.unwrap();
-        runtime.register_plan("control").await.unwrap();
-
-        let snapshot = runtime.begin_cancel_all(Some("control")).await;
-
-        assert_eq!(snapshot.plan_ids, vec!["task"]);
+        let other = SentinelIdentity {
+            known: true,
+            user_id: "other".into(),
+            roles: vec![],
+        };
+        let admin = SentinelIdentity {
+            known: true,
+            user_id: "admin".into(),
+            roles: vec!["admin".into()],
+        };
+        let anonymous = SentinelIdentity::default();
+        runtime.register_plan("task", owner.clone()).await.unwrap();
+        runtime
+            .register_plan("guest", anonymous.clone())
+            .await
+            .unwrap();
+        runtime.register_plan("other", other.clone()).await.unwrap();
+        for caller in [&anonymous, &other] {
+            assert_eq!(
+                runtime
+                    .cancel_plan_control(caller, "task", 0)
+                    .await
+                    .unwrap_err()
+                    .code(),
+                tonic::Code::PermissionDenied
+            );
+            assert_eq!(
+                runtime
+                    .cancel_all_plans(caller, 0)
+                    .await
+                    .unwrap_err()
+                    .code(),
+                tonic::Code::PermissionDenied
+            );
+        }
+        let call = status_call(r#"{"plan_id":"task","wait_ms":1}"#);
+        assert!(!runtime.cancel_plan_builtin(&call, "other").await.success);
+        assert!(!runtime.is_cancelled("task").await);
+        assert!(!runtime.is_cancelled("guest").await);
+        assert!(runtime.cancel_plan_builtin(&call, "task").await.success);
         assert!(runtime.is_cancelled("task").await);
-        assert!(!runtime.is_cancelled("control").await);
+        assert_eq!(runtime.cancel_all_plans(&admin, 0).await.unwrap().0, 3);
+        assert!(runtime.is_cancelled("other").await);
+        assert!(
+            runtime
+                .cancel_plan_control(&owner, "missing", 0)
+                .await
+                .unwrap()
+                .0
+        );
+    }
+
+    #[tokio::test]
+    async fn anonymous_control_can_cancel_anonymous_plans() {
+        let runtime = PlanRuntime::default();
+        let caller = SentinelIdentity::default();
+        runtime.register_plan("task", caller.clone()).await.unwrap();
+        assert_eq!(runtime.cancel_all_plans(&caller, 0).await.unwrap().0, 1);
+        assert!(runtime.is_cancelled("task").await);
     }
 
     fn status_call(args_json: &str) -> CapabilityCall {
@@ -682,7 +739,10 @@ mod tests {
     async fn get_plan_status_reports_ops_states() {
         use crate::pb::pilot::{Plan, RtdlNode};
         let runtime = PlanRuntime::default();
-        runtime.register_plan("p").await.unwrap();
+        runtime
+            .register_plan("p", Default::default())
+            .await
+            .unwrap();
         let plan = Plan {
             plan_id: "p".into(),
             session_id: "s".into(),
@@ -711,6 +771,7 @@ mod tests {
                     ..Default::default()
                 },
             ],
+            auth_session_token: String::new(),
         };
         runtime.record_plan_ops(&plan).await;
         runtime
@@ -737,7 +798,10 @@ mod tests {
         assert!(empty.output.contains(r#""count":0"#));
 
         use crate::pb::pilot::{Plan, RtdlNode};
-        runtime.register_plan("p1").await.unwrap();
+        runtime
+            .register_plan("p1", Default::default())
+            .await
+            .unwrap();
         runtime
             .record_plan_ops(&Plan {
                 plan_id: "p1".into(),
@@ -752,9 +816,13 @@ mod tests {
                     description: "drive to the kitchen".into(),
                     ..Default::default()
                 }],
+                auth_session_token: String::new(),
             })
             .await;
-        runtime.register_plan("p2").await.unwrap();
+        runtime
+            .register_plan("p2", Default::default())
+            .await
+            .unwrap();
         let r = runtime.get_all_plans_builtin(&status_call("{}")).await;
         assert!(r.success);
         assert!(r.output.contains(r#""count":2"#));

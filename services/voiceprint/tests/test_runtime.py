@@ -233,6 +233,36 @@ class EnrollmentMigrationTest(unittest.TestCase):
 
 
 class EnrolledDBConcurrencyTest(unittest.TestCase):
+    def test_perfect_match_confidence_stays_in_the_cosine_domain(self):
+        module, _ = _load_service()
+        with tempfile.TemporaryDirectory() as tmp:
+            db = module.EnrolledDB(Path(tmp) / "enrolled.json")
+            vector = np.asarray([1.0, 1.0], dtype=np.float32)
+            db.enroll("alice", "Alice", vector)
+            self.assertEqual(db.identify(vector, 1.0), ("alice", "Alice", 1.0, True))
+
+    def test_replacement_preserves_other_speakers_and_rolls_back_on_failure(self):
+        module, _ = _load_service()
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "enrolled.json"
+            db = module.EnrolledDB(path)
+            alice = np.asarray([1.0, 0.0])
+            bob = np.asarray([0.0, 1.0])
+            changed = np.asarray([-1.0, 0.0])
+            db.enroll("alice", "Alice", alice)
+            db.enroll("bob", "Bob", bob)
+            self.assertFalse(db.enroll_unique("alice", "Bob", changed, 0.5, True)[0])
+            self.assertFalse(db.enroll_unique("alice", "Alice", bob, 0.5, True)[0])
+            self.assertFalse(db.enroll_unique("alice", "Alice", changed, 0.5)[0])
+            with patch.object(db, "_save_locked", side_effect=OSError("disk full")):
+                with self.assertRaisesRegex(OSError, "disk full"):
+                    db.enroll_unique("alice", "Alice", changed, 0.5, True)
+            self.assertEqual(db.identify(alice, 0.5), ("alice", "Alice", 1.0, True))
+            self.assertTrue(db.enroll_unique("alice", "Alice", changed, 0.5, True)[0])
+            reopened = module.EnrolledDB(path)
+            self.assertEqual(reopened.identify(changed, 0.5), ("alice", "Alice", 1.0, True))
+            self.assertEqual(reopened.identify(bob, 0.5), ("bob", "Bob", 1.0, True))
+
     def test_concurrent_duplicate_id_enrollment_persists_only_one(self) -> None:
         module, _ = _load_service()
         with tempfile.TemporaryDirectory() as tmp:
