@@ -59,6 +59,8 @@ class OutdoorScene:
     async def navigation_idle(self):
         if self.navigation and self.navigation.execution_enabled:
             nav = await asyncio.to_thread(self.navigation.status)
+            if nav.get('heading_calibration', {}).get('active'):
+                raise ValueError('请先停止航向校准')
             task = nav.get("task") or {}
             if task.get("state") in ("accepted","planning","navigating","replanning","canceling"):
                 raise ValueError("Cancel navigation and confirm stop before changing maps")
@@ -209,14 +211,22 @@ class OutdoorScene:
 
     async def operation(self, request):
         op = request.path_params["op"]
-        if op not in ("capture", "preview_merge", "apply_merge", "plan_route", "execute", "cancel", "chassis"):
+        if op not in ("capture", "preview_merge", "apply_merge", "plan_route", "execute", "cancel", "chassis", "heading-calibration"):
             return JSONResponse(dict(ok=False, detail="Unknown outdoor operation"), status_code=404)
         try:
             body = await request.json()
             if not isinstance(body, dict):
                 raise ValueError("Expected an object")
             async with self.lock:
-                if op == "chassis":
+                if op == 'heading-calibration':
+                    if not self.navigation:
+                        raise ValueError('此部署未启用航向校准')
+                    if body.get('action') in ('prepare', 'start'):
+                        mapping = await asyncio.to_thread(self.clients.outdoor, 'status')
+                        if not mapping.get('ok') or (mapping.get('session') or {}).get('state') in ('recording', 'paused'):
+                            raise ValueError('请先结束地图采集')
+                    result = await asyncio.to_thread(self.navigation.calibrate_heading, body)
+                elif op == "chassis":
                     if not self.navigation:
                         raise ValueError("Outdoor execution is not configured")
                     result = await asyncio.to_thread(self.navigation.control_chassis, body)
@@ -243,6 +253,11 @@ class OutdoorScene:
                         while len(self.previews)>16:self.previews.popitem(last=False)
                         result["preview_id"] = token
                     if result.get("ok") and op == "capture" and body.get("action") == "start" and body.get("new_map"):
+                        self.startup_map_loaded = True
+                        self.binding.clear()
+                        self.binding.update(map_type="outdoor", map_id=None, mode="mapping")
+                        if self.annotations:
+                            self.annotations.rebind(".live-outdoor-" + uuid.uuid4().hex)
                         self.hold["reason"] = "An outdoor draft is being collected; load a saved map before editing semantics"
             return JSONResponse(result, status_code=200 if result.get("ok") else 409)
         except (ValueError, KeyError) as error:
