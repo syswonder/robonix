@@ -8,6 +8,25 @@ from starlette.testclient import TestClient
 from scene_service.state.object_registry import ObjectRegistry
 
 
+def test_new_capture_clears_old_binding_and_annotations(tmp_path):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from starlette.applications import Starlette
+    from scene_service.outdoor import OutdoorScene
+    from scene_service.annotations import AnnotationStore
+    annotations = AnnotationStore(str(tmp_path), map_id='old-map')
+    binding = {'map_type':'outdoor', 'map_id':'old-map', 'version':'old'}
+    clients = SimpleNamespace(outdoor=Mock(return_value={'ok':True}))
+    facade = OutdoorScene(clients, binding, annotations, None, None, asyncio.Lock(), {})
+    with TestClient(Starlette(routes=facade.routes(lambda: 'outdoor'))) as client:
+        response = client.post('/api/outdoor/capture', json={'action':'start', 'new_map':True,
+                                                           'discard_draft':True})
+    assert response.status_code == 200
+    assert binding == {'map_type':'outdoor', 'map_id':None, 'mode':'mapping'}
+    assert annotations.map_id.startswith('.live-outdoor-')
+    assert facade.startup_map_loaded
+
+
 def test_manual_chassis_control_requires_post_and_preserves_feedback():
     from types import SimpleNamespace
     from unittest.mock import Mock
