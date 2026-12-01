@@ -19,6 +19,33 @@ class OutdoorScene:
         self.registry, self.lock, self.hold = registry, lock, hold
         self.navigation = navigation
         self.previews = OrderedDict()
+        self.startup_map_loaded = False
+
+    async def load_latest_on_startup(self):
+        """启动时选最近保存的实采地图；成功后不再自动切图。"""
+        if self.startup_map_loaded:
+            return
+        # 保留混合部署中用户选择的室内地图。
+        if self.binding.get("map_type") == "indoor":
+            self.startup_map_loaded = True
+            return
+        async with self.lock:
+            listing = await asyncio.to_thread(self.clients.list)
+            if not listing.get("ok"):
+                raise ValueError(listing.get("detail") or "Map provider unavailable")
+            maps = [m for m in listing.get("maps", [])
+                    if m.get("map_type") == "outdoor" and m.get("spatial_ok", True)]
+            if not maps:
+                self.hold["reason"] = "没有已保存的室外地图，请先采样并保存"
+                return
+            sampled = [m for m in maps if m.get("recordings")]
+            candidates = sampled or [m for m in maps if m.get("map_id") != "example-campus"] or maps
+            latest = max(candidates, key=lambda m: (float(m.get("updated") or 0), m["map_id"]))
+            result = await self.load(latest["map_id"], {})
+            if result.status_code != 200:
+                raise ValueError(json.loads(result.body).get("detail", "Map loading failed"))
+            self.startup_map_loaded = True
+            logging.getLogger(__name__).info("自动加载室外地图：%s", latest["map_id"])
 
     async def idle(self):
         state = await asyncio.to_thread(self.clients.outdoor, "status")
@@ -90,6 +117,7 @@ class OutdoorScene:
     async def watch(self):
         while True:
             try:
+                await self.load_latest_on_startup()
                 await self.synchronize()
             except Exception as error:
                 self.hold["reason"] = str(error)
@@ -131,6 +159,7 @@ class OutdoorScene:
                 navigation["detail"] = str(error)
         return JSONResponse(dict(ok=status.get("ok", False), status=status, map=snapshot,
             draft=draft, capture_pose=capture_pose, is_active=matches, binding=dict(self.binding),
+            map_hold_reason=self.hold.get("reason"),
             navigation=navigation,
             places=[dict(name=a["name"],x=a["points"][0][0],y=a["points"][0][1],enabled=not a.get("stale"))
                     for a in (self.annotations.list_json() if matches and self.annotations else []) if a["kind"]=="poi"],
@@ -180,14 +209,18 @@ class OutdoorScene:
 
     async def operation(self, request):
         op = request.path_params["op"]
-        if op not in ("capture", "preview_merge", "apply_merge", "plan_route", "execute", "cancel"):
+        if op not in ("capture", "preview_merge", "apply_merge", "plan_route", "execute", "cancel", "chassis"):
             return JSONResponse(dict(ok=False, detail="Unknown outdoor operation"), status_code=404)
         try:
             body = await request.json()
             if not isinstance(body, dict):
                 raise ValueError("Expected an object")
             async with self.lock:
-                if op == "execute":
+                if op == "chassis":
+                    if not self.navigation:
+                        raise ValueError("Outdoor execution is not configured")
+                    result = await asyncio.to_thread(self.navigation.control_chassis, body)
+                elif op == "execute":
                     result = await self.execute(body)
                 elif op == "cancel":
                     if not self.navigation:
@@ -274,6 +307,7 @@ class OutdoorScene:
             return JSONResponse(dict(ok=False, detail="Loaded route identity/version did not match"), status_code=502)
         status = await asyncio.to_thread(self.clients.outdoor, "status")
         await self.bind(snapshot, status)
+        self.startup_map_loaded = True
         return JSONResponse(dict(ok=True, detail="Outdoor route map ready", map_id=map_id,
                                  version=snapshot["version"]))
 

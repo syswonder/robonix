@@ -512,11 +512,11 @@ def _nav(active: str, map_type: str = "indoor") -> str:
 
     items = ['<div class="nav-group"><div class="nav-head" '
              'data-i18n="nav.group.live">current map</div>']
-    live_links = ("/outdoor", "/regions") if map_type == "outdoor" else _NAV_LIVE_MAP
+    live_links = ("/outdoor",) if map_type == "outdoor" else _NAV_LIVE_MAP
     items += [link(href) for href in live_links]
     items.append("</div>")
     items += [link(href) for href, _, _ in _NAV_LINKS
-              if href not in live_links and (map_type == "indoor" or href not in ("/", "/2d"))]
+              if href not in live_links and (map_type == "indoor" or href not in ("/", "/2d", "/regions"))]
     return "".join(items)
 
 
@@ -786,7 +786,11 @@ def make_app(*, registry: ObjectRegistry,
             return clients.standard("indoor", op, payload, timeout_s)
         return globals()["_map_rpc"](op, payload, timeout_s)
     def _maps_payload():
-        return clients.list() if map_providers else globals()["_maps_payload"]()
+        payload = clients.list() if map_providers else globals()["_maps_payload"]()
+        if map_meta:
+            payload["maps"] = [{**item, "name": map_meta.display_name(item["map_id"])}
+                               for item in payload.get("maps", [])]
+        return payload
 
     # /api/camera: one encode at a time, reused for a short interval.
     camera_preview_lock = asyncio.Lock()
@@ -998,6 +1002,26 @@ def make_app(*, registry: ObjectRegistry,
 
     async def maps_list(_request) -> JSONResponse:
         return JSONResponse(await asyncio.to_thread(_maps_payload))
+
+    async def maps_rename(request):
+        body = await _anno_body(request)
+        if body is None or not isinstance(body.get("map_id"), str):
+            return _anno_error(400, "map_id is required")
+        if map_meta is None:
+            return _anno_error(503, "Map metadata storage is unavailable")
+        async with ops_lock:
+            listing = await asyncio.to_thread(_maps_payload)
+            if not listing.get("ok"):
+                return _anno_error(503, listing.get("detail") or "Map list unavailable")
+            if not any(item["map_id"] == body["map_id"] for item in listing.get("maps", [])):
+                return _anno_error(404, "Map does not exist")
+            try:
+                await asyncio.to_thread(map_meta.rename, body["map_id"], body.get("name"))
+            except ValueError as error:
+                return _anno_error(400, str(error))
+            except OSError as error:
+                return _anno_error(503, str(error))
+        return JSONResponse({"ok": True, "name": body["name"].strip()})
 
     def _map_exists_in_payload(payload: dict, map_id: str) -> tuple[bool, dict]:
         for item in payload.get("maps", []):
@@ -1940,6 +1964,7 @@ def make_app(*, registry: ObjectRegistry,
         Route("/cam", cam, methods=["GET"]),
         Route("/camera-viewer/{path:path}", camera_viewer, methods=["GET", "POST"]),
         Route("/maps", maps_page, methods=["GET"]),
+        Route("/api/maps/rename", maps_rename, methods=["POST"]),
         Route("/logs", logs_page, methods=["GET"]),
         Route("/api/logs", logs_api, methods=["GET"]),
         Route("/api/maps/{map_id}/preview", map_preview, methods=["GET"]),

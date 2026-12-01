@@ -7,6 +7,11 @@ Scene maintains current environment state from observations. Memory services han
 The native annotation profile uses `OUTDOOR_SERVICE_PYTHON` for build and runtime
 when supplied by an outdoor deployment; otherwise it creates its own annotation venv.
 
+For outdoor deployments, Scene loads the most recently saved sampled map at startup,
+using each map’s `updated` timestamp. Saved maps without recordings are fallbacks.
+It retries while providers start and stops selecting automatically after a successful
+load or a manual map selection; an active indoor selection is preserved.
+
 The `/cam` page controls preview frame rate, image width and JPEG quality.
 These settings are saved in the browser and affect browser traffic; camera
 capture and robot topic publishing keep their deployment settings. Width is
@@ -996,7 +1001,9 @@ Execution is blocked until the live reference matches. Execution
 replans from the fresh localized robot position, forwards the complete reference and
 its same-route gait intervals, and displays readiness, task and gait feedback. A map
 identity change invalidates previews. Cancellation remains pending until the navigation
-service reports a terminal state. No new posture, usage-mode or manual takeover controls are added.
+service reports a terminal state.
+
+Deployments may set `outdoor_navigation.chassis_script_path` to their local chassis control script. The outdoor Details panel exposes usage-mode and gait selectors and a separate stand button. Changing a selector invokes the script immediately; posture buttons stand or crouch. Page loads and service startup send no posture or gait commands. The script must accept `--mode 0|1`, `--gait flat|stairs`, `--stand`, or `--crouch`, plus `--timeout 8`, and return zero only after chassis feedback confirms the requested state. Active navigation tasks block these manual controls.
 
 
 The navigation service stops before gait changes and waits for fresh confirmation;
@@ -1014,3 +1021,5 @@ are refused during active navigation. These integrations require field validatio
 数据超过 3 秒标注过期，过期坐标变换不用于绘制。仅打开标签页时每秒刷新，采集中也可查看。
 代价地图由导航服务通过 Atlas 能力 `robonix/service/navigation_outdoor/costmap` 提供，
 Scene 经 `outdoor_navigation` 直接读取，不需要额外配置地址。
+
+Outdoor Details shows live IMU yaw, RTK solution and receiver accuracy, fused 2σ uncertainty, and X/Y in the loaded map frame. Stale or unavailable measurements appear as unknown. The map library can rename a map for display without changing its ID, version, or localization reference. Outdoor maps are saved from the capture/merge page.
