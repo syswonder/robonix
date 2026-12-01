@@ -155,3 +155,14 @@ if __name__ == "__main__":
     test_numeric_fields_normalized_on_read()
     test_unknown_keys_dropped()
     print("\nAll tests passed!")
+
+
+def test_display_name_persists_without_changing_sidecar_and_is_deleted(tmp_path):
+    store = MapMetaStore(str(tmp_path))
+    store.write(make_meta('field', 'field__s1', 1))
+    before = store.read('field')
+    store.rename('field', '室外演示')
+    assert MapMetaStore(str(tmp_path)).display_name('field') == '室外演示'
+    assert store.read('field') == before
+    store.delete('field')
+    assert store.display_name('field') == 'field'

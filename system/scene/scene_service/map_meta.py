@@ -99,6 +99,22 @@ class MapMetaStore:
                 )
                 return None
 
+    def display_name(self, map_id: str) -> str:
+        path = self._base / f"{sanitize_map_id(map_id)}.name.json"
+        with self._lock:
+            return json.loads(path.read_text())["name"] if path.exists() else map_id
+
+    def rename(self, map_id: str, name: str) -> None:
+        if not isinstance(name, str) or not name.strip() or len(name.strip()) > 120:
+            raise ValueError("Map name must contain 1–120 characters")
+        if any(ord(c) < 32 for c in name):
+            raise ValueError("Map name cannot contain control characters")
+        path = self._base / f"{sanitize_map_id(map_id)}.name.json"
+        with self._lock:
+            tmp = path.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps({"name": name.strip()}, ensure_ascii=False))
+            os.replace(tmp, path)
+
     def next_partition(self, map_id: str) -> tuple[str, int]:
         """The next Save's token. The sequence only advances on `write`, so a
         failed Save's token is handed out again; callers clear it first."""
@@ -125,7 +141,7 @@ class MapMetaStore:
         path = self._path(map_id)
         with self._lock:
             existed = path.exists()
-            for p in (path, *self._preview_paths(map_id), self._base / f"{sanitize_map_id(map_id)}.routes.json"):
+            for p in (path, self._base / f"{sanitize_map_id(map_id)}.name.json", *self._preview_paths(map_id), self._base / f"{sanitize_map_id(map_id)}.routes.json"):
                 p.unlink(missing_ok=True)
             return existed
 

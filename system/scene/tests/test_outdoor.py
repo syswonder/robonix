@@ -8,6 +8,28 @@ from starlette.testclient import TestClient
 from scene_service.state.object_registry import ObjectRegistry
 
 
+def test_manual_chassis_control_requires_post_and_preserves_feedback():
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from starlette.applications import Starlette
+    from scene_service.outdoor import OutdoorScene
+
+    control = Mock(return_value={"ok": True, "detail": "confirmed"})
+    facade = OutdoorScene(None, {}, None, None, None, asyncio.Lock(), {},
+                          SimpleNamespace(control_chassis=control))
+    with TestClient(Starlette(routes=facade.routes(lambda: "outdoor"))) as client:
+        assert client.get('/outdoor').status_code == 200
+        assert client.get('/api/outdoor/chassis').status_code == 405
+        control.assert_not_called()
+        response = client.post('/api/outdoor/chassis', json={"action": "mode", "value": 0})
+        assert response.status_code == 200
+        control.assert_called_once_with({"action": "mode", "value": 0})
+        control.return_value = {"ok": False, "detail": "no chassis feedback"}
+        response = client.post('/api/outdoor/chassis', json={"action": "stand"})
+        assert response.status_code == 409
+        assert response.json()['detail'] == 'no chassis feedback'
+
+
 def test_navigation_poll_failure_does_not_hold_indoor_map(monkeypatch, caplog):
     from types import SimpleNamespace
     from unittest.mock import Mock
@@ -166,3 +188,63 @@ def test_costmap_http_facade_is_read_only_and_failures_are_independent(scene):
     assert cost_client.get('/api/outdoor/costmaps/invalid').status_code==404
     assert requests==['global','local']
     assert not calls
+
+
+def test_startup_loads_latest_sampled_map_once():
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from starlette.responses import JSONResponse
+    from scene_service.outdoor import OutdoorScene
+
+    maps = [dict(map_type='outdoor', map_id='old', updated=10, recordings=['r1']),
+            dict(map_type='outdoor', map_id='new', updated=20, recordings=['r2']),
+            dict(map_type='outdoor', map_id='example-campus', updated=99),
+            dict(map_type='outdoor', map_id='broken', updated=100, spatial_ok=False)]
+    client = SimpleNamespace(list=lambda: dict(ok=True, maps=maps))
+    facade = OutdoorScene(client, {}, None, None, None, asyncio.Lock(), {})
+    facade.load = AsyncMock(return_value=JSONResponse(dict(ok=True)))
+
+    async def run():
+        await facade.load_latest_on_startup()
+        await facade.load_latest_on_startup()
+
+    asyncio.run(run())
+    facade.load.assert_awaited_once_with('new', {})
+
+
+def test_startup_retries_provider_failure_and_preserves_manual_selection():
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, Mock
+    from starlette.responses import JSONResponse
+    from scene_service.outdoor import OutdoorScene
+
+    client = SimpleNamespace(list=Mock(side_effect=[dict(ok=False, detail='starting'),
+        dict(ok=True, maps=[dict(map_type='outdoor', map_id='saved', updated=1)])]))
+    facade = OutdoorScene(client, {}, None, None, None, asyncio.Lock(), {})
+    facade.load = AsyncMock(return_value=JSONResponse(dict(ok=True)))
+
+    async def run():
+        with pytest.raises(ValueError, match='starting'):
+            await facade.load_latest_on_startup()
+        assert not facade.startup_map_loaded
+        await facade.load_latest_on_startup()
+        await facade.load_latest_on_startup()
+
+    asyncio.run(run())
+    facade.load.assert_awaited_once_with('saved', {})
+    indoor = OutdoorScene(client, {'map_type': 'indoor'}, None, None, None, asyncio.Lock(), {})
+    asyncio.run(indoor.load_latest_on_startup())
+    assert client.list.call_count == 2
+
+
+def test_library_renames_display_name_without_changing_map_identity(scene):
+    client, backend, binding, annotations, calls = scene
+    original = dict(backend['map'])
+    result = client.post('/api/maps/rename', json={'map_id': 'outside', 'name': '室外演示地图'})
+    assert result.status_code == 200, result.text
+    listing = client.get('/api/maps').json()['maps']
+    assert next(m for m in listing if m['map_id'] == 'outside')['name'] == '室外演示地图'
+    assert backend['map'] == original
+    assert not any(op in ('save_map', 'load_map', 'delete_map') for _, op, _, _ in calls)
+    assert client.post('/api/maps/rename', json={'map_id': 'outside', 'name': ''}).status_code == 400
+    assert client.post('/api/maps/rename', json={'map_id': 'missing', 'name': '地图'}).status_code == 404
