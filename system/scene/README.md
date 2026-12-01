@@ -12,6 +12,16 @@ using each map’s `updated` timestamp. Saved maps without recordings are fallba
 It retries while providers start and stops selecting automatically after a successful
 load or a manual map selection; an active indoor selection is preserved.
 
+Outdoor details show raw IMU yaw, the fused map heading, and the bearing from
+the current position to the executor's next tracking waypoint. Map angles use
+east 0° and north 90°; raw yaw uses the IMU frame. Waypoint bearings appear only
+during an active task with a fresh pose in the loaded map.
+
+Outdoor tabs share the top status bar. A collapsible map overlay shows navigation
+activity, path blockage, the first blocked point, path update causes and counts,
+heading error, waypoint distance, route deviation, and time waiting for a path.
+Stale data and stairs sections with obstacle avoidance disabled are labelled.
+
 The `/cam` page controls preview frame rate, image width and JPEG quality.
 These settings are saved in the browser and affect browser traffic; camera
 capture and robot topic publishing keep their deployment settings. Width is
