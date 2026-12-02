@@ -61,9 +61,9 @@ than 40 provider requests, and separator runs that cannot be sent without a
 punctuation-only request. The Speech contract requires
 `TENCENT_TTS_CODEC=pcm`; encoded formats such as WAV or MP3 are rejected because
 their independently wrapped segments cannot be exposed as one `pcm_s16le`
-response. One-shot synthesis and `speech/speak` also stop below 4 MiB of decoded
-PCM so the result fits the core client's default gRPC receive limit; use the
-streaming TTS capability for larger output.
+response. One-shot synthesis also stops below 4 MiB of decoded PCM so the
+result fits the core client's default gRPC receive limit; use the streaming
+TTS capability for larger output.
 
 With `SPEECH_BACKEND=tencent`, the build installs cloud client, audio adaptation
 and wake-word dependencies. It does not install or warm Whisper,
@@ -202,3 +202,49 @@ At end of input, Paraformer receives lookahead padding before final decoding,
 following the [upstream streaming example](https://github.com/k2-fsa/sherpa-onnx/blob/v1.13.4/python-api-examples/online-decode-files.py).
 This flushes words near the end of a recording; it does not wait for additional
 microphone audio.
+
+## Speech runs
+
+`speech/speak` starts a **run** and returns immediately:
+
+```json
+{"accepted": true, "run_id": "speak-1a2b3c4d5e6f", "detail": "queued 42 chars on audio_driver", "ok": true}
+```
+
+`ok` is a deprecated alias of `accepted`, kept for callers written against
+the earlier synchronous contract. It reports the request as accepted for
+playback; the spoken outcome is in `speak/status`.
+
+The speech service is the only playback broker in the system. It owns a
+FIFO queue per speaker: one utterance plays at a time on a speaker, and a
+second utterance waits behind it instead of racing it. Runs on different
+speakers never block each other.
+
+| Contract | Purpose |
+|---|---|
+| `robonix/service/speech/speak` | Start a run. |
+| `robonix/service/speech/speak/status` | Read a run's `state` and `detail`. |
+| `robonix/service/speech/speak/cancel` | Stop a run. |
+
+`speak/status` and `speak/cancel` take a `run_id`, and the field is always
+sent: an MCP tool call carries `{"run_id": ""}`, never `{}`. A cancel naming
+an explicit `run_id` stops exactly that run and leaves the queued ones alone;
+an empty `run_id` stops everything currently playing and discards everything
+queued — the "silence the robot" gesture. A status with an empty `run_id`
+reports the most recent run.
+
+States are the standard long-running-task states: `PENDING`, `RUNNING`,
+`SUCCEEDED`, `FAILED`, `CANCELED`.
+
+### Backend first-byte latency
+
+Synthesis streams into the speaker primitive, so playback starts on the
+first chunk the backend produces:
+
+| Backend | First audio available |
+|---|---|
+| `tencent` | After the first segment (≤ 140 characters) |
+| `local` (Edge TTS) | After the whole utterance — `EdgeTTSBackend.synthesize_stream` still decodes the complete mp3 in one pass. A cancel stops the download at the next chunk, but it cannot shorten the wait for the first audio. |
+
+The `local` backend shells out to `ffmpeg` for that mp3 → PCM decode, so
+`ffmpeg` must be on `PATH` for speech playback.

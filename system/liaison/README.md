@@ -46,11 +46,14 @@ User
   │     ▼
   │   PilotEvent stream
   │
-  └─ Voice session (Ctrl+V in rbnx chat today)
+  └─ Voice session (Ctrl+V in rbnx chat, or a wake word in hands-free mode)
         │
         ▼
       robonix/system/liaison/voice
         │
+        ├─ a steer wake (a wake word while a turn is active) first calls
+        │    robonix/service/speech/speak/cancel with an empty run_id,
+        │    so the robot goes quiet before the new recording starts
         ├─ robonix/primitive/audio/mic_stream
         │    ▲ robonix/system/liaison/voice/finish ends capture early
         ├─ robonix/service/speech/asr_stream
@@ -58,7 +61,9 @@ User
         ├─ voice access gate before Pilot/TTS/action
         ├─ build pilot::Task with text + context_json.user_id/access
         ├─ Pilot SubmitTask
-        ├─ optional robonix/service/speech/tts
+        ├─ (if tts enabled) robonix/service/speech/speak narrates each
+        │    answer through the playback broker; speak/status tracks each
+        │    run, speak/cancel stops one
         ├─ optional speaker playback
         │
         ▼
@@ -99,6 +104,35 @@ Clients should discover `voice/finish` through Atlas before offering a
 finish-capture control: a Liaison older than this contract simply never
 registers it, and the control belongs hidden rather than failing with
 `UNIMPLEMENTED`.
+
+## Speech playback and the steer wake
+
+Narration goes through the speech service's playback broker
+(`robonix/service/speech/speak`): each run queues behind whatever is already
+playing, `speak/status` reports a run's state, and `speak/cancel` stops one.
+
+A wake word that arrives while a turn is still active (a steer wake) silences
+the robot before the new recording starts: Liaison calls
+`robonix/service/speech/speak/cancel` with an empty `run_id`, which stops
+every playing speech run and discards every queued one. The cancel happens
+at the wake, because the robot must not keep talking into the microphone it
+is about to record. `accepted=false` in the reply ("nothing was playing") is
+a normal answer, and a failed cancel is logged without aborting the turn —
+the user's speech matters more than the cancel.
+
+Two limits of that gesture, both properties of the broker rather than of the
+wake path:
+
+- The cancel is **point in time**. It stops what is playing or queued at the
+  wake. A reply that the steered turn produces *after* the wake — Pilot still
+  inside its round trip when the word was spoken — is narrated when it
+  arrives and will be heard by the recording that the wake just started.
+- The cancel is **global**: every narration the broker owns is queued behind
+  the same speaker, so it also stops speech that belongs to another surface,
+  such as an operator chat that is reading its answer aloud.
+
+The broker has no "suppress the runs that come next" form, so the first limit
+cannot be closed from the client with the current contract.
 
 ## Identity and access
 

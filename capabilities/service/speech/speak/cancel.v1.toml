@@ -1,0 +1,11 @@
+# Request cancellation of a speech run.
+# ROS IDL: `lib/speech/srv/CancelSpeak.srv` (run_id → accepted + detail).
+[contract]
+id      = "robonix/service/speech/speak/cancel"
+version = "1"
+kind    = "service"
+idl     = "speech/srv/CancelSpeak.srv"
+description = "Cancel a previously accepted speech run."
+
+[mode]
+type = "rpc"

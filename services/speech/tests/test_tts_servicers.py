@@ -173,6 +173,20 @@ class SpeechTtsServicerTest(unittest.TestCase):
         self.assertEqual(response.audio_data, b"")
         self.assertEqual(response.error, "provider unavailable")
 
+    def test_one_shot_client_disconnect_is_not_logged_as_a_failure(self):
+        """A client that goes away is a stop, not a provider failure."""
+        context = Mock()
+        context.is_active.return_value = False
+        servicer = SpeechTtsServicer(
+            _OneShotBackend(error=RuntimeError("Edge TTS synthesis cancelled"))
+        )
+
+        with self.assertNoLogs("speech_service.service", level="ERROR"):
+            response = servicer.Synthesize(_request(), context)
+
+        self.assertEqual(response.audio_data, b"")
+        self.assertIn("cancelled", response.error)
+
     def test_one_shot_cancellation_stops_tencent_segment_fanout(self):
         """An inactive unary transport prevents the next paid provider request."""
         provider_payloads = []
@@ -188,7 +202,9 @@ class SpeechTtsServicerTest(unittest.TestCase):
             or {"Audio": base64.b64encode(b"\x00\x00").decode("ascii")}
         )
         context = Mock()
-        context.is_active.side_effect = (True, False)
+        # Alive for the first segment, gone afterwards. The servicer asks once
+        # more after the failure to tell a disconnect from a provider failure.
+        context.is_active.side_effect = (True, False, False)
 
         response = SpeechTtsServicer(backend).Synthesize(
             _request(_HAN_CHAR * 3), context

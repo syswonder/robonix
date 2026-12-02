@@ -9,7 +9,7 @@
 //   RobonixPrimitiveAudioMic.Stream  (record_seconds)
 //       │
 //       ▼
-//   SystemSpeechAsr.Recognize    → transcript
+//   robonix/service/speech/asr_stream.RecognizeStream → transcript
 //       │
 //       └─ voice_guard_enabled → RobonixServiceVoiceprintIdentify.Identify
 //       │
@@ -20,7 +20,8 @@
 //   RobonixSystemPilot.SubmitTask      → forward each PilotEvent as VoiceEvent { kind=PILOT, … }
 //       │
 //       ▼
-//   (if tts_enabled)  RobonixServiceSpeechTts.Synthesize → RobonixPrimitiveAudioSpeaker.Stream
+//   (if tts_enabled)  speech broker robonix/service/speech/speak → background run (returns run_id)
+//                     (poll robonix/service/speech/speak/status; stop with robonix/service/speech/speak/cancel)
 //       │
 //       ▼
 //   VoiceEvent { kind=SESSION_DONE }
@@ -32,6 +33,8 @@
 use anyhow::{Context as _, Result};
 use futures::Stream;
 use robonix_atlas::client::AtlasClient;
+use robonix_atlas::client::channel::{Channel, Mcp};
+use serde_json::json;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -45,13 +48,13 @@ use tonic::{Status, metadata::MetadataMap};
 use uuid::Uuid;
 
 use crate::channel;
+use crate::channel::CapabilityChannel;
 use crate::keystone_gateway::KeystoneGateway;
 use crate::pb::asr::ServiceSpeechAsrStream;
-use crate::pb::audio::{AudioChunk, PrimitiveAudioMic, PrimitiveAudioSpeaker};
+use crate::pb::audio::PrimitiveAudioMic;
 use crate::pb::keystone::User;
 use crate::pb::liaison::{StartVoiceSessionRequest, VoiceEvent};
 use crate::pb::pilot::{PilotEvent, Task};
-use crate::pb::tts;
 use crate::pb::voiceprint;
 use crate::{access, access::AccessControlConfig};
 use robonix_scribe::{info, warn};
@@ -70,6 +73,28 @@ pub const KIND_TTS_STARTED: u32 = 7;
 pub const KIND_TTS_DONE: u32 = 8;
 pub const KIND_SESSION_DONE: u32 = 9;
 pub const KIND_ERROR: u32 = 10;
+
+/// The contract the speech service's playback broker serves.
+pub(crate) const SPEAK_CONTRACT: &str = "robonix/service/speech/speak";
+
+/// The cancel companion of the speech broker, addressed directly.
+const CANCEL_CONTRACT: &str = "robonix/service/speech/speak/cancel";
+
+/// Overall bound on waiting for a speech run to reach a terminal state.
+///
+/// `Channel::status` has no timeout of its own — Atlas bounds connect and
+/// close only — so a speech service that accepts the connection and never
+/// answers would otherwise park `wait_for_terminal`, and with it
+/// `play_prompt`, forever. Same bound as the session drain deadline, so a
+/// waiter cannot outlive the session that owns it.
+const SPEAK_TERMINAL_WAIT: Duration = Duration::from_secs(300);
+
+/// The speech runs one voice session still owns.
+///
+/// The registry holds the plain channel: it is a cancel handle, not the
+/// owner of the connection. The waiter task owns the `CapabilityChannel`
+/// guard that closes the connection when the run ends.
+type RunRegistry = Arc<Mutex<Vec<Channel<Mcp>>>>;
 
 /// Hard ceiling on a single voice turn. Real end-of-turn comes from
 /// the silence-VAD in the mic pump (see VAD_* below); this just keeps
@@ -171,8 +196,12 @@ impl Drop for AbortOnDrop {
 }
 
 struct VoiceSessionStream {
+    /// The session's event stream.
     inner: ReceiverStream<Result<VoiceEvent, Status>>,
+    /// The session orchestration task.
     task: tokio::task::JoinHandle<()>,
+    /// The speech runs this session still owns.
+    outstanding: RunRegistry,
 }
 
 impl Stream for VoiceSessionStream {
@@ -186,6 +215,18 @@ impl Stream for VoiceSessionStream {
 impl Drop for VoiceSessionStream {
     fn drop(&mut self) {
         self.task.abort();
+        // An abandoned turn must not leave the robot talking: cancel every
+        // run this session still owns.
+        let outstanding = self.outstanding.clone();
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        handle.spawn(async move {
+            let runs = std::mem::take(&mut *outstanding.lock().await);
+            for channel in runs {
+                let _ = channel.cancel().await;
+            }
+        });
     }
 }
 
@@ -230,6 +271,7 @@ pub async fn start_voice_session(
     };
 
     let (tx, rx) = mpsc::channel::<Result<VoiceEvent, Status>>(64);
+    let outstanding: RunRegistry = Arc::new(Mutex::new(Vec::new()));
 
     let _ = tx
         .send(Ok(event_status(
@@ -248,6 +290,7 @@ pub async fn start_voice_session(
         .await;
 
     let session_id_for_task = session_id.clone();
+    let outstanding_for_task = outstanding.clone();
     let task = tokio::spawn(async move {
         let outcome = run_session(
             req,
@@ -258,8 +301,26 @@ pub async fn start_voice_session(
             access,
             keystone,
             tx.clone(),
+            outstanding_for_task.clone(),
         )
         .await;
+
+        // The session is not done while it is still speaking: each waiter
+        // removes its run from the registry once the run is terminal. The
+        // wait is bounded, so a speech service that stopped answering
+        // cannot hold the session open forever.
+        let drain_deadline = std::time::Instant::now() + SPEAK_TERMINAL_WAIT;
+        while !outstanding_for_task.lock().await.is_empty() {
+            if std::time::Instant::now() >= drain_deadline {
+                warn!(
+                    "[liaison/voice] session '{session_id_for_task}' still has speech runs \
+                     after {}s; ending the session anyway",
+                    SPEAK_TERMINAL_WAIT.as_secs()
+                );
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
 
         match outcome {
             Ok(()) => {
@@ -283,6 +344,7 @@ pub async fn start_voice_session(
     Ok(VoiceSessionStream {
         inner: ReceiverStream::new(rx),
         task,
+        outstanding: outstanding.clone(),
     })
 }
 
@@ -296,6 +358,7 @@ async fn run_session(
     access: Arc<AccessControlConfig>,
     keystone: Option<(Arc<KeystoneGateway>, User)>,
     tx: mpsc::Sender<Result<VoiceEvent, Status>>,
+    outstanding: RunRegistry,
 ) -> Result<()> {
     let mock = is_mock_mode();
     let auth_session_token = req.session_token.clone();
@@ -506,14 +569,14 @@ async fn run_session(
                             spoke_any = true;
                             let t_tts = std::time::Instant::now();
                             let say_chars = s.chars().count();
-                            if let Err(e) = synthesize_and_play(
+                            if let Err(e) = start_narration(
                                 &atlas,
                                 &req.tts_node_id,
                                 &req.speaker_node_id,
-                                &language,
                                 &s,
                                 &session_id,
                                 &tx,
+                                &outstanding,
                             )
                             .await
                             {
@@ -560,14 +623,14 @@ async fn run_session(
     };
     if req.tts_enabled
         && !tail.trim().is_empty()
-        && let Err(e) = synthesize_and_play(
+        && let Err(e) = start_narration(
             &atlas,
             &req.tts_node_id,
             &req.speaker_node_id,
-            &language,
             &tail,
             &session_id,
             &tx,
+            &outstanding,
         )
         .await
     {
@@ -1022,90 +1085,237 @@ async fn identify_user(
 
 // ── TTS playback ─────────────────────────────────────────────────────────────
 
-async fn synthesize_and_play(
+/// Start one speech run through the speech service's playback broker.
+///
+/// The broker owns the speaker lease, so the run queues behind whatever is
+/// already playing instead of racing it. Returns the run id and the channel
+/// that tracks it.
+async fn start_speech_run(
     atlas: &Arc<Mutex<AtlasClient>>,
-    tts_pin: &str,
+    speech_pin: &str,
+    target: &str,
+    text: &str,
+) -> Result<(String, CapabilityChannel<Mcp>)> {
+    let channel = channel::connect_contract::<Mcp>(atlas, speech_pin, SPEAK_CONTRACT)
+        .await
+        .map_err(|error| anyhow::anyhow!("connect speak channel: {error:#}"))?;
+    let reply = channel
+        .call(json!({"target": target, "text": text}))
+        .await
+        .map_err(|error| anyhow::anyhow!("speak call failed: {error:#}"))?;
+    if reply.get("accepted") == Some(&serde_json::Value::Bool(false)) {
+        let detail = reply
+            .get("detail")
+            .and_then(|value| value.as_str())
+            .unwrap_or_default();
+        anyhow::bail!("speak rejected: {detail}");
+    }
+    let run_id = channel
+        .run_id()
+        .filter(|id| !id.is_empty())
+        .ok_or_else(|| anyhow::anyhow!("speak returned no run_id"))?;
+    Ok((run_id, channel))
+}
+
+/// Silence the robot: stop every playing speech run and discard every
+/// queued one.
+///
+/// The empty `run_id` is the dev guide's "stop everything" form
+/// (`docs/docs/developer-guide.md:1125`). It is used here because the
+/// caller does not own the run it wants to stop — the narration belongs
+/// to the session that is being steered.
+///
+/// Two properties of that form are worth knowing before changing it: it
+/// only reaches the runs that exist at the moment of the call, and it
+/// reaches all of them, so speech that belongs to another surface is
+/// stopped too.
+pub(crate) async fn cancel_playback(
+    atlas: &Arc<Mutex<AtlasClient>>,
+    speech_pin: &str,
+) -> Result<()> {
+    let channel = channel::connect_contract::<Mcp>(atlas, speech_pin, CANCEL_CONTRACT)
+        .await
+        .map_err(|error| anyhow::anyhow!("connect cancel channel: {error:#}"))?;
+    let reply = channel.call(json!({ "run_id": "" })).await;
+    let _ = channel.close().await;
+    let reply = reply.map_err(|error| anyhow::anyhow!("speak cancel failed: {error:#}"))?;
+    // `accepted=false` means "nothing was playing" — a normal answer for a
+    // cancel, not a failure.
+    let accepted = reply
+        .get("accepted")
+        .and_then(|value| value.as_bool())
+        .unwrap_or(true);
+    let detail = reply
+        .get("detail")
+        .and_then(|value| value.as_str())
+        .unwrap_or_default();
+    info!("[liaison/voice] playback cancel accepted={accepted}: {detail}");
+    Ok(())
+}
+
+/// Whether a reported run state means the run has ended.
+///
+/// The dev guide's task states, compared case-insensitively.
+fn is_terminal_run_state(state: &str) -> bool {
+    matches!(
+        state.to_ascii_uppercase().as_str(),
+        "SUCCEEDED" | "FAILED" | "CANCELED" | "CANCELLED" | "TIMEOUT"
+    )
+}
+
+/// Whether a reported run state is one the dev guide defines.
+///
+/// A missing or unknown state must fail the caller rather than leave it
+/// waiting for a state that will never come.
+fn is_known_run_state(state: &str) -> bool {
+    matches!(
+        state.to_ascii_uppercase().as_str(),
+        "PENDING"
+            | "RUNNING"
+            | "PAUSED"
+            | "SUCCEEDED"
+            | "FAILED"
+            | "CANCELED"
+            | "CANCELLED"
+            | "TIMEOUT"
+    )
+}
+
+/// Poll a run until it reaches a terminal state. Returns `(state, detail)`.
+async fn wait_for_terminal(channel: &CapabilityChannel<Mcp>) -> (String, String) {
+    // The poll loop runs inside a bound because `Channel::status` has no
+    // timeout of its own: a speech service that stops answering would
+    // otherwise park this waiter forever.
+    let poll = async {
+        loop {
+            match channel.status().await {
+                Ok(status) => {
+                    let state = status
+                        .get("state")
+                        .and_then(|value| value.as_str())
+                        .unwrap_or_default()
+                        .to_string();
+                    let detail = status
+                        .get("detail")
+                        .and_then(|value| value.as_str())
+                        .unwrap_or_default()
+                        .to_string();
+                    if is_terminal_run_state(&state) {
+                        return (state, detail);
+                    }
+                    if !is_known_run_state(&state) {
+                        // The dev guide requires an unknown state to fail the
+                        // caller, not to keep it waiting.
+                        return ("FAILED".to_string(), format!("unknown run state: {state}"));
+                    }
+                }
+                Err(error) => {
+                    warn!("[liaison/voice] speak status failed: {error:#}");
+                    return ("FAILED".to_string(), format!("status failed: {error:#}"));
+                }
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+    };
+    match tokio::time::timeout(SPEAK_TERMINAL_WAIT, poll).await {
+        Ok(terminal) => terminal,
+        Err(_) => (
+            "TIMEOUT".to_string(),
+            format!(
+                "no terminal state within {}s",
+                SPEAK_TERMINAL_WAIT.as_secs()
+            ),
+        ),
+    }
+}
+
+/// Wait for one run and report its outcome as a `KIND_TTS_DONE` event.
+async fn await_speech_run(
+    channel: CapabilityChannel<Mcp>,
+    run_id: String,
+    session_id: String,
+    tx: mpsc::Sender<Result<VoiceEvent, Status>>,
+    outstanding: RunRegistry,
+) {
+    let (state, detail) = wait_for_terminal(&channel).await;
+    let _ = channel.close().await;
+    // A clock fault cannot propagate out of a detached waiter, so a failed
+    // timestamp just skips the event the same way a `?` would elsewhere.
+    if let Ok(event) = event_status(
+        KIND_TTS_DONE,
+        &session_id,
+        &format!("run {run_id} {state}: {detail}"),
+    ) {
+        let _ = tx.send(Ok(event)).await;
+    }
+    // The handle is released only after the event was queued, so the session
+    // cannot report itself done before the last run announced itself.
+    outstanding
+        .lock()
+        .await
+        .retain(|held| held.run_id() != Some(run_id.clone()));
+}
+
+/// Start one narration run and hand it to a waiter task.
+///
+/// The run is not awaited here: the Pilot event loop continues with the
+/// next event, and the next narration segment queues behind this one on
+/// the broker's speaker lease.
+async fn start_narration(
+    atlas: &Arc<Mutex<AtlasClient>>,
+    speech_pin: &str,
     speaker_pin: &str,
-    language: &str,
     text: &str,
     session_id: &str,
     tx: &mpsc::Sender<Result<VoiceEvent, Status>>,
+    outstanding: &RunRegistry,
 ) -> Result<()> {
-    let tts = channel::connect::<tts::ServiceSpeechTts>(atlas, tts_pin).await?;
-    let speaker = channel::connect::<PrimitiveAudioSpeaker>(atlas, speaker_pin).await?;
-
+    let (run_id, channel) = start_speech_run(atlas, speech_pin, speaker_pin, text).await?;
     let _ = tx
         .send(Ok(event_status(
             KIND_TTS_STARTED,
             session_id,
             &format!(
-                "synthesising {} chars via {}",
-                text.chars().count(),
-                tts.provider_id
+                "speech run {run_id} started ({} chars)",
+                text.chars().count()
             ),
         )?))
         .await;
-
-    let response = tts
-        .call(tts::SynthesizeRequest {
-            text: text.to_string(),
-            language: language.to_string(),
-            voice: String::new(),
-            speed: 1.0,
-        })
-        .await
-        .context("tts rpc failed");
-    drop(tts);
-    let resp = response?;
-    if !resp.error.is_empty() {
-        anyhow::bail!("tts error: {}", resp.error);
-    }
-    if resp.audio_data.is_empty() {
-        anyhow::bail!("tts returned empty audio");
-    }
-
-    const SLICE: usize = 8 * 1024;
-    let chunks: Vec<AudioChunk> = resp
-        .audio_data
-        .chunks(SLICE)
-        .enumerate()
-        .map(|(i, slice)| {
-            Ok(AudioChunk {
-                timestamp_ns: now_ns()?,
-                data: slice.to_vec(),
-                sequence: i as u32,
-                duration_s: 0.0,
-            })
-        })
-        .collect::<Result<Vec<_>, Status>>()?;
-    let stream = futures::stream::iter(chunks);
-    speaker
-        .call(Box::pin(stream))
-        .await
-        .context("speaker rpc failed")?;
-    let speaker_id = speaker.provider_id.clone();
-    drop(speaker);
-
-    let _ = tx
-        .send(Ok(event_status(
-            KIND_TTS_DONE,
-            session_id,
-            &format!("played {} bytes via {speaker_id}", resp.audio_data.len()),
-        )?))
+    outstanding.lock().await.push((*channel).clone());
+    let waiter_channel = channel;
+    let waiter_run_id = run_id.clone();
+    let waiter_session = session_id.to_string();
+    let waiter_tx = tx.clone();
+    let waiter_registry = outstanding.clone();
+    tokio::spawn(async move {
+        await_speech_run(
+            waiter_channel,
+            waiter_run_id,
+            waiter_session,
+            waiter_tx,
+            waiter_registry,
+        )
         .await;
+    });
     Ok(())
 }
 
+/// Speak one short prompt and wait for it to finish.
+///
+/// The prompt goes through the same broker as the narration, so it queues
+/// behind whatever is already playing instead of racing it.
 pub(crate) async fn play_prompt(
     atlas: &Arc<Mutex<AtlasClient>>,
-    tts_pin: &str,
+    speech_pin: &str,
     speaker_pin: &str,
-    language: &str,
     text: &str,
     session_id: &str,
 ) -> Result<()> {
-    let (tx, _rx) = mpsc::channel(2);
-    synthesize_and_play(atlas, tts_pin, speaker_pin, language, text, session_id, &tx).await
+    let (_run_id, channel) = start_speech_run(atlas, speech_pin, speaker_pin, text).await?;
+    let (state, detail) = wait_for_terminal(&channel).await;
+    let _ = channel.close().await;
+    info!("[liaison/voice] prompt {session_id} finished {state}: {detail}");
+    Ok(())
 }
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
@@ -1435,6 +1645,7 @@ mod tests {
     }
 
     use super::*;
+    use robonix_atlas::pb as atlas_pb;
 
     #[test]
     fn guarded_voice_requires_a_successful_known_match_with_a_valid_score() {
@@ -1706,6 +1917,7 @@ mod tests {
         let stream = VoiceSessionStream {
             inner: ReceiverStream::new(rx),
             task,
+            outstanding: Arc::new(Mutex::new(Vec::new())),
         };
         drop(stream);
         tokio::task::yield_now().await;
@@ -1720,5 +1932,226 @@ mod tests {
         tokio::task::yield_now().await;
         assert!(abort.is_finished());
         let _ = task.await;
+    }
+
+    #[test]
+    /// The dev guide's terminal states are recognised, and a state the guide
+    /// does not define is neither terminal nor known.
+    fn terminal_run_states_are_recognised() {
+        for state in ["SUCCEEDED", "FAILED", "CANCELED", "CANCELLED", "TIMEOUT"] {
+            assert!(is_terminal_run_state(state), "{state} is terminal");
+            assert!(is_known_run_state(state), "{state} is a known state");
+        }
+        for state in ["PENDING", "RUNNING", "PAUSED"] {
+            assert!(!is_terminal_run_state(state), "{state} is not terminal");
+            assert!(is_known_run_state(state), "{state} is a known state");
+        }
+        for state in ["", "done", "speaking"] {
+            assert!(!is_known_run_state(state), "{state} is not a known state");
+        }
+    }
+
+    /// Stands in for the speech service's cancel companion: one MCP tool
+    /// named `cancel` (the contract's leaf segment) that records the
+    /// arguments it receives and answers the broker's accepted shape.
+    #[derive(Clone)]
+    struct CancelTool {
+        /// Arguments of the last `cancel` call, None until one arrives.
+        seen: Arc<std::sync::Mutex<Option<serde_json::Value>>>,
+    }
+
+    impl rmcp::ServerHandler for CancelTool {
+        fn get_info(&self) -> rmcp::model::ServerInfo {
+            rmcp::model::ServerInfo::new(
+                rmcp::model::ServerCapabilities::builder()
+                    .enable_tools()
+                    .build(),
+            )
+        }
+
+        async fn list_tools(
+            &self,
+            _request: Option<rmcp::model::PaginatedRequestParams>,
+            _context: rmcp::service::RequestContext<rmcp::RoleServer>,
+        ) -> Result<rmcp::model::ListToolsResult, rmcp::ErrorData> {
+            let schema = rmcp::model::JsonObject::from_iter([
+                ("type".to_string(), json!("object")),
+                (
+                    "properties".to_string(),
+                    json!({"run_id": {"type": "string"}}),
+                ),
+            ]);
+            Ok(rmcp::model::ListToolsResult::with_all_items(vec![
+                rmcp::model::Tool::new(
+                    "cancel",
+                    "Cancel a previously accepted speech run.",
+                    schema,
+                ),
+            ]))
+        }
+
+        async fn call_tool(
+            &self,
+            request: rmcp::model::CallToolRequestParams,
+            _context: rmcp::service::RequestContext<rmcp::RoleServer>,
+        ) -> Result<rmcp::model::CallToolResult, rmcp::ErrorData> {
+            if request.name != "cancel" {
+                return Err(rmcp::ErrorData::invalid_params("unknown tool", None));
+            }
+            *self.seen.lock().unwrap() = Some(serde_json::Value::Object(
+                request.arguments.unwrap_or_default(),
+            ));
+            Ok(rmcp::model::CallToolResult::structured(json!({
+                "accepted": true,
+                "detail": "cancel requested",
+            })))
+        }
+    }
+
+    /// Serve one `CancelTool` over streamable HTTP on an ephemeral port and
+    /// return the endpoint Atlas should advertise for it.
+    async fn serve_cancel_tool(seen: Arc<std::sync::Mutex<Option<serde_json::Value>>>) -> String {
+        let server = CancelTool { seen };
+        let config = rmcp::transport::streamable_http_server::StreamableHttpServerConfig::default()
+            .with_stateful_mode(false)
+            .with_json_response(true);
+        let mcp: rmcp::transport::streamable_http_server::StreamableHttpService<
+            CancelTool,
+            rmcp::transport::streamable_http_server::session::local::LocalSessionManager,
+        > = rmcp::transport::streamable_http_server::StreamableHttpService::new(
+            move || Ok(server.clone()),
+            Default::default(),
+            config,
+        );
+        let router = axum::Router::new().route_service("/mcp", mcp);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!(
+            "http://127.0.0.1:{}/mcp",
+            listener.local_addr().unwrap().port()
+        );
+        tokio::spawn(async move {
+            axum::serve(listener, router).await.unwrap();
+        });
+        endpoint
+    }
+
+    /// One steering harness: the `CancelTool` on a real MCP wire, and an
+    /// in-process Atlas whose contract registry is the repo's real
+    /// `capabilities/` set and whose `speech-voice` provider serves
+    /// `robonix/service/speech/speak/cancel` over MCP at the tool's endpoint.
+    /// Returns the Atlas client and the Atlas server task (abort it when the
+    /// test ends).
+    async fn serve_cancel_harness(
+        seen: Arc<std::sync::Mutex<Option<serde_json::Value>>>,
+    ) -> (
+        Arc<Mutex<AtlasClient>>,
+        tokio::task::JoinHandle<anyhow::Result<()>>,
+    ) {
+        let endpoint = serve_cancel_tool(seen).await;
+        let reserved = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = reserved.local_addr().unwrap();
+        drop(reserved);
+        let capabilities =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../capabilities");
+        let contracts =
+            robonix_atlas::contract_registry::ContractRegistry::load_from_capabilities_dir(
+                &capabilities,
+            )
+            .unwrap();
+        let registry = std::sync::Arc::new(robonix_atlas::service::AtlasRegistry::with_contracts(
+            contracts,
+        ));
+        let server = tokio::spawn(robonix_atlas::service::serve_atlas(
+            registry.clone(),
+            address,
+        ));
+        let client =
+            AtlasClient::connect_with_retry(address.to_string(), 50, Duration::from_millis(10))
+                .await
+                .unwrap();
+        let atlas = Arc::new(Mutex::new(client));
+
+        registry
+            .register(
+                "speech-voice",
+                atlas_pb::Kind::Service,
+                "robonix/service/speech",
+                "",
+                "",
+            )
+            .await
+            .unwrap();
+        registry
+            .declare(
+                "speech-voice",
+                CANCEL_CONTRACT,
+                atlas_pb::Transport::Mcp,
+                &endpoint,
+                atlas_pb::TransportParams {
+                    kind: Some(atlas_pb::transport_params::Kind::Mcp(atlas_pb::McpParams {
+                        input_schema_json:
+                            r#"{"type":"object","properties":{"run_id":{"type":"string"}}}"#.into(),
+                    })),
+                },
+                "Cancel",
+            )
+            .await
+            .unwrap();
+        (atlas, server)
+    }
+
+    /// Read the arguments the harness's cancel tool has received so far.
+    fn seen_arguments(
+        seen: &Arc<std::sync::Mutex<Option<serde_json::Value>>>,
+    ) -> Option<serde_json::Value> {
+        seen.lock().unwrap().clone()
+    }
+
+    #[tokio::test]
+    /// The steer wake's cancel reaches the cancel companion contract on the
+    /// wire carrying the empty "stop everything" run_id.
+    async fn cancel_playback_calls_the_cancel_companion_with_an_empty_run_id() {
+        let seen: Arc<std::sync::Mutex<Option<serde_json::Value>>> =
+            Arc::new(std::sync::Mutex::new(None));
+        let (atlas, server) = serve_cancel_harness(Arc::clone(&seen)).await;
+
+        cancel_playback(&atlas, "").await.unwrap();
+
+        assert_eq!(
+            seen_arguments(&seen).expect("the cancel tool was never called"),
+            json!({ "run_id": "" })
+        );
+
+        server.abort();
+        let _ = server.await;
+    }
+
+    #[tokio::test]
+    /// The handsfree steer policy over the wire: a wake while a turn is
+    /// active silences the robot through the cancel companion carrying the
+    /// empty run_id, and an idle wake never calls the cancel at all.
+    ///
+    /// This test lives in this module because the MCP harness lives here;
+    /// handsfree's own test module is linux-gated, and a harness there would
+    /// be dead code (and a clippy failure) on other platforms.
+    async fn steer_wake_silences_the_robot_over_the_wire() {
+        let seen: Arc<std::sync::Mutex<Option<serde_json::Value>>> =
+            Arc::new(std::sync::Mutex::new(None));
+        let (atlas, server) = serve_cancel_harness(Arc::clone(&seen)).await;
+
+        crate::handsfree::silence_robot_on_steer(false, &atlas, "speech-voice").await;
+        assert!(
+            seen_arguments(&seen).is_none(),
+            "an idle wake must not cancel anything"
+        );
+
+        crate::handsfree::silence_robot_on_steer(true, &atlas, "speech-voice").await;
+        assert_eq!(
+            seen_arguments(&seen).expect("a steer wake never reached the cancel tool"),
+            json!({ "run_id": "" })
+        );
+
+        server.abort();
+        let _ = server.await;
     }
 }

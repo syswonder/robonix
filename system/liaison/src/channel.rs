@@ -3,7 +3,6 @@
 use anyhow::{Context, Result};
 use robonix_atlas::client::AtlasClient;
 use robonix_atlas::client::channel::{Channel, ChannelContract};
-use robonix_atlas::pb::Transport;
 use std::ops::Deref;
 use std::pin::Pin;
 use std::time::Duration;
@@ -17,23 +16,22 @@ pub(crate) async fn connect<C: ChannelContract>(
     atlas: &Mutex<AtlasClient>,
     pin: &str,
 ) -> Result<CapabilityChannel<C>> {
+    connect_contract::<C>(atlas, pin, C::ID).await
+}
+
+/// Connect to a capability whose contract id is chosen at call time.
+///
+/// The MCP binding carries no fixed contract — the caller names the contract
+/// it wants — so the provider is looked up by that contract id over the
+/// binding's transport.
+pub(crate) async fn connect_contract<C: ChannelContract>(
+    atlas: &Mutex<AtlasClient>,
+    pin: &str,
+    contract_id: &str,
+) -> Result<CapabilityChannel<C>> {
     let mut atlas = atlas.lock().await.clone();
-    let provider = atlas
-        .query_capabilities("", C::ID, Transport::Grpc)
-        .await?
-        .into_iter()
-        .find(|provider| {
-            (pin.is_empty() || provider.id == pin || provider.namespace == pin)
-                && !provider.capabilities.is_empty()
-        })
-        .with_context(|| {
-            if pin.is_empty() {
-                format!("no Atlas provider for '{}'", C::ID)
-            } else {
-                format!("Atlas provider '{pin}' does not offer '{}'", C::ID)
-            }
-        })?;
-    open_channel(&atlas, &provider.id).await
+    let provider_id = find_provider::<C>(&mut atlas, pin, contract_id).await?;
+    open_channel::<C>(&atlas, &provider_id, contract_id).await
 }
 
 pub(crate) async fn connect_provider<C: ChannelContract>(
@@ -41,17 +39,46 @@ pub(crate) async fn connect_provider<C: ChannelContract>(
     provider_id: &str,
 ) -> Result<CapabilityChannel<C>> {
     let atlas = atlas.lock().await.clone();
-    open_channel(&atlas, provider_id).await
+    open_channel::<C>(&atlas, provider_id, C::ID).await
+}
+
+/// Pick the provider that serves `contract_id` over the binding's transport.
+///
+/// An explicit pin is a hard requirement: a caller that names a provider is
+/// selecting a physical I/O boundary, so falling back to another provider
+/// would speak on a machine the caller did not ask for.
+pub(crate) async fn find_provider<C: ChannelContract>(
+    atlas: &mut AtlasClient,
+    pin: &str,
+    contract_id: &str,
+) -> Result<String> {
+    atlas
+        .query_capabilities("", contract_id, C::TRANSPORT)
+        .await?
+        .into_iter()
+        .find(|provider| {
+            (pin.is_empty() || provider.id == pin || provider.namespace == pin)
+                && !provider.capabilities.is_empty()
+        })
+        .map(|provider| provider.id)
+        .with_context(|| {
+            if pin.is_empty() {
+                format!("no Atlas provider for '{contract_id}'")
+            } else {
+                format!("Atlas provider '{pin}' does not offer '{contract_id}'")
+            }
+        })
 }
 
 async fn open_channel<C: ChannelContract>(
     atlas: &AtlasClient,
     provider_id: &str,
+    contract_id: &str,
 ) -> Result<CapabilityChannel<C>> {
     let channel = atlas
-        .connect_channel::<C>(LIAISON_PROVIDER_ID, provider_id, C::ID, Transport::Grpc)
+        .connect_channel::<C>(LIAISON_PROVIDER_ID, provider_id, contract_id, C::TRANSPORT)
         .await
-        .with_context(|| format!("connect '{}' on '{}'", C::ID, provider_id))?;
+        .with_context(|| format!("connect '{contract_id}' on '{provider_id}'"))?;
     Ok(CapabilityChannel(channel))
 }
 
@@ -115,8 +142,12 @@ pub(crate) async fn submit_task(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::voice::SPEAK_CONTRACT;
+    use robonix_atlas::client::channel::Mcp;
     use robonix_atlas::client::grpc_params;
     use robonix_atlas::contract_registry::ContractRegistry;
+    use robonix_atlas::pb as atlas_pb;
+    use robonix_atlas::pb::Transport;
     use robonix_atlas::pb::atlas_server::AtlasServer;
     use robonix_atlas::service::{AtlasRegistry, AtlasService};
     use std::path::Path;
@@ -124,6 +155,110 @@ mod tests {
     use tokio::net::TcpListener;
     use tokio::sync::oneshot;
     use tokio_stream::wrappers::TcpListenerStream;
+
+    /// Serve one provider that declares `SPEAK_CONTRACT` over `transport`.
+    async fn serve_speech_provider(
+        transport: Transport,
+    ) -> (AtlasClient, tokio::task::JoinHandle<()>) {
+        let reserved = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = reserved.local_addr().unwrap();
+        drop(reserved);
+        let registry = Arc::new(AtlasRegistry::default());
+        let serving = Arc::clone(&registry);
+        let server = tokio::spawn(async move {
+            let _ = robonix_atlas::service::serve_atlas(serving, address).await;
+        });
+        let client =
+            AtlasClient::connect_with_retry(address.to_string(), 50, Duration::from_millis(10))
+                .await
+                .unwrap();
+        registry
+            .register(
+                "speech-voice",
+                atlas_pb::Kind::Service,
+                "robonix/service/speech",
+                "",
+                "",
+            )
+            .await
+            .unwrap();
+        let params = match transport {
+            Transport::Mcp => atlas_pb::TransportParams {
+                kind: Some(atlas_pb::transport_params::Kind::Mcp(atlas_pb::McpParams {
+                    input_schema_json:
+                        r#"{"type":"object","properties":{"text":{"type":"string"}}}"#.into(),
+                })),
+            },
+            _ => atlas_pb::TransportParams {
+                kind: Some(atlas_pb::transport_params::Kind::Grpc(
+                    atlas_pb::GrpcParams {
+                        proto_file: "speech/srv/Speak.proto".into(),
+                        service_name: "Speak".into(),
+                        method: "/robonix.contracts.Speak/Speak".into(),
+                    },
+                )),
+            },
+        };
+        registry
+            .declare(
+                "speech-voice",
+                SPEAK_CONTRACT,
+                transport,
+                "http://127.0.0.1:1/mcp",
+                params,
+                "Speak",
+            )
+            .await
+            .unwrap();
+        (client, server)
+    }
+
+    #[tokio::test]
+    /// The MCP provider picker ignores a provider that does not serve the
+    /// contract over MCP, and honours an explicit pin.
+    async fn mcp_provider_resolution_requires_the_mcp_transport() {
+        let (mut client, server) = serve_speech_provider(Transport::Grpc).await;
+
+        // The provider serves the contract, but only over gRPC.
+        assert!(
+            find_provider::<Mcp>(&mut client, "", SPEAK_CONTRACT)
+                .await
+                .is_err(),
+            "a gRPC-only provider must not be picked for an MCP contract"
+        );
+        assert!(
+            find_provider::<Mcp>(&mut client, "speech-voice", SPEAK_CONTRACT)
+                .await
+                .is_err(),
+            "a pinned gRPC-only provider must be refused, not silently replaced"
+        );
+
+        server.abort();
+        let _ = server.await;
+    }
+
+    #[tokio::test]
+    /// A provider that serves the contract over MCP is picked, and an
+    /// explicit pin selects it over the others.
+    async fn mcp_provider_resolution_picks_the_mcp_provider() {
+        let (mut client, server) = serve_speech_provider(Transport::Mcp).await;
+
+        assert_eq!(
+            find_provider::<Mcp>(&mut client, "", SPEAK_CONTRACT)
+                .await
+                .unwrap(),
+            "speech-voice"
+        );
+        assert_eq!(
+            find_provider::<Mcp>(&mut client, "speech-voice", SPEAK_CONTRACT)
+                .await
+                .unwrap(),
+            "speech-voice"
+        );
+
+        server.abort();
+        let _ = server.await;
+    }
 
     #[tokio::test]
     async fn dropped_channel_is_released_after_disconnect_failure() -> Result<()> {
@@ -164,7 +299,7 @@ mod tests {
                 ),
             )
             .await?;
-        let channel = open_channel::<SystemPilot>(&atlas, provider).await?;
+        let channel = open_channel::<SystemPilot>(&atlas, provider, SystemPilot::ID).await?;
         let channel_id = channel.channel_id.clone();
 
         // Dropping the guard sends the next Atlas RPC on this connection.
