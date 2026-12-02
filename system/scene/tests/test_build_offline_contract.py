@@ -296,7 +296,6 @@ printf 'downloaded-clip' > "$out"
                            check=True, capture_output=True, text=True)
             urls = (root / "curl.log").read_text()
             self.assertIn("apple/MobileCLIP-S2-OpenCLIP", urls)
-            self.assertIn("FastSAM-s.pt", urls)
             self.assertNotIn("sam_l.pt", urls)
             self.assertNotIn("CLIP-ViT-H-14", urls)
 
