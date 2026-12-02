@@ -117,6 +117,11 @@ permissions:
   issues: read
   pull-requests: read
 
+# pull_request_target uses the base ref; keep PRs separate from branch runs.
+concurrency:
+  group: robonix-webots-${{ (inputs.pr_number || github.event.pull_request.number) && format('pr-{0}', inputs.pr_number || github.event.pull_request.number) || format('ref-{0}', inputs.ref || github.ref) }}
+  cancel-in-progress: true
+
 jobs:
   # ── Gate 1: cheap, GitHub-hosted, untrusted-safe ──────────────────────────
   # Scans the ref for forbidden high-risk operations BEFORE anything runs on the
@@ -308,9 +313,8 @@ jobs:
     name: Webots integration suite (${{ matrix.backend }})
     needs: security-gate
     # Scene has two perception backends and both ship, so both run the full
-    # suite. The legs run one after another: the concurrency group below keeps
-    # a single pending job, so a second leg queued behind the first would
-    # cancel it.
+    # suite. The single runner serializes jobs across refs without a shared
+    # concurrency group's pending-job eviction.
     strategy:
       fail-fast: false
       max-parallel: 1
@@ -320,9 +324,6 @@ jobs:
             key: cg
           - backend: dualmap
             key: dm
-    concurrency:
-      group: robonix-webots-gpu-${{ inputs.gpu_id || vars.ROBONIX_CI_GPU_ID || '0' }}
-      cancel-in-progress: false
     outputs:
       result: ${{ steps.scenarios.outputs.result }}
     # Optional per-run manual approval: configure the `gpu-testing` Environment
@@ -340,7 +341,7 @@ jobs:
        needs.security-gate.outputs.safe_to_test_authorized == 'true' &&
        needs.security-gate.outputs.pr_review_approved == 'true')
     runs-on: [self-hosted, robonix-testing]
-    timeout-minutes: 90
+    timeout-minutes: 120
     env:
       # ── Build-env fixes for this box (see examples/webots/TROUBLESHOOTING.md) ──
       # Prefer the GitHub mirror, and fall back to github.com through the
@@ -382,6 +383,7 @@ jobs:
 
     steps:
       - name: Configure network egress policy
+        timeout-minutes: 5
         uses: step-security/harden-runner@v2
         with:
           # Start in 'audit' to learn the real egress set from the first runs,
@@ -575,6 +577,7 @@ jobs:
           echo "GIT_CONFIG_GLOBAL=$git_config" >> "$GITHUB_ENV"
 
       - uses: actions/checkout@v4
+        timeout-minutes: 10
         with:
           ref: ${{ inputs.pr_number != '' && (inputs.pr_base_ref || github.event.repository.default_branch) || inputs.ref }}
           fetch-depth: ${{ inputs.pr_number != '' && '0' || '1' }}
@@ -584,6 +587,7 @@ jobs:
 
       - name: Merge PR head into current base
         if: ${{ inputs.pr_number != '' }}
+        timeout-minutes: 5
         run: |
           set -euo pipefail
           git fetch --no-tags --prune origin \
@@ -594,6 +598,7 @@ jobs:
           git log -1 --oneline
 
       - name: Initialize submodules
+        timeout-minutes: 10
         run: |
           set -euo pipefail
           git submodule sync --recursive
@@ -749,6 +754,7 @@ jobs:
           mkdir -p "${RUNNER_TOOL_CACHE:-$HOME/.cache}/robonix-models"
 
       - name: Configure toolchain and workspace
+        timeout-minutes: 15
         run: |
           set -euo pipefail
           python3 -m venv "$ROBONIX_CI_RUNTIME_DIR/venv"
@@ -776,18 +782,38 @@ jobs:
           set -euo pipefail
           python3 testing/simulate_ci.py
 
+      - name: Restore browser binaries
+        id: browser_cache
+        continue-on-error: true
+        timeout-minutes: 5
+        uses: actions/cache/restore@v4
+        with:
+          path: .cache/playwright-browsers
+          key: webots-playwright-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('testing/requirements-browser.txt') }}
+
       - name: Install Rerun browser acceptance tools
+        timeout-minutes: 75
         run: |
           set -euo pipefail
-          export PLAYWRIGHT_BROWSERS_PATH="$ROBONIX_CI_RUNTIME_DIR/playwright-browsers"
+          export PLAYWRIGHT_BROWSERS_PATH="$GITHUB_WORKSPACE/.cache/playwright-browsers"
           echo "PLAYWRIGHT_BROWSERS_PATH=$PLAYWRIGHT_BROWSERS_PATH" >> "$GITHUB_ENV"
           python3 -m pip install -r testing/requirements-browser.txt
-          # Keep browser binaries per run. Missing host libraries fail this
+          # Restore into the reset workspace. Missing host libraries fail this
           # gate; do not mutate the shared host with an apt dependency install.
           python3 -m playwright install chromium
           python3 -m unittest discover -s testing -p browser_test_verify_rerun_ui.py -v
 
+      - name: Cache browser binaries
+        if: steps.browser_cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        timeout-minutes: 5
+        uses: actions/cache/save@v4
+        with:
+          path: .cache/playwright-browsers
+          key: ${{ steps.browser_cache.outputs.cache-primary-key }}
+
       - name: Build Webots deployment
+        timeout-minutes: 20
         working-directory: examples/webots
         run: |
           set -euo pipefail
@@ -799,6 +825,7 @@ jobs:
           done | tee "$RUNNER_TEMP/remote-provenance.txt"
 
       - name: Prepare scene image for ${{ matrix.backend }}
+        timeout-minutes: 20
         run: |
           set -euo pipefail
           if [ "$SCENE_PERCEPTION_BACKEND" = "concept_graphs" ]; then
@@ -833,6 +860,7 @@ jobs:
           bash scripts/test_executor_cancel_isolation.sh
 
       - name: Start isolated Webots simulator
+        timeout-minutes: 15
         working-directory: examples/webots/sim
         env:
           NVIDIA_DRIVER_CAPABILITIES: "graphics,display,utility,compute"
@@ -1510,7 +1538,7 @@ jobs:
           # grid, not the middleware setup that happens before it. An
           # rmw_zenoh session whose router is not where it was retries
           # forever, so the probe can block having printed nothing at all, and
-          # the step's only other bound is the job's 90 minute timeout. That
+          # the step's only other bound is the job timeout. That
           # is exactly what happened once: RTAB-Map published for the whole 80
           # minutes while the readiness file stayed empty, and the run was
           # cancelled rather than failed. Bound the probe here too, and run it
@@ -1548,6 +1576,7 @@ jobs:
 
       - name: Capture runtime logs
         if: always()
+        timeout-minutes: 2
         run: |
           if [ "${ROBONIX_CI_ISOLATION_READY:-false}" != "true" ]; then
             echo "per-run isolation was not initialized; refusing to inspect default or unrelated runtime resources"
@@ -1619,6 +1648,7 @@ jobs:
 
       - name: Stop run resources
         if: always()
+        timeout-minutes: 2
         run: |
           if [ "${ROBONIX_CI_ISOLATION_READY:-false}" != "true" ]; then
             echo "per-run isolation was not initialized; refusing unscoped shutdown"
@@ -1693,6 +1723,7 @@ jobs:
 
       - name: Prepare self-contained report viewer assets
         if: ${{ always() && env.ROBONIX_CI_CHECKOUT_READY == 'true' }}
+        timeout-minutes: 5
         run: |
           set -euo pipefail
           python3 testing/prepare_report_assets.py --asset-dir "$RUNNER_TEMP/report-assets"
@@ -1909,6 +1940,7 @@ jobs:
 
       - name: Upload logs and report
         if: always()
+        timeout-minutes: 10
         uses: actions/upload-artifact@v4
         with:
           name: testing-logs-${{ github.run_id }}-${{ matrix.key }}
@@ -1934,6 +1966,7 @@ jobs:
 
       - name: Clean runner-local run directory
         if: always()
+        timeout-minutes: 5
         run: |
           set -euo pipefail
           target="${ROBONIX_CI_RUNTIME_DIR:-}"
@@ -1959,7 +1992,7 @@ jobs:
   report:
     name: Webots report generation (${{ matrix.backend }})
     needs: gpu_testing
-    if: always()
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-22.04
     strategy:
       fail-fast: false
@@ -2058,7 +2091,7 @@ jobs:
   publish_report:
     name: Publish Webots report site
     needs: report
-    if: always()
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-22.04
     permissions:
       contents: write
