@@ -369,19 +369,7 @@ async fn send_final_with_correction_candidates(
             .map(|(_, notice)| notice.as_str())
             .collect::<Vec<_>>()
             .join("\n");
-        let text = format!("{}\n\n{details}", reply.trim_end());
-        // Some clients display only chunks once any chunk has arrived.
-        if tx
-            .send(Ok(service::pack(
-                session_id,
-                PilotStreamBody::TextChunk(format!("\n\n{details}")),
-            )))
-            .await
-            .is_err()
-        {
-            return;
-        }
-        text
+        format!("{}\n\n{details}", reply.trim_end())
     };
     if tx
         .send(Ok(service::pack(
@@ -5226,20 +5214,20 @@ actions:
         super::send_final_with_correction_candidates(Some(&runtime), "s1", &tx, "answer".into())
             .await;
         let event = rx.try_recv().unwrap().unwrap();
-        assert!(!event.text_chunk.contains("answer"));
-        assert!(event.text_chunk.contains("living_room"));
+        assert!(event.text_chunk.is_empty());
+        assert!(event.final_text.starts_with("answer\n\n"));
+        assert_eq!(event.final_text.matches("living_room").count(), 1);
         assert!(
             event
-                .text_chunk
+                .final_text
                 .contains(dir.join("rule.yaml").to_str().unwrap())
         );
-        assert!(event.text_chunk.contains(active.to_str().unwrap()));
-        assert!(event.text_chunk.contains("restart Pilot"));
-        let final_event = rx.try_recv().unwrap().unwrap();
-        assert_eq!(
-            final_event.final_text,
-            format!("answer{}", event.text_chunk)
-        );
+        assert!(event.final_text.contains(active.to_str().unwrap()));
+        assert!(event.final_text.contains("restart Pilot"));
+        assert!(matches!(
+            rx.try_recv(),
+            Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+        ));
         super::send_final_with_correction_candidates(Some(&runtime), "s1", &tx, "answer".into())
             .await;
         assert_eq!(rx.try_recv().unwrap().unwrap().final_text, "answer");
