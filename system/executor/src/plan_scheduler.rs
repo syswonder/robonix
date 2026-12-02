@@ -725,9 +725,14 @@ mod scheduling_tests {
         use crate::pb::contracts::robonix_system_sentinel_replace_rules_server::RobonixSystemSentinelReplaceRules;
         use crate::pb::sentinel::ReplaceRulesRequest;
         use crate::sentinel_runtime::{SentinelRuntime, SentinelServiceImpl};
+        use robonix_atlas::contract_registry::ContractRegistry;
 
         let addr = reserve_address();
-        let atlas_server = tokio::spawn(serve_atlas(Arc::new(AtlasRegistry::default()), addr));
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../capabilities");
+        let registry = Arc::new(AtlasRegistry::with_contracts(
+            ContractRegistry::load_from_capabilities_dir(&root).unwrap(),
+        ));
+        let atlas_server = tokio::spawn(serve_atlas(registry.clone(), addr));
         let mut atlas =
             AtlasClient::connect_with_retry(addr.to_string(), 50, Duration::from_millis(10))
                 .await
@@ -783,7 +788,7 @@ mod scheduling_tests {
             ..Default::default()
         };
         let status = executor.execute(Request::new(plan)).await.unwrap_err();
-        assert_eq!(status.code(), tonic::Code::Unauthenticated);
+        assert_eq!(status.code(), tonic::Code::Unauthenticated, "{status}");
         let rules_json = r#"[{"id":"maintenance","effect":"deny","conditions":{},"reason":"disabled during maintenance"}]"#;
         let replace = |token: &str| {
             Request::new(ReplaceRulesRequest {
@@ -805,6 +810,9 @@ mod scheduling_tests {
             .unwrap()
             .into_inner();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), accepted.rules_json);
+        let inspect: serde_json::Value =
+            serde_json::from_str(&registry.inspect_json().await.unwrap()).unwrap();
+        assert!(inspect["channels"].as_object().unwrap().is_empty());
         std::fs::remove_file(path).unwrap();
         keystone.abort();
         atlas_server.abort();

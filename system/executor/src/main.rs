@@ -9,8 +9,7 @@
 //      so pilot's atlas-driven discovery surfaces them to the LLM as plain
 //      capabilities. Calls hitting these contracts short-circuit to in-process
 //      handlers in `dispatch::builtin` — no MCP loopback.
-//   4. Serves Execute on `listen`. Per-call dispatch resolves provider via
-//      `ConnectCapability(provider_id, contract_id, MCP)` on atlas.
+//   4. Serves Execute on `listen` and dispatches external calls through Atlas channels.
 
 mod active_plans;
 mod capability_execution;
@@ -37,7 +36,7 @@ use clap::Parser;
 use config::{Args, EXECUTOR_NAMESPACE, ExecutorConfig};
 use dispatch::builtin::BUILTINS;
 use grpc_server::ExecutorServiceImpl;
-use lifecycle::{ExecutorLifecycleDriver, SHARED_DRIVER_CONTRACT};
+use lifecycle::ExecutorLifecycleDriver;
 use pb::contracts::robonix_lifecycle_driver_server::RobonixLifecycleDriverServer;
 use pb::contracts::robonix_system_executor_cancel_all_plans_server::RobonixSystemExecutorCancelAllPlansServer;
 use pb::contracts::robonix_system_executor_control_plan_server::RobonixSystemExecutorControlPlanServer;
@@ -47,6 +46,8 @@ use pb::contracts::robonix_system_executor_get_health_server::RobonixSystemExecu
 use pb::contracts::robonix_system_executor_list_active_plans_server::RobonixSystemExecutorListActivePlansServer;
 use pb::contracts::robonix_system_sentinel_list_rules_server::RobonixSystemSentinelListRulesServer;
 use pb::contracts::robonix_system_sentinel_replace_rules_server::RobonixSystemSentinelReplaceRulesServer;
+use pb::lifecycle::LifecycleDriver;
+use robonix_atlas::client::channel::ChannelContract;
 use robonix_atlas::client::{self as atlas_client, AtlasClient};
 use robonix_atlas::pb as atlas_pb;
 use robonix_scribe::{info, warn};
@@ -83,7 +84,7 @@ async fn main() -> Result<()> {
         .sentinel_listen
         .parse()
         .with_context(|| format!("invalid Sentinel listen address '{}'", cfg.sentinel_listen))?;
-    // Own the port before self-dialing, so startup cannot reach another server.
+    // Reserve both listeners before registering their endpoints with Atlas.
     let incoming = tonic::transport::server::TcpIncoming::bind(listen_addr)
         .with_context(|| format!("bind executor gRPC at {listen_addr}"))?
         .with_nodelay(Some(true));
@@ -111,13 +112,13 @@ async fn main() -> Result<()> {
         atlas
             .declare_capability(
                 id,
-                SHARED_DRIVER_CONTRACT,
+                LifecycleDriver::ID,
                 atlas_pb::Transport::Grpc,
                 endpoint,
                 atlas_client::grpc_params(
                     "capabilities/lifecycle/driver.v1.toml",
-                    "robonix.contracts.RobonixLifecycleDriver",
-                    "/robonix.contracts.RobonixLifecycleDriver/Driver",
+                    LifecycleDriver::SERVICE,
+                    format!("/{}/{}", LifecycleDriver::SERVICE, LifecycleDriver::METHOD),
                 ),
             )
             .await
@@ -312,7 +313,7 @@ async fn main() -> Result<()> {
         Ok::<(), tonic::transport::Error>(())
     });
     tokio::select! {
-        result = lifecycle::initialize_and_activate(&advertised) => result?,
+        result = lifecycle::initialize_and_activate(&atlas, &cfg.id, &advertised) => result?,
         result = &mut server_task => {
             result.context("join Executor and Sentinel servers")?
                 .context("Executor or Sentinel gRPC server failed before readiness")?;
