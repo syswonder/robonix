@@ -201,7 +201,7 @@ def test_instance_segmentation_matches_ultralytics_native_masks(shape):
     pytest.importorskip('ultralytics')
     from ultralytics.data.augment import LetterBox
     from ultralytics.utils import ops
-    from ultralytics.utils.nms import non_max_suppression
+    from ultralytics.utils.ops import non_max_suppression
     from ultralytics.models.fastsam.utils import adjust_bboxes_to_image_border
 
     rng = np.random.default_rng(42)

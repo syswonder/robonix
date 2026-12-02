@@ -353,7 +353,9 @@ def test_every_navigation_target_preserves_its_map_type():
 
     web = _web_module()
     client = TestClient(web.make_app(registry=_registry_with_no_objects(), hub=None))
-    expected_outdoor = {"/outdoor", "/maps?map_type=outdoor", "/regions?map_type=outdoor",
+    # The outdoor page keeps its live views out of the nav and links home plainly;
+    # every other target carries the outdoor map type.
+    expected_outdoor = {"/outdoor", "/maps?map_type=outdoor",
                         "/cam?map_type=outdoor", "/logs?map_type=outdoor"}
     for href, _label, _key in web._NAV_LINKS:
         response = client.get(href)
