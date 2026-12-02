@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: MulanPSL-2.0
 
 use super::pb::chronos as wire;
-use crate::snapshot::{ClockQualitySnapshot, ReferenceQualitySnapshot};
+use crate::snapshot::{
+    ClockModelParametersSnapshot, ClockModelsSnapshot, ClockQualitySnapshot,
+    ReferenceQualitySnapshot,
+};
 
 pub(super) fn reference(value: ReferenceQualitySnapshot) -> wire::ReferenceQuality {
     wire::ReferenceQuality {
@@ -80,5 +83,53 @@ pub(super) fn quality(snapshot: ClockQualitySnapshot) -> wire::ClockQualitySnaps
                 reason: v.reason,
             })
             .collect(),
+    }
+}
+
+/// Preserve current domain identity separately from retained coefficients.
+pub(super) fn models(snapshot: ClockModelsSnapshot) -> wire::ClockModelsSnapshot {
+    wire::ClockModelsSnapshot {
+        published_steady_ns: snapshot.published_steady_time.timestamp_ns,
+        reference_generation: snapshot.reference_generation,
+        domains: snapshot
+            .domains
+            .into_iter()
+            .map(|v| wire::ClockModelSnapshot {
+                domain_id: v.domain_id,
+                generation: v.generation,
+                reference_generation: v.reference_generation,
+                model_version: v.model_version,
+                state: v.state as u32,
+                reason: v.reason,
+                has_model: v.model.is_some(),
+                model: Some(
+                    v.model
+                        .map_or_else(wire::ClockModelParameters::default, parameters),
+                ),
+            })
+            .collect(),
+    }
+}
+
+/// Copy all integer coefficients and wrap inputs used for local conversion.
+fn parameters(v: ClockModelParametersSnapshot) -> wire::ClockModelParameters {
+    wire::ClockModelParameters {
+        generation: v.generation,
+        reference_generation: v.reference_generation,
+        model_version: v.model_version,
+        state: v.state as u32,
+        device_anchor_ns: v.device_anchor_ns,
+        reference_anchor_ns: v.reference_anchor_ns,
+        rate_adjust_ppb: v.rate_adjust_ppb,
+        residual_offset_ns: v.residual_offset_ns,
+        uncertainty_ns: v.uncertainty_ns,
+        valid_from_device_ns: v.valid_from_device_ns,
+        valid_until_device_ns: v.valid_until_device_ns,
+        sample_count: v.sample_count,
+        last_observation_steady_ns: v.last_observation_steady_ns,
+        latest_raw_device_ns: v.latest_raw_device_ns,
+        has_wrap_period: v.wrap_period_ns.is_some(),
+        wrap_period_ns: v.wrap_period_ns.unwrap_or_default(),
+        wrap_offset_ns: v.wrap_offset_ns,
     }
 }
