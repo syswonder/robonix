@@ -738,6 +738,7 @@ async fn build_executor_conn(
         provider_id,
         registration_id: provider.registration_id,
         auth_session_token: auth_session_token.to_owned(),
+        channels: Default::default(),
     })
 }
 

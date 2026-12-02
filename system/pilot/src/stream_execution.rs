@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: MulanPSL-2.0
 //! Ownership of a single Pilot → Executor input/output stream during generation.
 use crate::channel::ResponseStream;
-use crate::pb::executor::{
-    ControlPlanRequest, ExecuteStreamInput, RtdlEvent, SystemExecutorControlPlan,
-    SystemExecutorExecuteStream,
-};
+use crate::pb::executor::{ControlPlanRequest, ExecuteStreamInput, RtdlEvent};
 use crate::pb::pilot::Plan;
 use crate::planner::ExecutorConn;
 use crate::rtdl_stream::{
@@ -95,9 +92,7 @@ impl StreamExecution {
         tx.send(message.clone()).await?;
         let output = tokio::time::timeout(std::time::Duration::from_secs(5), async {
             executor
-                .connect::<SystemExecutorExecuteStream>()
-                .await?
-                .call_stream(Box::pin(ReceiverStream::new(rx)))
+                .execute_stream(Box::pin(ReceiverStream::new(rx)))
                 .await
         })
         .await??;
@@ -225,7 +220,7 @@ impl StreamExecution {
         }
         let response = tokio::time::timeout(
             std::time::Duration::from_secs(6),
-            executor.call::<SystemExecutorControlPlan>(ControlPlanRequest {
+            executor.control_plan(ControlPlanRequest {
                 action: "cancel".into(),
                 plan_id: self.plan.plan_id.clone(),
                 wait_ms: 5000,
@@ -275,6 +270,7 @@ mod tests {
         RobonixSystemExecutorExecuteStream, RobonixSystemExecutorExecuteStreamServer,
     };
     use crate::pb::executor::{ControlPlanResponse, RtdlPlanComplete};
+    use crate::pb::executor::{SystemExecutorControlPlan, SystemExecutorExecuteStream};
     use robonix_atlas::{
         client::AtlasClient, pb::atlas_server::AtlasServer, service::AtlasService,
     };
@@ -454,13 +450,23 @@ mod tests {
         let registry = executor_registry().await;
         declare_executor::<SystemExecutorControlPlan>(&registry, &address.to_string()).await;
         declare_executor::<SystemExecutorExecuteStream>(&registry, &address.to_string()).await;
+        let atlas_offline = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let offline = atlas_offline.clone();
         let incoming = futures_util::stream::unfold(listener, |listener| async {
             let stream = listener.accept().await.map(|(stream, _)| stream);
             Some((stream, listener))
         });
         let server = tokio::spawn(
             tonic::transport::Server::builder()
-                .add_service(AtlasServer::new(AtlasService::new(registry)))
+                .add_service(AtlasServer::with_interceptor(
+                    AtlasService::new(registry.clone()),
+                    move |request| {
+                        if offline.load(Ordering::Relaxed) {
+                            return Err(tonic::Status::unavailable("Atlas offline"));
+                        }
+                        Ok(request)
+                    },
+                ))
                 .add_service(RobonixSystemExecutorControlPlanServer::new(CancelControl {
                     input: Arc::new(Mutex::new(rx)),
                     reject: false,
@@ -474,17 +480,21 @@ mod tests {
                 .serve_with_incoming(incoming),
         );
         let atlas = AtlasClient::connect(address.to_string()).await.unwrap();
-        let executor = executor_conn(atlas, "executor", "cleanup-test-token").await;
-        let (_, request) = mpsc::channel(1);
-        let channel = executor
-            .connect::<SystemExecutorExecuteStream>()
+        let executor = executor_conn(atlas.clone(), "executor", "cleanup-test-token").await;
+        let output = executor
+            .execute_stream(Box::pin(tokio_stream::empty()))
             .await
             .unwrap();
-        let channel_id = channel.channel_id.clone();
-        let output = channel
-            .call_stream(Box::pin(ReceiverStream::new(request)))
-            .await
-            .unwrap();
+        let before: serde_json::Value =
+            serde_json::from_str(&registry.inspect_json().await.unwrap()).unwrap();
+        let channels = before["channels"].as_object().unwrap();
+        assert_eq!(channels.len(), 2);
+        let channel_id = channels
+            .iter()
+            .find(|(_, channel)| channel["contract_id"] == "robonix/system/executor/execute_stream")
+            .unwrap()
+            .0
+            .clone();
         let mut live = StreamExecution {
             input: Some(input),
             output: Some(output),
@@ -495,7 +505,11 @@ mod tests {
             ..Default::default()
         };
 
+        atlas_offline.store(true, Ordering::Relaxed);
         live.cancel(&executor).await.unwrap();
+        let after: serde_json::Value =
+            serde_json::from_str(&registry.inspect_json().await.unwrap()).unwrap();
+        assert_eq!(after["channels"], before["channels"]);
 
         assert!(!live.complete);
         assert!(!live.transport_failed);
@@ -517,8 +531,23 @@ mod tests {
         tokio::time::timeout(std::time::Duration::from_secs(2), async {
             assert!(live.next().await.unwrap().is_none());
             assert!(live.next().await.unwrap().is_none());
-            while executor
-                .atlas
+            atlas_offline.store(false, Ordering::Relaxed);
+            let next = executor
+                .execute_stream(Box::pin(tokio_stream::empty()))
+                .await
+                .unwrap();
+            let after: serde_json::Value =
+                serde_json::from_str(&registry.inspect_json().await.unwrap()).unwrap();
+            assert_eq!(after["channels"], before["channels"]);
+            drop(executor);
+            assert!(
+                atlas
+                    .get_channel::<SystemExecutorExecuteStream>(&channel_id)
+                    .unwrap()
+                    .is_some()
+            );
+            drop(next);
+            while atlas
                 .get_channel::<SystemExecutorExecuteStream>(&channel_id)
                 .unwrap()
                 .is_some()
@@ -527,7 +556,7 @@ mod tests {
             }
         })
         .await
-        .expect("the response stream releases its Channel at EOF");
+        .expect("the last stream releases its Channel after the turn ends");
         server.abort();
     }
 

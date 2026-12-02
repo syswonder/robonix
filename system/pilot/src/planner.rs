@@ -7,8 +7,9 @@ use crate::history;
 use crate::memory;
 use crate::pb::executor::rtdl_event::RtdlEventEnum;
 use crate::pb::executor::{
-    ControlPlanRequest, ListActivePlansRequest, RtdlEvent, SystemExecutorControlPlan,
-    SystemExecutorExecute, SystemExecutorListActivePlans,
+    ControlPlanRequest, ControlPlanResponse, ExecuteStreamInput, ListActivePlansRequest,
+    ListActivePlansResponse, RtdlEvent, SystemExecutorControlPlan, SystemExecutorExecute,
+    SystemExecutorExecuteStream, SystemExecutorListActivePlans,
 };
 use crate::pb::pilot::rtdl_node_state::RtdlNodeStateEnum;
 use crate::pb::pilot::{
@@ -32,11 +33,12 @@ use robonix_atlas::pb as atlas_pb;
 use robonix_scribe::{debug, info, warn};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::LazyLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{Mutex, TryAcquireError, mpsc, watch};
 use uuid::Uuid;
 
 /// Keeps calls for a turn on the same Executor, including out-of-band cancellation.
@@ -51,11 +53,65 @@ pub struct ExecutorConn {
     pub registration_id: String,
     /// Credential for this request's Executor plan submissions and cancellations.
     pub auth_session_token: String,
+    /// Capability bindings retained for this turn and shared with its live streams.
+    pub(crate) channels: Mutex<ExecutorChannels>,
+}
+
+type Cached<C> = Option<Arc<CapabilityChannel<C>>>;
+
+/// Owns the Executor capability connections opened by a turn.
+#[derive(Default)]
+pub(crate) struct ExecutorChannels {
+    /// Reusable connection for complete plan submissions, including context probes.
+    execute: Cached<SystemExecutorExecute>,
+    /// Reusable connection for incremental RTDL submissions.
+    execute_stream: Cached<SystemExecutorExecuteStream>,
+    /// Channels retained for cancellation while earlier control calls finish.
+    control_plan: Vec<Arc<CapabilityChannel<SystemExecutorControlPlan>>>,
+    /// Active-plan snapshot queried before each planning request.
+    list_active_plans: Cached<SystemExecutorListActivePlans>,
+}
+
+async fn release_idle<C: ChannelContract>(slot: &mut Cached<C>) -> bool {
+    if slot.as_ref().is_some_and(cached_channel_idle)
+        && let Some(channel) = slot.take()
+    {
+        match channel.close().await {
+            Ok(()) => return true,
+            Err(error) => warn!("[pilot] release idle '{}': {error:#}", C::ID),
+        }
+    }
+    false
+}
+
+async fn release_idle_control(channels: &mut ExecutorChannels) -> bool {
+    // Keep one idle control Channel ready if Atlas goes offline.
+    let spare = channels
+        .control_plan
+        .iter()
+        .enumerate()
+        .filter(|(_, channel)| cached_channel_idle(channel))
+        .skip(1)
+        .last();
+    if let Some((index, _)) = spare {
+        return release_idle(&mut Some(channels.control_plan.swap_remove(index))).await;
+    }
+    false
+}
+
+fn cached_channel_idle<C: ChannelContract>(channel: &Arc<CapabilityChannel<C>>) -> bool {
+    // A checkout can precede the call, and a timed-out caller can leave work running.
+    Arc::strong_count(channel) == 1 && !channel.has_active_call()
 }
 
 impl ExecutorConn {
     pub(crate) async fn connect<C: ChannelContract>(&self) -> Result<CapabilityChannel<C>> {
         let channel = channel::connect(&self.atlas, &self.consumer_id, &self.provider_id).await?;
+        self.validate_provider().await?;
+        Ok(channel)
+    }
+
+    async fn validate_provider(&self) -> Result<()> {
         // Atlas can replace a provider under the same ID while a turn is in progress.
         let current = self
             .atlas
@@ -69,18 +125,103 @@ impl ExecutorConn {
             "Executor '{}' registration changed during the turn",
             self.provider_id
         );
+        Ok(())
+    }
+
+    async fn cached<C: ChannelContract>(
+        &self,
+        channels: &mut ExecutorChannels,
+        slot: fn(&mut ExecutorChannels) -> &mut Cached<C>,
+    ) -> Result<Arc<CapabilityChannel<C>>> {
+        if let Some(channel) = slot(channels)
+            && cached_channel_idle(channel)
+        {
+            return Ok(channel.clone());
+        }
+        let channel = self.connect_cached(channels).await?;
+        slot(channels).get_or_insert_with(|| channel.clone());
         Ok(channel)
     }
 
-    pub(crate) async fn call<C: ChannelContract>(&self, request: C::Input) -> Result<C::Output> {
-        self.connect::<C>().await?.call(request).await
+    async fn connect_cached<C: ChannelContract>(
+        &self,
+        channels: &mut ExecutorChannels,
+    ) -> Result<Arc<CapabilityChannel<C>>> {
+        let channel = match self.connect::<C>().await {
+            Err(error)
+                if error.downcast_ref::<TryAcquireError>().is_some()
+                    && (release_idle(&mut channels.list_active_plans).await
+                        || release_idle(&mut channels.execute).await
+                        || release_idle(&mut channels.execute_stream).await
+                        || release_idle_control(channels).await) =>
+            {
+                self.connect::<C>().await?
+            }
+            result => result?,
+        };
+        Ok(Arc::new(channel))
+    }
+
+    pub(crate) async fn control_plan(
+        &self,
+        request: ControlPlanRequest,
+    ) -> Result<ControlPlanResponse> {
+        let channel = self
+            .control_channel(&mut *self.channels.lock().await)
+            .await?;
+        channel.call(request).await
+    }
+
+    async fn control_channel(
+        &self,
+        channels: &mut ExecutorChannels,
+    ) -> Result<Arc<CapabilityChannel<SystemExecutorControlPlan>>> {
+        if let Some(channel) = channels
+            .control_plan
+            .iter()
+            .find(|channel| cached_channel_idle(channel))
+        {
+            return Ok(channel.clone());
+        }
+        let control = self.connect_cached(channels).await?;
+        channels.control_plan.push(control.clone());
+        Ok(control)
+    }
+
+    async fn active_plans(
+        &self,
+        request: ListActivePlansRequest,
+    ) -> Result<ListActivePlansResponse> {
+        let channel = self
+            .cached(&mut *self.channels.lock().await, |channels| {
+                &mut channels.list_active_plans
+            })
+            .await?;
+        channel.call(request).await
     }
 
     pub(crate) async fn execute(&self, plan: Plan) -> Result<ResponseStream<RtdlEvent>> {
-        self.connect::<SystemExecutorExecute>()
-            .await?
-            .call_stream(plan)
-            .await
+        self.validate_provider().await?;
+        let channel = self
+            .cached(&mut *self.channels.lock().await, |channels| {
+                &mut channels.execute
+            })
+            .await?;
+        channel.call_stream(plan).await
+    }
+
+    pub(crate) async fn execute_stream(
+        &self,
+        input: Pin<Box<dyn futures_util::Stream<Item = ExecuteStreamInput> + Send>>,
+    ) -> Result<ResponseStream<RtdlEvent>> {
+        self.validate_provider().await?;
+        let mut channels = self.channels.lock().await;
+        self.control_channel(&mut channels).await?;
+        let channel = self
+            .cached(&mut channels, |channels| &mut channels.execute_stream)
+            .await?;
+        drop(channels);
+        channel.call_stream(input).await
     }
 }
 
@@ -723,7 +864,7 @@ async fn cancel_forest_plans(executor: &mut ExecutorConn, forest: &HashMap<Strin
         .map(|(plan_id, _)| plan_id.clone())
         .collect();
     for target in targets {
-        let cancel = executor.call::<SystemExecutorControlPlan>(ControlPlanRequest {
+        let cancel = executor.control_plan(ControlPlanRequest {
             action: "cancel".to_string(),
             plan_id: target.clone(),
             wait_ms: 5_000,
@@ -823,10 +964,9 @@ async fn execute_meta_plan_op(executor: &mut ExecutorConn, op: &MetaPlanOp) -> R
         },
     };
     let timeout = Duration::from_millis(request.wait_ms.saturating_add(2_000).max(2_000));
-    let response =
-        tokio::time::timeout(timeout, executor.call::<SystemExecutorControlPlan>(request))
-            .await
-            .context("Executor plan-control RPC timed out")??;
+    let response = tokio::time::timeout(timeout, executor.control_plan(request))
+        .await
+        .context("Executor plan-control RPC timed out")??;
     if !response.success {
         anyhow::bail!(response.error);
     }
@@ -983,7 +1123,7 @@ fn executor_active_snapshot(plans_json: Option<&str>) -> (String, Option<usize>)
 }
 
 async fn fetch_executor_active_snapshot(executor: &mut ExecutorConn) -> (String, Option<usize>) {
-    let request = executor.call::<SystemExecutorListActivePlans>(ListActivePlansRequest::default());
+    let request = executor.active_plans(ListActivePlansRequest::default());
     match tokio::time::timeout(Duration::from_secs(2), request).await {
         Ok(Ok(response)) => {
             if response.success {
