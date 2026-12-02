@@ -46,3 +46,8 @@ protoc-bin-vendored.workspace = true
 
 [dev-dependencies]
 tempfile = "3"
+# The cancel_playback test hosts a real MCP server on the wire; axum is
+# only the router that mounts rmcp's tower service (rmcp's server
+# transport itself speaks raw http/tower, not axum).
+axum = "0.8"
+rmcp = { workspace = true, features = ["transport-streamable-http-server"] }

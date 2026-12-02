@@ -412,6 +412,10 @@ impl HandsfreeController {
         )
         .await?;
         let is_steer = session.has_active_turn().await;
+        // The robot has to go quiet while the user speaks, so the cancel
+        // happens here — before the new recording starts — and not later in
+        // the turn, where the mic would pick up the robot still talking.
+        silence_robot_on_steer(is_steer, &self.atlas, &config.handsfree_speech_provider_id).await;
         let ack = config.handsfree_ack_text.trim();
         // A mid-task wake phrase is itself the acknowledgement.  Starting a
         // second prompt here would queue behind the reply the user is trying
@@ -422,7 +426,6 @@ impl HandsfreeController {
                 &self.atlas,
                 &config.handsfree_speech_provider_id,
                 &config.handsfree_speaker_provider_id,
-                "",
                 ack,
                 &session_id,
             )
@@ -569,6 +572,24 @@ impl HandsfreeSession {
         let mut turns = self.active_turns.lock().await;
         turns.retain(|turn| !turn.is_finished());
         !turns.is_empty()
+    }
+}
+
+/// Silence the robot if this wake is a steer.
+///
+/// A steer wake — a wake word while a turn is active — must silence the
+/// robot: the narration the user is talking over belongs to the turn being
+/// steered. An idle wake has nothing playing to cancel.
+pub(crate) async fn silence_robot_on_steer(
+    is_steer: bool,
+    atlas: &Arc<Mutex<AtlasClient>>,
+    speech_pin: &str,
+) {
+    if !is_steer {
+        return;
+    }
+    if let Err(error) = voice::cancel_playback(atlas, speech_pin).await {
+        warn!("[liaison/handsfree] playback cancel before steer turn failed: {error:#}");
     }
 }
 
