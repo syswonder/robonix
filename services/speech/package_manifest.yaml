@@ -1,8 +1,10 @@
 # Robonix speech service — ASR/TTS + Dialog manager. The default backend is
 # local (Whisper one-shot + sherpa-onnx streaming + Edge TTS); `speech_backend:
-# tencent` switches ASR/TTS to Tencent Cloud APIs. Declares 5 data-plane gRPC contracts
-# and a driver lifecycle contract so `rbnx boot` ships the boot
-# manifest's `system: speech: {...}` block as Driver(CMD_INIT, config_json).
+# tencent` switches ASR/TTS to Tencent Cloud APIs. Declares 6 data-plane gRPC
+# contracts, 4 MCP contracts (list_speakers, speak and the speak run companions
+# speak/status and speak/cancel), and a driver lifecycle contract so `rbnx boot`
+# ships the boot manifest's `system: speech: {...}` block as Driver(CMD_INIT,
+# config_json).
 #
 # Config schema consumed by the on_init handler (see speech_service.service):
 #   speech_backend:    str   — local | tencent (default: local)
@@ -74,4 +76,8 @@ capabilities:
   - name: robonix/service/speech/list_speakers
     transport: mcp
   - name: robonix/service/speech/speak
+    transport: mcp
+  - name: robonix/service/speech/speak/status
+    transport: mcp
+  - name: robonix/service/speech/speak/cancel
     transport: mcp
