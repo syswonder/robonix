@@ -127,7 +127,7 @@ def binding(descriptor):
 
 
 class _Mcp:
-    """Own one execution's MCP session on its Atlas client's shared event loop."""
+    """Own the Channel's MCP session on the Atlas client's shared event loop."""
 
     def __init__(self, execution):
         self.execution = execution
@@ -157,26 +157,26 @@ class _Mcp:
         input_cls = self.binding[0]
         if not isinstance(request, (dict, input_cls)):
             raise TypeError(f"Expected {input_cls.__name__} or dict")
-        self.execution.start()
-        result, raw = self._request(request, timeout)
-        return self.execution.complete(result, raw)
+        if not self.session_lock.acquire(blocking=False):
+            raise self.execution._error("Channel already has an active execution")
+        try:
+            with self.execution.companion_lock, self.execution.lock:
+                self.execution.start()
+            result, raw = self._request(request, timeout)
+            return self.execution.complete(result, raw)
+        finally:
+            self.session_lock.release()
 
     def _request(self, request, timeout):
         execution = self.execution
         cid = execution.channel.contract_id
         output_cls = self.binding[1]
         deadline = None if timeout is None else time.monotonic() + timeout
-        acquired = submitted = False
+        submitted = False
         try:
             args = request if isinstance(request, dict) else request.to_dict()
             if self.session is None:
                 raise RuntimeError("MCP session unavailable")
-            if deadline is None:
-                acquired = self.session_lock.acquire()
-            else:
-                acquired = self.session_lock.acquire(timeout=_remaining(deadline))
-            if not acquired:
-                raise TimeoutError("MCP session is busy")
             remaining = None if deadline is None else _remaining(deadline)
             submitted = True
             result = execution.client.portal.call(partial(
@@ -195,12 +195,11 @@ class _Mcp:
                 with execution.lock:
                     execution.terminal = True
             raise execution._error(f"MCP request {cid} failed: {exc}") from exc
-        finally:
-            if acquired:
-                self.session_lock.release()
 
     def finish(self, timeout):
-        raise self.execution._error("Execution termination is unconfirmed")
+        with self.execution.lock:
+            if self.execution.started and not self.execution.terminal:
+                raise self.execution._error("Execution termination is unconfirmed")
 
     def close(self):
         if self.session_cm is not None:

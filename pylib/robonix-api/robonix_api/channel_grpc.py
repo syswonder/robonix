@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib
 import threading
+import time
 
 from .atlas_types import GrpcParams
 
@@ -39,20 +40,12 @@ def raw_response(message):
 
 
 class _Grpc:
-    """Retain the native call so a local timeout cannot abandon remote execution."""
+    """Reuse the connection while each RPC owns its request and response state."""
 
     def __init__(self, execution):
-        self.execution = execution # class _Execution in channel.py
+        self.execution = execution
         self.connection = None
-        self.rpc = None
-        self.done = threading.Event()
-        self.read_lock = threading.Lock()
-        self.stop_requests = threading.Event()
-        self.draining = False
-        self.error = None
-        self.result = None
-        self.source_active = threading.Event()
-        self.source_lock = threading.Lock()
+        self.active_call = None
 
     def prepare(self, deadline):
         import grpc
@@ -84,14 +77,80 @@ class _Grpc:
             raise TypeError(f"Expected {cls.__name__} or dict")
         return value
 
-    def _requests(self, source):
-        """Convert requests as gRPC consumes the stream, without buffering it."""
+    def call(self, request, timeout):
+        call = _GrpcCall(self)
+        args = call.requests(iter(request)) if self.method.client_streaming else self._message(request)
+        execution = self.execution
+        try:
+            with execution.companion_lock, execution.lock:
+                if self.active_call is not None:
+                    raise RuntimeError("Channel already has an active call")
+                execution.start()
+                self.active_call = call
+                try:
+                    if self.method.server_streaming:
+                        call.rpc = self.invoke(args, timeout=timeout)
+                        if not call.rpc.add_callback(call.finished):
+                            call.finished()
+                        return call.responses()
+                    call.rpc = self.invoke.future(
+                        args, timeout=timeout if self.method.client_streaming else None,
+                    )
+                    call.rpc.add_done_callback(call.finished)
+                except Exception:
+                    call.retire(finished=True)
+                    raise
+            if not call.done.wait(timeout):
+                raise TimeoutError("gRPC response timed out")
+            if call.error is not None:
+                raise call.error
+            return call.result
+        except Exception as exc:
+            raise execution._error(f"gRPC request failed: {exc}") from exc
+
+    def finish(self, timeout):
+        deadline = time.monotonic() + timeout
+        with self.execution.lock:
+            call = self.active_call
+        if call is not None:
+            call.stop()
+            call.finish(deadline)
+
+    def close(self):
+        if self.connection is not None:
+            self.connection.close()
+
+
+class _GrpcCall:
+    """Track one native RPC and any request producer that can outlive it."""
+
+    def __init__(self, protocol):
+        self.protocol = protocol
+        self.rpc = None
+        self.done = threading.Event()
+        self.stop_requests = threading.Event()
+        self.error = None
+        self.result = None
+        self.source_lock = threading.Lock()
+        self.source_active = False
+
+    def retire(self, *, finished=False):
+        execution = self.protocol.execution
+        with execution.lock, self.source_lock:
+            if finished:
+                self.stop_requests.set()
+                self.done.set()
+            if self.done.is_set() and not self.source_active and self.protocol.active_call is self:
+                if not execution.companions:
+                    execution.terminal = True
+                self.protocol.active_call = None
+
+    def requests(self, source):
         while True:
             with self.source_lock:
                 if self.stop_requests.is_set():
                     return
-                # Closing must detect a producer blocked inside next(source).
-                self.source_active.set()
+                self.source_active = True
             try:
                 value = next(source)
             except StopIteration:
@@ -101,83 +160,50 @@ class _Grpc:
                 raise
             finally:
                 with self.source_lock:
-                    self.source_active.clear()
-            # A stop may arrive while next(source) is waiting for a value.
+                    self.source_active = False
+                self.retire()
             if self.stop_requests.is_set():
                 return
             try:
-                # yield a protobuf of value
-                yield self._message(value)
+                yield self.protocol._message(value)
             except Exception as exc:
                 self.error = exc
                 raise
 
-    def _finished(self, future=None):
-        import grpc
+    def finished(self, future=None):
         try:
-            if self.method.server_streaming:
-                if self.rpc.code() == grpc.StatusCode.OK:
-                    with self.execution.lock:
-                        self.execution.terminal = True
-            else:
+            if not self.protocol.method.server_streaming:
                 self.result = future.result()
-                self.execution.complete(self.result, raw_response(self.result))
+                self.protocol.execution.complete(self.result, raw_response(self.result))
         except Exception as exc:
             self.error = self.error or exc
         finally:
-            self.done.set()
+            self.retire(finished=True)
 
-    def call(self, request, timeout):
-        # gRPC expects an iterator for streaming input and one message otherwise.
-        args = self._requests(iter(request)) if self.method.client_streaming else self._message(request)
-        self.execution.start()
+    def responses(self):
         try:
-            if self.method.server_streaming:
-                self.rpc = self.invoke(args, timeout=timeout)
-                if not self.rpc.add_callback(self._finished):
-                    self._finished()
-                return self._responses()
-            self.rpc = self.invoke.future(args, timeout=timeout if self.method.client_streaming else None)
-            self.rpc.add_done_callback(self._finished)
-            if not self.done.wait(timeout):
-                raise TimeoutError("gRPC response timed out")
-            if self.error is not None:
-                raise self.error
-            return self.result
+            yield from self.rpc
         except Exception as exc:
-            raise self.execution._error(f"gRPC request failed: {exc}") from exc
+            raise self.protocol.execution._error(f"gRPC stream failed: {self.error or exc}") from exc
+        finally:
+            if not self.done.is_set():
+                self.rpc.cancel()
+                # An iterator can see the final status before the done callback runs.
+                self.retire(finished=True)
 
-    def _responses(self):
-        while True:
-            try:
-                with self.read_lock:
-                    value = next(self.rpc)
-            except StopIteration:
-                return
-            except Exception as exc:
-                raise self.execution._error(f"gRPC stream failed: {self.error or exc}") from exc
-            yield value
-
-    def _drain(self):
-        try:
-            for _ in self._responses():
-                pass
-        except Exception as exc:
-            self.error = exc
-
-    def finish(self, timeout):
-        self.stop_requests.set()
-        if self.method.server_streaming and not self.draining:
-            self.draining = True
-            threading.Thread(target=self._drain, name="robonix-grpc-drain", daemon=True).start()
-        self.done.wait(timeout)
-        if not self.done.is_set() and self.source_active.is_set():
-            raise self.execution._error("Request iterator is still blocked; stop its producer before closing")
-
-    def close(self):
+    def stop(self):
         with self.source_lock:
             self.stop_requests.set()
-            if self.source_active.is_set():
-                raise self.execution._error("Request iterator is still blocked; stop its producer before closing")
-        if self.connection is not None:
-            self.connection.close()
+            blocked = self.source_active
+        if not blocked:
+            self.rpc.cancel()
+
+    def finish(self, deadline):
+        self.done.wait(max(0, deadline - time.monotonic()))
+        with self.source_lock:
+            if self.source_active:
+                raise self.protocol.execution._error(
+                    "Request iterator is still blocked; stop its producer before closing",
+                )
+        if not self.done.is_set():
+            raise self.protocol.execution._error("Execution termination is unconfirmed")

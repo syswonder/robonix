@@ -58,7 +58,7 @@ reads with old response types.
 ## Client execution channels
 
 `AtlasClient::connect_channel::<C>(consumer_id, provider_id, contract_id, transport)`
-prepares one execution using a compile-time contract binding. `Mcp` uses JSON
+allocates a reusable channel using a compile-time contract binding. `Mcp` uses JSON
 requests and responses. gRPC bindings use generated protobuf messages; no
 reflection, descriptor files, or Cargo feature is needed. Business traffic goes
 directly to the provider. `AtlasClient::connect_capability(...)` is deprecated
@@ -105,9 +105,16 @@ Driver IDL, using their Atlas service routes.
 Async `status()` and `cancel()` return generated protobuf responses for gRPC and
 JSON for MCP.
 
-A channel starts one execution. For async `rpc` capabilities, both `/status` and
+A Channel can submit one call at a time and reuse its allocation and connection
+after that call ends. Use a separate Channel for each overlapping RPC. If a
+caller stops waiting before the RPC ends, the Channel stays occupied until the
+RPC finishes. After a gRPC connection drops, a later call can reconnect using the
+same Channel.
+For async `rpc` capabilities, both `/status` and
 `/cancel` companions must support the selected transport. Each companion gets its
-own allocation. Closing an active async execution sends `/cancel` and polls
+own allocation. The channel allows one active async execution at a time and
+accepts another after `status()` confirms a terminal state. Closing an active async
+execution sends `/cancel` and polls
 `/status` every two seconds to confirm termination. Closing other channels
 stops local calls and streams and waits for them to exit. Provider work may
 continue after the client disconnects. Read a response stream through its end

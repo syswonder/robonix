@@ -95,6 +95,7 @@ class Ros2ChannelTest(unittest.TestCase):
         from navigation.srv import GetNavigationSpeedLimit
         with self.connect(SPEED) as channel:
             self.assertIsInstance(channel.call({}), GetNavigationSpeedLimit.Response)
+            self.assertIsInstance(channel.call({}), GetNavigationSpeedLimit.Response)
         with self.connect(NAV) as channel:
             self.assertTrue(channel.call({}).accepted)
             self.assertEqual(channel.run_id, "ros-run")
