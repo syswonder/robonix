@@ -119,9 +119,12 @@ wait. A failed close retains the allocation and reports the channel ID.
 client. `is_terminal()` reports confirmed completion or the end of a local gRPC
 response stream. `is_closed()` reports release. Dropping a call waiter leaves
 the invocation running. Business requests are never automatically retried.
+Call errors retain the underlying cause, including a gRPC `tonic::Status` when
+the provider returns one.
 
 Each client holds at most 1024 allocations (`ROBONIX_ATLAS_CHANNEL_LIMIT` overrides
-the limit), reserving two for companions.
+the limit), reserving two for companions and Executor plan control so an active
+execution can still be canceled when ordinary slots are full.
 Setup failures clean up allocations; failed cleanup remains recoverable by ID.
 Execution records are local to the consumer process and do not survive restart.
 

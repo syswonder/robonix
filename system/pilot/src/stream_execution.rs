@@ -1,18 +1,21 @@
 // SPDX-License-Identifier: MulanPSL-2.0
 //! Ownership of a single Pilot → Executor input/output stream during generation.
-use crate::pb::contracts::robonix_system_executor_control_plan_client::RobonixSystemExecutorControlPlanClient;
-use crate::pb::contracts::robonix_system_executor_execute_stream_client::RobonixSystemExecutorExecuteStreamClient;
-use crate::pb::executor::{ControlPlanRequest, ExecuteStreamInput, RtdlEvent};
+use crate::channel::ResponseStream;
+use crate::pb::executor::{
+    ControlPlanRequest, ExecuteStreamInput, RtdlEvent, SystemExecutorControlPlan,
+    SystemExecutorExecuteStream,
+};
 use crate::pb::pilot::Plan;
+use crate::planner::ExecutorConn;
 use crate::rtdl_stream::{
     EXECUTE_STREAM_CLOSE, EXECUTE_STREAM_END, EXECUTE_STREAM_NODE, EXECUTE_STREAM_START,
 };
 use anyhow::{Result, ensure};
+use futures_util::StreamExt;
 use std::collections::{HashSet, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
-use tonic::{Streaming, transport::Channel};
 
 pub(crate) enum SubmissionInterrupt {
     Stale,
@@ -21,8 +24,8 @@ pub(crate) enum SubmissionInterrupt {
 
 /// Admission context checked before each streamed node is submitted.
 pub(crate) struct SubmissionGuard<'a> {
-    /// Executor connection receiving this response's tree.
-    pub client: &'a mut RobonixSystemExecutorExecuteStreamClient<Channel>,
+    /// Executor selected for the turn.
+    pub executor: &'a ExecutorConn,
     /// Calls already running in other trees and unavailable for redispatch.
     pub forbidden: &'a HashSet<String>,
     /// Execution changes that can invalidate a reply before submission.
@@ -37,7 +40,7 @@ pub(crate) struct StreamExecution {
     /// Open incremental input; dropped after sealing or requesting cancellation.
     input: Option<mpsc::Sender<ExecuteStreamInput>>,
     /// Execution output retained for the session driver after generation ends.
-    pub(crate) output: Option<Streaming<RtdlEvent>>,
+    pub(crate) output: Option<ResponseStream<RtdlEvent>>,
     /// Events received during generation and awaiting session processing.
     pub(crate) events: VecDeque<RtdlEvent>,
     /// Only the nodes actually submitted to Executor, with their assigned ids.
@@ -77,37 +80,44 @@ impl StreamExecution {
                     _ = std::future::ready(()) => break,
                 }
             }
-            self.send(message, guard.client, guard.forbidden).await?;
+            if message.message_kind == EXECUTE_STREAM_START {
+                self.start(message, guard.executor).await?;
+            } else {
+                self.send(message, guard.forbidden).await?;
+            }
         }
         Ok(None)
     }
 
-    /// Send accepted messages once and mirror only the actual submitted arena.
+    async fn start(&mut self, message: ExecuteStreamInput, executor: &ExecutorConn) -> Result<()> {
+        ensure!(self.input.is_none(), "stream already started");
+        let (tx, rx) = mpsc::channel(1024);
+        tx.send(message.clone()).await?;
+        let output = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            executor
+                .connect::<SystemExecutorExecuteStream>()
+                .await?
+                .call_stream(Box::pin(ReceiverStream::new(rx)))
+                .await
+        })
+        .await??;
+        self.output = Some(output);
+        self.input = Some(tx);
+        self.plan = Plan {
+            plan_id: message.plan_id,
+            session_id: message.session_id,
+            round: message.round,
+            ..Default::default()
+        };
+        Ok(())
+    }
+
+    /// Mirror only messages accepted by the open request stream.
     async fn send(
         &mut self,
         message: ExecuteStreamInput,
-        client: &mut RobonixSystemExecutorExecuteStreamClient<Channel>,
         forbidden: &HashSet<String>,
     ) -> Result<()> {
-        if message.message_kind == EXECUTE_STREAM_START {
-            ensure!(self.input.is_none(), "stream already started");
-            let (tx, rx) = mpsc::channel(1024);
-            tx.send(message.clone()).await?;
-            let response = tokio::time::timeout(
-                std::time::Duration::from_secs(5),
-                client.execute_stream(ReceiverStream::new(rx)),
-            )
-            .await??;
-            self.output = Some(response.into_inner());
-            self.input = Some(tx);
-            self.plan = Plan {
-                plan_id: message.plan_id,
-                session_id: message.session_id,
-                round: message.round,
-                ..Default::default()
-            };
-            return Ok(());
-        }
         if message.message_kind == EXECUTE_STREAM_NODE {
             let node = message.node.as_ref().expect("parser NODE");
             if let Some(call) = &node.call {
@@ -140,9 +150,9 @@ impl StreamExecution {
     }
 
     /// Receive one execution event while token generation is still active.
-    pub(crate) async fn next(&mut self) -> Result<Option<RtdlEvent>, tonic::Status> {
+    pub(crate) async fn next(&mut self) -> Result<Option<RtdlEvent>> {
         match &mut self.output {
-            Some(stream) => stream.message().await,
+            Some(stream) => stream.next().await.transpose(),
             None if self.plan.plan_id.is_empty() => std::future::pending().await,
             None => Ok(None),
         }
@@ -200,7 +210,7 @@ impl StreamExecution {
                 }
                 Err(error) => {
                     self.transport_failed = true;
-                    return Err(error.into());
+                    return Err(error);
                 }
             }
         }
@@ -209,27 +219,23 @@ impl StreamExecution {
 
     /// Request cancellation before closing input, without sending CLOSE or END
     /// that could release more execution. Retain observed results for history.
-    pub(crate) async fn cancel(
-        &mut self,
-        control: &mut RobonixSystemExecutorControlPlanClient<Channel>,
-        session_token: &str,
-    ) -> Result<()> {
+    pub(crate) async fn cancel(&mut self, executor: &ExecutorConn) -> Result<()> {
         if self.plan.plan_id.is_empty() {
             return Ok(());
         }
         let response = tokio::time::timeout(
             std::time::Duration::from_secs(6),
-            control.control_plan(ControlPlanRequest {
+            executor.call::<SystemExecutorControlPlan>(ControlPlanRequest {
                 action: "cancel".into(),
                 plan_id: self.plan.plan_id.clone(),
                 wait_ms: 5000,
-                session_token: session_token.to_owned(),
+                session_token: executor.auth_session_token.clone(),
             }),
         )
         .await;
         // Also close input when the control RPC fails, so Executor observes EOF.
         self.input.take();
-        let response = response??.into_inner();
+        let response = response??;
         ensure!(
             response.success,
             "Executor cancellation failed: {}",
@@ -261,6 +267,7 @@ impl StreamExecution {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::channel::test_support::{declare_executor, executor_conn, executor_registry};
     use crate::pb::contracts::robonix_system_executor_control_plan_server::{
         RobonixSystemExecutorControlPlan, RobonixSystemExecutorControlPlanServer,
     };
@@ -268,6 +275,9 @@ mod tests {
         RobonixSystemExecutorExecuteStream, RobonixSystemExecutorExecuteStreamServer,
     };
     use crate::pb::executor::{ControlPlanResponse, RtdlPlanComplete};
+    use robonix_atlas::{
+        client::AtlasClient, pb::atlas_server::AtlasServer, service::AtlasService,
+    };
     use std::sync::Arc;
     use tokio::sync::Mutex;
 
@@ -285,9 +295,6 @@ mod tests {
             input: Some(input),
             ..Default::default()
         };
-        let mut client = RobonixSystemExecutorExecuteStreamClient::new(
-            Channel::from_static("http://127.0.0.1:1").connect_lazy(),
-        );
         let message = ExecuteStreamInput {
             message_kind: EXECUTE_STREAM_NODE,
             node: Some(crate::pb::pilot::RtdlNode {
@@ -301,19 +308,14 @@ mod tests {
             }),
             ..Default::default()
         };
-        let error = live
-            .send(message.clone(), &mut client, &forbidden)
-            .await
-            .unwrap_err();
+        let error = live.send(message.clone(), &forbidden).await.unwrap_err();
         assert_eq!(error.to_string(), "capability call is already in flight");
         assert!(matches!(
             rx.try_recv(),
             Err(mpsc::error::TryRecvError::Empty)
         ));
         assert!(live.plan.nodes.is_empty());
-        live.send(message, &mut client, &HashSet::new())
-            .await
-            .unwrap();
+        live.send(message, &HashSet::new()).await.unwrap();
         assert_eq!(rx.try_recv().unwrap().message_kind, EXECUTE_STREAM_NODE);
         assert_eq!(live.plan.nodes.len(), 1);
     }
@@ -362,12 +364,15 @@ mod tests {
             let input = Arc::new(Mutex::new(rx));
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let address = listener.local_addr().unwrap();
+            let registry = executor_registry().await;
+            declare_executor::<SystemExecutorControlPlan>(&registry, &address.to_string()).await;
             let incoming = futures_util::stream::unfold(listener, |listener| async {
                 let stream = listener.accept().await.map(|(stream, _)| stream);
                 Some((stream, listener))
             });
             let server = tokio::spawn(
                 tonic::transport::Server::builder()
+                    .add_service(AtlasServer::new(AtlasService::new(registry)))
                     .add_service(RobonixSystemExecutorControlPlanServer::new(CancelControl {
                         input: Arc::clone(&input),
                         reject,
@@ -375,10 +380,8 @@ mod tests {
                     }))
                     .serve_with_incoming(incoming),
             );
-            let mut control =
-                RobonixSystemExecutorControlPlanClient::connect(format!("http://{address}"))
-                    .await
-                    .unwrap();
+            let atlas = AtlasClient::connect(address.to_string()).await.unwrap();
+            let executor = executor_conn(atlas, "executor", "cleanup-test-token").await;
             let mut live = StreamExecution {
                 input: Some(tx),
                 plan: Plan {
@@ -389,9 +392,17 @@ mod tests {
                 ..Default::default()
             };
 
-            let result = live.cancel(&mut control, "cleanup-test-token").await;
+            let result = live.cancel(&executor).await;
 
-            assert_eq!(result.is_err(), reject);
+            if reject {
+                let error = result.unwrap_err();
+                assert_eq!(
+                    error.downcast_ref::<tonic::Status>().unwrap().message(),
+                    "control unavailable"
+                );
+            } else {
+                result.unwrap();
+            }
             assert!(live.input.is_none());
             assert!(matches!(
                 input.lock().await.try_recv(),
@@ -413,7 +424,7 @@ mod tests {
 
         async fn execute_stream(
             &self,
-            _request: tonic::Request<Streaming<ExecuteStreamInput>>,
+            _request: tonic::Request<tonic::Streaming<ExecuteStreamInput>>,
         ) -> Result<tonic::Response<Self::ExecuteStreamStream>, tonic::Status> {
             let (tx, rx) = mpsc::channel(1);
             let finish = Arc::clone(&self.finish);
@@ -440,12 +451,16 @@ mod tests {
         let finish = Arc::new(tokio::sync::Notify::new());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
+        let registry = executor_registry().await;
+        declare_executor::<SystemExecutorControlPlan>(&registry, &address.to_string()).await;
+        declare_executor::<SystemExecutorExecuteStream>(&registry, &address.to_string()).await;
         let incoming = futures_util::stream::unfold(listener, |listener| async {
             let stream = listener.accept().await.map(|(stream, _)| stream);
             Some((stream, listener))
         });
         let server = tokio::spawn(
             tonic::transport::Server::builder()
+                .add_service(AtlasServer::new(AtlasService::new(registry)))
                 .add_service(RobonixSystemExecutorControlPlanServer::new(CancelControl {
                     input: Arc::new(Mutex::new(rx)),
                     reject: false,
@@ -458,18 +473,18 @@ mod tests {
                 ))
                 .serve_with_incoming(incoming),
         );
-        let channel = Channel::from_shared(format!("http://{address}"))
-            .unwrap()
-            .connect()
+        let atlas = AtlasClient::connect(address.to_string()).await.unwrap();
+        let executor = executor_conn(atlas, "executor", "cleanup-test-token").await;
+        let (_, request) = mpsc::channel(1);
+        let channel = executor
+            .connect::<SystemExecutorExecuteStream>()
             .await
             .unwrap();
-        let mut client = RobonixSystemExecutorExecuteStreamClient::new(channel.clone());
-        let (_, request) = mpsc::channel(1);
-        let output = client
-            .execute_stream(ReceiverStream::new(request))
+        let channel_id = channel.channel_id.clone();
+        let output = channel
+            .call_stream(Box::pin(ReceiverStream::new(request)))
             .await
-            .unwrap()
-            .into_inner();
+            .unwrap();
         let mut live = StreamExecution {
             input: Some(input),
             output: Some(output),
@@ -480,16 +495,18 @@ mod tests {
             ..Default::default()
         };
 
-        live.cancel(
-            &mut RobonixSystemExecutorControlPlanClient::new(channel),
-            "cleanup-test-token",
-        )
-        .await
-        .unwrap();
+        live.cancel(&executor).await.unwrap();
 
         assert!(!live.complete);
         assert!(!live.transport_failed);
         assert!(live.output.is_some());
+        assert!(
+            executor
+                .atlas
+                .get_channel::<SystemExecutorExecuteStream>(&channel_id)
+                .unwrap()
+                .is_some()
+        );
         finish.notify_one();
         let event = tokio::time::timeout(std::time::Duration::from_secs(2), live.next())
             .await
@@ -497,6 +514,20 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(event.plan_complete.unwrap().plan_id, "partial");
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            assert!(live.next().await.unwrap().is_none());
+            assert!(live.next().await.unwrap().is_none());
+            while executor
+                .atlas
+                .get_channel::<SystemExecutorExecuteStream>(&channel_id)
+                .unwrap()
+                .is_some()
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the response stream releases its Channel at EOF");
         server.abort();
     }
 

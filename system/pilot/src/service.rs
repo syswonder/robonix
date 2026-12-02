@@ -3,15 +3,16 @@
 //
 // `RobonixSystemPilot` gRPC handler (contract `robonix/system/pilot`).
 
+use crate::channel;
 use crate::pb::contracts::{
-    robonix_system_executor_control_plan_client::RobonixSystemExecutorControlPlanClient,
-    robonix_system_executor_execute_client::RobonixSystemExecutorExecuteClient,
-    robonix_system_executor_list_active_plans_client::RobonixSystemExecutorListActivePlansClient,
-    robonix_system_keystone_get_profile_client::RobonixSystemKeystoneGetProfileClient,
     robonix_system_pilot_get_health_server::RobonixSystemPilotGetHealth,
     robonix_system_pilot_server::RobonixSystemPilot,
 };
-use crate::pb::keystone::GetProfileRequest;
+use crate::pb::executor::{
+    SystemExecutorControlPlan, SystemExecutorExecute, SystemExecutorExecuteStream,
+    SystemExecutorListActivePlans,
+};
+use crate::pb::keystone::{GetProfileRequest, SystemKeystoneGetProfile};
 use crate::pb::module_health::{
     GetModuleHealthRequest, GetModuleHealthResponse, ModuleHealth, ModuleHealthReport,
 };
@@ -22,8 +23,11 @@ use crate::planner::{self, ExecutorConn, HistoryBudget, SessionForest};
 use crate::tasks::TaskTable;
 use crate::transcript::Transcript;
 use crate::vlm::{Message, VlmClient};
-use robonix_atlas::client::{self as atlas_client, AtlasClient};
-use robonix_scribe::{debug, error, info, warn};
+use anyhow::Context;
+use robonix_atlas::client::AtlasClient;
+use robonix_atlas::client::channel::ChannelContract;
+use robonix_atlas::pb::Transport;
+use robonix_scribe::{debug, error, info};
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -172,13 +176,9 @@ const SEEN_TASK_IDS_PER_SESSION: usize = 256;
 
 #[derive(Clone)]
 pub struct PilotServiceImpl {
-    /// `AtlasClient` is cheap to clone (its inner channel is just a handle);
-    /// each Stream RPC clones it to discover executor concurrently without
-    /// serialising on a single mutex.
+    /// Shared Atlas connection for discovery and one Channel per capability call.
     atlas: AtlasClient,
-    /// Pilot's own provider_id; passed to atlas as `consumer_id` on every
-    /// `ConnectCapability` so the channel record reflects who is using
-    /// the executor.
+    /// Pilot instance recorded as the consumer of outbound calls.
     provider_id: String,
     /// Whether SubmitTask must authenticate through Keystone.
     require_keystone: bool,
@@ -240,44 +240,28 @@ impl PilotServiceImpl {
                 Ok(None)
             };
         }
-        let mut atlas = self.atlas.clone();
-        let (channel_id, channel) = tokio::time::timeout(
+        let provider =
+            std::env::var("ROBONIX_KEYSTONE_PROVIDER_ID").unwrap_or_else(|_| "keystone".into());
+        let channel = tokio::time::timeout(
             Duration::from_millis(250),
-            atlas_client::connect_to_provider(
-                &mut atlas,
-                &self.provider_id,
-                &std::env::var("ROBONIX_KEYSTONE_PROVIDER_ID")
-                    .unwrap_or_else(|_| "keystone".into()),
-                "robonix/system/keystone/get_profile",
-            ),
+            channel::connect::<SystemKeystoneGetProfile>(&self.atlas, &self.provider_id, &provider),
         )
         .await
         .map_err(|_| Status::deadline_exceeded("resolve Keystone timed out"))?
         .map_err(|error| Status::unavailable(format!("resolve Keystone: {error:#}")))?;
-        let response = match tokio::time::timeout(
+        let response = tokio::time::timeout(
             Duration::from_secs(2),
-            RobonixSystemKeystoneGetProfileClient::new(channel).get_profile(GetProfileRequest {
+            channel.call(GetProfileRequest {
                 session_token: task.auth_session_token.clone(),
             }),
         )
         .await
-        {
-            Ok(result) => result,
-            Err(_) => Err(Status::deadline_exceeded(
-                "Keystone profile lookup timed out",
-            )),
-        };
-        match tokio::time::timeout(
-            Duration::from_millis(250),
-            atlas.disconnect_capability(&channel_id),
-        )
-        .await
-        {
-            Ok(Ok(_)) => {}
-            Ok(Err(error)) => warn!("disconnect Atlas channel '{channel_id}' failed: {error:#}"),
-            Err(_) => warn!("disconnect Atlas channel '{channel_id}' timed out"),
-        }
-        let response = response?.into_inner();
+        .map_err(|_| Status::deadline_exceeded("Keystone profile lookup timed out"))?
+        .map_err(|error| {
+            error.downcast_ref::<Status>().cloned().unwrap_or_else(|| {
+                Status::unavailable(format!("Keystone profile lookup failed: {error:#}"))
+            })
+        })?;
         let user = response
             .user
             .ok_or_else(|| Status::internal("Keystone returned an empty user profile"))?;
@@ -715,52 +699,44 @@ fn pilot_health_report(provider_id: &str) -> ModuleHealthReport {
     }
 }
 
-/// Connect to Executor's business-plan and out-of-band control RPCs.
-/// Capability discovery (what the LLM may call) remains Atlas-driven and does
-/// not expose the control RPC as an RTDL capability.
 async fn build_executor_conn(
     mut atlas: AtlasClient,
     consumer_id: &str,
     auth_session_token: &str,
 ) -> anyhow::Result<ExecutorConn> {
-    let execute = "robonix/system/executor/execute";
-    let (executor_provider_id, exec_ch) = if auth_session_token.is_empty() {
-        let (_, provider, channel) =
-            atlas_client::connect_to_capability(&mut atlas, consumer_id, execute).await?;
-        (provider, channel)
+    let provider_id = if auth_session_token.is_empty() {
+        channel::discover::<SystemExecutorExecute>(&mut atlas).await?
     } else {
-        let provider =
-            std::env::var("ROBONIX_EXECUTOR_PROVIDER_ID").unwrap_or_else(|_| "executor".into());
-        let (_, channel) =
-            atlas_client::connect_to_provider(&mut atlas, consumer_id, &provider, execute).await?;
-        (provider, channel)
+        std::env::var("ROBONIX_EXECUTOR_PROVIDER_ID")
+            .unwrap_or_else(|_| "executor".into())
+            .trim()
+            .to_owned()
     };
-    let (_, control_ch) = atlas_client::connect_to_provider(
-        &mut atlas,
-        consumer_id,
-        &executor_provider_id,
-        "robonix/system/executor/control_plan",
-    )
-    .await?;
-    let (_, active_ch) = atlas_client::connect_to_provider(
-        &mut atlas,
-        consumer_id,
-        &executor_provider_id,
-        "robonix/system/executor/list_active_plans",
-    )
-    .await?;
-    let (_, stream_ch) = atlas_client::connect_to_provider(
-        &mut atlas,
-        consumer_id,
-        &executor_provider_id,
-        "robonix/system/executor/execute_stream",
-    )
-    .await?;
+    let provider = atlas
+        .query_capabilities(&provider_id, "", Transport::Grpc)
+        .await?
+        .into_iter()
+        .find(|provider| provider.id == provider_id)
+        .with_context(|| format!("Executor '{provider_id}' is not registered"))?;
+    for contract in [
+        SystemExecutorExecute::ID,
+        SystemExecutorControlPlan::ID,
+        SystemExecutorListActivePlans::ID,
+        SystemExecutorExecuteStream::ID,
+    ] {
+        anyhow::ensure!(
+            provider
+                .capabilities
+                .iter()
+                .any(|cap| cap.contract_id == contract),
+            "Executor '{provider_id}' does not offer '{contract}' over gRPC"
+        );
+    }
     Ok(ExecutorConn {
-        streaming: crate::pb::contracts::robonix_system_executor_execute_stream_client::RobonixSystemExecutorExecuteStreamClient::new(stream_ch),
-        graph: RobonixSystemExecutorExecuteClient::new(exec_ch),
-        control: RobonixSystemExecutorControlPlanClient::new(control_ch),
-        active: RobonixSystemExecutorListActivePlansClient::new(active_ch),
+        atlas,
+        consumer_id: consumer_id.to_owned(),
+        provider_id,
+        registration_id: provider.registration_id,
         auth_session_token: auth_session_token.to_owned(),
     })
 }

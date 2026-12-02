@@ -4,11 +4,11 @@ use crate::pb::executor::rtdl_event::RtdlEventEnum;
 use crate::pb::pilot::rtdl_node_state::RtdlNodeStateEnum;
 use crate::pb::pilot::{CapabilityCall, Plan, RtdlNode};
 use crate::planner::ExecutorConn;
+use futures_util::StreamExt;
 use robonix_atlas::client::AtlasClient;
 use robonix_atlas::pb as atlas_pb;
 use serde_json::{Value, json};
 use std::time::Duration;
-use tonic::Request;
 use uuid::Uuid;
 
 const RTDL_DO: u32 = 2;
@@ -94,13 +94,15 @@ async fn query_scene(executor: &ExecutorConn, provider_id: String) -> Value {
     };
     let query = async {
         let mut stream = executor
-            .graph
-            .clone()
-            .execute(Request::new(plan))
+            .execute(plan)
             .await
-            .map_err(|error| error.to_string())?
-            .into_inner();
-        while let Some(event) = stream.message().await.map_err(|error| error.to_string())? {
+            .map_err(|error| format!("{error:#}"))?;
+        while let Some(event) = stream
+            .next()
+            .await
+            .transpose()
+            .map_err(|error| format!("{error:#}"))?
+        {
             if event.event_kind != RtdlEventEnum::NodeState as u32 {
                 continue;
             }

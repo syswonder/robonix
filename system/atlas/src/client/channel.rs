@@ -166,13 +166,13 @@ pub(super) struct Channels {
     live: Mutex<HashMap<String, Box<dyn Any + Send + Sync>>>,
     /// Includes connections still being prepared, preventing concurrent overflow.
     capacity: Arc<Semaphore>,
-    /// Companion calls remain possible when all business execution slots are occupied.
+    /// Companion calls and plan control can run when ordinary slots are full.
     companion_capacity: Arc<Semaphore>,
 }
 
 /// Allocations per Atlas client unless `ROBONIX_ATLAS_CHANNEL_LIMIT` overrides it.
 const DEFAULT_CHANNEL_LIMIT: usize = 1024;
-/// Part of the limit that only status/cancel companions may use.
+/// Part of the limit reserved for companions and plan control.
 const COMPANION_SLOTS: usize = 2;
 
 fn channel_limit() -> usize {
@@ -331,12 +331,13 @@ impl AtlasClient {
         transport: pb::Transport,
     ) -> Result<Channel<C>> {
         let companion = matches!(contract.rsplit('/').next(), Some("status" | "cancel"));
+        let can_use_reserve = companion || contract == "robonix/system/executor/control_plan";
         let permit = self.channels.capacity.clone()
             .try_acquire_owned()
-            .or_else(|error| if companion {
+            .or_else(|error| if can_use_reserve {
                 self.channels.companion_capacity.clone().try_acquire_owned()
             } else { Err(error) })
-            .context("Atlas client channel capacity exhausted (two slots reserved for companions); close existing channels or raise ROBONIX_ATLAS_CHANNEL_LIMIT")?;
+            .context("Atlas client channel capacity exhausted (two slots reserved for companions and Executor plan control); close existing channels or raise ROBONIX_ATLAS_CHANNEL_LIMIT")?;
         let descriptor =
             tokio::time::timeout(Duration::from_secs(30), self.query_contract(&contract))
                 .await
@@ -483,7 +484,7 @@ impl<C: ChannelContract> Channel<C> {
             let invoke = async {
                 C::invoke(channel.clone(), request)
                     .await
-                    .map_err(|error| channel.retained(&format!("request failed: {error:#}")))
+                    .with_context(|| channel.retained_message("request failed"))
             };
             tokio::select! {
                 biased;
@@ -750,7 +751,11 @@ impl<C: ChannelContract> Channel<C> {
     }
 
     fn retained(&self, message: &str) -> anyhow::Error {
-        anyhow::anyhow!(
+        anyhow::Error::msg(self.retained_message(message))
+    }
+
+    fn retained_message(&self, message: &str) -> String {
+        format!(
             "{message}; channel {} retained; use get_channel() to recover",
             self.channel_id
         )
