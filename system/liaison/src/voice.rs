@@ -29,32 +29,25 @@
 // skip mic+ASR, use a canned transcript so the link can be exercised without
 // audio hardware. This is what the demo script uses by default.
 
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use futures::Stream;
 use robonix_atlas::client::AtlasClient;
-use robonix_atlas::pb as atlas_pb;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::task::{Context, Poll};
 use std::time::Duration;
-use tokio::sync::{Mutex, mpsc};
+use tokio::sync::{Mutex, mpsc, watch};
 use tokio_stream::{StreamExt, wrappers::ReceiverStream};
-use tonic::{Request, Status};
+use tonic::{Status, metadata::MetadataMap};
 use uuid::Uuid;
 
+use crate::channel;
 use crate::keystone_gateway::KeystoneGateway;
-use crate::pb::audio::AudioChunk;
-use crate::pb::contracts::{
-    robonix_primitive_audio_mic_client::RobonixPrimitiveAudioMicClient,
-    robonix_primitive_audio_speaker_client::RobonixPrimitiveAudioSpeakerClient,
-    robonix_service_speech_asr_stream_client::RobonixServiceSpeechAsrStreamClient,
-    robonix_service_speech_tts_client::RobonixServiceSpeechTtsClient,
-    robonix_service_voiceprint_identify_client::RobonixServiceVoiceprintIdentifyClient,
-    robonix_system_pilot_client::RobonixSystemPilotClient,
-};
+use crate::pb::asr::ServiceSpeechAsrStream;
+use crate::pb::audio::{AudioChunk, PrimitiveAudioMic, PrimitiveAudioSpeaker};
 use crate::pb::keystone::User;
 use crate::pb::liaison::{StartVoiceSessionRequest, VoiceEvent};
 use crate::pb::pilot::{PilotEvent, Task};
@@ -92,27 +85,12 @@ const DEFAULT_RECORD_SECONDS: u32 = 10;
 const VAD_SPEECH_RMS: f32 = 500.0;
 const VAD_END_SILENCE_SECS: f32 = 1.2;
 const VAD_NO_SPEECH_TIMEOUT_SECS: u64 = 5;
-/// How often the mic pump re-checks its finish flag while waiting for audio.
-const FINISH_POLL_INTERVAL: Duration = Duration::from_millis(200);
 const DEFAULT_ASR_LANGUAGE: &str = "";
 const DEFAULT_AUDIO_ENCODING: &str = "pcm_s16le";
 const DEFAULT_AUDIO_SAMPLE_RATE: u32 = 16_000;
 
-/// Sessions whose mic pump is currently running, keyed by session id.
-///
-/// The silence-VAD above ends a turn on its own under normal conditions, but
-/// continuous background noise can keep chunks above `VAD_SPEECH_RMS` so the
-/// utterance never ends and the speaker is stuck until the record-seconds
-/// ceiling expires. `finish_capture` flips the flag stored here; the pump
-/// observes it on its next chunk and breaks out of the loop exactly the way
-/// the VAD path does — dropping the ASR request sender, which makes the
-/// backend flush its final transcript so the turn continues down the normal
-/// submission path. Deliberately not an abort: the audio already spoken is
-/// kept and submitted.
-///
-/// Entries are inserted when a pump starts and removed when it returns, so a
-/// finish request for an already-finished turn reports `ok=false` rather than
-/// resurrecting a dead session.
+/// Capture finish signals keyed by session ID. Stopping the microphone pump
+/// closes the ASR input so the provider can flush its final transcript.
 static ACTIVE_CAPTURES: std::sync::LazyLock<
     std::sync::Mutex<std::collections::HashMap<String, ActiveCapture>>,
 > = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
@@ -122,7 +100,7 @@ struct ActiveCapture {
     /// Authenticated Keystone user, absent when Liaison runs without Keystone.
     owner: Option<String>,
     /// Signals the running microphone pump to finish the captured utterance.
-    finish: Arc<AtomicBool>,
+    finish: watch::Sender<bool>,
 }
 
 /// Request that the in-flight capture for `session_id` stop recording and
@@ -136,7 +114,7 @@ pub fn finish_capture(session_id: &str, owner: Option<&str>) -> bool {
     };
     match guard.get(session_id) {
         Some(capture) if capture.owner.as_deref() == owner => {
-            capture.finish.store(true, Ordering::Relaxed);
+            capture.finish.send_replace(true);
             true
         }
         _ => false,
@@ -151,7 +129,7 @@ struct CaptureRegistration<'a> {
     /// Reserved id released as soon as the capture finishes or is dropped.
     session_id: &'a str,
     /// Shared signal also registered for the finish RPC.
-    finish: Arc<AtomicBool>,
+    finish: watch::Sender<bool>,
 }
 
 impl<'a> CaptureRegistration<'a> {
@@ -163,10 +141,10 @@ impl<'a> CaptureRegistration<'a> {
         let Entry::Vacant(entry) = captures.entry(session_id.to_owned()) else {
             anyhow::bail!("a voice capture is already running for this session");
         };
-        let finish = Arc::new(AtomicBool::new(false));
+        let (finish, _) = watch::channel(false);
         entry.insert(ActiveCapture {
             owner: owner.map(str::to_owned),
-            finish: Arc::clone(&finish),
+            finish: finish.clone(),
         });
         Ok(Self { session_id, finish })
     }
@@ -180,7 +158,11 @@ impl Drop for CaptureRegistration<'_> {
     }
 }
 
-struct AbortOnDrop(tokio::task::AbortHandle);
+/// Keeps a stream pump from outliving its caller.
+pub(crate) struct AbortOnDrop(
+    /// Handle used to stop the pump task.
+    pub(crate) tokio::task::AbortHandle,
+);
 
 impl Drop for AbortOnDrop {
     fn drop(&mut self) {
@@ -207,90 +189,6 @@ impl Drop for VoiceSessionStream {
     }
 }
 
-// ── Discovery helpers ────────────────────────────────────────────────────────
-//
-// Atlas → contract_id → endpoint resolution. Every speech / mic / speaker
-// service registers its gRPC capability with `metadata_json = {"endpoint":
-// "host:port"}` (see audio_driver/node.py and speech_service/service.py).
-
-/// Two-step endpoint resolution: query for providers offering `contract_id`, then
-/// `ConnectCapability` against the chosen one to actually receive the
-/// endpoint string. Atlas hides endpoints from `query_capabilities` on
-/// purpose; consumers must commit a channel before they can dial.
-pub(crate) async fn resolve_endpoint(
-    atlas: &Arc<Mutex<AtlasClient>>,
-    contract_id: &str,
-    pin_provider_id: &str,
-) -> Option<String> {
-    let mut atlas = atlas.lock().await;
-    let transport = atlas_pb::Transport::Grpc;
-    let providers = atlas
-        .query_capabilities("", contract_id, transport)
-        .await
-        .ok()?;
-
-    // Auto-pick path: any provider providing this contract over the right transport.
-    let auto_pick = || -> Option<&atlas_pb::CapabilityProvider> {
-        providers.iter().find(|r| {
-            r.capabilities
-                .iter()
-                .any(|i| i.contract_id == contract_id && i.transport == transport as i32)
-        })
-    };
-
-    let pick: Option<&atlas_pb::CapabilityProvider> = if pin_provider_id.is_empty() {
-        auto_pick()
-    } else {
-        // A caller that explicitly names a provider is selecting a physical I/O
-        // boundary, not merely expressing a preference. Falling back from a
-        // client bridge to the robot device would silently capture or play on
-        // the wrong machine, so an explicit pin is a hard requirement.
-        match providers
-            .iter()
-            .find(|r| r.id == pin_provider_id || r.namespace == pin_provider_id)
-        {
-            Some(provider) => Some(provider),
-            None => {
-                warn!(
-                    "[voice] pinned provider '{pin_provider_id}' for {contract_id} not in atlas; \
-                     refusing implicit fallback. Available providers: {:?}",
-                    providers.iter().map(|r| r.id.as_str()).collect::<Vec<_>>()
-                );
-                None
-            }
-        }
-    };
-
-    let provider = pick?;
-    resolve_exact_endpoint(&mut atlas, contract_id, &provider.id)
-        .await
-        .ok()
-}
-
-pub(crate) async fn resolve_exact_endpoint(
-    atlas: &mut AtlasClient,
-    contract: &str,
-    provider: &str,
-) -> Result<String> {
-    let (_, endpoint, _) = atlas
-        .connect_capability("liaison", provider, contract, atlas_pb::Transport::Grpc)
-        .await?;
-    anyhow::ensure!(
-        !endpoint.is_empty(),
-        "provider '{provider}' has no endpoint for '{contract}'"
-    );
-    Ok(localhost_to_ipv4(&endpoint))
-}
-
-fn localhost_to_ipv4(ep: &str) -> String {
-    let with_scheme = if ep.starts_with("http") {
-        ep.to_string()
-    } else {
-        format!("http://{ep}")
-    };
-    with_scheme.replace("localhost", "127.0.0.1")
-}
-
 // ── Public entry point ───────────────────────────────────────────────────────
 
 /// Resolve the account before suspending wake-word capture or opening a microphone.
@@ -309,13 +207,9 @@ pub async fn authenticate(
 
 /// Run one voice session. Returns the receiver immediately; orchestration
 /// runs on a spawned task and pushes `VoiceEvent`s as it progresses.
-///
-/// `pilot_endpoint_default` is the http URL Liaison was configured with at
-/// boot for anonymous turns when Pilot discovery is unavailable.
 pub async fn start_voice_session(
     req: StartVoiceSessionRequest,
     atlas: Arc<Mutex<AtlasClient>>,
-    pilot_endpoint_default: String,
     access: Arc<AccessControlConfig>,
     keystone: Option<(Arc<KeystoneGateway>, User)>,
 ) -> Result<impl Stream<Item = Result<VoiceEvent, Status>>, Status> {
@@ -361,7 +255,6 @@ pub async fn start_voice_session(
             record_seconds,
             language,
             atlas,
-            pilot_endpoint_default,
             access,
             keystone,
             tx.clone(),
@@ -400,7 +293,6 @@ async fn run_session(
     record_seconds: u32,
     language: String,
     atlas: Arc<Mutex<AtlasClient>>,
-    pilot_endpoint_default: String,
     access: Arc<AccessControlConfig>,
     keystone: Option<(Arc<KeystoneGateway>, User)>,
     tx: mpsc::Sender<Result<VoiceEvent, Status>>,
@@ -478,21 +370,35 @@ async fn run_session(
         anyhow::bail!("empty transcript — nothing to send to Pilot");
     }
 
-    let contract = "robonix/service/voiceprint/identify";
     let guarded = keystone
         .as_ref()
         .is_some_and(|(_, user)| user.voice_guard_enabled);
     let identify = access.enabled || guarded || keystone.is_none();
     let identity = if identify {
-        let endpoint = if access.enabled || guarded {
+        let voiceprint = if access.enabled || guarded {
             let provider = std::env::var("ROBONIX_VOICEPRINT_PROVIDER_ID")
                 .unwrap_or_else(|_| "voiceprint".into());
-            let mut client = atlas.lock().await.clone();
-            Some(resolve_exact_endpoint(&mut client, contract, &provider).await?)
+            Ok(
+                channel::connect_provider::<voiceprint::ServiceVoiceprintIdentify>(
+                    &atlas, &provider,
+                )
+                .await?,
+            )
         } else {
-            resolve_endpoint(&atlas, contract, &req.voiceprint_node_id).await
+            channel::connect::<voiceprint::ServiceVoiceprintIdentify>(
+                &atlas,
+                &req.voiceprint_node_id,
+            )
+            .await
         };
-        identify_user(endpoint, &audio_pcm, &req.client_user_id, &session_id, &tx).await?
+        identify_user(
+            voiceprint,
+            &audio_pcm,
+            &req.client_user_id,
+            &session_id,
+            &tx,
+        )
+        .await?
     } else {
         None
     };
@@ -525,9 +431,6 @@ async fn run_session(
     }
 
     // 4. Build Task and stream Pilot events.
-    let pilot_endpoint =
-        crate::resolve_pilot_endpoint(&atlas, &auth_session_token, &pilot_endpoint_default).await?;
-
     let task = build_task(
         &session_id,
         &transcript,
@@ -548,16 +451,7 @@ async fn run_session(
     // to speech at each plan/batch/final boundary (see the stream loop below).
     let mut seg = String::new();
 
-    let pilot_stream_result = async {
-        let mut client = RobonixSystemPilotClient::connect(pilot_endpoint.clone())
-            .await
-            .map_err(|e| tonic::Status::unavailable(e.to_string()))?;
-        let resp = client.submit_task(Request::new(task)).await?;
-        Ok::<_, tonic::Status>(resp.into_inner())
-    }
-    .await;
-
-    match pilot_stream_result {
+    match channel::submit_task(&atlas, task).await {
         Ok(mut pilot_stream) => {
             while let Some(item) = pilot_stream.next().await {
                 match item {
@@ -645,9 +539,7 @@ async fn run_session(
             }
         }
         Err(e) => {
-            // No Pilot online — surface as session ERROR rather than fabricating
-            // a "message received successfully" reply (callers must see the failure).
-            anyhow::bail!("Pilot unreachable at {pilot_endpoint}: {e}");
+            return Err(e);
         }
     }
 
@@ -715,44 +607,20 @@ async fn stream_capture_and_recognize(
     barge_in: bool,
 ) -> Result<(Vec<u8>, String)> {
     let capture = CaptureRegistration::start(session_id, owner)?;
-    let mic_endpoint = resolve_endpoint(atlas, "robonix/primitive/audio/mic", mic_pin)
-        .await
-        .ok_or_else(|| {
-            anyhow::anyhow!("no RobonixPrimitiveAudioMic provider registered in Atlas")
-        })?;
-    let asr_endpoint = resolve_endpoint(atlas, "robonix/service/speech/asr_stream", asr_pin)
-        .await
-        .ok_or_else(|| {
-            anyhow::anyhow!("no RobonixServiceSpeechAsrStream provider registered in Atlas")
-        })?;
+    let mic = channel::connect::<PrimitiveAudioMic>(atlas, mic_pin).await?;
+    let asr = channel::connect::<ServiceSpeechAsrStream>(atlas, asr_pin).await?;
 
-    let mut mic_client = RobonixPrimitiveAudioMicClient::connect(mic_endpoint.clone())
-        .await
-        .map_err(|e| anyhow::anyhow!("connect mic at {mic_endpoint}: {e}"))?;
-    let mut asr_client = RobonixServiceSpeechAsrStreamClient::connect(asr_endpoint.clone())
-        .await
-        .map_err(|e| anyhow::anyhow!("connect asr_stream at {asr_endpoint}: {e}"))?;
-
-    let _ = tx
-        .send(Ok(event_status(
-            KIND_RECORDING_STARTED,
-            session_id,
-            &format!("streaming mic {mic_endpoint} → asr_stream {asr_endpoint}"),
-        )?))
-        .await;
-
-    let mut mic_request = Request::new(());
+    let mut metadata = MetadataMap::new();
     if barge_in {
-        mic_request.metadata_mut().insert(
+        metadata.insert(
             "x-robonix-barge-in",
             "true".parse().expect("static metadata value"),
         );
     }
-    let mut mic_stream = mic_client
-        .mic(mic_request)
+    let mut mic_stream = mic
+        .call_with_metadata((), metadata)
         .await
-        .map_err(|e| anyhow::anyhow!("mic rpc failed: {e}"))?
-        .into_inner();
+        .context("mic rpc failed")?;
 
     // Buffered hand-off: mic-pump task drops AsrAudioChunks onto the
     // mpsc; tonic forwards them up the bidi as the request stream.
@@ -771,7 +639,17 @@ async fn stream_capture_and_recognize(
     let detected_rate_pump = Arc::clone(&detected_rate);
     let _language_owned = language.to_string();
 
-    let finish_flag_pump = Arc::clone(&capture.finish);
+    let mut finish_rx = capture.finish.subscribe();
+    let _ = tx
+        .send(Ok(event_status(
+            KIND_RECORDING_STARTED,
+            session_id,
+            &format!(
+                "streaming mic {} → asr_stream {}",
+                mic.provider_id, asr.provider_id
+            ),
+        )?))
+        .await;
 
     // Mic pump — drains the mic gRPC stream into the asr_req sender,
     // accumulates raw PCM, runs silence-VAD on each chunk, stops on
@@ -781,6 +659,7 @@ async fn stream_capture_and_recognize(
     //   3. silence-VAD end-of-utterance (after speech then quiet)
     //   4. outer task drops asr_req_rx (server already returned FINAL)
     //   5. an explicit finish request (see ACTIVE_CAPTURES)
+    let pump_mic = (*mic).clone();
     let pump_handle: tokio::task::JoinHandle<()> = tokio::spawn(async move {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(max_seconds as u64);
         // [profile] mic transfer: t_pump=request start; first-chunk latency is
@@ -795,28 +674,19 @@ async fn stream_capture_and_recognize(
         let mut silence_secs: f32 = 0.0;
         let mut first_chunk = true;
         loop {
-            if finish_flag_pump.load(Ordering::Relaxed) {
-                info!(
-                    "voice: capture finished on request ({n_chunks} chunks, {audio_s:.2}s audio)"
-                );
-                break;
-            }
             let active_deadline = if has_spoken {
                 deadline
             } else {
                 deadline.min(no_speech_deadline)
             };
-            if tokio::time::Instant::now() >= active_deadline {
-                break;
-            }
-            // Cap each wait so the finish flag above is polled on a fixed
-            // cadence. Without this the loop would sit blocked on the next
-            // mic chunk, and a source that stalls without closing its stream
-            // would swallow the finish request until the deadline expired.
-            let remaining = active_deadline - tokio::time::Instant::now();
-            let wait = remaining.min(FINISH_POLL_INTERVAL);
-            match tokio::time::timeout(wait, mic_stream.message()).await {
-                Ok(Ok(Some(chunk))) => {
+            let item = tokio::select! {
+                biased;
+                _ = finish_rx.wait_for(|finished| *finished) => break,
+                _ = tokio::time::sleep_until(active_deadline) => break,
+                item = mic_stream.next() => item,
+            };
+            match item {
+                Some(Ok(chunk)) => {
                     if !logged_first {
                         info!(
                             "[profile] mic: first chunk +{} ms (audio-source startup / transfer)",
@@ -846,7 +716,18 @@ async fn stream_capture_and_recognize(
                     }
                     pcm_buf_for_pump.lock().await.extend_from_slice(&chunk.data);
                     let asr_chunk = crate::pb::asr::AsrAudioChunk { chunk: Some(chunk) };
-                    if asr_req_tx.send(asr_chunk).await.is_err() {
+                    let send_deadline = if has_spoken {
+                        deadline
+                    } else {
+                        active_deadline
+                    };
+                    let forwarded = tokio::select! {
+                        biased;
+                        _ = finish_rx.wait_for(|finished| *finished) => false,
+                        _ = tokio::time::sleep_until(send_deadline) => false,
+                        result = asr_req_tx.send(asr_chunk) => result.is_ok(),
+                    };
+                    if !forwarded {
                         break;
                     }
                     if has_spoken && silence_secs >= VAD_END_SILENCE_SECS {
@@ -856,13 +737,17 @@ async fn stream_capture_and_recognize(
                         break;
                     }
                 }
-                Ok(Ok(None)) => break,
-                Ok(Err(_)) => break,
-                // Poll tick, not necessarily the deadline: the loop head
-                // re-checks both the finish flag and `active_deadline`, so
-                // an expired deadline still terminates on the next pass.
-                Err(_) => continue,
+                None => break,
+                Some(Err(error)) => {
+                    warn!("[liaison] microphone stream failed: {error:#}");
+                    break;
+                }
             }
+        }
+        drop(asr_req_tx);
+        drop(mic_stream);
+        if let Err(error) = pump_mic.close().await {
+            warn!("[liaison] close microphone channel: {error:#}");
         }
         let wall = t_pump.elapsed().as_millis();
         info!(
@@ -874,11 +759,10 @@ async fn stream_capture_and_recognize(
     let _pump_abort_guard = AbortOnDrop(pump_handle.abort_handle());
 
     // Audio chunks use the contract defaults: 16 kHz mono PCM s16le.
-    let asr_resp = asr_client
-        .recognize_stream(Request::new(asr_req_stream))
+    let mut asr_events = asr
+        .call(Box::pin(asr_req_stream))
         .await
-        .map_err(|e| anyhow::anyhow!("asr_stream rpc failed: {e}"))?;
-    let mut asr_events = asr_resp.into_inner();
+        .context("asr_stream rpc failed")?;
 
     // Partials carry deltas; the final transcript replaces them, including
     // revisions of words already displayed to the user.
@@ -909,6 +793,13 @@ async fn stream_capture_and_recognize(
             break;
         }
     }
+    pump_handle.abort();
+    let _ = pump_handle.await;
+    drop(capture);
+    drop(asr_events);
+    drop(asr);
+    mic.close().await.context("close microphone channel")?;
+
     let transcript = accumulated;
     if !transcript.is_empty() {
         let _ = tx
@@ -920,12 +811,6 @@ async fn stream_capture_and_recognize(
             )?))
             .await;
     }
-
-    // Stop the mic pump (the outer task already dropped asr_req_rx by
-    // returning from the `while let` loop above, which closes the
-    // request stream).
-    pump_handle.abort();
-    let _ = pump_handle.await;
 
     let pcm = std::mem::take(&mut *pcm_buf.lock().await);
     let sample_rate = detected_rate.load(Ordering::Relaxed);
@@ -1055,7 +940,7 @@ fn authorize_speaker(
 
 /// Resolve speaker identity and propagate timestamp failures before publishing events.
 async fn identify_user(
-    endpoint: Option<String>,
+    channel: Result<channel::CapabilityChannel<voiceprint::ServiceVoiceprintIdentify>>,
     audio_pcm: &[u8],
     fallback_hint: &str,
     session_id: &str,
@@ -1069,10 +954,10 @@ async fn identify_user(
         format!("voice:{fallback_hint}")
     };
 
-    let endpoint = match endpoint {
-        Some(ep) => ep,
-        None => {
-            warn!("[voice] voiceprint provider unavailable; using hint {fallback}");
+    let channel = match channel {
+        Ok(channel) => channel,
+        Err(error) => {
+            warn!("[voice] voiceprint provider unavailable: {error:#}; using hint {fallback}");
             let _ = tx
                 .send(Ok(event_user(
                     KIND_USER_IDENTIFIED,
@@ -1086,32 +971,16 @@ async fn identify_user(
         }
     };
 
-    let mut client = match RobonixServiceVoiceprintIdentifyClient::connect(endpoint.clone()).await {
-        Ok(c) => c,
-        Err(e) => {
-            warn!("[voice] connect voiceprint at {endpoint}: {e}; using hint {fallback}");
-            let _ = tx
-                .send(Ok(event_user(
-                    KIND_USER_IDENTIFIED,
-                    session_id,
-                    &fallback,
-                    0.0,
-                    "voiceprint connect failed",
-                )?))
-                .await;
-            return Ok(None);
-        }
-    };
-
     let request = voiceprint::IdentifyRequest {
         audio_data: audio_pcm.to_vec(),
         encoding: DEFAULT_AUDIO_ENCODING.to_string(),
         sample_rate_hz: DEFAULT_AUDIO_SAMPLE_RATE,
     };
 
-    match client.identify(Request::new(request)).await {
+    let response = channel.call(request).await;
+    drop(channel);
+    match response {
         Ok(resp) => {
-            let resp = resp.into_inner();
             let user = if resp.user_id.is_empty() {
                 fallback.clone()
             } else if resp.user_id.starts_with("voice:") || resp.user_id.starts_with("local:") {
@@ -1162,37 +1031,32 @@ async fn synthesize_and_play(
     session_id: &str,
     tx: &mpsc::Sender<Result<VoiceEvent, Status>>,
 ) -> Result<()> {
-    let tts_endpoint = resolve_endpoint(atlas, "robonix/service/speech/tts", tts_pin)
-        .await
-        .ok_or_else(|| anyhow::anyhow!("no RobonixServiceSpeechTts provider"))?;
-    let speaker_endpoint = resolve_endpoint(atlas, "robonix/primitive/audio/speaker", speaker_pin)
-        .await
-        .ok_or_else(|| anyhow::anyhow!("no RobonixPrimitiveAudioSpeaker provider"))?;
+    let tts = channel::connect::<tts::ServiceSpeechTts>(atlas, tts_pin).await?;
+    let speaker = channel::connect::<PrimitiveAudioSpeaker>(atlas, speaker_pin).await?;
 
     let _ = tx
         .send(Ok(event_status(
             KIND_TTS_STARTED,
             session_id,
             &format!(
-                "synthesising {} chars via {tts_endpoint}",
-                text.chars().count()
+                "synthesising {} chars via {}",
+                text.chars().count(),
+                tts.provider_id
             ),
         )?))
         .await;
 
-    let mut tts_client = RobonixServiceSpeechTtsClient::connect(tts_endpoint.clone())
-        .await
-        .map_err(|e| anyhow::anyhow!("connect tts {tts_endpoint}: {e}"))?;
-    let resp = tts_client
-        .synthesize(Request::new(tts::SynthesizeRequest {
+    let response = tts
+        .call(tts::SynthesizeRequest {
             text: text.to_string(),
             language: language.to_string(),
             voice: String::new(),
             speed: 1.0,
-        }))
+        })
         .await
-        .map_err(|e| anyhow::anyhow!("tts rpc failed: {e}"))?
-        .into_inner();
+        .context("tts rpc failed");
+    drop(tts);
+    let resp = response?;
     if !resp.error.is_empty() {
         anyhow::bail!("tts error: {}", resp.error);
     }
@@ -1200,9 +1064,6 @@ async fn synthesize_and_play(
         anyhow::bail!("tts returned empty audio");
     }
 
-    let mut speaker_client = RobonixPrimitiveAudioSpeakerClient::connect(speaker_endpoint.clone())
-        .await
-        .map_err(|e| anyhow::anyhow!("connect speaker {speaker_endpoint}: {e}"))?;
     const SLICE: usize = 8 * 1024;
     let chunks: Vec<AudioChunk> = resp
         .audio_data
@@ -1218,19 +1079,18 @@ async fn synthesize_and_play(
         })
         .collect::<Result<Vec<_>, Status>>()?;
     let stream = futures::stream::iter(chunks);
-    speaker_client
-        .speaker(Request::new(stream))
+    speaker
+        .call(Box::pin(stream))
         .await
-        .map_err(|e| anyhow::anyhow!("speaker rpc failed: {e}"))?;
+        .context("speaker rpc failed")?;
+    let speaker_id = speaker.provider_id.clone();
+    drop(speaker);
 
     let _ = tx
         .send(Ok(event_status(
             KIND_TTS_DONE,
             session_id,
-            &format!(
-                "played {} bytes via {speaker_endpoint}",
-                resp.audio_data.len()
-            ),
+            &format!("played {} bytes via {speaker_id}", resp.audio_data.len()),
         )?))
         .await;
     Ok(())
@@ -1662,9 +1522,9 @@ mod tests {
         assert!(CaptureRegistration::start(id, Some("bob")).is_err());
         assert!(!finish_capture(id, Some("bob")));
         assert!(!finish_capture(id, None));
-        assert!(!alice.finish.load(Ordering::Relaxed));
+        assert!(!*alice.finish.borrow());
         assert!(finish_capture(id, Some("alice")));
-        assert!(alice.finish.load(Ordering::Relaxed));
+        assert!(*alice.finish.borrow());
         drop(alice);
         assert!(!finish_capture(id, Some("alice")));
         let _anonymous = CaptureRegistration::start(id, None).unwrap();

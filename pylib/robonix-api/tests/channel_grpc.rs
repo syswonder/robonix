@@ -23,8 +23,24 @@ use pb::tts::ServiceSpeechTtsStream;
 use robonix_atlas::client::AtlasClient;
 use robonix_atlas::client::channel::{Channel, ChannelContract, validate_contract};
 use robonix_atlas::pb::Transport;
+use std::path::Path;
 use std::time::Duration;
 use tokio_stream::StreamExt;
+
+async fn wait_for_trace(control: &str, event: &str) -> Result<()> {
+    let trace = Path::new(control).with_extension("grpc-trace");
+    let event = format!("\"{event}\"");
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            if std::fs::read_to_string(&trace).is_ok_and(|log| log.contains(&event)) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await?;
+    Ok(())
+}
 
 async fn connect<C: ChannelContract>(atlas: &AtlasClient) -> Result<Channel<C>> {
     atlas
@@ -197,20 +213,84 @@ async fn grpc_channels() -> Result<()> {
     ch.close().await?;
     drop(responses);
     assert!(ch.is_closed());
-    configure(r#"{"delay": 0.2}"#)?;
-    let ch = connect::<ServiceMapGetMode>(&atlas).await?;
+
+    configure(r#"{"endless_stream": "idle"}"#)?;
+    let ch = connect::<PrimitiveAudioMic>(&atlas).await?;
+    let mut metadata = tonic::metadata::MetadataMap::new();
+    metadata.insert("x-robonix-barge-in", "true".parse()?);
+    let mut responses = ch.call_with_metadata((), metadata).await?;
+    assert!(responses.next().await.transpose()?.is_some());
+    wait_for_trace(&control, "MicStarted:idle:true").await?;
+    ch.close_with_timeout(Duration::from_secs(1)).await?;
+    assert!(responses.next().await.is_none());
+    wait_for_trace(&control, "MicCanceled:idle").await?;
     assert!(
-        tokio::time::timeout(Duration::from_millis(5), ch.call(Default::default()))
-            .await
-            .is_err()
+        atlas
+            .get_channel::<PrimitiveAudioMic>(&ch.channel_id)?
+            .is_none()
     );
+
+    configure(r#"{"endless_stream": "full"}"#)?;
+    let ch = connect::<PrimitiveAudioMic>(&atlas).await?;
+    let responses = ch.call(()).await?;
+    wait_for_trace(&control, "MicSentPastBuffer").await?;
+    ch.close_with_timeout(Duration::from_secs(1)).await?;
+    drop(responses);
+    wait_for_trace(&control, "MicCanceled:full").await?;
+
+    configure(r#"{"endless_stream": "no_headers"}"#)?;
+    let ch = connect::<PrimitiveAudioMic>(&atlas).await?;
+    let caller = ch.clone();
+    let opening = tokio::spawn(async move { caller.call(()).await });
+    wait_for_trace(&control, "MicStarted:no_headers:").await?;
+    ch.close_with_timeout(Duration::from_secs(1)).await?;
+    assert!(opening.await?.is_err());
+    wait_for_trace(&control, "MicCanceled:no_headers").await?;
+
+    configure(r#"{"endless_stream": "idle"}"#)?;
+    let ch = connect::<ServiceSpeechTtsStream>(&atlas).await?;
+    let mut responses = ch.call(Default::default()).await?;
+    assert!(responses.next().await.transpose()?.is_some());
+    ch.close_with_timeout(Duration::from_secs(1)).await?;
+    assert!(responses.next().await.is_none());
+    wait_for_trace(&control, "SynthesizeStreamCanceled:idle").await?;
+    assert!(ch.is_closed());
+
+    configure(r#"{"endless_stream": "idle"}"#)?;
+    let ch = connect::<ServiceSpeechAsrStream>(&atlas).await?;
+    let input = tokio_stream::once(AsrAudioChunk {
+        chunk: Some(AudioChunk::default()),
+    })
+    .chain(tokio_stream::pending());
+    let mut responses = ch.call(Box::pin(input)).await?;
+    assert!(responses.next().await.transpose()?.is_some());
+    ch.close_with_timeout(Duration::from_secs(1)).await?;
+    assert!(responses.next().await.is_none());
+    wait_for_trace(&control, "RecognizeStreamCanceled").await?;
+    assert!(ch.is_closed());
+
+    configure(r#"{"grpc_error": true}"#)?;
+    let ch = connect::<ServiceMapGetMode>(&atlas).await?;
+    assert!(ch.call(Default::default()).await.is_err());
+    assert!(!ch.is_terminal());
+    ch.close_with_timeout(Duration::from_secs(1)).await?;
+    assert!(ch.is_closed());
+
+    configure(r#"{"block_unary": true}"#)?;
+    let ch = connect::<ServiceMapGetMode>(&atlas).await?;
+    let caller = ch.clone();
+    let waiter = tokio::spawn(async move { caller.call(Default::default()).await });
+    wait_for_trace(&control, "GetModeWaiting").await?;
+    waiter.abort();
+    assert!(waiter.await.unwrap_err().is_cancelled());
     assert!(
         atlas
             .clone()
             .get_channel::<ServiceMapGetMode>(&ch.channel_id)?
             .is_some()
     );
-    ch.close_with_timeout(Duration::from_secs(2)).await?;
+    ch.close_with_timeout(Duration::from_secs(1)).await?;
+    wait_for_trace(&control, "GetModeCanceled").await?;
     assert!(ch.is_closed());
     configure("{}")?;
 

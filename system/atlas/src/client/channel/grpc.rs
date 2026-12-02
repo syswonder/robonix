@@ -78,7 +78,7 @@ where
     let (mut client, path) = client(&channel).await?;
     let response = client
         .unary(
-            tonic::Request::new(request),
+            channel.grpc_request(request),
             path,
             tonic_prost::ProstCodec::<Req, Res>::default(),
         )
@@ -102,15 +102,22 @@ where
     Req: Message + Default + 'static,
     Res: Message + Default + 'static,
 {
-    let (mut client, path) = client(&channel).await?;
-    let response = client
-        .server_streaming(
-            tonic::Request::new(request),
-            path,
-            tonic_prost::ProstCodec::<Req, Res>::default(),
-        )
-        .await?;
-    Ok(responses(channel, response.into_inner()))
+    let response: Result<_> = async {
+        let (mut client, path) = client(&channel).await?;
+        Ok(client
+            .server_streaming(
+                channel.grpc_request(request),
+                path,
+                tonic_prost::ProstCodec::<Req, Res>::default(),
+            )
+            .await?
+            .into_inner())
+    }
+    .await;
+    if response.is_err() {
+        channel.execution.progress.lock().unwrap().terminal = true;
+    }
+    Ok(responses(channel, response?))
 }
 
 pub async fn client_stream<C, Req, Res>(channel: Channel<C>, request: Messages<Req>) -> Result<Res>
@@ -123,7 +130,7 @@ where
     let request = requests(&channel, request);
     let response = client
         .client_streaming(
-            tonic::Request::new(request),
+            channel.grpc_request(request),
             path,
             tonic_prost::ProstCodec::<Req, Res>::default(),
         )
@@ -146,7 +153,7 @@ where
     let request = requests(&channel, request);
     let response = client
         .streaming(
-            tonic::Request::new(request),
+            channel.grpc_request(request),
             path,
             tonic_prost::ProstCodec::<Req, Res>::default(),
         )
@@ -179,29 +186,29 @@ fn responses<C: ChannelContract, T: Message + Default + 'static>(
     mut input: tonic::Streaming<T>,
 ) -> Messages<Result<T>> {
     let (sender, receiver) = tokio::sync::mpsc::channel(16);
+    // Keep the stop receiver registered as ownership moves to the worker.
+    let mut stop = channel.execution.stop_stream.subscribe();
     tokio::spawn(async move {
-        let mut stop = channel.execution.stop_stream.subscribe();
-        loop {
-            let message = match input.message().await {
-                Ok(Some(message)) => message,
-                Ok(None) => {
-                    channel.execution.progress.lock().unwrap().terminal = true;
-                    return;
+        let forward = async {
+            while let Some(message) = input.message().await? {
+                if !sender.is_closed() {
+                    let _ = sender.send(Ok(message)).await;
                 }
-                Err(error) => {
-                    let error = channel.retained(&format!("gRPC stream failed: {error}"));
-                    tokio::select! {
-                        _ = stop.changed() => {},
-                        _ = sender.send(Err(error)) => {},
-                    }
-                    return;
-                }
-            };
-            if !*stop.borrow() && !sender.is_closed() {
-                tokio::select! {
-                    _ = stop.changed() => {},
-                    _ = sender.send(Ok(message)) => {},
-                }
+            }
+            Ok(())
+        };
+        let result: Result<(), tonic::Status> = tokio::select! {
+            biased;
+            _ = stop.wait_for(|stopping| *stopping) => Ok(()),
+            result = forward => result,
+        };
+        drop(input);
+        channel.execution.progress.lock().unwrap().terminal = true;
+        if let Err(status) = result {
+            tokio::select! {
+                biased;
+                _ = stop.wait_for(|stopping| *stopping) => {},
+                _ = sender.send(Err(status.into())) => {},
             }
         }
     });
