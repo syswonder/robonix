@@ -11,6 +11,10 @@ audio. It closes the microphone subscription when capture or wake-word
 listening ends. Task submission returns an error if Liaison cannot open a
 Pilot channel through Atlas.
 
+When Liaison drops a channel, it retries failed cleanup in the background
+with delays from one to thirty seconds. The channel counts against Atlas
+client capacity until cleanup succeeds.
+
 ## Architecture
 
 Local task, voice-event, wake and speaker-output timestamps use the in-process

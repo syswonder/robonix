@@ -6,6 +6,7 @@ use robonix_atlas::client::channel::{Channel, ChannelContract};
 use robonix_atlas::pb::Transport;
 use std::ops::Deref;
 use std::pin::Pin;
+use std::time::Duration;
 use tokio::sync::Mutex;
 use tokio_stream::{Stream, StreamExt};
 
@@ -54,7 +55,7 @@ async fn open_channel<C: ChannelContract>(
     Ok(CapabilityChannel(channel))
 }
 
-/// Attempts to close the allocation when its owner is dropped.
+/// Keeps the channel cleanup running after its owner is dropped.
 pub(crate) struct CapabilityChannel<C: ChannelContract>(
     /// The allocation owned by this call.
     Channel<C>,
@@ -75,8 +76,17 @@ impl<C: ChannelContract> Drop for CapabilityChannel<C> {
         }
         let channel = self.0.clone();
         tokio::spawn(async move {
-            if let Err(error) = channel.close().await {
-                robonix_scribe::warn!("[liaison] close '{}': {error:#}", C::ID);
+            let Err(error) = channel.close().await else {
+                return;
+            };
+            robonix_scribe::warn!("[liaison] retrying close for '{}': {error:#}", C::ID);
+            let mut delay = Duration::from_secs(1);
+            loop {
+                tokio::time::sleep(delay).await;
+                if channel.close().await.is_ok() {
+                    break;
+                }
+                delay = (delay * 2).min(Duration::from_secs(30));
             }
         });
     }
@@ -100,4 +110,79 @@ pub(crate) async fn submit_task(
             events.next().await.map(|event| (event, (events, channel)))
         },
     )))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use robonix_atlas::client::grpc_params;
+    use robonix_atlas::contract_registry::ContractRegistry;
+    use robonix_atlas::pb::atlas_server::AtlasServer;
+    use robonix_atlas::service::{AtlasRegistry, AtlasService};
+    use std::path::Path;
+    use std::sync::Arc;
+    use tokio::net::TcpListener;
+    use tokio::sync::oneshot;
+    use tokio_stream::wrappers::TcpListenerStream;
+
+    #[tokio::test]
+    async fn dropped_channel_is_released_after_disconnect_failure() -> Result<()> {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../capabilities");
+        let contracts = ContractRegistry::load_from_capabilities_dir(&root)?;
+        let service = AtlasService::new(Arc::new(AtlasRegistry::with_contracts(contracts)));
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let address = listener.local_addr()?;
+        let fail_next = Arc::new(std::sync::Mutex::new(None::<oneshot::Sender<()>>));
+        let reject = Arc::clone(&fail_next);
+        let server = tokio::spawn(
+            tonic::transport::Server::builder()
+                .add_service(AtlasServer::with_interceptor(service, move |request| {
+                    if let Some(failed) = reject.lock().unwrap().take() {
+                        let _ = failed.send(());
+                        return Err(tonic::Status::unavailable("transient disconnect failure"));
+                    }
+                    Ok(request)
+                }))
+                .serve_with_incoming(TcpListenerStream::new(listener)),
+        );
+
+        let provider = "pilot-cleanup-test";
+        let mut atlas = AtlasClient::connect(format!("http://{address}")).await?;
+        atlas
+            .register_service(provider, SystemPilot::ID, "")
+            .await?;
+        atlas
+            .declare_capability(
+                provider,
+                SystemPilot::ID,
+                Transport::Grpc,
+                &address.to_string(),
+                grpc_params(
+                    "robonix_contracts.proto",
+                    SystemPilot::SERVICE,
+                    SystemPilot::METHOD,
+                ),
+            )
+            .await?;
+        let channel = open_channel::<SystemPilot>(&atlas, provider).await?;
+        let channel_id = channel.channel_id.clone();
+
+        // Dropping the guard sends the next Atlas RPC on this connection.
+        let (failed, failure) = oneshot::channel();
+        *fail_next.lock().unwrap() = Some(failed);
+        drop(channel);
+        tokio::time::timeout(Duration::from_secs(5), failure).await??;
+
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while atlas.get_channel::<SystemPilot>(&channel_id)?.is_some() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            Ok::<_, anyhow::Error>(())
+        })
+        .await
+        .context("dropped channel was retained after the disconnect failure")??;
+        assert!(!atlas.disconnect_capability(&channel_id).await?);
+        server.abort();
+        Ok(())
+    }
 }
