@@ -11,6 +11,33 @@ plans, and produced the expected runtime outputs on the simulated robot.
 This is the harness behind `.github/workflows/testing.yml` (the self-hosted GPU
 job). You can also run it by hand against any booted deploy.
 
+## Self-hosted CI prerequisites
+
+Reserve a GPU explicitly with the workflow `gpu_id` input, repository variable
+`ROBONIX_CI_GPU_ID`, or runner environment. CI rejects compute processes on that
+GPU, more than 512 MiB already in use, or less than
+`ROBONIX_CI_MIN_GPU_FREE_MIB` free (4096 by default). It checks again before
+deployment and simulator startup. These checks do not reserve the GPU against
+other tenants; the runner administrator must allocate it exclusively. The
+workspace and runner temporary filesystem must each have at least 20 GiB free.
+
+Browser binaries stay under `_work/.robonix-ci-browsers/`, outside the reset
+checkout and temporary directory. Each runner/repository retains one version,
+keyed by OS, architecture, and the browser requirements SHA-256. Python packages
+use the Tsinghua index; Chromium's headless shell comes from npmmirror with a
+five-minute download limit. Browser launch and rendering acceptance still run
+on cache hits. This step installs no system packages.
+
+`testing/ci_resources.py begin` records the run key under
+`_work/.robonix-ci/` before resource creation and recovers the previous key for
+the same runner/repository. `end` removes that run's containers, volumes, and
+networks. Containers receive TERM; cleanup waits up to 40 seconds and never
+force-removes a running container. A failed cleanup retains the record for
+the next job and requires inspection if TERM cannot stop it. Legacy resources
+without a record need manual ownership checks. Host processes and X sockets
+are not adopted by port or display number; normal runner process tracking and
+deployment shutdown remain responsible for host processes.
+
 ## Navigation stress test
 
 Run `python3 testing/nav_stress.py --help` for navigation stress options.
