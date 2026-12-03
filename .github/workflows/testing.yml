@@ -1,7 +1,7 @@
 # Robonix full-stack testing — real Webots sim + real components + fake VLM.
 #
 # Runs on the self-hosted GPU runner (label `robonix-testing`). The selected
-# GPU is configurable via workflow input, repository/org variable, or runner env.
+# GPU is selected from idle cards, optionally restricted by an allowlist.
 # Cheap checks (fmt/clippy/build/unit)
 # live in ci.yml on GitHub-hosted runners and gate every PR; THIS workflow is the
 # heavy GPU testing job and is deliberately NOT exposed to untrusted PR code.
@@ -36,7 +36,7 @@ on:
   workflow_dispatch:
     inputs:
       gpu_id:
-        description: "GPU index; requires an input, ROBONIX_CI_GPU_ID variable, or runner configuration"
+        description: "Optional GPU index within ROBONIX_CI_GPU_IDS; otherwise select an idle card"
         required: false
         default: ""
   pull_request_target:
@@ -96,7 +96,7 @@ on:
         required: false
         default: false
       gpu_id:
-        description: "GPU index; requires an input, ROBONIX_CI_GPU_ID variable, or runner configuration"
+        description: "Optional GPU index within ROBONIX_CI_GPU_IDS; otherwise select an idle card"
         type: string
         required: false
     secrets:
@@ -341,7 +341,8 @@ jobs:
        needs.security-gate.outputs.safe_to_test_authorized == 'true' &&
        needs.security-gate.outputs.pr_review_approved == 'true')
     runs-on: [self-hosted, robonix-testing]
-    timeout-minutes: 120
+    # Self-hosted execution limit: five days, including GPU waits.
+    timeout-minutes: 7200
     env:
       # ── Build-env fixes for this box (see examples/webots/TROUBLESHOOTING.md) ──
       # Prefer the GitHub mirror, and fall back to github.com through the
@@ -354,8 +355,8 @@ jobs:
       RUN_ID: "${{ github.run_id }}"
       RUN_ATTEMPT: "${{ github.run_attempt }}"
       RUN_KEY: "${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.key }}"
-      # GPU selection is runner-specific. Priority:
-      # workflow_call input -> repo/org variable -> runner env. No implicit GPU.
+      # Empty configuration allows every GPU. Keep the singular variable as an alias.
+      ROBONIX_CI_GPU_IDS_VAR: ${{ vars.ROBONIX_CI_GPU_IDS || '' }}
       ROBONIX_CI_GPU_ID_INPUT: ${{ inputs.gpu_id || '' }}
       ROBONIX_CI_GPU_ID_VAR: ${{ vars.ROBONIX_CI_GPU_ID || '' }}
       ROBONIX_CI_MIN_GPU_FREE_MIB: ${{ vars.ROBONIX_CI_MIN_GPU_FREE_MIB || '4096' }}
@@ -414,6 +415,8 @@ jobs:
         timeout-minutes: 2
         run: |
           set -euo pipefail
+          echo "ROBONIX_CI_JOB_STARTED=$(python3 -c 'import time; print(time.monotonic())')" >> "$GITHUB_ENV"
+          rm -f "$RUNNER_TEMP/robonix-ci-gpu" "$RUNNER_TEMP/robonix-ci-suite-seconds"
           case "${GITHUB_WORKSPACE:-}" in
             /home/*/*/_work/*/*) ;;
             *) echo "::error::refusing to sanitize unexpected workspace: ${GITHUB_WORKSPACE:-<unset>}"; exit 1 ;;
@@ -473,35 +476,6 @@ jobs:
             echo "ROBONIX_CI_CHECKOUT_READY=false"
             echo "ROBONIX_CI_ISOLATION_READY=false"
           } >> "$GITHUB_ENV"
-
-      - name: Select runner GPU
-        timeout-minutes: 1
-        run: |
-          set -euo pipefail
-          gpu_id="${ROBONIX_CI_GPU_ID_INPUT:-${ROBONIX_CI_GPU_ID_VAR:-${ROBONIX_CI_GPU_ID:-${CUDA_VISIBLE_DEVICES:-${ROBONIX_GPU_ID:-}}}}}"
-          case "$gpu_id" in
-            ''|*[!0-9]*) echo "::error::Set ROBONIX_CI_GPU_ID to an explicitly reserved numeric GPU index; no GPU is selected by default"; exit 1 ;;
-          esac
-          if ! timeout 5 nvidia-smi --query-gpu=index --format=csv,noheader,nounits | awk '{print $1}' | grep -Fxq "$gpu_id"; then
-            echo "::error::selected GPU index $gpu_id is not present on this runner"
-            exit 1
-          fi
-          {
-            echo "ROBONIX_CI_GPU_ID=$gpu_id"
-            echo "CUDA_VISIBLE_DEVICES=$gpu_id"
-            echo "ROBONIX_GPU_ID=$gpu_id"
-            echo "NVIDIA_VISIBLE_DEVICES=$gpu_id"
-          } >> "$GITHUB_ENV"
-
-      - name: Verify GPU health
-        timeout-minutes: 1
-        run: |
-          # NEVER nvidia-smi --gpu-reset / rmmod / driver writes (RTX 5090 GSP
-          # fragility). Read-only check; a dirty GPU is an infra failure, not a
-          # test failure — bail and let a human recover.
-          timeout 5 nvidia-smi -q >/dev/null || { echo "::error::nvidia-smi unhealthy; stop and ask the runner administrator"; exit 1; }
-          if dmesg 2>/dev/null | grep -qi 'NVRM: Xid'; then
-            echo "::warning::Xid in dmesg — GPU may be degraded"; fi
 
       - name: Check runner disk space
         timeout-minutes: 1
@@ -592,48 +566,22 @@ jobs:
         timeout-minutes: 2
         run: python3 testing/ci_resources.py begin
 
-      - name: Require an idle GPU
-        timeout-minutes: 1
+      # No step timeout: GPU waits inherit the five-day job limit.
+      - name: Wait for an idle GPU
         run: |
-          set -euo pipefail
-          # Reuse this exact gate immediately before starting GPU workloads.
-          cat > "$RUNNER_TEMP/robonix-gpu-preflight.sh" <<'SH'
-          set -euo pipefail
-          case "${ROBONIX_CI_MIN_GPU_FREE_MIB}" in
-            ''|*[!0-9]*) echo "::error::ROBONIX_CI_MIN_GPU_FREE_MIB must be an integer"; exit 1 ;;
-          esac
-          snapshot=$(timeout 5 nvidia-smi --id="$ROBONIX_CI_GPU_ID" \
-            --query-gpu=uuid,memory.free,memory.used --format=csv,noheader,nounits) || {
-              echo "::error::GPU health query failed or exceeded 5 seconds; stop and ask the runner administrator"; exit 1;
-            }
-          IFS=, read -r uuid free_mib used_mib <<< "$snapshot"
-          uuid="${uuid// /}"
-          free_mib="${free_mib// /}"
-          used_mib="${used_mib// /}"
-          [[ "$uuid" == GPU-* && "$free_mib" =~ ^[0-9]+$ && "$used_mib" =~ ^[0-9]+$ ]] || {
-            echo "::error::GPU health query returned invalid data"; exit 1;
-          }
-          apps=$(timeout 5 nvidia-smi --query-compute-apps=gpu_uuid,pid,process_name,used_memory --format=csv,noheader,nounits) || {
-            echo "::error::GPU process query failed or exceeded 5 seconds; refusing to assume the GPU is idle"; exit 1;
-          }
-          occupants=$(awk -F, -v gpu="$uuid" '{gsub(/ /, "", $1); if ($1 == gpu) print}' <<< "$apps")
-          printf 'GPU %s (%s): %s MiB free, %s MiB used\n' "$ROBONIX_CI_GPU_ID" "$uuid" "$free_mib" "$used_mib"
-          if [ -n "$occupants" ] || [ "$used_mib" -gt 512 ] || [ "$free_mib" -lt "$ROBONIX_CI_MIN_GPU_FREE_MIB" ]; then
-            printf '%s\n' "$occupants"
-            echo "::error::Configured GPU is occupied or lacks capacity. Reserve an idle GPU with the runner administrator; CI will not share or stop another workload"
-            exit 1
-          fi
-          SH
-          bash "$RUNNER_TEMP/robonix-gpu-preflight.sh" 2>&1 | tee "$RUNNER_TEMP/sim-logs/gpu-preflight.txt"
+          python3 testing/ci_gpu.py
+          echo 0 > "$RUNNER_TEMP/robonix-ci-suite-seconds"
+          echo "$GITHUB_WORKSPACE/testing" >> "$GITHUB_PATH"
 
       - name: Initialize submodules
-        timeout-minutes: 10
+        shell: ci_suite.py {0} 600
         run: |
           set -euo pipefail
           git submodule sync --recursive
           git submodule update --init --recursive
 
       - name: Record exact tested source
+        shell: ci_suite.py {0} 7200
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/sim-logs"
@@ -641,6 +589,7 @@ jobs:
           git show -s --format='%H%nparents: %P%n%s' HEAD > "$RUNNER_TEMP/sim-logs/tested-source.txt"
 
       - name: Configure run isolation
+        shell: ci_suite.py {0} 7200
         run: |
           set -euo pipefail
           base_suffix=$((RUN_ID % 1000))
@@ -768,7 +717,7 @@ jobs:
           mkdir -p "${RUNNER_TOOL_CACHE:-$HOME/.cache}/robonix-models"
 
       - name: Configure toolchain and workspace
-        timeout-minutes: 15
+        shell: ci_suite.py {0} 900
         run: |
           set -euo pipefail
           python3 -m venv "$ROBONIX_CI_RUNTIME_DIR/venv"
@@ -795,12 +744,13 @@ jobs:
           "$PWD/target/debug/rbnx" setup "$PWD"
 
       - name: Validate scenario harness
+        shell: ci_suite.py {0} 7200
         run: |
           set -euo pipefail
           python3 testing/simulate_ci.py
 
       - name: Install Rerun browser acceptance tools
-        timeout-minutes: 10
+        shell: ci_suite.py {0} 600
         run: |
           set -euo pipefail
           # Keep one version per runner, outside checkout and RUNNER_TEMP cleanup.
@@ -828,11 +778,10 @@ jobs:
           python3 -m unittest discover -s testing -p browser_test_verify_rerun_ui.py -v
 
       - name: Recheck GPU before deployment
-        timeout-minutes: 1
-        run: bash "$RUNNER_TEMP/robonix-gpu-preflight.sh"
+        run: python3 testing/ci_gpu.py
 
       - name: Build Webots deployment
-        timeout-minutes: 20
+        shell: ci_suite.py {0} 1200
         working-directory: examples/webots
         run: |
           set -euo pipefail
@@ -844,7 +793,7 @@ jobs:
           done | tee "$RUNNER_TEMP/remote-provenance.txt"
 
       - name: Prepare scene image for ${{ matrix.backend }}
-        timeout-minutes: 20
+        shell: ci_suite.py {0} 1200
         run: |
           set -euo pipefail
           if [ "$SCENE_PERCEPTION_BACKEND" = "concept_graphs" ]; then
@@ -874,18 +823,18 @@ jobs:
           echo "ROBONIX_SCENE_IMAGE=$tag" >> "$GITHUB_ENV"
 
       - name: Validate Executor control-plane isolation
+        shell: ci_suite.py {0} 7200
         run: |
           set -euo pipefail
           bash scripts/test_executor_cancel_isolation.sh
 
-      - name: Start isolated Webots simulator
-        timeout-minutes: 15
+      - name: Prepare isolated Webots simulator
+        shell: ci_suite.py {0} 900
         working-directory: examples/webots/sim
         env:
           NVIDIA_DRIVER_CAPABILITIES: "graphics,display,utility,compute"
         run: |
           set -euo pipefail
-          bash "$RUNNER_TEMP/robonix-gpu-preflight.sh"
           # Avoid Docker Hub metadata checks on every Webots sim rebuild.
           # The helper creates a local alias and pulls through configured
           # mirrors on first use.
@@ -964,7 +913,28 @@ jobs:
             -f compose.gpu.yaml \
             -f compose.nvidia-xorg.yaml \
             -f compose.stream.yaml \
-            up --build -d
+            build
+          echo "ROBONIX_SIM_ROS_BASE_IMAGE=$ROBONIX_SIM_ROS_BASE_IMAGE" >> "$GITHUB_ENV"
+
+      - name: Recheck GPU before simulator start
+        run: python3 testing/ci_gpu.py
+
+      - name: Start isolated Webots simulator
+        shell: ci_suite.py {0} 900
+        working-directory: examples/webots/sim
+        env:
+          NVIDIA_DRIVER_CAPABILITIES: "graphics,display,utility,compute"
+        run: |
+          set -euo pipefail
+          export ROBONIX_HOST_XAUTH="$RUNNER_TEMP/xauth" DISPLAY=:49
+          source ./nvidia_host.sh
+          robonix_resolve_nvidia_xorg_modules "$ROBONIX_GPU_ID"
+          docker compose -p "$ROBONIX_SIM_PROJECT" \
+            -f compose.yaml \
+            -f compose.gpu.yaml \
+            -f compose.nvidia-xorg.yaml \
+            -f compose.stream.yaml \
+            up --no-build -d
           # robot publishes /scanner /odom /head_front_camera/* within ~15s.
           for i in $(seq 1 40); do
             if docker exec "$ROBONIX_SIM_CONTAINER" bash -lc 'source /opt/ros/humble/setup.bash 2>/dev/null && ros2 topic list 2>/dev/null | grep -qx /scanner' 2>/dev/null; then
@@ -1011,6 +981,7 @@ jobs:
           echo "sim zenoh router: tcp/${zenoh_router_host}:7447"
 
       - name: Start deterministic VLM planner
+        shell: ci_suite.py {0} 7200
         working-directory: examples/webots
         run: |
           set -euo pipefail
@@ -1026,6 +997,7 @@ jobs:
           done
 
       - name: Boot Robonix deployment
+        shell: ci_suite.py {0} 7200
         working-directory: examples/webots
         env:
           VLM_API_KEY: "fake-ci-key"
@@ -1141,6 +1113,7 @@ jobs:
           rbnx caps -v --server "$ROBONIX_CI_ATLAS" || true
 
       - name: Run interface checks
+        shell: ci_suite.py {0} 7200
         env:
           ROBONIX_REQUIRE_AUDIO: "1"
         run: |
@@ -1148,6 +1121,7 @@ jobs:
           python3 "$GITHUB_WORKSPACE/testing/run_interfaces.py" --server "$ROBONIX_CI_ATLAS"
 
       - name: Wait for mapping occupancy grid
+        shell: ci_suite.py {0} 7200
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/sim-logs"
@@ -1199,6 +1173,7 @@ jobs:
           exit 1
 
       - name: Wait for scene object detection
+        shell: ci_suite.py {0} 7200
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/sim-logs"
@@ -1259,6 +1234,7 @@ jobs:
           exit 1
 
       - name: Verify scene perception backend
+        shell: ci_suite.py {0} 7200
         run: |
           set -euo pipefail
           line="$(docker logs "$ROBONIX_SCENE_CONTAINER" 2>&1 | grep -m1 '\[scene\] perception: .*backend=' || true)"
@@ -1269,6 +1245,7 @@ jobs:
           esac
 
       - name: Run scenario suite
+        shell: ci_suite.py {0} 7200
         id: scenarios
         run: |
           set -o pipefail
@@ -1280,6 +1257,7 @@ jobs:
           echo "result=$(grep '^RESULT:' "$RUNNER_TEMP/scenarios.out" | tail -1)" >> "$GITHUB_OUTPUT"
 
       - name: Navigation stress
+        shell: ci_suite.py {0} 7200
         # Explore, then send the robot to random reachable points through the
         # navigation contract. The simulator is the judge: any contact above
         # the floor fails the step (testing/nav_stress.py). The seed is fixed
@@ -1303,6 +1281,7 @@ jobs:
           exit "$status"
 
       - name: Drive a fixed mapping loop
+        shell: ci_suite.py {0} 7200
         # Start from a cleared square, since the preceding scenario may leave
         # the robot beside a wall. Navigation closes four >=1.5 m legs and the
         # simulator's collision counter must remain unchanged.
@@ -1321,6 +1300,7 @@ jobs:
           ' | tee "$RUNNER_TEMP/sim-logs/mapping-loop.txt"
 
       - name: Verify scene map persistence
+        shell: ci_suite.py {0} 7200
         # A failed suite is exactly when the saved map matters most, so this
         # runs even then; it still fails the job on its own checks.
         if: ${{ !cancelled() }}
@@ -1339,6 +1319,7 @@ jobs:
             --timeout 420 | tee "$RUNNER_TEMP/sim-logs/scene-map-persistence.txt"
 
       - name: Validate boot/shutdown lifecycle and Rerun WebUI
+        shell: ci_suite.py {0} 7200
         # boot → shutdown → re-boot. Proves the runtime keeps
         # state under <manifest-dir>/rbnx-boot/ (not ~/.robonix/), that
         # Soma package children are stopped cleanly, and that the stack
@@ -1370,6 +1351,7 @@ jobs:
             --log-dir "$RUNNER_TEMP/lifecycle-logs" | tee "$RUNNER_TEMP/lifecycle.out"
 
       - name: Re-run scenario suite after lifecycle validator
+        shell: ci_suite.py {0} 7200
         # After the validator re-boots the stack, run the scenarios one
         # more time so the report covers both a fresh boot and a
         # post-shutdown boot. This is what actually exercises the

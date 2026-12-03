@@ -13,13 +13,27 @@ job). You can also run it by hand against any booted deploy.
 
 ## Self-hosted CI prerequisites
 
-Reserve a GPU explicitly with the workflow `gpu_id` input, repository variable
-`ROBONIX_CI_GPU_ID`, or runner environment. CI rejects compute processes on that
-GPU, more than 512 MiB already in use, or less than
-`ROBONIX_CI_MIN_GPU_FREE_MIB` free (4096 by default). It checks again before
-deployment and simulator startup. These checks do not reserve the GPU against
-other tenants; the runner administrator must allocate it exclusively. The
-workspace and runner temporary filesystem must each have at least 20 GiB free.
+CI selects a GPU with no compute processes, at most 512 MiB already in use,
+and at least `ROBONIX_CI_MIN_GPU_FREE_MIB` free (4096 by default). All cards are
+candidates unless `ROBONIX_CI_GPU_IDS` sets a comma-separated index allowlist
+in repository/environment variables or the runner environment. The optional
+`gpu_id` input narrows that list to one card; `ROBONIX_CI_GPU_ID` remains a
+single-card fallback when the plural variable is absent.
+
+If every candidate is busy or a query fails, CI retries every 60 seconds;
+each query has a five-second limit. Logs contain process counts, not identities.
+The selected index and UUID stay fixed for the leg. Before deployment and
+simulator startup, CI waits again if that card is occupied. It never stops
+another workload. These read-only checks cannot prevent a tenant from starting
+after a check; an optional dedicated GPU allocation can close that race.
+
+The self-hosted job has a five-day (7200-minute) limit. GPU waiting ends at
+7050 minutes from initialization, leaving 120 minutes for the suite and
+30 for cleanup/reporting; setup and previous work reduce the available wait.
+`ci_suite.py` charges build and test shell steps to one shared 120-minute
+execution budget, preserving shorter step limits. GPU waits and cleanup are
+outside that budget. The workspace and runner temporary filesystem must each
+have at least 20 GiB free.
 
 Browser binaries stay under `_work/.robonix-ci-browsers/`, outside the reset
 checkout and temporary directory. Each runner/repository retains one version,
