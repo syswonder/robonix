@@ -1,34 +1,46 @@
-# Sentinel - capability-call policy
+# Sentinel
 
-Sentinel provides the transport-independent rule model and policy evaluation
-for capability calls. Executor evaluates the active rules immediately before
-dispatching each RTDL `do` node.
+Sentinel checks SRDL safety rules around Executor capability calls. A `before`
+rule can deny dispatch, a `while` rule can stop the running plan, and an `after`
+rule can report a violation after a successful call. An `exclude` declaration
+covers Executor-managed calls. Before rules can also check the robot's observed state.
 
-Rules can match a contract wildcard, exact Keystone users or roles, local-time
-windows, typed call arguments, and typed robot context. The highest-priority
-matching rule wins. Calls are allowed when no rule applies, while a candidate
-rule with unavailable or wrongly typed trusted data fails closed.
+Set `system.executor.sentinel_rules` to the SRDL file. Executor loads it at
+startup. To use `Summarize`, configure its endpoint, model, and dedicated API
+key under `system.executor.sentinel_strategies`. See the
+[Executor configuration example](../executor/README.md#srdl-configuration).
 
-See [the Webots demo](../../examples/webots/SENTINEL_DEMO.md) for policy setup.
+## Writing a rule
 
-Executor serves the `list_rules` and `replace_rules` capability contracts from
-the Sentinel management endpoint. Replacements are validated and persisted
-before they become active. Both management calls require a Keystone administrator.
-Executor validates a supplied token even when `require_keystone` is off. An
-anonymous call that needs a user or role decision is denied.
+Use `select` to read a field directly from capability JSON. Use `yield` with
+`Summarize` when the rule needs to interpret an observation. For a call with a
+`target_id` argument, these clauses require the target container to be covered.
 
-Run the policy tests from the repository root:
-
-```bash
-cargo test -p robonix-sentinel
+```text
+context string target_id = arguments.target_id;
+input from "robonix/system/scene/get_scene_graph"
+    yield option<enum string { "covered", "uncovered" }> closure = "Cover state"
+        using Summarize("Describe the opening of container {target_id}.");
+require closure? = "covered" | false;
+enforce deny;
 ```
 
-For the local Keystone-to-Executor test, including Liaison, Pilot, and `rbnx`,
-build the binaries and run:
+The enum lists the allowed answers. Sentinel asks the model to return `null`
+when the evidence is insufficient. If it does, `| false` makes the requirement fail.
+Use `match closure { some(state) => state = "covered", none => false }` to write
+both cases explicitly. See the [wheel-speed policy](test.srdl) for a complete
+rule with a trigger and structured inputs.
 
-```bash
-cargo build --workspace
-scripts/test_sentinel_keystone.sh
-```
+Use HTTPS for a remote model endpoint unless the network is trusted. With MCP
+stdio, Executor runs the command registered by the provider under its own
+account, so only trusted providers should register stdio endpoints.
 
-The script needs Python with `grpcio` and `grpcio-tools`.
+## Tests
+
+Run `cargo test -p robonix-sentinel` from the repository root. To try a model
+case, set `SENTINEL_SUMMARIZE_API_KEY` and `SENTINEL_SUMMARIZE_MODEL`, then run
+`cargo run -p robonix-sentinel --example test -- container_explicit`.
+Set `SENTINEL_SUMMARIZE_BASE_URL` to an HTTPS endpoint or a loopback HTTP server. The
+[fixture notes](examples/fixtures/README.md) describe the recorded cases.
+
+The five-second rule evaluation deadline includes time spent waiting for a free evaluation slot.

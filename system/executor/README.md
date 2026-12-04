@@ -6,32 +6,29 @@ and use MCP; builtin capabilities run in-process.
 
 ## Build and run
 
-From the repository root, with Atlas running:
+From the repository root, with Atlas running and `rules.srdl` prepared:
 
 ```sh
 cargo build -p robonix-executor
-./target/debug/robonix-executor --atlas 127.0.0.1:50051 --listen 127.0.0.1:50061
+./target/debug/robonix-executor --atlas 127.0.0.1:50051 --listen 127.0.0.1:50061 --sentinel-rules rules.srdl
 ```
 
 | Flag | Environment variable | Default / purpose |
 |---|---|---|
 | `--atlas` | `ROBONIX_ATLAS_ENDPOINT` | Atlas at `127.0.0.1:50051` |
 | `--listen` | `ROBONIX_EXECUTOR_LISTEN` | gRPC on `127.0.0.1:50061` |
-| `--sentinel-listen` | `ROBONIX_SENTINEL_LISTEN` | Sentinel rule management must bind to `127.0.0.1`. The default port is the Executor port plus one (normally `50062`). |
-| `--sentinel-rules` | `ROBONIX_SENTINEL_RULES` | `$ROBONIX_DATA_DIR/sentinel-rules.json`, or `rbnx-boot/data/sentinel-rules.json` when the data directory is unset |
-| `--sentinel-rules-seed` | `ROBONIX_SENTINEL_RULES_SEED` | Optional seed file. Executor validates and copies it only when the active rules file is absent. |
-| `--require-keystone` | `ROBONIX_EXECUTOR_REQUIRE_KEYSTONE` | Require a live Keystone session for plan execution and control. Defaults to `false`. |
+| `--sentinel-listen` | `ROBONIX_SENTINEL_LISTEN` | Loopback-only Sentinel management gRPC; port defaults to Executor's port plus one |
+| `--sentinel-rules` | `ROBONIX_SENTINEL_RULES` | Sentinel SRDL source; defaults to `$ROBONIX_DATA_DIR/sentinel-rules.srdl` |
+| `--sentinel-rules-seed` | `ROBONIX_SENTINEL_RULES_SEED` | Optional policy copied only when the active rule file is absent |
+| — | `SENTINEL_SUMMARIZE_API_KEY` | Credential for an enabled Sentinel Summarize strategy |
+| `--require-keystone` | `ROBONIX_EXECUTOR_REQUIRE_KEYSTONE` | Require a live Keystone session for execution and plan control |
 | `--id` | `ROBONIX_EXECUTOR_PROVIDER_ID` | Provider id `executor` |
 | `--config` | `ROBONIX_CONFIG_PATH` | Optional YAML file for connection, Sentinel, Keystone, and verification settings |
 | `--config-json` | — | `system.executor` manifest block passed by `rbnx` |
 
 Connection settings use CLI > flag environment variable > YAML > default.
-`ROBONIX_ATLAS` is an additional fallback before YAML. Manifest verification
-settings override YAML verification settings.
-
-Executor sets `require_keystone` independently of Liaison and Pilot. For this
-setting and the three Sentinel settings, Executor uses the first value supplied
-by the CLI flag, its environment variable, the manifest, or the YAML file.
+Sentinel settings also accept manifest values, which override YAML. `ROBONIX_ATLAS` is an additional fallback before YAML. Manifest
+verification and `sentinel_strategies` settings override their YAML settings.
 
 Logging uses Scribe: `system.executor.log` (via `--config-json`) overrides
 `SCRIBE_FILE_LEVEL` (default `info`); `SCRIBE_CONSOLE_LEVEL` defaults to `warn`.
@@ -49,9 +46,49 @@ otherwise; an idle, deactivated server can still report healthy.
 Connections have five seconds to drain after `SHUTDOWN`; a stalled client causes
 the process to exit with a shutdown-timeout error.
 
-`ControlPlan.completed` reports local plan completion. Asynchronous providers
-can still be cleaning up after accepting cancellation. Check their terminal
-status and device-stop confirmation before treating hardware as stopped.
+## SRDL configuration
+
+Executor loads and type-checks the SRDL file at startup. An empty file allows
+all calls. A missing or invalid file prevents startup. For rule syntax and an
+example, see the [Sentinel README](../sentinel/README.md).
+
+Configure strategies in the deployment manifest:
+
+```yaml
+system:
+  executor:
+    sentinel_strategies:
+      Summarize:
+        api_base: ${SENTINEL_SUMMARIZE_BASE_URL}
+        model: ${SENTINEL_SUMMARIZE_MODEL}
+        api_key: ${SENTINEL_SUMMARIZE_API_KEY}
+```
+
+`api_base` includes the version prefix, for example `https://api.openai.com/v1`.
+`rbnx` expands the variables and passes the key in Executor's environment. For a
+direct launch, set `SENTINEL_SUMMARIZE_API_KEY`. The deprecated
+`--summarize-api-key` argument exposes its value in the process list.
+Remote model endpoints require HTTPS. Loopback endpoints also accept HTTP. Direct YAML takes resolved values. An empty
+manifest mapping disables strategies configured in YAML.
+
+A `before` rule can deny dispatch. A `while` rule runs throughout the call.
+Its `interval` factor (default 5) multiplies the rule's average check time.
+A `stop`, an unavailable while check, or a failed while hook cancels the plan.
+When a rule combines `stop` and `call`, the plan stops first. Its corrective
+call has five seconds to finish and a later cancellation interrupts it.
+An `after` rule runs only on success and reports violations in node feedback.
+
+The `call` hook takes empty arguments and requires one matching MCP provider.
+Nested corrective calls inherit the plan identity and checks, up to eight
+levels. Node feedback in `operator_detail` includes rule results, report messages
+and corrective call outcomes.
+
+Exclusions apply across plans until Executor finishes handling the call. If a
+call task panics, Executor releases its exclusions and cancels its plan. A
+before rule can use measured speed to require standstill before manipulation.
+
+`robonix/system/sentinel/list_rules` and `replace_rules` are retained for
+SRDL rule reading and dynamic loading. Their handlers are not yet implemented.
 
 ## Execution and control
 
@@ -155,17 +192,6 @@ A user can cancel their own plans through `control_plan` or the `cancel_plan`
 builtin. Administrators can cancel any plan or all plans. Anonymous callers
 can cancel anonymous plans, including a global cancellation when all active
 plans are anonymous.
-
-Before dispatching each `do` call, Executor checks
-its evaluated arguments against the active Sentinel rules using the plan's
-identity, local time, and any required state from Soma, Vitals, or Scene.
-A denied or indeterminate decision fails the node before its provider is called.
-
-Executor loads the active rules file at startup. If both the file and a seed
-are absent, it starts with an empty rule set. On the separate Sentinel endpoint,
-Keystone administrators can list the rules with `robonix/system/sentinel/list_rules`
-or atomically replace them with `robonix/system/sentinel/replace_rules`.
-Replacement rules persist across restarts.
 
 ## Builtin capabilities
 

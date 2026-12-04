@@ -69,7 +69,10 @@ pub async fn run_until_terminal(
             runtime
                 .record_op_state(&node.plan_id, &node.op_id, state)
                 .await;
-            tokio::time::sleep(Duration::from_secs(2)).await;
+            tokio::select! {
+                _ = runtime.wait_cancelled(&node.plan_id) => {},
+                _ = tokio::time::sleep(Duration::from_secs(2)) => {},
+            }
         }
     }
     .await;

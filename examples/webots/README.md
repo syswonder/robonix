@@ -14,7 +14,8 @@ examples/webots/
 ├── boot.sh                    Variant-aware wrapper around rbnx boot.
 ├── soma.yaml                  TIAGo Lite body description (default).
 ├── soma.full.yaml             Full single-arm TIAGo body description.
-├── sentinel-rules.v1.json     Initial policy for the Sentinel demo.
+├── sentinel-rules.v1.srdl     First-boot Sentinel policy.
+├── SENTINEL_DEMO.md           Sentinel policy setup.
 ├── primitives/                One device = one package.
 │   ├── tiago_chassis/         /amcl_pose + /cmd_vel  → chassis/{state, move}
 │   ├── tiago_camera/          /head_front_camera/*   → camera/{snapshot, depth_snapshot}
@@ -127,9 +128,8 @@ the cache.
 | `complete_apartment.wbt`<br>![complete apartment](sim/thumbnails/complete_apartment.jpg) | `break_room.wbt`<br>![break room](sim/thumbnails/break_room.jpg) |
 | `kitchen.wbt`<br>![kitchen](sim/thumbnails/kitchen.jpg) |  |
 
-Then a third terminal for `rbnx chat`. `rbnx caps` lists the
-capabilities atlas knows about; `rbnx tools` lists the MCP tools
-the LLM agent can call.
+In a third terminal, run `rbnx chat`. `rbnx caps` lists the capabilities registered with Atlas. `rbnx tools`
+lists the MCP tools the model can call.
 
 ## Simulated hardware health
 

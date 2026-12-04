@@ -19,6 +19,7 @@ EXCLUDED_PARTS = {
     "examples",
     "fixtures",
     "target",
+    "rbnx-build",
     "generated",
 }
 

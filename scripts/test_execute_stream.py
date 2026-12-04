@@ -20,6 +20,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 ROOT = Path(__file__).resolve().parents[1]
+BUILD = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")).resolve() / "debug"
 WORK = Path(tempfile.mkdtemp(prefix="robonix-task-stream-"))
 TRACE = WORK / "actions"
 requests = []
@@ -347,7 +348,7 @@ processes = []
 def start(name, args):
     log = (WORK / f"{name}.log").open("w")
     process = subprocess.Popen(
-        [str(ROOT / "target/debug" / f"robonix-{name}"), *args],
+        [str(BUILD / f"robonix-{name}"), *args],
         cwd=WORK,
         env=env,
         stdout=log,
@@ -370,7 +371,7 @@ def start(name, args):
 
 try:
     proto = max(
-        (ROOT / "target/debug/build").glob(
+        (BUILD / "build").glob(
             "robonix-pilot-*/out/robonix_contracts.proto"
         ),
         key=lambda path: path.stat().st_mtime,
@@ -399,6 +400,8 @@ try:
             atlas,
             "--listen",
             f"127.0.0.1:{executor_port}",
+            "--sentinel-rules",
+            os.devnull,
             "--id",
             "executor",
         ],

@@ -36,6 +36,7 @@ system:
   scene: {}
   # execution layer
   executor:
+    sentinel_rules_seed: ../empty.srdl
     # robonix-client polls Executor for authoritative active RTDL plans.
     # Bind externally on trusted LAN/Tailscale deployments.
     listen: 0.0.0.0:50061

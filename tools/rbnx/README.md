@@ -27,6 +27,10 @@ cargo install --force --path tools/rbnx --bin rbnx
 
 ## Subcommands
 
+`rbnx boot` passes a configured Summarize API key to Executor in
+`SENTINEL_SUMMARIZE_API_KEY`. Keystone alone receives `ROBONIX_KEYSTONE_BOOTSTRAP_ADMIN_PASSWORD`.
+Package build, start and stop commands receive neither credential.
+
 | Command | What it does |
 | --- | --- |
 | `rbnx build [-f MANIFEST \| -p PKG \| -g NAME]` | Build a deploy or a single package (incl. ROS workspaces) |

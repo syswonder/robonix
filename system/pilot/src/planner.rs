@@ -4161,6 +4161,8 @@ mod tests {
                     "--config-json",
                     r#"{"verification":{"rules":[]}}"#,
                 ])
+                .arg("--sentinel-rules")
+                .arg(root.join("examples/empty.srdl"))
                 .current_dir(work.path())
                 .env("ROBONIX_WORKSPACE", work.path())
                 .env("ROBONIX_DATA_DIR", work.path())

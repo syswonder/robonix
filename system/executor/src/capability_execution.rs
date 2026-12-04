@@ -2,16 +2,17 @@
 // Author: wheatfox <wheatfox17@icloud.com>
 //! Execute one RTDL do node, including async polling and result verification.
 use crate::active_plans::PlanRuntime;
-use crate::dispatch::{self, async_poll};
+use crate::dispatch;
 use crate::grpc_server::ExecutorServiceImpl;
 use crate::pb::executor::RtdlEvent;
 use crate::pb::pilot::rtdl_node_state::RtdlNodeStateEnum;
 use crate::pb::pilot::{CapabilityCall, CapabilityCallResult};
 use crate::rtdl_events::{self, NodeEventContext};
-use crate::sentinel_runtime::{SENTINEL_PROVIDER_ID, SentinelIdentity};
+use crate::sentinel_runtime::{self, SentinelIdentity};
 use crate::verification::{self, VerificationPolicy};
 use robonix_atlas::client::AtlasClient;
 use robonix_scribe::{info, warn};
+use robonix_sentinel::interpreter::enforcer::Effect;
 use std::sync::Arc;
 use tokio::sync::mpsc::Sender;
 use tokio::task::JoinHandle;
@@ -71,7 +72,7 @@ struct OverlapVerifier {
 /// Map a completed leaf call to its RTDL state. Cancellation wins over the
 /// provider result: a command terminated by cancel_plan normally returns
 /// success=false, but that is an expected CANCELED outcome, not a FAILED tool.
-fn leaf_terminal_state(success: bool, cancelled: bool) -> u32 {
+pub(crate) fn leaf_terminal_state(success: bool, cancelled: bool) -> u32 {
     if cancelled {
         RtdlNodeStateEnum::Canceled as u32
     } else if success {
@@ -98,6 +99,58 @@ pub(crate) async fn execute_call(
         verification,
         ..
     } = executor;
+    let hooks = sentinel.hooks(&node, identity, &runtime, &provider_id);
+    let checked = hooks.on_arrival(call).await;
+    let cancelled = runtime.is_cancelled(&node.plan_id).await;
+    let admission_id = checked.as_ref().ok().and_then(|value| value.admission_id);
+    let (allow, feedback) = match checked {
+        Ok(result) => (
+            result.effect == Effect::Allow,
+            sentinel_runtime::feedback(&result),
+        ),
+        Err(error) => (
+            false,
+            serde_json::json!({"effect":"deny", "context_error":error.to_string()}),
+        ),
+    };
+    if cancelled || !allow {
+        // An allowed arrival can race cancellation before dispatch begins.
+        hooks
+            .on_complete(call, admission_id, false)
+            .await
+            .expect("failed calls do not parse postcondition context");
+        let state = if cancelled {
+            RtdlNodeStateEnum::Canceled
+        } else {
+            RtdlNodeStateEnum::Failed
+        } as u32;
+        let error = if cancelled {
+            "cancelled during Sentinel check".to_owned()
+        } else {
+            format!("Sentinel denied capability call: {feedback}")
+        };
+        let result = CapabilityCallResult {
+            call_id: call.call_id.clone(),
+            provider_id: call.provider_id.clone(),
+            contract_id: call.contract_id.clone(),
+            success: false,
+            output: String::new(),
+            error,
+        };
+        runtime
+            .record_op_state(&node.plan_id, &node.op_id, state)
+            .await;
+        let _ = tx
+            .send(Ok(rtdl_events::node_state(
+                &node,
+                state,
+                feedback.to_string(),
+                Some(result),
+            )))
+            .await;
+        return NodeExecution::finished(true);
+    }
+
     // Log the args too (bounded) so the log shows what each call requested —
     // useful for debugging capability calls. Truncated to keep large payloads
     // (images, file content) from bloating the log.
@@ -122,66 +175,62 @@ pub(crate) async fn execute_call(
         )
         .await;
 
-    let decision = sentinel
-        .check(
-            &atlas,
-            SENTINEL_PROVIDER_ID,
-            &call.contract_id,
-            &call.args_json,
-            identity,
-        )
-        .await;
-    let ready = if decision.allow {
-        verification::capture_before(
-            verification.as_ref(),
-            call,
-            &node,
-            &provider_id,
-            &mut atlas,
-            &runtime,
-        )
-        .await
-        .map_err(|error| {
-            format!("result verification unavailable: capability was not dispatched. {error}")
-        })
-    } else {
-        Err(format!(
-            "Sentinel denied capability call by rule '{}': {}",
-            decision.rule_id, decision.reason
-        ))
-    };
-    let external_channel = match ready {
-        Err(error) => Err(error),
-        Ok(()) if runtime.is_cancelled(&node.plan_id).await => Err("plan canceled".to_string()),
-        Ok(()) if call.provider_id == provider_id => Ok(None),
-        Ok(()) => dispatch::connect_channel(call, &provider_id, &mut atlas)
-            .await
-            .map(Some)
-            .map_err(|error| format!("{error:#}")),
+    if feedback["reports"]
+        .as_array()
+        .is_some_and(|reports| !reports.is_empty())
+    {
+        let _ = tx
+            .send(Ok(rtdl_events::node_state(
+                &node,
+                RtdlNodeStateEnum::Running as u32,
+                feedback.to_string(),
+                None,
+            )))
+            .await;
+    }
+
+    let (mut result, mut state, mut sentinel_detail) = match verification::capture_before(
+        verification.as_ref(),
+        call,
+        &node,
+        &provider_id,
+        &mut atlas,
+        &runtime,
+    )
+    .await
+    {
+        Ok(()) => hooks.on_execution(call, Some(&tx)).await,
+        Err(error) => (
+            dispatch::error_result(
+                call,
+                format!("result verification unavailable: capability was not dispatched. {error}"),
+            ),
+            RtdlNodeStateEnum::Failed as u32,
+            String::new(),
+        ),
     };
 
-    let (mut result, mut state) = match external_channel {
-        Err(error) => {
-            let r = CapabilityCallResult {
-                call_id: call.call_id.clone(),
-                provider_id: call.provider_id.clone(),
-                contract_id: call.contract_id.clone(),
-                success: false,
-                output: String::new(),
-                error,
-            };
-            (r, RtdlNodeStateEnum::Failed as u32)
+    // Completion releases exclusions for every outcome before checking after rules.
+    let succeeded = result.success && state == RtdlNodeStateEnum::Succeeded as u32;
+    let checked = hooks.on_complete(call, admission_id, succeeded).await;
+    if succeeded {
+        if runtime.is_cancelled(&node.plan_id).await {
+            result.success = false;
+            result.error = "cancelled during Sentinel postcondition check".into();
+            state = RtdlNodeStateEnum::Canceled as u32;
+        } else {
+            match checked {
+                Ok(checked) => {
+                    if !checked.reports.is_empty() {
+                        sentinel_detail = sentinel_runtime::feedback(&checked).to_string();
+                    }
+                }
+                Err(error) => {
+                    sentinel_detail = serde_json::json!({"effect":"allow", "timing":"after", "context_error":error.to_string()}).to_string();
+                }
+            }
         }
-        Ok(Some(channel)) => async_poll::run_until_terminal(call, &channel, &node, &runtime).await,
-        Ok(None) => {
-            let r =
-                crate::dispatch::dispatch(call, &provider_id, &mut atlas, &runtime, &node.plan_id)
-                    .await;
-            let cancelled = runtime.is_cancelled(&node.plan_id).await;
-            let state = leaf_terminal_state(r.success, cancelled);
-            (r, state)
-        }
-    };
+    }
 
     let eligible_for_verification = result.success
         && state == RtdlNodeStateEnum::Succeeded as u32
@@ -202,10 +251,11 @@ pub(crate) async fn execute_call(
         let view = crate::output_view::prepare(&result).await;
         let output_view = Some(view.output.clone());
         let _ = tx
-            .send(Ok(rtdl_events::node_state_from_result(
+            .send(Ok(rtdl_events::node_state(
                 &node,
-                view,
                 RtdlNodeStateEnum::Verifying as u32,
+                sentinel_detail,
+                Some(view),
             )))
             .await;
         log_success(call, &result);
@@ -268,10 +318,11 @@ pub(crate) async fn execute_call(
         .record_op_state(&node.plan_id, &node.op_id, state)
         .await;
     let _ = tx
-        .send(Ok(rtdl_events::node_state_from_result(
+        .send(Ok(rtdl_events::node_state(
             &node,
-            crate::output_view::prepare(&result).await,
             state,
+            sentinel_detail,
+            Some(crate::output_view::prepare(&result).await),
         )))
         .await;
     let failed = !result.success;
@@ -365,6 +416,269 @@ mod tests {
         listener.local_addr().expect("reserved address")
     }
 
+    use crate::sentinel_runtime::SentinelRuntime;
+
+    fn sentinel_runtime(atlas: &AtlasClient) -> SentinelRuntime {
+        SentinelRuntime::new("", atlas.clone()).expect("empty SRDL policy")
+    }
+
+    #[tokio::test]
+    async fn before_denial_stays_local_and_while_stop_cancels_the_plan() {
+        let address = reserve_address();
+        let server = tokio::spawn(serve_atlas(Arc::new(AtlasRegistry::default()), address));
+        let atlas = AtlasClient::connect_with_retry(
+            format!("http://{address}"),
+            50,
+            Duration::from_millis(10),
+        )
+        .await
+        .unwrap();
+        let contract = "robonix/system/executor/builtin/run_command";
+        for (timing, hook, expected) in [
+            ("before", "deny", RtdlNodeStateEnum::Failed),
+            ("while", "stop", RtdlNodeStateEnum::Canceled),
+        ] {
+            let cancelled = timing == "while";
+            let runtime = PlanRuntime::default();
+            runtime
+                .register_plan("plan", Default::default())
+                .await
+                .unwrap();
+            let sentinel = SentinelRuntime::new(
+                &format!(
+                    r#"
+                trigger guard {timing} "{contract}";
+                rule guard {{ context boolean ready = arguments.ready;
+                    require ready; enforce [{hook}, report "unsafe"]; }}
+            "#
+                ),
+                atlas.clone(),
+            )
+            .unwrap();
+            let (tx, mut rx) = tokio::sync::mpsc::channel(16);
+            let run = |id: &str, ready: bool, command: &str| {
+                let call = CapabilityCall {
+                    call_id: id.into(),
+                    provider_id: "executor".into(),
+                    contract_id: contract.into(),
+                    args_json: serde_json::json!({"command":command, "ready":ready}).to_string(),
+                };
+                let node = NodeEventContext {
+                    plan_id: "plan".into(),
+                    node_index: u32::from(ready),
+                    node_kind: RTDL_DO,
+                    op_id: id.into(),
+                    description: "check cancellation scope".into(),
+                };
+                let (tx, atlas, runtime, sentinel) =
+                    (tx.clone(), atlas.clone(), runtime.clone(), sentinel.clone());
+                async move {
+                    execute_call(
+                        &call,
+                        "",
+                        node,
+                        tx,
+                        {
+                            let mut svc = ExecutorServiceImpl::new(
+                                atlas,
+                                "executor".into(),
+                                sentinel,
+                                false,
+                                Arc::new(VerificationPolicy::new(false, vec![])),
+                            );
+                            svc.runtime = runtime;
+                            svc
+                        },
+                        &SentinelIdentity::default(),
+                    )
+                    .await
+                }
+            };
+            let (target, sibling) = tokio::time::timeout(Duration::from_secs(3), async {
+                tokio::join!(
+                    run("target", false, "sleep 30"),
+                    run(
+                        "sibling",
+                        true,
+                        if cancelled {
+                            "sleep 30"
+                        } else {
+                            "sleep 0.1; printf sibling"
+                        }
+                    )
+                )
+            })
+            .await
+            .unwrap();
+            assert!(target.failed);
+            assert_eq!(sibling.failed, cancelled);
+            assert_eq!(runtime.is_cancelled("plan").await, cancelled);
+            // A cancelled plan must also reject commands submitted after the stop.
+            let following = run("following", true, "printf following").await;
+            assert_eq!(following.failed, cancelled);
+            drop(tx);
+            let mut states = std::collections::HashMap::new();
+            while let Some(event) = rx.recv().await {
+                let node = event.unwrap().node_state.unwrap();
+                if node.leaf_result.is_some() {
+                    states.insert(node.op_id.clone(), node);
+                }
+            }
+            assert_eq!(states["target"].state, expected as u32);
+            let expected_sibling = if cancelled {
+                RtdlNodeStateEnum::Canceled
+            } else {
+                RtdlNodeStateEnum::Succeeded
+            };
+            assert_eq!(states["sibling"].state, expected_sibling as u32);
+            assert_eq!(states["following"].state, expected_sibling as u32);
+            if cancelled {
+                assert!(
+                    states["following"]
+                        .leaf_result
+                        .as_ref()
+                        .unwrap()
+                        .output
+                        .is_empty()
+                );
+            }
+            let feedback: serde_json::Value =
+                serde_json::from_str(&states["target"].operator_detail).unwrap();
+            assert_eq!(feedback["effect"], hook);
+        }
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn after_checks_report_violations_and_errors_only_for_successful_calls() {
+        let address = reserve_address();
+        let server = tokio::spawn(serve_atlas(Arc::new(AtlasRegistry::default()), address));
+        let atlas = AtlasClient::connect_with_retry(
+            format!("http://{address}"),
+            50,
+            Duration::from_millis(10),
+        )
+        .await
+        .unwrap();
+        for (name, condition, succeeds) in [
+            ("get_all_plans", "false", true),
+            ("get_all_plans", "1 / 0 > 0", true),
+            ("missing", "false", false),
+        ] {
+            let runtime = PlanRuntime::default();
+            runtime
+                .register_plan("postcondition-plan", Default::default())
+                .await
+                .unwrap();
+            let contract = format!("robonix/system/executor/builtin/{name}");
+            let sentinel = SentinelRuntime::new(&format!(
+                "exclude mutual \"{contract}\" other; trigger post after \"{contract}\"; rule post {{ require {condition}; enforce report \"postcondition violated\"; }}"
+            ), atlas.clone()).unwrap();
+            let target = CapabilityCall {
+                call_id: "postcondition-call".into(),
+                provider_id: "executor".into(),
+                contract_id: contract,
+                args_json: "{}".into(),
+            };
+            let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+            let execution = execute_call(
+                &target,
+                "",
+                NodeEventContext {
+                    plan_id: "postcondition-plan".into(),
+                    node_index: 0,
+                    node_kind: RTDL_DO,
+                    op_id: "post".into(),
+                    description: "check completed call".into(),
+                },
+                tx,
+                {
+                    let mut svc = ExecutorServiceImpl::new(
+                        atlas.clone(),
+                        "executor".into(),
+                        sentinel.clone(),
+                        false,
+                        Arc::new(VerificationPolicy::new(false, vec![])),
+                    );
+                    svc.runtime = runtime;
+                    svc
+                },
+                &SentinelIdentity::default(),
+            )
+            .await;
+            assert_eq!(execution.failed, !succeeds);
+            assert!(execution.verifier.is_none());
+            let node = rx.recv().await.unwrap().unwrap().node_state.unwrap();
+            let result = node.leaf_result.unwrap();
+            assert_eq!(result.success, succeeds);
+            if succeeds {
+                assert_eq!(node.state, RtdlNodeStateEnum::Succeeded as u32);
+                assert!(result.output.contains("postcondition-plan"));
+                let detail: serde_json::Value =
+                    serde_json::from_str(&node.operator_detail).unwrap();
+                assert_eq!(detail["effect"], "allow");
+                let report = &detail["reports"][0];
+                assert_eq!(report["timing"], "after");
+                assert_eq!(
+                    report["enforcement"],
+                    if condition == "false" {
+                        serde_json::json!("allow")
+                    } else {
+                        serde_json::Value::Null
+                    }
+                );
+                if condition == "false" {
+                    assert_eq!(
+                        detail["messages"],
+                        serde_json::json!(["postcondition violated"])
+                    );
+                    assert_eq!(report["violations"], serde_json::json!([1]));
+                } else {
+                    assert!(report["evaluation_error"].is_string());
+                }
+            } else {
+                assert!(node.operator_detail.is_empty());
+            }
+            assert!(rx.recv().await.is_none());
+            let mut conflicting = target.clone();
+            conflicting.contract_id = "other".into();
+            let next = sentinel
+                .hooks(
+                    &NodeEventContext {
+                        plan_id: "next".into(),
+                        node_index: 0,
+                        node_kind: RTDL_DO,
+                        op_id: "next".into(),
+                        description: "check released exclusion".into(),
+                    },
+                    &SentinelIdentity::default(),
+                    &PlanRuntime::default(),
+                    "executor",
+                )
+                .on_arrival(&conflicting)
+                .await
+                .unwrap();
+            assert_eq!(next.effect, Effect::Allow);
+            sentinel
+                .hooks(
+                    &NodeEventContext {
+                        plan_id: "next".into(),
+                        node_index: 0,
+                        node_kind: RTDL_DO,
+                        op_id: "next".into(),
+                        description: "release exclusion".into(),
+                    },
+                    &SentinelIdentity::default(),
+                    &PlanRuntime::default(),
+                    "executor",
+                )
+                .on_complete(&conflicting, next.admission_id, false)
+                .await
+                .unwrap();
+        }
+        server.abort();
+    }
+
     /// Preserve verifier outcomes and fail closed if its background task cannot finish.
     #[tokio::test]
     async fn overlap_verifier_reports_outcome_and_join_failure() {
@@ -398,9 +712,9 @@ mod tests {
         };
         let (tx, mut rx) = tokio::sync::mpsc::channel(2);
         let executor = ExecutorServiceImpl::new(
-            atlas,
+            atlas.clone(),
             "executor".into(),
-            crate::sentinel_runtime::SentinelRuntime::for_test(),
+            sentinel_runtime(&atlas),
             false,
             Arc::new(VerificationPolicy::new(
                 false,

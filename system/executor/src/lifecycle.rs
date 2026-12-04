@@ -262,7 +262,7 @@ mod tests {
         let svc = ExecutorServiceImpl::new(
             atlas.clone(),
             provider_id.into(),
-            crate::sentinel_runtime::SentinelRuntime::for_test(),
+            crate::sentinel_runtime::SentinelRuntime::new("", atlas.clone()).unwrap(),
             false,
             Arc::new(VerificationPolicy::new(false, vec![])),
         );

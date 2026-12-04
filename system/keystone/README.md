@@ -21,7 +21,7 @@ rbnx-boot/data/keystone-bootstrap-admin.txt
 ```
 
 On Unix the file mode is `0600`. The administrator must change the password
-after the first login. Keystone then removes the credential file.
+to a different value after the first login. Keystone then removes the credential file.
 
 New databases start with public signup disabled. To allow registration, an
 administrator calls `robonix/system/keystone/update_system_config` with their
@@ -76,6 +76,12 @@ resumes after Keystone restores the last committed sample. Removing a binding
 or deleting an account revokes it immediately in Keystone. Keystone retries
 provider cleanup when the change commits and every ten seconds until it
 succeeds, including after a restart.
+
+On upgrade, Keystone moves the provider ID from older preview records to the
+matching credentials. If an enrollment has no recorded provider, voice guard
+rejects it. To recover it, stop Keystone, back up its database, and set the matching
+voiceprint credential’s `provider_id` to the original service ID after checking
+the deployment records.
 
 Run the focused tests from the repository root:
 

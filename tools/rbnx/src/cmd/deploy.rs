@@ -188,7 +188,7 @@ mod tests {
     use std::sync::{Mutex, MutexGuard};
 
     fn git(dir: &Path, args: &[&str]) {
-        let ok = std::process::Command::new("git")
+        let ok = robonix_cli::process::package_command("git")
             .args(args)
             .current_dir(dir)
             .output()
@@ -232,7 +232,7 @@ mod tests {
         assert!(clean.contains("original:"), "{clean}");
         assert!(clean.contains("branch: main"), "{clean}");
         assert!(clean.contains("locked:"), "{clean}");
-        let head = std::process::Command::new("git")
+        let head = robonix_cli::process::package_command("git")
             .args(["rev-parse", "HEAD"])
             .current_dir(&pkg)
             .output()
@@ -520,8 +520,8 @@ listen: 127.0.0.1:50095
             "executor".to_string(),
             serde_yaml::from_str(
                 r#"
-sentinel_rules: data/sentinel-rules.json
-sentinel_rules_seed: sentinel-rules.v1.json
+sentinel_rules: data/sentinel-rules.srdl
+sentinel_rules_seed: sentinel-rules.v1.srdl
 "#,
             )
             .expect("executor config"),
@@ -541,7 +541,7 @@ sentinel_rules_seed: sentinel-rules.v1.json
             forwarded["sentinel_rules"].as_str(),
             Some(
                 manifest_dir
-                    .join("data/sentinel-rules.json")
+                    .join("data/sentinel-rules.srdl")
                     .to_string_lossy()
                     .as_ref()
             )
@@ -550,10 +550,28 @@ sentinel_rules_seed: sentinel-rules.v1.json
             forwarded["sentinel_rules_seed"].as_str(),
             Some(
                 manifest_dir
-                    .join("sentinel-rules.v1.json")
+                    .join("sentinel-rules.v1.srdl")
                     .to_string_lossy()
                     .as_ref()
             )
+        );
+    }
+
+    #[test]
+    fn executor_manifest_key_stays_out_of_process_arguments() {
+        let mut config: serde_yaml::Value = serde_yaml::from_str(
+            "sentinel_strategies: {Summarize: {api_key: strategy-only, model: test}}",
+        )
+        .unwrap();
+        assert_eq!(
+            take_summarize_key(Some(&mut config)).unwrap().as_deref(),
+            Some("strategy-only")
+        );
+        let args = system_cli_args("executor", Some(&config), None);
+        assert!(args.iter().all(|arg| !arg.contains("strategy-only")));
+        assert_eq!(
+            config["sentinel_strategies"]["Summarize"]["model"].as_str(),
+            Some("test")
         );
     }
 
@@ -907,7 +925,10 @@ sentinel_listen: 127.0.0.1:50061
                 "sh",
                 &args,
                 None,
-                Some("captured-for-this-test".as_ref()),
+                SystemCredentials {
+                    bootstrap_password: Some("captured-for-this-test".as_ref()),
+                    ..Default::default()
+                },
             )
             .await
             .unwrap();
@@ -1229,7 +1250,7 @@ struct ResolvedPackage {
 /// device the project's own reproducibility record uses for its overlays.
 fn git_state(dir: &Path) -> (Option<String>, Option<String>) {
     let run = |args: &[&str]| -> Option<String> {
-        std::process::Command::new("git")
+        robonix_cli::process::package_command("git")
             .args(args)
             .current_dir(dir)
             .output()
@@ -1558,6 +1579,7 @@ fn log_path(log_dir: &Path, name: &str) -> PathBuf {
     log_dir.join(format!("{name}.log"))
 }
 
+const SUMMARIZE_KEY_ENV: &str = "SENTINEL_SUMMARIZE_API_KEY";
 fn apply_pilot_catalog_env(cmd: &mut Command, catalog: &CatalogInfo) {
     let key_envs = std::env::var("ROBONIX_LLM_KEY_ENVS").unwrap_or_default();
     let mut allowed: HashSet<&str> =
@@ -1594,6 +1616,15 @@ fn apply_pilot_catalog_env(cmd: &mut Command, catalog: &CatalogInfo) {
     );
 }
 
+/// Credentials scoped to their respective system processes during boot.
+#[derive(Default)]
+struct SystemCredentials<'a> {
+    /// Key passed to Executor for the Summarize strategy.
+    summarize_key: Option<&'a str>,
+    /// First-login password passed to Keystone.
+    bootstrap_password: Option<&'a std::ffi::OsStr>,
+}
+
 async fn spawn_system_binary(
     log_dir: &Path,
     session_dir: &Path,
@@ -1601,15 +1632,25 @@ async fn spawn_system_binary(
     bin: &str,
     args: &[String],
     catalog: Option<&CatalogInfo>,
-    bootstrap_password: Option<&std::ffi::OsStr>,
+    credentials: SystemCredentials<'_>,
 ) -> Result<Spawned> {
     // Run the installed binary directly.  Stdout / stderr are piped
     // through Scribe (tag = binary name, e.g. "executor") so nothing
     // escapes to the terminal.  Structured logs from within the binary
     // also go through Scribe via the `log` facade auto-init.
     let mut cmd = Command::new(bin);
+    if name != "keystone" {
+        cmd.env_remove("ROBONIX_KEYSTONE_BOOTSTRAP_ADMIN_PASSWORD");
+    }
+    if name == "executor" {
+        if let Some(key) = credentials.summarize_key {
+            cmd.env(SUMMARIZE_KEY_ENV, key);
+        }
+    } else {
+        cmd.env_remove(SUMMARIZE_KEY_ENV);
+    }
     if name == "keystone"
-        && let Some(password) = bootstrap_password
+        && let Some(password) = credentials.bootstrap_password
     {
         cmd.env(KEYSTONE_BOOTSTRAP_PASSWORD_ENV, password);
     }
@@ -1723,7 +1764,7 @@ async fn spawn_soma_binary(
     // tokio::process::Command is a thin wrapper over std::process,
     // but pre_exec lives on the std side. We prime the std Command
     // via .as_std_mut() below.
-    let mut cmd = Command::new(bin);
+    let mut cmd = Command::from(robonix_cli::process::package_command(bin));
     for a in args {
         cmd.arg(a);
     }
@@ -1936,7 +1977,7 @@ async fn spawn_package(
     // (0.0.0.0) is rewritten to a dialable loopback for the provider; an
     // in-container driver further overrides this via ROBONIX_SIM_ATLAS.
     let provider_atlas = env.atlas_endpoint.replacen("0.0.0.0", "127.0.0.1", 1);
-    let mut cmd = Command::new(&rbnx_bin);
+    let mut cmd = Command::from(robonix_cli::process::package_command(&rbnx_bin));
     cmd.arg("start")
         .arg("-p")
         .arg(pkg_path.as_os_str())
@@ -2069,6 +2110,7 @@ pub async fn execute(
     })?;
     let mut deploy: DeployManifest = serde_yaml::from_value(root)
         .with_context(|| format!("failed to decode {}", manifest_path.display()))?;
+    let summarize_key = take_summarize_key(deploy.system.get_mut("executor"))?;
     // Banner + boot header FIRST, so the logo/version and what we're booting
     // lead the output — before the (possibly slow) remote freshness check.
     output::boot_banner();
@@ -2406,7 +2448,10 @@ pub async fn execute(
                         bin,
                         &args,
                         catalog.as_ref(),
-                        bootstrap_password.as_deref(),
+                        SystemCredentials {
+                            summarize_key: summarize_key.as_deref(),
+                            bootstrap_password: bootstrap_password.as_deref(),
+                        },
                     )
                     .await?
                 };
@@ -3114,6 +3159,20 @@ fn port_is_free(listen: &str) -> std::result::Result<(), anyhow::Error> {
         }
     }
     Ok(())
+}
+
+// Remove the credential before the manifest block becomes a process argument.
+fn take_summarize_key(executor: Option<&mut serde_yaml::Value>) -> Result<Option<String>> {
+    let key = executor
+        .and_then(|config| config.get_mut("sentinel_strategies"))
+        .and_then(|strategies| strategies.get_mut("Summarize"))
+        .and_then(|config| config.as_mapping_mut())
+        .and_then(|config| config.remove("api_key"));
+    match key {
+        Some(serde_yaml::Value::String(key)) => Ok(Some(key)),
+        None => Ok(None),
+        _ => anyhow::bail!("Summarize api_key must be a string"),
+    }
 }
 
 /// Translate supported `system:` manifest fields into CLI args for built-in binaries.

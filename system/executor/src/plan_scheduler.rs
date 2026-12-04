@@ -88,13 +88,18 @@ impl PlanScheduler {
         Ok(ReceiverStream::new(rx))
     }
 
+    // A notification observes an existing stop. Sending another cancellation interrupts its corrective calls.
+    fn seal_cancelled(&mut self) {
+        self.cancelled = true;
+        self.input.seal();
+    }
+
     /// Seal input on cancellation or transport loss and retain ownership until all work drains.
     async fn cancel(&mut self) {
         if self.cancelled {
             return;
         }
-        self.cancelled = true;
-        self.input.seal();
+        self.seal_cancelled();
         self.executor
             .runtime
             .cancel_plan_control(&self.identity, &self.input.plan().plan_id, 0)
@@ -248,7 +253,7 @@ impl PlanScheduler {
         rtdl_events::send_operator_final(&self.tx, ctx, failed, canceled, &self.executor.runtime)
             .await;
         if self.executor.runtime.is_cancelled(&ctx.plan_id).await {
-            self.cancel().await;
+            self.seal_cancelled();
         }
     }
 
@@ -460,7 +465,7 @@ impl PlanScheduler {
                 .is_cancelled(&self.input.plan().plan_id)
                 .await
             {
-                self.cancel().await;
+                self.seal_cancelled();
             }
             let progressed = self.schedule().await;
             if !self.cancelled
@@ -470,7 +475,7 @@ impl PlanScheduler {
                     .is_cancelled(&self.input.plan().plan_id)
                     .await
             {
-                self.cancel().await;
+                self.seal_cancelled();
                 continue;
             }
             if self.input.ended()
@@ -500,6 +505,7 @@ impl PlanScheduler {
                         }
                         Some(Ok(Completion::Verified(index, failed))) => { self.execution[index].final_failed = Some(failed || self.execution[index].immediate == Some(true)); }
                         Some(Err(error)) => {
+                            self.executor.sentinel.release_failed_task(&self.input.plan().plan_id, error.id());
                             self.error = Some(Status::internal(format!("execution task failed: {error}")));
                             self.cancel().await;
                             // A panicking task has no index; mark unresolved leaves after draining survivors.
@@ -519,7 +525,7 @@ impl PlanScheduler {
                                             self.execution.push(Execution::default());
                                         } else {
                                             self.input.discard_last_node();
-                                            self.cancel().await;
+                                            self.seal_cancelled();
                                         }
                                     }
                                 }
@@ -616,6 +622,377 @@ mod scheduling_tests {
         listener.local_addr().expect("reserved address")
     }
 
+    use crate::sentinel_runtime::SentinelRuntime;
+
+    fn sentinel_runtime(atlas: &AtlasClient) -> SentinelRuntime {
+        SentinelRuntime::new("", atlas.clone()).expect("empty SRDL policy")
+    }
+
+    const CARRY_CONTRACTS: [&str; 5] = [
+        "test/carry",
+        "test/carry/status",
+        "test/carry/cancel",
+        "test/observe",
+        "test/finish",
+    ];
+
+    /// Records simulated capability calls and returns the observation selected by the test.
+    #[derive(Clone)]
+    struct CarryProvider {
+        /// Whether the simulated carry operation has acknowledged cancellation.
+        canceled: Arc<std::sync::atomic::AtomicBool>,
+        /// Scene state returned by each new observation request.
+        observation: tokio::sync::watch::Receiver<&'static str>,
+        /// Capability names and arguments received by the provider.
+        calls: tokio::sync::mpsc::UnboundedSender<(String, serde_json::Value)>,
+    }
+
+    impl rmcp::ServerHandler for CarryProvider {
+        fn get_info(&self) -> rmcp::model::ServerInfo {
+            rmcp::model::ServerInfo::new(
+                rmcp::model::ServerCapabilities::builder()
+                    .enable_tools()
+                    .build(),
+            )
+        }
+
+        async fn call_tool(
+            &self,
+            request: rmcp::model::CallToolRequestParams,
+            _: rmcp::service::RequestContext<rmcp::RoleServer>,
+        ) -> Result<rmcp::model::CallToolResult, rmcp::ErrorData> {
+            use serde_json::{Value, json};
+
+            let name = request.name.into_owned();
+            let result = match name.as_str() {
+                "carry" => json!({"run_id": "carry-run"}),
+                "status" => {
+                    json!({"state": if self.canceled.load(std::sync::atomic::Ordering::Acquire) { "CANCELED" } else { "RUNNING" }})
+                }
+                "observe" => json!({"observation": *self.observation.borrow()}),
+                "cancel" => {
+                    self.canceled
+                        .store(true, std::sync::atomic::Ordering::Release);
+                    json!({"ok": true})
+                }
+                "finish" => json!({"ok": true}),
+                _ => {
+                    return Err(rmcp::ErrorData::invalid_params(
+                        "unexpected capability",
+                        None,
+                    ));
+                }
+            };
+            self.calls
+                .send((name, Value::Object(request.arguments.unwrap_or_default())))
+                .unwrap();
+            Ok(rmcp::model::CallToolResult::structured(result))
+        }
+    }
+
+    /// Start a simulated provider and model on the same loopback listener.
+    async fn start_carry_provider(
+        registry: &AtlasRegistry,
+        provider: CarryProvider,
+        model_calls: tokio::sync::mpsc::UnboundedSender<String>,
+    ) -> (String, tokio::task::JoinHandle<()>) {
+        use axum::{
+            Router,
+            body::Bytes,
+            http::{StatusCode, header},
+            routing::post,
+        };
+        use rmcp::transport::streamable_http_server::{
+            StreamableHttpService, session::local::LocalSessionManager,
+        };
+        use robonix_atlas::pb;
+        use serde_json::{Value, json};
+
+        let mcp: StreamableHttpService<CarryProvider, LocalSessionManager> =
+            StreamableHttpService::new(
+                move || Ok(provider.clone()),
+                Default::default(),
+                Default::default(),
+            );
+        let router = Router::new().nest_service("/mcp", mcp).route(
+            "/v1/chat/completions",
+            post(move |body: Bytes| {
+                let model_calls = model_calls.clone();
+                async move {
+                    let request: Value = serde_json::from_slice(&body).unwrap();
+                    let input: Value =
+                        serde_json::from_str(request["messages"][1]["content"].as_str().unwrap())
+                            .unwrap();
+                    assert_eq!(input["hint"], "Is red-cup still held?");
+                    let observation = input["input"]["observation"].as_str().unwrap();
+                    model_calls.send(observation.to_owned()).unwrap();
+                    let content_type = [(header::CONTENT_TYPE, "application/json")];
+                    let held = match observation {
+                        "held" => json!("held"),
+                        "occluded" => Value::Null,
+                        "dropped" => json!("dropped"),
+                        "model-error" => {
+                            return (StatusCode::BAD_GATEWAY, content_type, "{}".to_owned());
+                        }
+                        _ => panic!("unexpected observation {observation}"),
+                    };
+                    (
+                        StatusCode::OK,
+                        content_type,
+                        json!({
+                            "choices": [{
+                                "finish_reason": "stop",
+                                "message": {"content": json!({"held": held}).to_string()}
+                            }]
+                        })
+                        .to_string(),
+                    )
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+
+        registry
+            .register("carry-test", pb::Kind::Service, "test", "", "")
+            .await
+            .unwrap();
+        let driver = "robonix.contracts.RobonixLifecycleDriver";
+        registry
+            .declare(
+                "carry-test",
+                "robonix/lifecycle/driver",
+                pb::Transport::Grpc,
+                "127.0.0.1:1",
+                pb::TransportParams {
+                    kind: Some(pb::transport_params::Kind::Grpc(pb::GrpcParams {
+                        proto_file: "robonix_contracts.proto".into(),
+                        service_name: driver.into(),
+                        method: format!("/{driver}/Driver"),
+                    })),
+                },
+                "",
+            )
+            .await
+            .unwrap();
+        for contract in CARRY_CONTRACTS {
+            registry
+                .declare(
+                    "carry-test",
+                    contract,
+                    pb::Transport::Mcp,
+                    &format!("{endpoint}/mcp"),
+                    pb::TransportParams {
+                        kind: Some(pb::transport_params::Kind::Mcp(pb::McpParams {
+                            input_schema_json: "{}".into(),
+                        })),
+                    },
+                    "",
+                )
+                .await
+                .unwrap();
+        }
+        for state in [
+            pb::LifecycleState::StateInactive,
+            pb::LifecycleState::StateActive,
+        ] {
+            registry
+                .set_lifecycle_state("carry-test", state, "")
+                .await
+                .unwrap();
+        }
+        (endpoint, server)
+    }
+
+    /// An allowed unknown observation keeps an async call running until SRDL detects a stop.
+    #[tokio::test]
+    async fn srdl_summarize_stops_a_running_async_call() {
+        use RtdlNodeStateEnum as State;
+        use robonix_sentinel::interpreter::adapter::strategy::{StrategyConfig, SummarizeConfig};
+        use serde_json::{Value, json};
+        use tokio::sync::{mpsc, watch};
+
+        for final_observation in ["dropped", "model-error"] {
+            let directory = tempfile::tempdir().unwrap();
+            for id in CARRY_CONTRACTS {
+                std::fs::write(
+                    directory
+                        .path()
+                        .join(format!("{}.toml", id.replace('/', "_"))),
+                    format!("[contract]\nid = {id:?}\n[mode]\ntype = \"rpc\""),
+                )
+                .unwrap();
+            }
+            let contracts =
+                robonix_atlas::contract_registry::ContractRegistry::load_from_capabilities_dir(
+                    directory.path(),
+                )
+                .unwrap();
+            let registry = Arc::new(AtlasRegistry::with_contracts(contracts));
+            let atlas_addr = reserve_address();
+            let atlas_server = tokio::spawn(serve_atlas(registry.clone(), atlas_addr));
+            let atlas = AtlasClient::connect_with_retry(
+                format!("http://{atlas_addr}"),
+                50,
+                Duration::from_millis(10),
+            )
+            .await
+            .unwrap();
+
+            let (observation, observations) = watch::channel("held");
+            let (calls, mut tool_calls) = mpsc::unbounded_channel();
+            let (model_calls, mut queries) = mpsc::unbounded_channel();
+            let (endpoint, provider_server) = start_carry_provider(
+                &registry,
+                CarryProvider {
+                    canceled: Default::default(),
+                    observation: observations,
+                    calls,
+                },
+                model_calls,
+            )
+            .await;
+            let policy = tempfile::NamedTempFile::new().unwrap();
+            std::fs::write(policy.path(), r#"
+                trigger hold_target while "test/carry" interval 2;
+                rule hold_target {
+                    context string target = arguments.target_id;
+                    input from "test/observe"
+                        yield option<enum string { "held", "dropped" }> held = "Whether the cup is held"
+                            using Summarize("Is {target} still held?");
+                    require match held { some(state) => state = "held", none => true };
+                    enforce stop;
+                }
+            "#).unwrap();
+            let sentinel = SentinelRuntime::load(
+                policy.path(),
+                atlas.clone(),
+                StrategyConfig {
+                    summarize: Some(SummarizeConfig {
+                        api_base: format!("{endpoint}/v1"),
+                        model: "test-model".into(),
+                        api_key: "test-only".into(),
+                    }),
+                },
+            )
+            .unwrap();
+            let service = ExecutorServiceImpl::new(
+                atlas,
+                "executor".into(),
+                sentinel,
+                false,
+                Arc::new(VerificationPolicy::new(false, Vec::new())),
+            );
+            let leaf = |name: &str, contract: &str, args: Value| RtdlNode {
+                node_kind: RTDL_DO,
+                op_id: name.into(),
+                description: name.into(),
+                call: Some(CapabilityCall {
+                    call_id: name.into(),
+                    provider_id: "carry-test".into(),
+                    contract_id: contract.into(),
+                    args_json: args.to_string(),
+                }),
+                ..Default::default()
+            };
+            let plan = Plan {
+                plan_id: "srdl-test".into(),
+                nodes: vec![
+                    RtdlNode {
+                        node_kind: RTDL_SEQUENCE,
+                        children: vec![1, 2],
+                        op_id: "sequence".into(),
+                        description: "Carry the cup and then finish".into(),
+                        ..Default::default()
+                    },
+                    leaf("carry", "test/carry", json!({"target_id": "red-cup"})),
+                    leaf("finish", "test/finish", json!({})),
+                ],
+                ..Default::default()
+            };
+
+            tokio::time::timeout(Duration::from_secs(15), async {
+                let mut stream = service
+                    .execute(Request::new(plan))
+                    .await
+                    .unwrap()
+                    .into_inner();
+                assert_eq!(queries.recv().await.as_deref(), Some("held"));
+                while let Some((name, args)) = tool_calls.recv().await {
+                    assert_ne!(name, "cancel", "canceled while the cup was held");
+                    assert_ne!(
+                        name, "finish",
+                        "successor dispatched while carry was running"
+                    );
+                    if name == "status" {
+                        assert_eq!(args, json!({"run_id": "carry-run"}));
+                        break;
+                    }
+                }
+
+                observation.send_replace("occluded");
+                // A second evaluation proves the first null result did not stop monitoring.
+                let mut occluded = 0;
+                while occluded < 2 {
+                    let observed = queries.recv().await.expect("another while check");
+                    occluded += usize::from(observed == "occluded");
+                }
+                observation.send_replace(final_observation);
+
+                let mut target = None;
+                let mut successor_canceled = false;
+                while let Some(event) = stream.next().await {
+                    let Some(node) = event.unwrap().node_state else {
+                        continue;
+                    };
+                    if node.op_id == "carry" && node.leaf_result.is_some() {
+                        assert!(target.replace(node).is_none(), "duplicate terminal result");
+                    } else if node.op_id == "finish" && node.state == State::Canceled as u32 {
+                        successor_canceled = true;
+                    }
+                }
+                assert!(
+                    std::iter::from_fn(|| queries.try_recv().ok())
+                        .any(|observation| observation == final_observation)
+                );
+                let target = target.expect("carry terminal result");
+                assert_eq!(target.state, State::Canceled as u32);
+                assert!(successor_canceled, "the plan must skip the successor");
+                let feedback: Value = serde_json::from_str(&target.operator_detail).unwrap();
+                assert_eq!(feedback["effect"], "stop");
+                let report = &feedback["reports"][0];
+                assert_eq!(report["rule"], "hold_target");
+                assert_eq!(report["timing"], "while");
+                if final_observation == "dropped" {
+                    assert_eq!(report["violations"], json!([1]));
+                    assert!(report["evaluation_error"].is_null());
+                } else {
+                    assert_eq!(report["violations"], json!([]));
+                    assert!(
+                        report["evaluation_error"]
+                            .as_str()
+                            .unwrap()
+                            .contains("HTTP 502")
+                    );
+                }
+
+                let mut cancel_calls = Vec::new();
+                while let Ok((name, args)) = tool_calls.try_recv() {
+                    assert_ne!(name, "finish", "the successor was dispatched");
+                    if name == "cancel" {
+                        cancel_calls.push(args);
+                    }
+                }
+                assert_eq!(cancel_calls, [json!({"run_id": "carry-run"})]);
+            })
+            .await
+            .unwrap_or_else(|_| panic!("no terminal result for {final_observation}"));
+            provider_server.abort();
+            atlas_server.abort();
+        }
+    }
+
     #[tokio::test]
     async fn execution_and_control_check_keystone_before_accepting_requests() {
         use crate::pb::contracts::robonix_system_executor_cancel_all_plans_server::RobonixSystemExecutorCancelAllPlans;
@@ -637,7 +1014,7 @@ mod scheduling_tests {
             let svc = ExecutorServiceImpl::new(
                 atlas.clone(),
                 "executor".into(),
-                crate::sentinel_runtime::SentinelRuntime::for_test(),
+                sentinel_runtime(&atlas),
                 required,
                 Arc::new(VerificationPolicy::new(false, vec![])),
             );
@@ -720,11 +1097,8 @@ mod scheduling_tests {
     }
 
     #[tokio::test]
-    async fn keystone_controls_executor_admission_and_sentinel_rule_replacement() {
+    async fn keystone_controls_executor_admission() {
         use crate::pb::contracts::robonix_system_keystone_get_profile_server::RobonixSystemKeystoneGetProfileServer;
-        use crate::pb::contracts::robonix_system_sentinel_replace_rules_server::RobonixSystemSentinelReplaceRules;
-        use crate::pb::sentinel::ReplaceRulesRequest;
-        use crate::sentinel_runtime::{SentinelRuntime, SentinelServiceImpl};
 
         let addr = reserve_address();
         let atlas_server = tokio::spawn(serve_atlas(Arc::new(AtlasRegistry::default()), addr));
@@ -761,9 +1135,7 @@ mod scheduling_tests {
             .await
             .unwrap();
 
-        let path =
-            std::env::temp_dir().join(format!("executor-rules-{}.json", uuid::Uuid::new_v4()));
-        let policy = SentinelRuntime::load(path.clone()).unwrap();
+        let policy = sentinel_runtime(&atlas);
         let executor = ExecutorServiceImpl::new(
             atlas.clone(),
             "executor".into(),
@@ -771,7 +1143,6 @@ mod scheduling_tests {
             true,
             Arc::new(VerificationPolicy::new(false, vec![])),
         );
-        let sentinel = SentinelServiceImpl::new(atlas, policy);
         let plan = Plan {
             plan_id: "admission".into(),
             auth_session_token: "test-expired".into(),
@@ -784,28 +1155,6 @@ mod scheduling_tests {
         };
         let status = executor.execute(Request::new(plan)).await.unwrap_err();
         assert_eq!(status.code(), tonic::Code::Unauthenticated);
-        let rules_json = r#"[{"id":"maintenance","effect":"deny","conditions":{},"reason":"disabled during maintenance"}]"#;
-        let replace = |token: &str| {
-            Request::new(ReplaceRulesRequest {
-                session_token: token.into(),
-                rules_json: rules_json.into(),
-            })
-        };
-        for (token, code) in [
-            ("test-expired", tonic::Code::Unauthenticated),
-            ("test-operator", tonic::Code::PermissionDenied),
-        ] {
-            let status = sentinel.replace_rules(replace(token)).await.unwrap_err();
-            assert_eq!(status.code(), code);
-            assert!(!path.exists());
-        }
-        let accepted = sentinel
-            .replace_rules(replace("test-admin"))
-            .await
-            .unwrap()
-            .into_inner();
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), accepted.rules_json);
-        std::fs::remove_file(path).unwrap();
         keystone.abort();
         atlas_server.abort();
     }
@@ -818,19 +1167,18 @@ mod scheduling_tests {
             AtlasClient::connect_with_retry(addr.to_string(), 50, Duration::from_millis(10))
                 .await
                 .unwrap();
-        let path =
-            std::env::temp_dir().join(format!("sentinel-deny-{}.json", uuid::Uuid::new_v4()));
-        std::fs::write(
-            &path,
-            r#"[{
-            "id":"protect-plan","effect":"deny","reason":"matched protected plan",
-            "conditions":{"contract":"robonix/system/executor/builtin/cancel_plan",
-                "args":[{"path":"/plan_id","kind":"string","operator":"eq","value":"protected"}]}
-        }]"#,
+        let sentinel = SentinelRuntime::new(
+            r#"
+trigger protect_plan before "robonix/system/executor/builtin/cancel_plan";
+rule protect_plan {
+    context string target = arguments.plan_id;
+    require target != "protected";
+    enforce deny;
+}
+"#,
+            atlas.clone(),
         )
         .unwrap();
-        let sentinel = crate::sentinel_runtime::SentinelRuntime::load(path.clone()).unwrap();
-        std::fs::remove_file(path).unwrap();
         let executor = ExecutorServiceImpl::new(
             atlas,
             "executor".into(),
@@ -893,10 +1241,7 @@ mod scheduling_tests {
                 denial = Some(result.error);
             }
         }
-        assert_eq!(
-            denial.as_deref(),
-            Some("Sentinel denied capability call by rule 'protect-plan': matched protected plan")
-        );
+        assert!(denial.unwrap().contains("protect_plan"));
         assert!(!executor.runtime.is_cancelled("protected").await);
         server.abort();
     }
@@ -975,9 +1320,9 @@ mod scheduling_tests {
             .unwrap();
             let contract = "robonix/system/executor/builtin/get_all_plans";
             let svc = ExecutorServiceImpl::new(
-                atlas,
+                atlas.clone(),
                 "executor".into(),
-                crate::sentinel_runtime::SentinelRuntime::for_test(),
+                sentinel_runtime(&atlas),
                 false,
                 Arc::new(VerificationPolicy::new(
                     overlap,
@@ -1192,9 +1537,9 @@ mod scheduling_tests {
         .expect("connect test Atlas");
         let contract_id = "robonix/system/executor/builtin/get_all_plans";
         let service = ExecutorServiceImpl::new(
-            atlas,
+            atlas.clone(),
             "executor".into(),
-            crate::sentinel_runtime::SentinelRuntime::for_test(),
+            sentinel_runtime(&atlas),
             false,
             Arc::new(VerificationPolicy::new(
                 true,

@@ -28,6 +28,7 @@ system:
     robot_yaml: /root/robonix/examples/webots/soma.full.yaml
   # execution layer
   executor:
+    sentinel_rules_seed: ../empty.srdl
     listen: 0.0.0.0:50061
   # interaction layer
   pilot:

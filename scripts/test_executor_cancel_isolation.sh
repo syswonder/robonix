@@ -60,6 +60,7 @@ PY
 "$EXECUTOR_BIN" \
   --atlas "$ATLAS_ADDR" \
   --listen "$EXECUTOR_ADDR" \
+  --sentinel-rules /dev/null \
   --id executor \
   >"$EXECUTOR_LOG" 2>&1 &
 EXECUTOR_PID=$!
