@@ -1,4 +1,6 @@
-# Standard joint feedback.
+# Standard arm joint feedback. Passive or mimic gripper joints may still appear
+# here for URDF/TF visualization, while gripper commands and state use
+# `robonix/primitive/gripper/*`.
 [contract]
 id = "robonix/primitive/arm/joint_states"
 version = "1"

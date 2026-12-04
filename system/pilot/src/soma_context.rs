@@ -29,9 +29,11 @@ pub async fn fetch_runtime_prompt_block(atlas: &mut AtlasClient, consumer_id: &s
         Ok(value) => format!(
             "\n\n## Current embodiment state (from Soma)\n\
              This snapshot was refreshed immediately before planning. Fresh fields are \
-             authoritative. Stale or missing fields mean unknown; never reconstruct them \
-             from conversation history. `likely_holding` means the calibrated gripper is \
-             not fully open; it does not identify the object.\n\n{}\n",
+             authoritative (`quality: 0` is valid, `1` is stale, `2` is unavailable, `3` is \
+             invalid). Stale, unavailable, invalid, or missing fields mean unknown; never \
+             reconstruct them from conversation history. Gripper `grasp_state` (`1` not \
+             holding, `2` holding, `3` slipping) and `motion_state` (`1` moving, `2` stopped) \
+             come from the device and do not identify the object.\n\n{}\n",
             serde_json::to_string(&value).unwrap_or_else(|_| "{}".into())
         ),
         Err(error) => format!(
