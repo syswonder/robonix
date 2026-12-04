@@ -86,7 +86,7 @@ where
         .into_inner();
     // A decoded synchronous response confirms completion before business interpretation.
     if !channel.is_async() {
-        channel.execution.progress.lock().unwrap().terminal = true;
+        channel.mark_terminal();
     }
     let (accepted, run_id) = C::execution(&response)?;
     channel.complete(accepted, run_id);
@@ -115,9 +115,9 @@ where
     }
     .await;
     if response.is_err() {
-        channel.execution.progress.lock().unwrap().terminal = true;
+        channel.mark_terminal();
     }
-    Ok(responses(channel, response?))
+    Ok(responses(channel, response?, None))
 }
 
 pub async fn client_stream<C, Req, Res>(channel: Channel<C>, request: Messages<Req>) -> Result<Res>
@@ -127,7 +127,7 @@ where
     Res: Message + Default + 'static,
 {
     let (mut client, path) = client(&channel).await?;
-    let request = requests(&channel, request);
+    let (request, _stop_requests) = requests(&channel, request);
     let response = client
         .client_streaming(
             channel.grpc_request(request),
@@ -150,7 +150,7 @@ where
     Res: Message + Default + 'static,
 {
     let (mut client, path) = client(&channel).await?;
-    let request = requests(&channel, request);
+    let (request, stop_requests) = requests(&channel, request);
     let response = client
         .streaming(
             channel.grpc_request(request),
@@ -158,32 +158,42 @@ where
             tonic_prost::ProstCodec::<Req, Res>::default(),
         )
         .await?;
-    Ok(responses(channel, response.into_inner()))
+    Ok(responses(
+        channel,
+        response.into_inner(),
+        Some(stop_requests),
+    ))
 }
 
 fn requests<C: ChannelContract, T: Send + 'static>(
     channel: &Channel<C>,
     input: Messages<T>,
-) -> Messages<T> {
+) -> (Messages<T>, tokio::sync::watch::Sender<()>) {
     let stop = channel.execution.stop_stream.subscribe();
-    Box::pin(futures_util::stream::unfold(
-        (input, stop),
-        |(mut input, mut stop)| async move {
+    let (stop_requests, finished) = tokio::sync::watch::channel(());
+    let permit = channel.call_permit.clone();
+    let stream = futures_util::stream::unfold(
+        (input, stop, finished, permit),
+        |(mut input, mut stop, mut finished, permit)| async move {
             if *stop.borrow() {
                 return None;
             }
             let message = tokio::select! {
+                biased;
                 _ = stop.changed() => return None,
+                _ = finished.changed() => return None,
                 message = input.next() => message?,
             };
-            Some((message, (input, stop)))
+            Some((message, (input, stop, finished, permit)))
         },
-    ))
+    );
+    (Box::pin(stream), stop_requests)
 }
 
 fn responses<C: ChannelContract, T: Message + Default + 'static>(
     channel: Channel<C>,
     mut input: tonic::Streaming<T>,
+    stop_requests: Option<tokio::sync::watch::Sender<()>>,
 ) -> Messages<Result<T>> {
     let (sender, receiver) = tokio::sync::mpsc::channel(16);
     // Keep the stop receiver registered as ownership moves to the worker.
@@ -191,8 +201,8 @@ fn responses<C: ChannelContract, T: Message + Default + 'static>(
     tokio::spawn(async move {
         let forward = async {
             while let Some(message) = input.message().await? {
-                if !sender.is_closed() {
-                    let _ = sender.send(Ok(message)).await;
+                if sender.send(Ok(message)).await.is_err() {
+                    break;
                 }
             }
             Ok(())
@@ -200,10 +210,14 @@ fn responses<C: ChannelContract, T: Message + Default + 'static>(
         let result: Result<(), tonic::Status> = tokio::select! {
             biased;
             _ = stop.wait_for(|stopping| *stopping) => Ok(()),
+            _ = sender.closed() => Ok(()),
             result = forward => result,
         };
         drop(input);
-        channel.execution.progress.lock().unwrap().terminal = true;
+        drop(stop_requests);
+        channel.mark_terminal();
+        // Release the response worker's permit before exposing a terminal error or EOF.
+        drop(channel);
         if let Err(status) = result {
             tokio::select! {
                 biased;
@@ -211,6 +225,7 @@ fn responses<C: ChannelContract, T: Message + Default + 'static>(
                 _ = sender.send(Err(status.into())) => {},
             }
         }
+        drop(stop);
     });
     Box::pin(tokio_stream::wrappers::ReceiverStream::new(receiver))
 }

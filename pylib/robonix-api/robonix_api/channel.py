@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MulanPSL-2.0
-"""Client-side communication and the lifetime of one capability execution."""
+"""Client-side communication over allocated Channels."""
 from __future__ import annotations
 
 import logging
@@ -168,7 +168,7 @@ class _ChannelClient:
 
 
 class _Execution:
-    """Keep a channel allocated until its business operation has certainly stopped."""
+    """Track outstanding communication and the current async execution."""
 
     def __init__(self, client, channel, consumer_id, binding, companions, descriptor):
         self.client = client
@@ -181,20 +181,30 @@ class _Execution:
         self.run_id = None
         self.raw_response = None
         self.started = False
+        self.generation = 0
         self.accepted = False
         self.terminal = False
         self.closing = False
         self.lock = threading.RLock()
         self.close_lock = threading.Lock()
+        self.companion_lock = threading.RLock()
 
     def _error(self, message):
         return RuntimeError(f"{message}; channel {self.channel.channel_id} retained; use get_channel() to recover")
 
-    def start(self):
-        with self.lock:
-            if self.started or self.closing or self.channel._closed:
-                raise RuntimeError("A channel can execute only one capability call")
-            self.started = True
+    def start(self, *, subscription=False):
+        # The caller holds companion_lock and lock while admitting a call.
+        if self.closing or self.channel._closed:
+            raise RuntimeError("Channel is closing or closed")
+        if subscription and self.started:
+            raise RuntimeError("A channel can have only one subscription")
+        if self.started and not self.terminal:
+            raise RuntimeError("Channel already has an active execution")
+        self.started = True
+        self.generation += 1
+        self.terminal = False
+        self.accepted = False
+        self.run_id = None
 
     def publish(self, message):
         if self.channel.transport != Transport.ROS2:
@@ -231,12 +241,24 @@ class _Execution:
         return result
 
     def companion(self, name, *, timeout=30):
+        deadline = time.monotonic() + timeout
         with self.lock:
+            generation = self.generation
+        if not self.companion_lock.acquire(timeout=_remaining(deadline)):
+            raise TimeoutError("Channel operation timed out waiting for another companion call")
+        try:
+            return self._companion(name, deadline, generation)
+        finally:
+            self.companion_lock.release()
+
+    def _companion(self, name, deadline, generation):
+        with self.lock:
+            if self.generation != generation:
+                raise self._error("Channel has started another async execution")
             if self.channel._closed or not self.accepted or name not in self.companions:
                 raise self._error(f"Cannot {name}: no confirmed async execution")
             args = {"run_id": self.run_id} if self.run_id else {}
         # Each companion owns an independent Atlas channel and communication resources.
-        deadline = time.monotonic() + timeout
         ch = self.client.connect(consumer_id=self.consumer_id, provider_id=self.channel.provider_id,
                                  contract_id=self.companions[name], transport=self.channel.transport, _deadline=deadline)
         try:
@@ -262,19 +284,16 @@ class _Execution:
                 return
             with self.lock:
                 self.closing = True
-            try:
-                self._close(timeout)
-                self.channel._closed = True
-            finally:
-                with self.lock:
-                    self.closing = False
+            self._close(timeout)
+            self.channel._closed = True
 
     def _close(self, timeout):
         deadline = time.monotonic() + timeout
-        if self.started and not self.terminal and self.protocol is not None and not self.companions:
-            self.protocol.finish(max(0, deadline - time.monotonic()))
-        if self.started and not self.terminal:
-            if not self.accepted or not self.companions:
+        if not self.companions:
+            if self.protocol is not None:
+                self.protocol.finish(max(0, deadline - time.monotonic()))
+        elif self.started and not self.terminal:
+            if not self.accepted:
                 raise self._error("Execution termination is unconfirmed")
             self.companion("cancel", timeout=max(0, deadline - time.monotonic()))
             while not self.terminal:
