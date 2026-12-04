@@ -2,12 +2,14 @@
 
 //! Linux Chronos executable with gRPC and MCP endpoints.
 
+mod collector;
 mod config;
 mod encoding;
 mod mcp;
 mod observation;
 mod pb;
 mod publication;
+mod reference_time;
 mod service;
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -112,11 +114,17 @@ pub async fn run() -> Result<()> {
     } else {
         robonix_scribe::info!("Chronos ready on {advertised} as '{}'", cfg.provider_id);
         let mut tick = tokio::time::interval(Duration::from_secs(20));
+        let mut health = tokio::time::interval(Duration::from_secs(1));
         tick.tick().await;
         let shutdown = wait_shutdown(svc.shutdown_receiver());
         tokio::pin!(shutdown);
         loop {
             tokio::select! {
+                _ = health.tick() => {
+                    if svc.reference_reader_failed().await {
+                        break Err(anyhow::anyhow!("Chronos /clock reader stopped unexpectedly"));
+                    }
+                }
                 _ = sigint.recv() => break Ok(()),
                 _ = sigterm.recv() => break Ok(()),
                 _ = &mut shutdown => break Ok(()),

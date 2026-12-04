@@ -4,7 +4,7 @@ In-process Linux wall and steady clock readings with uncertainty and clock gener
 
 Use `reference_time()`, `steady_time()`, `wall_time()` or `snapshot()` from `robonix_chronos_clock`. Reads return errors instead of fabricated timestamps. Steady timestamps are local to the host.
 
-For caller-supplied simulation time, call `configure_reference()` with `ReferenceSourceKind::RosTime` before starting consumers, then inject `VirtualReferenceTime` readings with `update_reference_time()`. Zero is valid; paused timestamps are retained without extrapolation. Cached readings become unavailable after `max_status_age_ns` without another injection. This library does not subscribe to ROS.
+For caller-supplied simulation time, call `configure_reference()` with `ReferenceSourceKind::RosTime` before starting consumers, then inject `VirtualReferenceTime` readings with `update_reference_time()`. Zero is valid; paused timestamps are retained without extrapolation. Cached readings become unavailable after `max_status_age_ns` without another injection. The [Chronos daemon](../README.md) can subscribe to ROS and publish readings over the reference time stream. Each consuming process manages its own reference subscription and cache.
 
 Injection applies the process-wide `max_uncertainty_ns` limit before updating the last available timestamp used to reject backward time in the same generation. Unavailable readings preserve that timestamp. Older generations are rejected, and backward time requires a newer generation. The first actual reading establishes the generation without reporting a change. Generation changes remain observable after a failed snapshot read.
 

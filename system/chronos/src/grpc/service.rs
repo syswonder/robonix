@@ -19,6 +19,7 @@ use super::pb::{
     lifecycle::{DriverRequest, DriverResponse},
 };
 use super::publication::{ModelsSender, PublicationWorker, QualitySender, ReferenceSender};
+use super::reference_time::ReferenceReader;
 use crate::{Chronos, ChronosConfig, ChronosSection, QualityRuntime};
 
 type SnapshotStream<T> = Pin<Box<dyn Stream<Item = Result<T, Status>> + Send>>;
@@ -39,6 +40,7 @@ pub(super) struct ChronosService {
 }
 
 struct State {
+    reference_reader: Option<ReferenceReader>,
     config: ChronosConfig,
     runtime: Option<Arc<QualityRuntime>>,
     publisher: Option<PublicationWorker>,
@@ -64,6 +66,7 @@ impl ChronosService {
         let (shutdown, _) = watch::channel(false);
         Self {
             state: Arc::new(RwLock::new(State {
+                reference_reader: None,
                 config,
                 runtime: None,
                 publisher: None,
@@ -114,18 +117,34 @@ impl ChronosService {
         .context("Join Chronos wall time formatting")?
     }
 
-    /// Stop streams and both workers, retaining any cleanup error for the caller.
+    pub async fn reference_reader_failed(&self) -> bool {
+        let state = self.state.read().await;
+        state
+            .reference_reader
+            .as_ref()
+            .is_some_and(ReferenceReader::is_finished)
+    }
+
+    /// Stop streams and workers, retaining cleanup errors for the caller.
     pub async fn close(&self) -> Result<()> {
         let mut state = self.state.write().await;
+        self.terminate(&mut state).await
+    }
+
+    async fn terminate(&self, state: &mut State) -> Result<()> {
         state.terminated = true;
-        self.end_streams(&mut state);
+        self.end_streams(state);
+        let reader_result = stop_reference_reader(state.reference_reader.take()).await;
         let publisher = state.publisher.take();
         let observations = state.observations.take();
         let runtime = state.runtime.take();
         self.shutdown.send_replace(true);
-        tokio::task::spawn_blocking(move || stop_workers(publisher, observations, runtime))
-            .await
-            .context("join Chronos cleanup")?
+        let workers_result =
+            tokio::task::spawn_blocking(move || stop_workers(publisher, observations, runtime))
+                .await
+                .context("join Chronos cleanup")
+                .and_then(|result| result);
+        combine_cleanup(reader_result, workers_result)
     }
 
     /// End existing streams; reactivation replaces these terminal cache values.
@@ -151,22 +170,22 @@ impl ChronosService {
         Ok(())
     }
 
-    /// Always remove publication after cancellation, even if input synchronization failed.
+    /// Attempt every deactivation cleanup step before returning an error.
     async fn stop_publication(&self, state: &mut State) -> Result<()> {
         let input_result = self.quiesce_observations(state).await;
+        let reader_result = stop_reference_reader(state.reference_reader.take()).await;
         let publication_result = match state.publisher.take() {
             Some(publisher) => tokio::task::spawn_blocking(move || publisher.stop())
                 .await
                 .context("join Chronos deactivation")
-                .and_then(|result| result),
+                .and_then(|result| result)
+                .context("stop Chronos publication"),
             None => Ok(()),
         };
-        match (input_result, publication_result) {
-            (Err(input), Err(publication)) => {
-                Err(input.context(format!("publication cleanup also failed: {publication:#}")))
-            }
-            (input, publication) => input.and(publication),
-        }
+        combine_cleanup(
+            combine_cleanup(input_result, reader_result),
+            publication_result,
+        )
     }
 
     /// Admit bounded Driver work; owned transactions survive caller cancellation.
@@ -218,9 +237,15 @@ impl ChronosService {
                     })
                     .unwrap_or_else(|| state.config.clone());
                 let mut config = config;
-                if let Some(command) = manifest.reference_reader_command {
-                    config.chronos.reference_reader_command = command;
-                }
+                ensure!(
+                    manifest
+                        .reference_reader_command
+                        .as_ref()
+                        .is_none_or(|command| {
+                            command == &config.chronos.reference_reader_command
+                        }),
+                    "set reference_reader_command in the Chronos process configuration"
+                );
                 if let Some(enabled) = manifest.collect_observations {
                     config.chronos.collect_observations = enabled;
                 }
@@ -279,24 +304,38 @@ impl ChronosService {
                 );
                 if state.publisher.is_none() {
                     ensure!(
-                        state.config.chronos.core.reference.kind
-                            == crate::ReferenceSourceKind::LinuxSystem,
-                        "ROS reference input is not available in this version"
-                    );
-                    ensure!(
                         !state.config.chronos.collect_observations,
                         "automatic collection is not available in this version; submit observations through gRPC"
                     );
+                    let reader = if state.config.chronos.core.reference.kind
+                        == crate::ReferenceSourceKind::RosTime
+                    {
+                        Some(
+                            ReferenceReader::start(&state.config.chronos.reference_reader_command)
+                                .await?,
+                        )
+                    } else {
+                        None
+                    };
                     let quality = self.quality.clone();
                     let models = self.models.clone();
                     let reference = self.reference.clone();
-                    state.publisher = Some(
-                        tokio::task::spawn_blocking(move || {
-                            PublicationWorker::start(runtime, quality, models, reference)
-                        })
-                        .await
-                        .context("join Chronos activation")??,
-                    );
+                    let publication = tokio::task::spawn_blocking(move || {
+                        PublicationWorker::start(runtime, quality, models, reference)
+                    })
+                    .await
+                    .context("join Chronos activation")
+                    .and_then(|result| result);
+                    match publication {
+                        Ok(worker) => state.publisher = Some(worker),
+                        Err(error) => {
+                            return combine_cleanup(
+                                Err(error),
+                                stop_reference_reader(reader).await,
+                            );
+                        }
+                    }
+                    state.reference_reader = reader;
                     state.session = Some(watch::channel(false).0);
                 }
                 (atlas_pb::LifecycleState::StateActive, "active")
@@ -311,18 +350,7 @@ impl ChronosService {
                 (atlas_pb::LifecycleState::StateInactive, "inactive")
             }
             3 => {
-                self.end_streams(&mut state);
-                state.terminated = true;
-                let publisher = state.publisher.take();
-                let observations = state.observations.take();
-                let runtime = state.runtime.take();
-                self.shutdown.send_replace(true);
-                let workers_result = tokio::task::spawn_blocking(move || {
-                    stop_workers(publisher, observations, runtime)
-                })
-                .await
-                .context("join Chronos shutdown")?;
-                workers_result?;
+                self.terminate(&mut state).await?;
                 (atlas_pb::LifecycleState::StateTerminated, "terminated")
             }
             other => anyhow::bail!("unknown lifecycle command code {other}"),
@@ -367,6 +395,23 @@ impl ChronosService {
             self.models.subscribe(),
             session.subscribe(),
         )))
+    }
+}
+
+async fn stop_reference_reader(reader: Option<ReferenceReader>) -> Result<()> {
+    match reader {
+        Some(reader) => reader.stop().await.context("stop Chronos reference reader"),
+        None => Ok(()),
+    }
+}
+
+/// Retain both failures when cleanup also fails.
+pub(super) fn combine_cleanup<T>(result: Result<T>, cleanup: Result<()>) -> Result<T> {
+    match (result, cleanup) {
+        (Err(error), Err(cleanup)) => {
+            Err(error.context(format!("cleanup also failed: {cleanup:#}")))
+        }
+        (result, cleanup) => cleanup.and(result),
     }
 }
 
