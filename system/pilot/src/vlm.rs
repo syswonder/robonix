@@ -611,6 +611,98 @@ impl VlmClient {
         &self.prompt_cache_key
     }
 
+    /// One non-streaming chat completion, for side channels that must not
+    /// touch the planning stream: a plain `system` + `user` exchange with no
+    /// tools, no RTDL admission and no history. Used by the correction
+    /// learning workflow, whose output is parsed as JSON by its caller and
+    /// never dispatched to the Executor.
+    ///
+    /// `model_override` selects a reflection model different from the
+    /// planning model; `None` reuses this client's model.
+    pub async fn chat_once(
+        &self,
+        model_override: Option<&str>,
+        system: &str,
+        user: &str,
+    ) -> Result<String> {
+        #[derive(serde::Serialize)]
+        struct OnceMessage<'a> {
+            role: &'a str,
+            content: &'a str,
+        }
+        let body = serde_json::json!({
+            "model": model_override.unwrap_or(&self.model),
+            "messages": [
+                OnceMessage { role: "system", content: system },
+                OnceMessage { role: "user", content: user },
+            ],
+            "stream": false,
+            "max_tokens": 4096,
+        });
+        let url = format!("{}/chat/completions", self.api_base);
+        let model = model_override.unwrap_or(&self.model);
+        let mut call = Call::start(
+            self.metrics_dir.as_deref(),
+            "pilot",
+            "correction",
+            &self.api_base,
+            model,
+            false,
+        );
+        let response = self
+            .inner
+            .post(&url)
+            .bearer_auth(&self.api_key)
+            .json(&body)
+            .send()
+            .await
+            .inspect_err(|error| {
+                call.finish(
+                    if error.is_timeout() {
+                        Status::Timeout
+                    } else {
+                        Status::TransportError
+                    },
+                    None,
+                );
+            })
+            .context("open VLM chat completion")?;
+        let status = response.status();
+        let text = response
+            .text()
+            .await
+            .inspect_err(|error| {
+                call.finish(
+                    if error.is_timeout() {
+                        Status::Timeout
+                    } else {
+                        Status::TransportError
+                    },
+                    Some(status.as_u16()),
+                );
+            })
+            .context("read VLM chat completion body")?;
+        if !status.is_success() {
+            call.finish(Status::HttpError, Some(status.as_u16()));
+            bail!("VLM chat completion: HTTP {status}: {text}");
+        }
+        let value: Value = serde_json::from_str(&text)
+            .inspect_err(|_| {
+                call.finish(Status::TransportError, Some(status.as_u16()));
+            })
+            .context("parse VLM chat completion JSON")?;
+        call.observe(&value);
+        call.finish(Status::Ok, Some(status.as_u16()));
+        value
+            .get("choices")
+            .and_then(|c| c.get(0))
+            .and_then(|c| c.get("message"))
+            .and_then(|m| m.get("content"))
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .context("VLM chat completion reply has no message content")
+    }
+
     /// Resolve the usable context-window limit at process start.
     ///
     /// A deployment setting is authoritative. Then prefer provider metadata,
