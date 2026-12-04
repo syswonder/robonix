@@ -241,7 +241,8 @@ fn write_fake_ros2_overlay(site_dir: &Path) {
          \x20       self.opening_width_valid = True\n\
          \x20       self.opening_width_m = 0.024\n\
          \x20       self.grasp_state = 2\n\
-         \x20       self.motion_state = 2\n",
+         \x20       self.motion_state = 2\n\
+         \x20       self.stamp = type('Time', (), {'sec': 0, 'nanosec': 0})()\n",
     )
     .expect("gripper/msg.py");
     std::fs::write(

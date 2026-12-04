@@ -70,7 +70,12 @@ properties:
       reader script and its source list. Use it when ROS 2 runs elsewhere, for
       example inside a simulator container. Empty means the config file's
       value, then `python3 -u {script} {config}`. The first item must name a
-      program.
+      program. Soma adds the ROS 2 message overlays that launched primitives
+      build (for example `gripper/msg/GripperState`) to the environment of the
+      default command only. A command that goes through `docker exec` starts the
+      reader in another environment: pass `-e PYTHONPATH -e LD_LIBRARY_PATH -e
+      AMENT_PREFIX_PATH` yourself and mount the package directory at the same
+      path inside the container.
 
   config:
     type: string

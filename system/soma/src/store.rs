@@ -10,6 +10,7 @@
 // separate service on top, not a knob buried in soma.
 
 use anyhow::{Context, Result, bail};
+use robonix_scribe::warn;
 use serde::Deserialize;
 use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
@@ -107,6 +108,9 @@ struct ComponentDoc {
     urdf_link: String,
     #[serde(default)]
     urdf_joint: String,
+    /// Legacy runtime-state calibration block; no longer read, kept only to warn about it.
+    #[serde(default)]
+    state: Option<serde_yaml::Value>,
     #[serde(default)]
     components: Vec<ComponentDoc>,
 }
@@ -291,6 +295,15 @@ fn flatten_components(
             bail!("robot component '{}' must define type", doc.id);
         }
         let id = format!("{parent_id}/{}", doc.id);
+        if doc
+            .state
+            .as_ref()
+            .is_some_and(|state| state.get("open_position_m").is_some())
+        {
+            warn!(
+                "[soma/body] component '{id}' still defines state.open_position_m, which is no longer read; publish the gripper through robonix/primitive/gripper/state instead"
+            );
+        }
         let frame_id = non_empty_or(&doc.urdf_link, &doc.urdf_joint);
         output.push(SomaComponent {
             id: id.clone(),

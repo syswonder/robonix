@@ -345,6 +345,22 @@ in Atlas; it does not depend on a task skill:
 When a launched primitive builds a ROS 2 message overlay under
 `rbnx-build/codegen/ros2_idl/install` (for example `gripper/msg/GripperState`),
 Soma prepends that overlay to the runtime reader's environment automatically.
+This applies to the default reader command only. A `runtime_reader_command` that
+goes through `docker exec` starts the reader in another environment, so pass
+`-e PYTHONPATH -e LD_LIBRARY_PATH -e AMENT_PREFIX_PATH` yourself and mount the
+package directory at the same path inside the container.
+
+Gripper freshness is measured from `GripperState.stamp` when the provider sets
+it, and from the time Soma received the message when `stamp` is `(0, 0)`.
+
+The gripper projection belongs to the ROS runtime-state fallback. While a health
+primitive holds the snapshot lease, `GetHealth` returns that primitive's snapshot
+and does not include `grasp_state` or `motion_state`; the fallback resumes when
+the lease expires.
+
+A `state:` block on a component (`joint_name`, `open_position_m`,
+`open_tolerance_m`) is no longer read. Soma logs a warning when it loads one;
+publish the gripper through `robonix/primitive/gripper/state` instead.
 
 ### Description
 

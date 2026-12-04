@@ -69,6 +69,9 @@ pub struct GripperSample {
     pub provider_id: String,
     /// Local Unix timestamp (seconds) when Soma received the message.
     pub received_at_unix: f64,
+    /// Acquisition time (Unix seconds) from `GripperState.stamp`; `None` when the provider left it at `(0, 0)`.
+    #[serde(default)]
+    pub stamp_unix: Option<f64>,
     /// Whether `opening_width_m` was marked valid by the provider.
     #[serde(default)]
     pub opening_width_valid: bool,
@@ -151,7 +154,7 @@ pub struct GripperSnapshot {
     pub motion_state: FieldReading<u8>,
     /// Whether the sample arrived within `FRESHNESS_SECS`.
     pub fresh: bool,
-    /// Elapsed seconds since Soma received the sample.
+    /// Elapsed seconds since the provider acquired the sample (`stamp`), or since Soma received it when `stamp` is unset.
     pub age_sec: f64,
 }
 
@@ -222,7 +225,7 @@ impl RuntimeStateStore {
             .grippers
             .values()
             .map(|sample| {
-                let age_sec = (now - sample.received_at_unix).max(0.0);
+                let age_sec = (now - sample.stamp_unix.unwrap_or(sample.received_at_unix)).max(0.0);
                 let opening_width_m = match (sample.opening_width_valid, sample.opening_width_m) {
                     (false, _) => FieldReading::Unavailable,
                     (true, Some(w)) if w >= 0.0 => FieldReading::Valid(w),
@@ -364,5 +367,47 @@ mod tests {
         assert!(!snapshot.chassis[0].fresh);
         assert!(!snapshot.chassis[0].moving);
         assert!(!snapshot.grippers[0].fresh);
+    }
+
+    #[tokio::test]
+    async fn chassis_velocity_drives_motion_state() {
+        let store = RuntimeStateStore::new();
+        let now = now_unix();
+        store
+            .apply_line(&format!(
+                r#"{{"kind":"odom","provider_id":"ranger_chassis","received_at_unix":{now},"linear":[0.2,0.0,0.0],"angular":[0.0,0.0,0.0]}}"#
+            ))
+            .await
+            .unwrap();
+        assert!(store.snapshot().await.chassis[0].moving);
+    }
+
+    #[tokio::test]
+    async fn gripper_age_follows_acquisition_stamp() {
+        let store = RuntimeStateStore::new();
+        let now = now_unix();
+        let stamp = now - 30.0;
+        store
+            .apply_line(&format!(
+                r#"{{"kind":"gripper_state","provider_id":"jodell_gripper","received_at_unix":{now},"stamp_unix":{stamp},"opening_width_valid":true,"opening_width_m":0.05,"grasp_state":1,"motion_state":2}}"#
+            ))
+            .await
+            .unwrap();
+        let snapshot = store.snapshot().await;
+        assert!(!snapshot.grippers[0].fresh);
+        assert!(snapshot.grippers[0].age_sec >= 30.0);
+    }
+
+    #[tokio::test]
+    async fn gripper_without_stamp_falls_back_to_receipt_time() {
+        let store = RuntimeStateStore::new();
+        let now = now_unix();
+        store
+            .apply_line(&format!(
+                r#"{{"kind":"gripper_state","provider_id":"jodell_gripper","received_at_unix":{now},"stamp_unix":null,"opening_width_valid":true,"opening_width_m":0.05,"grasp_state":1,"motion_state":2}}"#
+            ))
+            .await
+            .unwrap();
+        assert!(store.snapshot().await.grippers[0].fresh);
     }
 }

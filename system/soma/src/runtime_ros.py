@@ -69,10 +69,18 @@ def main() -> int:
                 def on_gripper(msg, provider_id=provider):
                     valid = bool(msg.opening_width_valid)
                     raw_width = float(msg.opening_width_m) if valid else 0.0
+                    # (0, 0) means the provider does not know the acquisition time.
+                    stamp = msg.stamp
+                    stamp_unix = (
+                        stamp.sec + stamp.nanosec * 1e-9
+                        if (stamp.sec or stamp.nanosec)
+                        else None
+                    )
                     emit({
                         "kind": "gripper_state",
                         "provider_id": provider_id,
                         "received_at_unix": time.time(),
+                        "stamp_unix": stamp_unix,
                         "opening_width_valid": valid,
                         "opening_width_m": (
                             raw_width if (valid and math.isfinite(raw_width)) else None
