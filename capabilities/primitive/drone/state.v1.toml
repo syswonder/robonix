@@ -1,0 +1,10 @@
+# Vehicle state: altitude, flight mode, and in-air status.
+[contract]
+id      = "robonix/primitive/drone/state"
+version = "1"
+kind    = "primitive"
+idl     = "drone/srv/State.srv"
+description = "Vehicle state: altitude, flight mode, and in-air status."
+
+[mode]
+type = "rpc"
