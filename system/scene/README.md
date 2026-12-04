@@ -780,9 +780,9 @@ Hugging Face mirror endpoint (default `https://hf-mirror.com`); the canonical
 | `VLM_REASONING_EFFORT` | `` (unset) | opt-in, forwarded to all scene VLM/LLM calls (relation inference + VLM perception): `minimal`\|`low`\|`medium`\|`high`. **Unset → the field is omitted**, so non-reasoning models and strict endpoints are unaffected. Set `minimal` (= no thinking) to keep a reasoning `VLM_MODEL` (e.g. `doubao-seed-2-1-pro`) answering in ~2 s instead of timing out |
 | `SCENE_PROFILE` | `lite` | perception profile when the manifest does not set `perception.profile` (`lite` / `full` / `annotate`) |
 | `SCENE_PERCEPTION_BACKEND` | `concept_graphs` | perception backend when the manifest does not set `perception.backend` (`concept_graphs` / `dualmap`) |
-| `SCENE_DUALMAP_CLASSES` | (unset) | host file with one YOLO-World class name per line for the DualMap backend; `start.sh` mounts it read-only. The manifest's `perception.dualmap.classes` list takes precedence |
+| `SCENE_DUALMAP_CLASSES` | (unset) | host file with one YOLO-World class name per line for the DualMap backend; `start.sh` mounts it read-only. The manifest's `perception.dualmap.classes` list takes precedence. The AIBOX NPU bundle ships one as `classes.txt` next to the graphs, and the split deployment points this variable there |
 | `SCENE_DUALMAP_ROOT` | `/opt/dualmap` | DualMap checkout inside the container (`docker/Dockerfile.dualmap` puts it there) |
-| `SCENE_DUALMAP_NPU_DIR` | (unset) | enables the AIBOX RKNPU3 path; the directory must contain the YOLO-World, MobileSAM encoder and decoder, and CLIP image RKNN graphs listed in the `Scene NPU models` section of `examples/webots-aibox/README.md` |
+| `SCENE_DUALMAP_NPU_DIR` | (unset) | enables the AIBOX RKNPU3 path; the directory must contain the YOLO-World, MobileSAM encoder and decoder, and CLIP image RKNN graphs plus `npu_meta.json` and `classes.txt`, as listed in the `Scene NPU models` section of `examples/webots-aibox/README.md` |
 | `SCENE_DUALMAP_CLIP_WEIGHTS` | required for NPU mode | OpenAI ViT-B/32 checkpoint for the CPU text tower |
 | `ROBONIX_SCENE_IMAGE` | `robonix-scene` | image `start.sh` runs; use `robonix-scene-dualmap` for the DualMap backend |
 
