@@ -8,17 +8,19 @@
 use std::sync::Arc;
 
 use robonix_atlas::client::AtlasClient;
+use robonix_atlas::client::channel::ChannelContract;
 use tokio::sync::Mutex;
 use tonic::Status;
 
+use crate::channel;
 use crate::pb::contracts::{
     robonix_system_keystone_get_profile_client::RobonixSystemKeystoneGetProfileClient,
     robonix_system_keystone_verify_voice_client::RobonixSystemKeystoneVerifyVoiceClient,
 };
-use crate::pb::keystone::{GetProfileRequest, User, VerifyVoiceRequest, VerifyVoiceResponse};
-
-const GET_PROFILE_CONTRACT: &str = "robonix/system/keystone/get_profile";
-const VERIFY_VOICE_CONTRACT: &str = "robonix/system/keystone/verify_voice";
+use crate::pb::keystone::{
+    GetProfileRequest, SystemKeystoneGetProfile, SystemKeystoneVerifyVoice, User,
+    VerifyVoiceRequest, VerifyVoiceResponse,
+};
 
 /// Routes account lookups and voice verification to the configured Keystone.
 #[derive(Clone)]
@@ -41,41 +43,29 @@ impl KeystoneGateway {
         }
     }
 
-    async fn channel(
+    async fn call<C: ChannelContract>(
         &self,
-        contract: &str,
-    ) -> Result<(Option<String>, tonic::transport::Channel), Status> {
-        let mut atlas = self.atlas.lock().await.clone();
-        match robonix_atlas::client::connect_to_provider(
-            &mut atlas,
-            "liaison",
-            &self.provider_id,
-            contract,
-        )
-        .await
-        {
-            Ok((id, channel)) => Ok((Some(id), channel)),
-            Err(_) => {
-                let channel =
-                    tonic::transport::Endpoint::from_shared(self.fallback_endpoint.clone())
-                        .map_err(|e| {
-                            Status::unavailable(format!("invalid Keystone endpoint: {e}"))
-                        })?
-                        .connect()
-                        .await
-                        .map_err(|e| Status::unavailable(format!("connect Keystone: {e}")))?;
-                Ok((None, channel))
+        request: C::Input,
+        fallback: impl AsyncFnOnce(tonic::transport::Channel, C::Input) -> Result<C::Output, Status>,
+    ) -> Result<C::Output, Status> {
+        if let Ok(channel) = channel::connect_provider::<C>(&self.atlas, &self.provider_id).await {
+            let result = channel.call(request).await;
+            if let Err(error) = channel.close().await {
+                robonix_scribe::warn!("close Keystone channel '{}': {error:#}", channel.channel_id);
             }
+            return result.map_err(|error| {
+                error.downcast::<Status>().unwrap_or_else(|error| {
+                    Status::unavailable(format!("call Keystone '{}': {error:#}", C::ID))
+                })
+            });
         }
-    }
 
-    async fn disconnect(&self, channel_id: Option<String>) {
-        if let Some(id) = channel_id {
-            let mut atlas = self.atlas.lock().await.clone();
-            if let Err(error) = atlas.disconnect_capability(&id).await {
-                robonix_scribe::warn!("disconnect Keystone channel {id}: {error:#}");
-            }
-        }
+        let channel = tonic::transport::Endpoint::from_shared(self.fallback_endpoint.clone())
+            .map_err(|e| Status::unavailable(format!("invalid Keystone endpoint: {e}")))?
+            .connect()
+            .await
+            .map_err(|e| Status::unavailable(format!("connect Keystone: {e}")))?;
+        fallback(channel, request).await
     }
 
     /// Resolve an opaque login session to the canonical account.
@@ -83,18 +73,21 @@ impl KeystoneGateway {
         if token.is_empty() {
             return Err(Status::unauthenticated("login session is required"));
         }
-        let (id, channel) = self.channel(GET_PROFILE_CONTRACT).await?;
-        let response = RobonixSystemKeystoneGetProfileClient::new(channel)
-            .get_profile(GetProfileRequest {
+        self.call::<SystemKeystoneGetProfile>(
+            GetProfileRequest {
                 session_token: token.to_string(),
-            })
-            .await;
-        self.disconnect(id).await;
-        response?
-            .into_inner()
-            .user
-            .filter(|user| !user.user_id.is_empty())
-            .ok_or_else(|| Status::internal("Keystone returned an empty user profile"))
+            },
+            async |channel, request| {
+                Ok(RobonixSystemKeystoneGetProfileClient::new(channel)
+                    .get_profile(request)
+                    .await?
+                    .into_inner())
+            },
+        )
+        .await?
+        .user
+        .filter(|user| !user.user_id.is_empty())
+        .ok_or_else(|| Status::internal("Keystone returned an empty user profile"))
     }
 
     pub async fn client_verify_voice(
@@ -103,16 +96,20 @@ impl KeystoneGateway {
         external_subject_id: &str,
         confidence: f32,
     ) -> Result<VerifyVoiceResponse, Status> {
-        let (id, channel) = self.channel(VERIFY_VOICE_CONTRACT).await?;
-        let response = RobonixSystemKeystoneVerifyVoiceClient::new(channel)
-            .verify_voice(VerifyVoiceRequest {
+        self.call::<SystemKeystoneVerifyVoice>(
+            VerifyVoiceRequest {
                 session_token: token.to_string(),
                 external_subject_id: external_subject_id.to_string(),
                 confidence,
-            })
-            .await;
-        self.disconnect(id).await;
-        response.map(|response| response.into_inner())
+            },
+            async |channel, request| {
+                Ok(RobonixSystemKeystoneVerifyVoiceClient::new(channel)
+                    .verify_voice(request)
+                    .await?
+                    .into_inner())
+            },
+        )
+        .await
     }
 }
 

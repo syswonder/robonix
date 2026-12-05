@@ -118,8 +118,10 @@ guard, Liaison checks the match returned by the Atlas provider named in `ROBONIX
 Liaison sends signed-in text and voice turns only to the provider named in `ROBONIX_PILOT_PROVIDER_ID` (default `pilot`). Liaison discovers Pilot through Atlas for anonymous turns.
 
 Liaison, Pilot, and Executor configure `require_keystone` independently.
-Liaison connects to the exact Atlas provider id in `ROBONIX_KEYSTONE_PROVIDER_ID`
-(default `keystone`), with `keystone_endpoint` as its fallback. When Liaison allows anonymous requests, it still validates supplied voice and
+Liaison uses `connect_channel` for Keystone profile lookups and voice
+verification. It connects to the provider named by `ROBONIX_KEYSTONE_PROVIDER_ID`
+(default `keystone`) and dials `keystone_endpoint` directly if Channel setup
+fails. When Liaison allows anonymous requests, it still validates supplied voice and
 hands-free credentials to identify the capture owner. On text submissions,
 it forwards a supplied token to Pilot for validation.
 
