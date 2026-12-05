@@ -457,6 +457,11 @@ def cmd_deploy(args: argparse.Namespace) -> None:
                               "clip_image": "clip ViT-B/32 visual fp16"},
                    "text": "set_classes text embeddings baked into the yoloworld graph"},
                   fh, indent=2)
+    # Ship the vocabulary as a plain file inside the bundle: DualMap's
+    # given_classes_path needs one, and the board points SCENE_DUALMAP_CLASSES
+    # here, so the runtime words can never drift from the baked graphs.
+    with open(os.path.join(args.out_dir, "classes.txt"), "w") as fh:
+        fh.write("\n".join(classes) + "\n")
     if args.dualmap_repo:
         _ensure_dualmap_checkout(args.dualmap_repo)
     else:

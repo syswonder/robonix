@@ -80,8 +80,10 @@ also runs on the CPU; its checkpoint is `/root/weights/clip/ViT-B-32.pt`.
 MobileSAM does not load a Torch checkpoint at runtime.
 
 The board bundle at `/root/robonix/dualmap/model/npu/` contains each graph
-with its `.weight` file and `npu_meta.json`. Keep the
-detector vocabulary in sync with `SCENE_DUALMAP_CLASSES`.
+with its `.weight` file, `npu_meta.json`, and `classes.txt` — the detector
+vocabulary, written by `deploy` from the same `--classes-file` that was
+baked into the graphs. `boot.env` points `SCENE_DUALMAP_CLASSES` at it, so
+the runtime vocabulary cannot drift from the bundle.
 
 The NPU backend itself (`use_npu` / `npu_model_dir` in DualMap's
 `config/system_config.yaml`) lives in the `li041/DualMap` fork at commit
@@ -113,7 +115,12 @@ The graphs come from `system/scene/scripts/`: `convert_aibox_models.py`
 self-exports and builds the YOLO-World detector and both MobileSAM graphs
 (`deploy` assembles the bundle and can clone the pinned DualMap checkout via
 `--dualmap-repo`), and `fetch_zoo_aibox_models.py` fetches and
-converts the CLIP ViT-B/32 graph from the rknn-model-zoo. Numeric checks of the finished
+converts the CLIP ViT-B/32 graph from the rknn-model-zoo.
+`make_aibox_npu_bundle.sh` drives these stages end to end: it takes the
+vocabulary as `--classes-file`, always rebuilds the vocabulary-bearing
+yoloworld graph, reuses the class-independent zoo CLIP and MobileSAM graphs
+between runs, and emits the bundle with `npu_meta.json` and `classes.txt`
+plus `checksums.txt`. Numeric checks of the finished
 graphs run on the board: the PC toolkit can only simulate a graph it built in
 the same process, since `load_rknn` of a finished `.rknn` needs the board
 runtime. A prebuilt, board-validated bundle of these graphs is published as
