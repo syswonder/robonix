@@ -29,17 +29,22 @@
 //
 // Out of scope: crash-restart, health checks beyond Driver(INIT).
 
+use crate::pb::executor::SystemExecutorExecute;
 use anyhow::{Context, Result};
 use clap::Parser;
 use robonix_atlas::client::AtlasClient;
+use robonix_atlas::client::channel::ChannelContract;
 use robonix_atlas::pb as atlas_pb;
 use robonix_cli::launch::{
     CapabilityTransportCheck, PackageRuntimeRecord, ProviderRegistrationSnapshot,
     RegistrationOutcome, contract_id_to_service_name, driver_register_timeout,
     resolve_runtime_driver_contract, snapshot_provider_ids, terminate_process_group,
 };
-use robonix_cli::manifest::KEYSTONE_BOOTSTRAP_PASSWORD_ENV;
+use robonix_cli::manifest::{
+    KEYSTONE_BOOTSTRAP_PASSWORD_ENV, SUMMARIZE_KEY_ENV, expand_summarize_key,
+};
 use robonix_cli::output;
+use robonix_executor::config::{Args as ExecutorArgs, ExecutorConfig, advertised_endpoint};
 use robonix_llm_catalog::ModelCatalog;
 use robonix_pilot::config::{Args as PilotArgs, PilotConfig, VlmConfig};
 use serde::Deserialize;
@@ -74,7 +79,6 @@ const CMD_SHUTDOWN: u32 = 3;
 // exceed 90s on a cold self-hosted runner.
 const DEFAULT_DRIVER_INIT_TIMEOUT: Duration = Duration::from_secs(90);
 const DEPLOY_CONSUMER_ID: &str = "rbnx-cli/deploy";
-const DEFAULT_EXECUTOR_LISTEN: &str = "127.0.0.1:50061";
 
 pub(super) use robonix_cli::manifest::is_builtin_system;
 
@@ -620,7 +624,7 @@ sentinel_listen: 0.0.0.0:50062",
 
         assert_eq!(listens[0].field, "listen");
         assert_eq!(listens[0].address, "127.0.0.1:51061");
-        assert_eq!(listens[1].field, "sentinel_listen (derived)");
+        assert_eq!(listens[1].field, "sentinel_listen");
         assert_eq!(listens[1].address, "127.0.0.1:51062");
     }
 
@@ -690,10 +694,7 @@ sentinel_listen: 127.0.0.1:50061
         };
 
         let error = validate_system_listen_plan(&deploy).expect_err("derived collision");
-        assert!(
-            error.to_string().contains("sentinel_listen (derived)"),
-            "{error:#}"
-        );
+        assert!(error.to_string().contains("sentinel_listen"), "{error:#}");
         assert!(
             error.to_string().contains("system/atlas.listen"),
             "{error:#}"
@@ -1569,7 +1570,6 @@ fn log_path(log_dir: &Path, name: &str) -> PathBuf {
     log_dir.join(format!("{name}.log"))
 }
 
-const SUMMARIZE_KEY_ENV: &str = "SENTINEL_SUMMARIZE_API_KEY";
 fn apply_pilot_catalog_env(cmd: &mut Command, catalog: &CatalogInfo) {
     let key_envs = std::env::var("ROBONIX_LLM_KEY_ENVS").unwrap_or_default();
     let mut allowed: HashSet<&str> =
@@ -1608,11 +1608,11 @@ fn apply_pilot_catalog_env(cmd: &mut Command, catalog: &CatalogInfo) {
 
 /// Credentials scoped to their respective system processes during boot.
 #[derive(Default)]
-struct SystemCredentials<'a> {
+pub(super) struct SystemCredentials<'a> {
     /// Key passed to Executor for the Summarize strategy.
-    summarize_key: Option<&'a str>,
+    pub(super) summarize_key: Option<&'a str>,
     /// First-login password passed to Keystone.
-    bootstrap_password: Option<&'a std::ffi::OsStr>,
+    pub(super) bootstrap_password: Option<&'a std::ffi::OsStr>,
 }
 
 async fn spawn_system_binary(
@@ -2061,14 +2061,14 @@ async fn spawn_package(
 
 // ── entry point ─────────────────────────────────────────────────────────
 
-pub async fn execute(
+pub(super) async fn execute(
     config: robonix_cli::Config,
     manifest_path: PathBuf,
     log_dir: Option<PathBuf>,
     skip_system: bool,
     no_update_check: bool,
     verbose: bool,
-    bootstrap_password: Option<std::ffi::OsString>,
+    credentials: SystemCredentials<'_>,
 ) -> Result<()> {
     output::set_boot_verbose(verbose);
     let manifest_path = manifest_path
@@ -2081,15 +2081,26 @@ pub async fn execute(
 
     let raw = std::fs::read_to_string(&manifest_path)
         .with_context(|| format!("failed to read {}", manifest_path.display()))?;
-    let root: serde_yaml::Value = serde_yaml::from_str(&raw)
+    let mut root: serde_yaml::Value = serde_yaml::from_str(&raw)
         .with_context(|| format!("failed to parse {}", manifest_path.display()))?;
+    let key_template =
+        take_summarize_key(root.get_mut("system").and_then(|s| s.get_mut("executor")))?;
+    let manifest_key = root
+        .get("env")
+        .and_then(|env| env.get(SUMMARIZE_KEY_ENV))
+        .and_then(serde_yaml::Value::as_str)
+        .map(|template| expand_summarize_key(template, credentials.summarize_key));
     let root = prepare_manifest(root, config.robonix_source_path.as_deref())
         .with_context(|| format!("failed to prepare {}", manifest_path.display()))?;
     let bootstrap_password = root["env"][KEYSTONE_BOOTSTRAP_PASSWORD_ENV]
         .as_str()
         .filter(|password| !password.is_empty())
         .map(std::ffi::OsString::from)
-        .or(bootstrap_password);
+        .or_else(|| {
+            credentials
+                .bootstrap_password
+                .map(std::ffi::OsStr::to_owned)
+        });
     robonix_cli::manifest::validate_deployment_instance_names(&root).with_context(|| {
         format!(
             "invalid deployment identities in {}",
@@ -2098,7 +2109,10 @@ pub async fn execute(
     })?;
     let mut deploy: DeployManifest = serde_yaml::from_value(root)
         .with_context(|| format!("failed to decode {}", manifest_path.display()))?;
-    let summarize_key = take_summarize_key(deploy.system.get_mut("executor"))?;
+    // Expand the secret only in Executor's dedicated key field.
+    let key = manifest_key.as_deref().or(credentials.summarize_key);
+    let summarize_key = key_template.map(|template| expand_summarize_key(&template, key));
+    let summarize_key = summarize_key.as_deref().or(key);
     // Banner + boot header FIRST, so the logo/version and what we're booting
     // lead the output — before the (possibly slow) remote freshness check.
     output::boot_banner();
@@ -2423,16 +2437,17 @@ pub async fn execute(
                 }
 
                 let executor_start = if *name == "executor" {
-                    let endpoint = args
-                        .windows(2)
-                        .find(|pair| pair[0] == "--atlas")
-                        .map(|pair| pair[1].as_str())
-                        .unwrap_or(&atlas_endpoint);
-                    let mut atlas =
-                        AtlasClient::connect_with_retry(endpoint, 20, Duration::from_millis(500))
-                            .await?;
-                    let before = snapshot_provider_ids(&mut atlas).await?;
-                    Some((atlas, before))
+                    let config = resolve_executor_config(&args)?;
+                    let dir = tempfile::tempdir().context("create Executor readiness directory")?;
+                    args.push("--ready-file".into());
+                    args.push(
+                        dir.path()
+                            .join("ready")
+                            .to_str()
+                            .context("invalid temporary path")?
+                            .into(),
+                    );
+                    Some((dir, config))
                 } else {
                     None
                 };
@@ -2451,7 +2466,7 @@ pub async fn execute(
                         &args,
                         catalog.as_ref(),
                         SystemCredentials {
-                            summarize_key: summarize_key.as_deref(),
+                            summarize_key,
                             bootstrap_password: bootstrap_password.as_deref(),
                         },
                     )
@@ -2465,25 +2480,44 @@ pub async fn execute(
                     started_at_ms,
                     &children,
                 );
-                if let Some((mut atlas, before)) = executor_start {
+                if let Some((directory, config)) = executor_start {
                     let child = &mut children.last_mut().expect("just spawned Executor").child;
                     let ready = async {
-                        loop {
-                            let providers = atlas
-                                .query_capabilities(
-                                    "",
-                                    "robonix/system/executor/execute",
-                                    atlas_pb::Transport::Grpc,
-                                )
-                                .await?;
-                            if providers.iter().any(|p| {
-                                robonix_cli::launch::is_new_provider_registration(p, &before)
-                                    && p.state == atlas_pb::LifecycleState::StateActive as i32
-                            }) {
-                                return Ok::<(), anyhow::Error>(());
+                        let path = directory.path().join("ready");
+                        let record = loop {
+                            match tokio::fs::read(&path).await {
+                                Ok(record) => break record,
+                                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                                    tokio::time::sleep(Duration::from_millis(100)).await;
+                                }
+                                Err(error) => return Err(error.into()),
                             }
-                            tokio::time::sleep(Duration::from_millis(100)).await;
-                        }
+                        };
+                        let (id, bound): (String, std::net::SocketAddr) =
+                            serde_json::from_slice(&record)?;
+                        let listen = advertised_endpoint(config.listen.parse()?);
+                        anyhow::ensure!(
+                            id == config.id
+                                && bound.ip() == listen.ip()
+                                && (listen.port() == 0 || listen.port() == bound.port()),
+                            "Executor activated with unexpected identity or endpoint: {id} at {bound}"
+                        );
+                        let atlas = AtlasClient::connect(&config.atlas_endpoint).await?;
+                        let channel = atlas
+                            .connect_channel::<SystemExecutorExecute>(
+                                DEPLOY_CONSUMER_ID,
+                                &id,
+                                SystemExecutorExecute::ID,
+                                atlas_pb::Transport::Grpc,
+                            )
+                            .await?;
+                        let endpoint = channel.endpoint.parse::<std::net::SocketAddr>();
+                        channel.close().await?;
+                        anyhow::ensure!(
+                            endpoint? == bound,
+                            "Atlas registered a different endpoint for Executor '{id}'"
+                        );
+                        Ok::<(), anyhow::Error>(())
                     };
                     tokio::select! {
                         biased;
@@ -3060,6 +3094,20 @@ fn system_listens(name: &str, cfg: Option<&serde_yaml::Value>) -> Result<Vec<Sys
     if !is_builtin_system(name) {
         return Ok(Vec::new());
     }
+    if name == "executor" {
+        let config = resolve_executor_config(&system_cli_args(name, cfg, None))?;
+        let mut listens = vec![SystemListen {
+            field: "listen",
+            address: config.listen,
+        }];
+        if let Some(sentinel) = config.sentinel {
+            listens.push(SystemListen {
+                field: "sentinel_listen",
+                address: sentinel.listen.to_string(),
+            });
+        }
+        return Ok(listens);
+    }
     let map = cfg.and_then(serde_yaml::Value::as_mapping);
     let mut listens = Vec::new();
     let configured_primary = map
@@ -3068,7 +3116,6 @@ fn system_listens(name: &str, cfg: Option<&serde_yaml::Value>) -> Result<Vec<Sys
         .map(str::trim)
         .filter(|value| !value.is_empty());
     let effective_primary = configured_primary.or(match name {
-        "executor" => Some(DEFAULT_EXECUTOR_LISTEN),
         "chronos" => Some("127.0.0.1:50094"),
         "keystone" => Some("127.0.0.1:50095"),
         _ => None,
@@ -3080,48 +3127,12 @@ fn system_listens(name: &str, cfg: Option<&serde_yaml::Value>) -> Result<Vec<Sys
         });
     }
 
-    if name == "executor"
-        && map
-            .and_then(|m| m.get("sentinel_rules"))
-            .and_then(serde_yaml::Value::as_str)
-            .is_some()
-    {
-        let configured_sentinel = map
-            .and_then(|map| map.get(serde_yaml::Value::String("sentinel_listen".into())))
-            .and_then(serde_yaml::Value::as_str)
-            .map(str::trim)
-            .filter(|value| !value.is_empty());
-        let (field, address) = match configured_sentinel {
-            Some(sentinel) => ("sentinel_listen", sentinel.to_owned()),
-            None => (
-                "sentinel_listen (derived)",
-                adjacent_executor_listen(
-                    effective_primary.expect("Executor always has an effective listen"),
-                )?,
-            ),
-        };
-        let sentinel_address: std::net::SocketAddr = address
-            .parse()
-            .with_context(|| format!("invalid Executor {field} address '{address}'"))?;
-        if sentinel_address.ip() != std::net::Ipv4Addr::LOCALHOST {
-            anyhow::bail!("system/executor.{field} must listen on 127.0.0.1, got '{address}'");
-        }
-        listens.push(SystemListen { field, address });
-    }
     Ok(listens)
 }
 
-fn adjacent_executor_listen(listen: &str) -> Result<String> {
-    let address: std::net::SocketAddr = listen
-        .parse()
-        .with_context(|| format!("invalid Executor listen address '{listen}'"))?;
-    let port = address.port().checked_add(1).with_context(|| {
-        format!(
-            "cannot derive sentinel_listen from listen port {}",
-            address.port()
-        )
-    })?;
-    Ok(format!("127.0.0.1:{port}"))
+fn resolve_executor_config(args: &[String]) -> Result<ExecutorConfig> {
+    let argv = std::iter::once("robonix-executor").chain(args.iter().map(String::as_str));
+    ExecutorConfig::resolve(ExecutorArgs::try_parse_from(argv).context("parse Executor arguments")?)
 }
 
 /// Validate the whole built-in system listen plan before spawning anything.
@@ -3296,6 +3307,7 @@ fn system_cli_args(
         }
         "executor" => {
             push_pair(&mut out, "--listen", s("listen"));
+            push_pair(&mut out, "--id", s("id"));
             push_pair(
                 &mut out,
                 "--atlas",

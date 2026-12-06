@@ -56,6 +56,10 @@ Executor also refuses to start if it finds a legacy `sentinel-rules.json` in
 the data directory (`$ROBONIX_DATA_DIR`, default `rbnx-boot/data`), in the old
 Webots demo directory (`~/.robonix/data`), or beside the configured policy.
 Migrate the rules to SRDL and move the old JSON file out of those locations.
+Deployments that previously relied on a seed must set `sentinel_rules` explicitly.
+SRDL triggers match an exact capability ID or `always`. Prefix matching and
+membership tests on the identity’s roles array are unavailable. Check policies
+that relied on either feature before upgrading.
 For rule syntax, see the [Sentinel README](../sentinel/README.md).
 
 Configure strategies in the deployment manifest:
@@ -82,7 +86,14 @@ A `before` rule can deny dispatch. Executor starts a monitor only for calls
 that match a `while` trigger, including `while always`.
 The first check is due when the call starts. The trigger's `interval` is a period
 in seconds (default 5). For example, `interval 0.2` schedules checks every 200 ms.
-If a check or its hooks run past a scheduled tick, the monitor skips that tick.
+If a rule’s check or its hooks run past a scheduled tick, that rule skips the tick.
+Other matching rules can check, call corrective capabilities, or stop the plan
+while the first rule is still running. Each rule dispatches its corrective calls
+in declaration order, once per continuous violation. Use SRDL `exclude mutual` for corrective
+capabilities that must not overlap.
+Each fresh MCP observation opens and closes a session with the provider. Shorter
+intervals and concurrent monitored calls increase the provider’s connection and
+request load.
 When migrating a policy that used a multiplier, choose a period for each rule.
 A `stop`, an unavailable while check, or a failed while hook cancels the plan.
 Executor requests cancellation of in-flight async MCP calls through `cancel`
@@ -95,12 +106,17 @@ An `after` rule runs only on success and reports violations in node feedback.
 The `call` hook takes empty arguments and requires one matching MCP provider.
 Nested corrective calls inherit the plan identity and checks, up to eight
 levels. Node feedback in `operator_detail` includes rule results, report messages
-and corrective call outcomes.
+and corrective call outcomes. A failed corrective call identifies the rule, the
+called capability and the cause Executor could confirm. Exclusion failures name
+both conflicting capabilities. Provider diagnostic text is omitted from corrective
+call feedback, including nested calls. SRDL `report` messages appear as written.
 
 Exclusions apply across plans. If a dispatched call loses status or outlives its
 corrective deadline, Executor denies conflicting calls until the provider confirms
 termination. An async call that owns an exclusion needs a nonempty run ID for
-status and cancellation. If the provider omits it, the exclusion stays in force.
+status and cancellation. An explicit `accepted: false` releases the exclusion.
+A tool error can arrive after the provider started work. If the start outcome
+is unknown or the provider omits the run ID, the exclusion stays in force.
 A task panic cancels its plan and preserves exclusions for active calls. A
 before rule can use measured speed to require standstill before manipulation.
 
@@ -153,6 +169,9 @@ See the [stream protocol](../../capabilities/lib/executor/msg/ExecuteStreamInput
 Async MCP capabilities register both `<contract_id>/status` and
 `<contract_id>/cancel`; registering only one is an error. Executor polls status
 every 2 seconds until `SUCCEEDED`, `FAILED`, `CANCELED`, or `TIMEOUT`.
+A failed status read or a 30-second status timeout ends the local call with a
+failure. Sentinel ends its `while` checks at that point. If the call holds an
+exclusion, conflicting calls stay blocked until provider termination is confirmed.
 Status responses provide `state` and optional `detail`. The initial response's `run_id`
 identifies subsequent status/cancel requests; without it, the provider must
 resolve the current or latest run. Calls without either sub-contract complete
@@ -195,7 +214,7 @@ was not dispatched.
   do not stop later siblings. Canceling a plan does not cancel a leaf already
   in `VERIFYING` or overwrite its verification result.
 
-## Sentinel policy
+## Authentication and plan control
 
 Executor validates each supplied session token with the Atlas provider named by
 `ROBONIX_KEYSTONE_PROVIDER_ID` (default `keystone`) and clears the token from

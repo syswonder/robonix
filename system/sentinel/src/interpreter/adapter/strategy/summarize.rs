@@ -74,11 +74,13 @@ impl Summarize {
             .unwrap()
             .pop_if_empty()
             .extend(["chat", "completions"]);
-        let client = reqwest::Client::builder()
+        let mut client = reqwest::Client::builder()
             .timeout(REQUEST_TIMEOUT)
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .context("build Summarize HTTP client")?;
+            .redirect(reqwest::redirect::Policy::none());
+        if local {
+            client = client.no_proxy();
+        }
+        let client = client.build().context("build Summarize HTTP client")?;
         Ok(Self {
             client,
             endpoint,

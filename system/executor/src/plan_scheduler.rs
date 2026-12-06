@@ -676,7 +676,15 @@ mod scheduling_tests {
                 "carry" => {
                     let mut start = self.start.clone();
                     let id = *start.wait_for(Option::is_some).await.unwrap();
-                    json!({"run_id": id})
+                    match id {
+                        Some("tool-error") => {
+                            return Ok(rmcp::model::CallToolResult::error(vec![
+                                rmcp::model::Content::text("could not produce start response"),
+                            ]));
+                        }
+                        Some("rejected") => json!({"accepted": false}),
+                        _ => json!({"run_id": id}),
+                    }
                 }
                 "status" => {
                     let mut status = self.status.subscribe();
@@ -875,10 +883,97 @@ mod scheduling_tests {
     }
 
     #[tokio::test]
+    async fn nested_corrective_failure_exposes_only_policy_and_execution_facts() {
+        use tokio::sync::{mpsc, watch};
+        let (registry, atlas, atlas_server) = start_carry_atlas().await;
+        let (calls, mut received) = mpsc::unbounded_channel();
+        let (_, provider) = start_carry_provider(
+            &registry,
+            CarryProvider {
+                start: watch::channel(Some("tool-error")).1,
+                status: watch::channel("FAILED").0,
+                on_cancel: "CANCELED",
+                observation: watch::channel("held").1,
+                calls,
+            },
+            mpsc::unbounded_channel().0,
+        )
+        .await;
+        for timing in ["before", "after"] {
+            let policy = format!(
+                r#"trigger outer {timing} "test/finish";
+                rule outer {{ require false; enforce [call "test/observe", report "check load"]; }}
+                trigger inner before "test/observe";
+                rule inner {{ require false; enforce call "test/carry"; }}"#
+            );
+            let sentinel = SentinelRuntime::new(&policy, atlas.clone()).unwrap();
+            let service = ExecutorServiceImpl::new(
+                atlas.clone(),
+                "executor".into(),
+                Some(sentinel),
+                false,
+                Arc::new(VerificationPolicy::new(false, Vec::new())),
+            );
+            let plan = Plan {
+                plan_id: timing.into(),
+                nodes: vec![carry_leaf(
+                    "op",
+                    "carry-test",
+                    "test/finish",
+                    serde_json::json!({}),
+                )],
+                ..Default::default()
+            };
+            let mut events = service
+                .execute(Request::new(plan))
+                .await
+                .unwrap()
+                .into_inner();
+            let mut terminal = None;
+            while let Some(event) = events.next().await {
+                let event = event.unwrap();
+                assert!(!format!("{event:?}").contains("could not produce start response"));
+                if let Some(node) = event.node_state
+                    && node.leaf_result.is_some()
+                {
+                    terminal = Some(node);
+                }
+            }
+            let node = terminal.unwrap();
+            let result = node.leaf_result.unwrap();
+            assert_eq!(result.success, timing == "after");
+            let detail: serde_json::Value = serde_json::from_str(&node.operator_detail).unwrap();
+            assert_eq!(detail["messages"], serde_json::json!(["check load"]));
+            let call = &detail["calls"][0];
+            assert_eq!(call["rule"], "outer");
+            assert_eq!(call["capability"], "test/observe");
+            assert_eq!(
+                call["error"],
+                "hook capability 'test/observe': denied: rule 'inner': hook capability 'test/carry': execution failed"
+            );
+            assert_eq!(detail["reports"][0]["enforcement_error"], call["error"]);
+            if timing == "before" {
+                assert!(result.error.contains("test/carry"));
+            } else {
+                assert_eq!(received.recv().await.unwrap().0, "finish");
+            }
+            assert_eq!(received.recv().await.unwrap().0, "carry");
+        }
+        provider.abort();
+        atlas_server.abort();
+    }
+
+    #[tokio::test]
     async fn exclusions_outlive_status_failure_and_corrective_timeout() {
         use tokio::sync::{mpsc, watch};
         let builtin = "robonix/system/executor/builtin/run_command";
-        for initial_id in [Some("carry-run"), None, Some("")] {
+        for initial_id in [
+            Some("carry-run"),
+            Some("tool-error"),
+            Some("rejected"),
+            None,
+            Some(""),
+        ] {
             let corrective = initial_id.is_none();
             let (start_id, start) = watch::channel(initial_id);
             let (registry, atlas, atlas_server) = start_carry_atlas().await;
@@ -951,13 +1046,26 @@ mod scheduling_tests {
                 .await;
                 assert!(!failed.success, "{failed:?}");
                 assert_eq!(received.recv().await.unwrap().0, "carry");
+                if initial_id == Some("rejected") {
+                    assert!(
+                        execute("after-rejection".into(), "test/finish")
+                            .await
+                            .success
+                    );
+                    return;
+                }
                 let blocked = execute("second".into(), "test/finish").await;
                 assert!(
                     !blocked.success && blocked.error.contains("test/carry"),
                     "{blocked:?}"
                 );
-                if initial_id == Some("") {
-                    assert!(failed.error.contains("empty run ID"), "{failed:?}");
+                if matches!(initial_id, Some("" | "tool-error")) {
+                    let reason = if initial_id == Some("") {
+                        "empty run ID"
+                    } else {
+                        "MCP tool error"
+                    };
+                    assert!(failed.error.contains(reason), "{failed:?}");
                     start_id.send_replace(Some("new-run"));
                     status.send_replace("SUCCEEDED");
                     assert!(execute("new".into(), "test/carry").await.success);

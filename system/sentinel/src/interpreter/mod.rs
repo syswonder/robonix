@@ -11,7 +11,6 @@ pub mod trigger_matcher;
 pub mod type_checker;
 
 use std::{
-    collections::BTreeSet,
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
@@ -19,9 +18,9 @@ use std::{
     time::Duration,
 };
 
-use futures::{Stream, stream};
+use futures::{Stream, StreamExt, stream};
 use tokio::{
-    sync::{Semaphore, mpsc},
+    sync::{Semaphore, mpsc, watch},
     time::Instant,
 };
 
@@ -40,10 +39,7 @@ use self::{
     trigger_matcher::TriggerMatcher,
     type_checker::{TypeChecker, TypeError},
 };
-use crate::srdl::{
-    self,
-    ast::{Program, TriggerTiming},
-};
+use crate::srdl::{self, ast::TriggerTiming};
 
 static NEXT_CHECK_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -60,6 +56,34 @@ pub struct CheckContext<'a> {
     pub consumer_id: &'a str,
     /// Immutable arguments and verified identity supplied by the embedding runtime.
     pub values: &'a Value,
+}
+
+impl CheckContext<'_> {
+    /// Write a final denial or stop directly to Scribe, even when the diagnostic queue is full.
+    pub fn warn_decision(
+        &self,
+        timing: TriggerTiming,
+        effect: Effect,
+        check_id: Option<u64>,
+        messages: &[String],
+        failures: &[String],
+    ) {
+        let identity = &self.values["identity"];
+        let user_id = if identity["known"] == true {
+            &identity["user_id"]
+        } else {
+            &Value::Null
+        };
+        let id = check_id
+            .map(|id| format!("check_id={id} "))
+            .unwrap_or_default();
+        robonix_scribe::warn!(
+            "[sentinel] {id}decision={effect:?} timing={timing:?} plan_id={:?} call_id={:?} capability={:?} user_id={user_id} messages={messages:?} failures={failures:?}",
+            self.plan_id,
+            self.call_id,
+            self.capability
+        );
+    }
 }
 
 /// A rule or strategy configuration failure that prevents executable checks.
@@ -138,7 +162,7 @@ impl SrdlInterpreter {
             &mut builder,
         );
         if builder.effect() != Effect::Allow {
-            return builder.finish();
+            return Self::finish_decision(&context, TriggerTiming::Before, None, builder);
         }
         let check_id = self
             .check_matching(&context, runtime, TriggerTiming::Before, &mut builder)
@@ -150,11 +174,7 @@ impl SrdlInterpreter {
             self.exclusions
                 .commit(context.plan_id, context.call_id, id, &mut builder);
         }
-        let decision = builder.finish();
-        if let Some(check_id) = check_id {
-            Self::log_decision(check_id, &decision);
-        }
-        decision
+        Self::finish_decision(&context, TriggerTiming::Before, check_id, builder)
     }
 
     /// Whether this invocation has a while trigger, including one targeting `always`.
@@ -172,62 +192,87 @@ impl SrdlInterpreter {
         context: CheckContext<'a>,
         runtime: &'a dyn HookRuntime,
     ) -> impl Stream<Item = EnforcementResult> + Send + 'a {
-        let checks = WhileChecks::new(&self.program, context.capability);
-        stream::unfold(Some(checks), move |checks| async move {
-            let mut checks = checks?;
-            let next = checks.rules.iter_mut().min_by_key(|rule| rule.next);
-            let ready = async {
-                match next.as_ref() {
-                    Some(rule) => tokio::time::sleep_until(rule.next).await,
-                    // Unmatched invocations sleep until execution ends their monitoring.
-                    None => std::future::pending::<()>().await,
-                }
-            };
-            tokio::select! {
-                biased;
-                _ = runtime.cancelled() => {
-                    let mut builder = EnforcementBuilder::default();
-                    builder.error(evaluator::Error::Pool("Sentinel while check cancelled"), TriggerTiming::While);
-                    runtime.execute(&mut builder, TriggerTiming::While).await;
-                    return Some((builder.finish(), None));
-                }
-                () = ready => {}
-            }
-            let rule = next.unwrap();
-            // Await one due rule at a time so checks for this invocation never overlap.
-            let mut builder = EnforcementBuilder::default();
-            let check_id = self
-                .evaluate(
-                    &context,
-                    runtime,
-                    TriggerTiming::While,
-                    vec![rule.index],
-                    &mut checks.violated,
-                    &mut builder,
+        let start = Instant::now();
+        let (stopping, _) = watch::channel(None);
+        let rules = self
+            .program
+            .rules
+            .iter()
+            .enumerate()
+            .filter_map(|(index, rule)| {
+                let trigger = self.program.triggers.iter().find(|trigger| {
+                    TriggerMatcher::matches(trigger, context.capability, TriggerTiming::While)
+                        && trigger.rules.contains(&rule.name)
+                })?;
+                Some(
+                    self.while_rule(
+                        context,
+                        runtime,
+                        index,
+                        trigger.interval,
+                        start,
+                        stopping.clone(),
+                    )
+                    .boxed(),
                 )
-                .await;
-            // A stop must reach execution before a corrective call can delay it.
-            runtime.execute(&mut builder, TriggerTiming::While).await;
+            });
+        stream::select_all(rules)
+    }
 
-            // Keep the original cadence and skip ticks missed during evaluation or hooks.
-            let now = Instant::now();
-            let elapsed = now.duration_since(rule.next);
-            let remainder =
-                Duration::from_nanos_u128(elapsed.as_nanos() % rule.interval.as_nanos());
-            match now.checked_add(rule.interval - remainder) {
-                Some(next) => rule.next = next,
-                None => {
+    fn while_rule<'a>(
+        &'a self,
+        context: CheckContext<'a>,
+        runtime: &'a dyn HookRuntime,
+        index: usize,
+        interval: Duration,
+        start: Instant,
+        stopping: watch::Sender<Option<usize>>,
+    ) -> impl Stream<Item = EnforcementResult> + Send + 'a {
+        stream::unfold(Some((start, false)), move |schedule| {
+            let stopping = stopping.clone();
+            async move {
+                let (next, mut violated) = schedule?;
+                let mut stop = stopping.subscribe();
+                tokio::select! {
+                    biased;
+                    _ = stop.wait_for(Option::is_some) => return None,
+                    _ = runtime.cancelled() => return None,
+                    () = tokio::time::sleep_until(next) => {}
+                }
+                let timing = TriggerTiming::While;
+                let mut builder = EnforcementBuilder::for_while_rule(index, stopping.clone());
+                let check_id = tokio::select! {
+                    biased;
+                    _ = stop.wait_for(Option::is_some) => return None,
+                    id = self.evaluate(&context, runtime, timing, vec![index], &mut violated, &mut builder) => id?,
+                };
+                if runtime.execution_completed() {
+                    return None;
+                }
+                // A dispatched hook must finish its admission and channel cleanup.
+                runtime.execute(&mut builder, timing).await;
+                if runtime.execution_completed() {
+                    return None;
+                }
+                let now = Instant::now();
+                let elapsed = now.duration_since(next);
+                let remainder = Duration::from_nanos_u128(elapsed.as_nanos() % interval.as_nanos());
+                let next = now.checked_add(interval - remainder);
+                if next.is_none() && stopping.borrow().is_none() {
                     builder.error(
                         evaluator::Error::Pool("Sentinel while interval cannot be represented"),
-                        TriggerTiming::While,
+                        timing,
                     );
                     runtime.stop().await;
                 }
+                let schedule = match *stopping.borrow() {
+                    Some(owner) if owner != index => return None,
+                    Some(_) => None,
+                    None => next.map(|next| (next, violated)),
+                };
+                let decision = Self::finish_decision(&context, timing, Some(check_id), builder);
+                Some((decision, schedule))
             }
-            let decision = builder.finish();
-            Self::log_decision(check_id, &decision);
-            let checks = (decision.effect != Effect::Stop).then_some(checks);
-            Some((decision, checks))
         })
     }
 
@@ -265,11 +310,7 @@ impl SrdlInterpreter {
         let check_id = self
             .check_matching(&context, runtime, TriggerTiming::After, &mut builder)
             .await;
-        let decision = builder.finish();
-        if let Some(check_id) = check_id {
-            Self::log_decision(check_id, &decision);
-        }
-        decision
+        Self::finish_decision(&context, TriggerTiming::After, check_id, builder)
     }
 
     async fn check_matching(
@@ -284,17 +325,10 @@ impl SrdlInterpreter {
             return None;
         }
         let check_id = self
-            .evaluate(
-                context,
-                runtime,
-                timing,
-                rules,
-                &mut BTreeSet::new(),
-                builder,
-            )
+            .evaluate(context, runtime, timing, rules, &mut false, builder)
             .await;
         runtime.execute(builder, timing).await;
-        Some(check_id)
+        check_id
     }
 
     /// Acquire and enforce predicates, leaving corrective calls and admission to the caller.
@@ -304,9 +338,9 @@ impl SrdlInterpreter {
         runtime: &dyn HookRuntime,
         timing: TriggerTiming,
         rules: Vec<usize>,
-        violated: &mut BTreeSet<usize>,
+        violated: &mut bool,
         builder: &mut EnforcementBuilder,
-    ) -> u64 {
+    ) -> Option<u64> {
         let check_id = NEXT_CHECK_ID.fetch_add(1, Ordering::Relaxed);
         logging::log(
             Level::Debug,
@@ -324,18 +358,35 @@ impl SrdlInterpreter {
         );
         let evaluated = tokio::select! {
             biased;
-            _ = runtime.cancelled() => Err(evaluator::Error::Pool("Sentinel check cancelled")),
+            _ = runtime.cancelled() => {
+                if timing == TriggerTiming::While {
+                    return None;
+                }
+                Err(evaluator::Error::Pool("Sentinel check cancelled"))
+            }
             result = RuleEvaluator::check(&self.evaluator, check_id, context, timing, rules) => result,
         };
         match evaluated {
             Ok(results) => self.enforcer.enforce(results, timing, builder, violated),
             Err(error) => builder.error(error, timing),
         }
-        check_id
+        Some(check_id)
     }
 
     /// Correlate lifecycle reports without logging bound strings.
-    fn log_decision(check_id: u64, decision: &EnforcementResult) {
+    fn finish_decision(
+        context: &CheckContext<'_>,
+        timing: TriggerTiming,
+        check_id: Option<u64>,
+        builder: EnforcementBuilder,
+    ) -> EnforcementResult {
+        let decision = builder.finish();
+        if check_id.is_none() && decision.effect == Effect::Allow {
+            return decision;
+        }
+        let id = check_id
+            .map(|id| format!("check_id={id} "))
+            .unwrap_or_default();
         for report in &decision.reports {
             match &report.evaluation {
                 Ok(result) => logging::log(
@@ -345,7 +396,7 @@ impl SrdlInterpreter {
                         Level::Debug
                     },
                     format!(
-                        "[sentinel] check_id={check_id} rule={:?} timing={:?} result={} requirements={:?} enforcement={:?}",
+                        "[sentinel] {id}rule={:?} timing={:?} result={} requirements={:?} enforcement={:?}",
                         report.rule,
                         report.timing,
                         if result.passed() {
@@ -363,73 +414,44 @@ impl SrdlInterpreter {
                 Err(error) => logging::log(
                     Level::Warn,
                     format!(
-                        "[sentinel] check_id={check_id} rule={:?} timing={:?} result=error error={:?}",
+                        "[sentinel] {id}rule={:?} timing={:?} result=error error={:?}",
                         report.rule,
                         report.timing,
-                        logging::error(error)
+                        error.summary()
                     ),
                 ),
             }
         }
-        logging::log(
-            match decision.effect {
-                Effect::Allow if decision.messages.is_empty() => Level::Debug,
-                Effect::Allow => Level::Info,
-                Effect::Deny | Effect::Stop => Level::Warn,
-            },
-            format!(
-                "[sentinel] check_id={check_id} decision={:?} messages={:?}",
-                decision.effect, decision.messages
-            ),
-        );
-    }
-}
-
-/// Schedule and violation history owned by one capability invocation.
-struct WhileChecks {
-    /// One independently timed check per rule selected by a unique while trigger.
-    rules: Vec<WhileRule>,
-    /// Violated rules whose corrective hooks have already run, bounded by the loaded rule count.
-    violated: BTreeSet<usize>,
-}
-
-/// Fixed schedule for one while rule during this invocation.
-struct WhileRule {
-    /// Source rule index passed to the existing evaluator.
-    index: usize,
-    /// Period between scheduled starts.
-    interval: Duration,
-    /// Earliest next start; checks for one invocation never overlap.
-    next: Instant,
-}
-
-impl WhileChecks {
-    /// Build fresh timing and recovery history from the statically checked trigger associations.
-    fn new(program: &Program, capability: &str) -> Self {
-        let start = Instant::now();
-        let rules = program
-            .rules
-            .iter()
-            .enumerate()
-            .filter_map(|(index, rule)| {
-                // Type checking guarantees at most one matching trigger for each rule and timing.
-                program
-                    .triggers
-                    .iter()
-                    .find(|trigger| {
-                        TriggerMatcher::matches(trigger, capability, TriggerTiming::While)
-                            && trigger.rules.contains(&rule.name)
-                    })
-                    .map(|trigger| WhileRule {
-                        index,
-                        interval: trigger.interval,
-                        next: start,
-                    })
-            })
-            .collect();
-        Self {
-            rules,
-            violated: BTreeSet::new(),
+        if decision.effect == Effect::Allow {
+            logging::log(
+                if decision.messages.is_empty() {
+                    Level::Debug
+                } else {
+                    Level::Info
+                },
+                format!(
+                    "[sentinel] {id}decision=Allow messages={:?}",
+                    decision.messages
+                ),
+            );
+        } else {
+            let failures: Vec<_> = decision
+                .reports
+                .iter()
+                .filter_map(|report| match &report.evaluation {
+                    Err(error) => Some(error.summary()),
+                    Ok(result) if !result.passed() => Some(report.rule.clone()),
+                    _ => None,
+                })
+                .collect();
+            context.warn_decision(
+                timing,
+                decision.effect,
+                check_id,
+                &decision.messages,
+                &failures,
+            );
         }
+        decision
     }
 }

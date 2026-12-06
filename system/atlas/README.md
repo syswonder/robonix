@@ -125,6 +125,10 @@ stops local calls and streams and waits for them to exit. Provider work may
 continue after the client disconnects. Read a response stream through its end
 before closing if you need its final messages.
 
+An async MCP tool error can leave the start outcome unknown. The channel
+retains the execution until the provider explicitly rejects the start or
+confirms termination.
+
 A status read times out after 30 seconds. If Atlas loses the allocation reply
 for a status read on an excluded call, further reads fail because the allocation
 ID is unknown. For a synchronous MCP call that holds an exclusion, `close()`

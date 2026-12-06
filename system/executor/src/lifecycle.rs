@@ -10,7 +10,6 @@ use crate::sentinel_runtime::SENTINEL_PROVIDER_ID;
 use anyhow::{Context, Result};
 use robonix_atlas::client::AtlasClient;
 use robonix_atlas::pb::LifecycleState;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{Mutex, watch};
@@ -116,16 +115,6 @@ pub async fn wait_for_shutdown(mut shutdown: watch::Receiver<bool>) {
     }
 }
 
-/// Use a dialable address of the same family when binding all interfaces.
-pub fn advertised_endpoint(listen_addr: SocketAddr) -> String {
-    let ip = match listen_addr.ip() {
-        IpAddr::V4(ip) if ip.is_unspecified() => IpAddr::V4(Ipv4Addr::LOCALHOST),
-        IpAddr::V6(ip) if ip.is_unspecified() => IpAddr::V6(Ipv6Addr::LOCALHOST),
-        ip => ip,
-    };
-    SocketAddr::new(ip, listen_addr.port()).to_string()
-}
-
 /// The listener is already bound; self-dial proves the shared Driver is serving
 /// before publishing the legal REGISTERED → INACTIVE → ACTIVE transitions.
 pub async fn initialize_and_activate(endpoint: &str) -> Result<()> {
@@ -177,7 +166,10 @@ mod tests {
             ("[::]:51001", "[::1]:51001"),
             ("127.0.0.2:51001", "127.0.0.2:51001"),
         ] {
-            assert_eq!(advertised_endpoint(listen.parse().unwrap()), expected);
+            assert_eq!(
+                crate::config::advertised_endpoint(listen.parse().unwrap()).to_string(),
+                expected
+            );
         }
     }
 

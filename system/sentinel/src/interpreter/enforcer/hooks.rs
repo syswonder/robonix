@@ -9,24 +9,42 @@ pub trait HookRuntime: Send + Sync {
     /// Complete one recorded capability call through the embedding runtime's lifecycle.
     async fn call(&self, capability: &str) -> Result<(), Error>;
 
-    /// Attempt every recorded call in order, even after denial or an earlier call failure.
+    /// Run a corrective call from the decision that requested the stop.
+    async fn call_after_stop(&self, capability: &str) -> Result<(), Error> {
+        self.call(capability).await
+    }
+
+    /// Process calls in order. A peer rule's stop cancels calls still waiting for dispatch.
     async fn execute(&self, builder: &mut EnforcementBuilder, timing: TriggerTiming) {
-        let mut stopped = builder.effect() == Effect::Stop;
-        if stopped {
-            self.stop().await;
-        }
-        for index in 0..builder.calls().len() {
-            let result = self.call(&builder.calls()[index].capability).await;
-            builder.complete_call(index, result, timing);
-            if !stopped && builder.effect() == Effect::Stop {
+        let mut stopped = false;
+        let mut index = 0;
+        loop {
+            if !stopped && builder.effect() == Effect::Stop && !builder.peer_stopped() {
                 self.stop().await;
                 stopped = true;
             }
+            let Some(call) = builder.calls().get(index) else {
+                break;
+            };
+            let result = if stopped {
+                self.call_after_stop(&call.capability).await
+            } else if builder.peer_stopped() {
+                Err(Error::Runtime("capability hook cancelled".into()))
+            } else {
+                self.call(&call.capability).await
+            };
+            builder.complete_call(index, result, timing);
+            index += 1;
         }
     }
 
     /// Request cancellation of the checked capability's plan before awaiting corrective calls.
     async fn stop(&self) {}
+
+    /// Whether ordinary capability completion ended monitoring.
+    fn execution_completed(&self) -> bool {
+        false
+    }
 
     /// Resolve when the invocation is cancelled; the default never requests cancellation.
     async fn cancelled(&self) {

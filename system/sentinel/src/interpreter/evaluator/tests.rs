@@ -81,7 +81,7 @@ async fn queued_expiry_retries_before_evaluating_predicates() {
     )
     .unwrap();
     let mut evaluator = RuleEvaluator::new(&program, &adapter);
-    let key = ("plan".into(), "call".into(), TriggerTiming::Before);
+    let key = ("plan".into(), "call".into(), TriggerTiming::Before, None);
     let (_owner, receive) = register(&mut evaluator, &key, 1, &Arc::new(Semaphore::new(1)));
     evaluator.acquiring.clear();
     let overall = evaluator.calls[&key].deadline;
@@ -128,7 +128,7 @@ async fn retries_expired_results_at_the_combined_decision_and_bounds_attempts() 
     )
     .unwrap();
     let mut evaluator = RuleEvaluator::new(&program, &adapter);
-    let key = ("plan".into(), "call".into(), TriggerTiming::Before);
+    let key = ("plan".into(), "call".into(), TriggerTiming::Before, None);
     let (_owner, receive) = register(&mut evaluator, &key, 1, &Arc::new(Semaphore::new(1)));
     // Supply timestamped snapshots directly so network latency cannot affect expiry.
     evaluator.acquiring.clear();
@@ -164,7 +164,7 @@ async fn retries_expired_results_at_the_combined_decision_and_bounds_attempts() 
     );
     assert!(evaluator.calls.is_empty());
 
-    let key = ("plan".into(), "call".into(), TriggerTiming::After);
+    let key = ("plan".into(), "call".into(), TriggerTiming::After, None);
     let (_after_owner, receive) = register(&mut evaluator, &key, 2, &Arc::new(Semaphore::new(1)));
     assert!(evaluator.calls[&key].deadline > deadline);
     assert_eq!(evaluator.calls[&key].rules[&0].retries, 0);
@@ -206,7 +206,12 @@ async fn cancelled_reuse_ignores_old_work_and_releases_capacity_after_checks() {
     .unwrap();
     let mut evaluator = RuleEvaluator::new(&program, &adapter);
     let permits = Arc::new(Semaphore::new(2));
-    let key = ("plan".to_owned(), "call".to_owned(), TriggerTiming::Before);
+    let key = (
+        "plan".to_owned(),
+        "call".to_owned(),
+        TriggerTiming::Before,
+        None,
+    );
     let (owner, old_receive) = register(&mut evaluator, &key, 1, &permits);
     evaluator.acquiring.clear();
     drop(owner);

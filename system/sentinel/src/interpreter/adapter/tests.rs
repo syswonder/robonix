@@ -225,6 +225,108 @@ impl AtlasFixture {
     }
 }
 
+#[tokio::test]
+async fn observation_channels_are_bounded_until_atlas_confirms_release() {
+    use axum::{
+        extract::Request as HttpRequest,
+        middleware::{Next, from_fn},
+    };
+    let mut fixture = AtlasFixture::new().await;
+    fixture.serve_mcp().await;
+    let (fault, mode) = watch::channel("");
+    let connects = Arc::new(AtomicUsize::new(0));
+    let count = connects.clone();
+    let service = pb::atlas_server::AtlasServer::new(AtlasService::new(fixture.registry.clone()));
+    let router = tonic::service::Routes::new(service)
+        .into_axum_router()
+        .layer(from_fn(move |req: HttpRequest, next: Next| {
+            let mode = *mode.borrow();
+            let connect = req.uri().path().ends_with("/ConnectCapability");
+            let disconnect = req.uri().path().ends_with("/DisconnectCapability");
+            if connect {
+                count.fetch_add(1, Ordering::SeqCst);
+            }
+            async move {
+                if connect && mode == "reject connect" {
+                    return tonic::Status::not_found("provider went away").into_http();
+                }
+                if disconnect && mode == "refuse disconnect" {
+                    return tonic::Status::unavailable("cleanup unavailable").into_http();
+                }
+                let reply = next.run(req).await;
+                if (connect && mode == "lose connect") || (disconnect && mode == "lose disconnect")
+                {
+                    return tonic::Status::unavailable("lost reply").into_http();
+                }
+                reply
+            }
+        }));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    fixture.servers.push(tokio::spawn(async move {
+        axum::serve(listener, router).await.unwrap();
+    }));
+    fixture.adapter.atlas = AtlasClient::connect(format!("http://{address}"))
+        .await
+        .unwrap();
+    let observation = rule(
+        r#"input from "sensor/value" select number x = reading;"#,
+        "require x > 0;",
+    );
+    let capacity = fixture.adapter.channel_slots.available_permits();
+
+    fault.send_replace("reject connect");
+    assert!(fixture.collect(&observation).await.is_err());
+    assert_eq!(fixture.adapter.channel_slots.available_permits(), capacity);
+
+    for failure in ["refuse disconnect", "lose disconnect"] {
+        fault.send_replace(failure);
+        let err = fixture.collect(&observation).await.unwrap_err();
+        assert!(matches!(
+            err.kind,
+            InputErrorKind::Acquisition(transport::Error::AtlasDisconnect(_))
+        ));
+        assert_eq!(fixture.channels_empty().await, failure == "lose disconnect");
+        assert_eq!(
+            fixture.adapter.channel_slots.available_permits(),
+            capacity - 1
+        );
+        fault.send_replace("");
+        timeout(Duration::from_secs(5), async {
+            let _available = fixture
+                .adapter
+                .channel_slots
+                .acquire_many(capacity as u32)
+                .await
+                .unwrap();
+        })
+        .await
+        .unwrap();
+        assert!(fixture.channels_empty().await);
+        fixture.collect(&observation).await.unwrap();
+    }
+
+    fault.send_replace("lose connect");
+    for _ in 0..capacity {
+        let err = fixture.collect(&observation).await.unwrap_err();
+        assert!(matches!(
+            err.kind,
+            InputErrorKind::Acquisition(transport::Error::AtlasConnect(_))
+        ));
+    }
+    let issued = connects.load(Ordering::SeqCst);
+    fault.send_replace("");
+    let err = fixture.collect(&observation).await.unwrap_err();
+    assert!(matches!(
+        err.kind,
+        InputErrorKind::Acquisition(transport::Error::ChannelLimit)
+    ));
+    assert_eq!(connects.load(Ordering::SeqCst), issued);
+    let dump: Value =
+        serde_json::from_str(&fixture.registry.inspect_json().await.unwrap()).unwrap();
+    assert_eq!(dump["channels"].as_object().unwrap().len(), capacity);
+}
+
 /// Provides deterministic MCP responses and signals when a slow call starts.
 #[derive(Clone)]
 struct McpHandler {
@@ -313,6 +415,92 @@ async fn while_checks_skip_missed_ticks_and_keep_each_calls_schedule() {
             .effect,
         Effect::Allow
     );
+}
+
+/// Holds each corrective call until the test supplies its provider result.
+struct PendingCalls {
+    /// Provider replies are controlled independently by capability name.
+    calls: tokio::sync::mpsc::UnboundedSender<(
+        String,
+        tokio::sync::oneshot::Sender<Result<(), crate::interpreter::enforcer::Error>>,
+    )>,
+}
+
+#[tonic::async_trait]
+impl crate::interpreter::enforcer::HookRuntime for PendingCalls {
+    async fn call(&self, capability: &str) -> Result<(), crate::interpreter::enforcer::Error> {
+        let (reply, result) = tokio::sync::oneshot::channel();
+        self.calls.send((capability.into(), reply)).unwrap();
+        result.await.unwrap()
+    }
+}
+
+#[tokio::test]
+async fn different_while_rules_dispatch_concurrently_and_drain_on_stop() {
+    use crate::interpreter::enforcer::Error as HookError;
+    let fixture = AtlasFixture::new().await;
+    let interpreter = fixture.interpreter(
+        r#"
+        trigger [a, b] while A interval 0.1;
+        rule a { require false; enforce [call "first", call "later"]; }
+        rule b { require false; enforce call "second"; }
+    "#,
+    );
+    for fail in [false, true] {
+        let (send, mut calls) = tokio::sync::mpsc::unbounded_channel();
+        let runtime = PendingCalls { calls: send };
+        let checks =
+            interpreter.on_execution(check_context("plan", "call", "A", &Value::Null), &runtime);
+        tokio::pin!(checks);
+        timeout(Duration::from_secs(3), async {
+            let (first, second) = tokio::select! {
+                _ = checks.next() => panic!("a rule finished before both providers replied"),
+                pair = async { (calls.recv().await.unwrap(), calls.recv().await.unwrap()) } => pair,
+            };
+            let mut pending = std::collections::HashMap::from([first, second]);
+            let first = pending.remove("first").unwrap();
+            pending
+                .remove("second")
+                .unwrap()
+                .send(if fail {
+                    Err(HookError::Runtime("provider failed".into()))
+                } else {
+                    Ok(())
+                })
+                .unwrap();
+            let second = checks.next().await.unwrap();
+            assert_eq!(second.reports[0].rule, "b");
+            if fail {
+                assert_eq!(second.effect, Effect::Stop);
+                assert!(
+                    timeout(Duration::from_millis(30), checks.next())
+                        .await
+                        .is_err()
+                );
+                first.send(Ok(())).unwrap();
+                assert!(checks.next().await.is_none());
+            } else {
+                assert_eq!(second.effect, Effect::Allow);
+                // Rule b keeps checking while a is blocked and does not repeat its call.
+                let repeated = checks.next().await.unwrap();
+                assert_eq!(repeated.reports[0].rule, "b");
+                assert!(repeated.calls.is_empty());
+                first.send(Ok(())).unwrap();
+                let (capability, reply) = loop {
+                    tokio::select! {
+                        call = calls.recv() => break call.unwrap(),
+                        result = checks.next() => assert_eq!(result.unwrap().reports[0].rule, "b"),
+                    }
+                };
+                assert_eq!(capability, "later");
+                reply.send(Ok(())).unwrap();
+                while checks.next().await.unwrap().reports[0].rule != "a" {}
+            }
+            assert!(calls.try_recv().is_err());
+        })
+        .await
+        .unwrap();
+    }
 }
 
 #[tokio::test]
@@ -850,7 +1038,8 @@ async fn matched_checks_keep_their_ids_when_the_queue_or_reply_times_out() {
             .expect("a matched check must retain its ID on timeout");
         assert_ne!(previous_id, Some(id));
         previous_id = Some(id);
-        let decision = builder.finish();
+        let decision =
+            SrdlInterpreter::finish_decision(&context, TriggerTiming::Before, Some(id), builder);
         assert_eq!(decision.effect, Effect::Deny);
         assert!(
             matches!(decision.reports[0].evaluation, Err(Error::Pool(error)) if error == message)
@@ -1812,7 +2001,10 @@ async fn summarize_calls_model_and_feeds_validated_yield_inputs() {
         }
     ));
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base = format!("http://{}/v1/", listener.local_addr().unwrap());
+    let base = format!(
+        "http://localhost:{}/v1/",
+        listener.local_addr().unwrap().port()
+    );
     fixture.servers.push(tokio::spawn(async move {
         axum::serve(listener, router).await.unwrap();
     }));

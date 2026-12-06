@@ -13,7 +13,12 @@ matches the call's contract ID or targets `always`.
 Executor monitors a running call when a `while` trigger matches its contract ID or targets `always`.
 The first `while` check is due at call start. `interval` sets the period in seconds
 (default 5). Each call has its own schedule. A rule finishes its check and hooks
-before its next check, skipping any ticks it missed.
+before its next check, skipping any ticks it missed. Different rules can check
+and dispatch corrective calls concurrently. Each rule runs its hooks once per
+violation and can run them again after its requirements recover. Declare
+`exclude mutual` between corrective capabilities that must not overlap.
+Corrective call failures identify the rule, capability and confirmed reason in
+plan feedback. Provider diagnostics stay out of this feedback.
 
 Sentinel is disabled by default. Set `system.executor.sentinel_rules` to the SRDL file. Executor loads it at
 startup. To use `Summarize`, configure its endpoint, model, and dedicated API
@@ -48,10 +53,17 @@ Use `match closure { some(state) => state = "covered", none => false }` to write
 both cases explicitly. See the [wheel-speed policy](test.srdl) for a complete
 rule with a trigger and structured inputs.
 
-Remote model endpoints require HTTPS. Loopback model endpoints also accept HTTP.
+Remote model endpoints require HTTPS. Loopback model endpoints also accept HTTP and bypass system proxies.
 Sentinel reads MCP inputs over HTTP or HTTPS. Register the provider's listening
 address in Atlas. If your MCP service listens at `/api/mcp`, register that full
 path. A registration ending in `/api` now connects to `/api`.
+
+Sentinel can hold up to 16 Atlas observation channels across all rule checks.
+If a disconnect fails, Sentinel keeps the channel ID and retries in the background
+with a delay that grows from one to 30 seconds. A confirmed disconnect frees the slot.
+If Atlas may have allocated a channel but its ID never reached Sentinel, that
+slot stays occupied for the rest of the Executor run. When all slots are in use,
+new observation acquisitions fail before opening a channel.
 
 ## Tests
 
@@ -66,4 +78,7 @@ Each matched check receives a `check_id` before it enters the queue. Its start,
 evaluation errors, and final decision use the same ID, including on timeout or cancellation.
 Set `SCRIBE_CONSOLE_LEVEL=debug` to see routine checks and `Allow` decisions.
 An explicit `report` on an allowed call is logged at Info. Evaluation errors,
-failed hooks, and `Deny` or `Stop` decisions are logged at Warn.
+failed hooks, and `Deny` or `Stop` decisions are logged at Warn. Each denial
+or stop records the plan ID, call ID, capability and verified user ID
+(`null` for anonymous calls). An exclusion can deny admission before a rule
+check starts, in which case there is no `check_id`.

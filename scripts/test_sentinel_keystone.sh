@@ -265,7 +265,7 @@ wait_for_port "$LIAISON_ADDR" "$LIAISON_PID"
 
 PYTHONPATH="$PROTO_GEN${PYTHONPATH:+:$PYTHONPATH}" "$TEST_PYTHON" - \
   "$KEYSTONE_ADDR" "$SENTINEL_ADDR" "$EXECUTOR_ADDR" "$BOOTSTRAP_FILE" \
-  "$OPERATOR_PASSWORD_FILE" "$ADMIN_TOKEN_FILE" "$LIAISON_ADDR" "$PILOT_ADDR" <<'PY'
+  "$OPERATOR_PASSWORD_FILE" "$ADMIN_TOKEN_FILE" "$LIAISON_ADDR" "$PILOT_ADDR" "$EXECUTOR_LOG" <<'PY'
 import json
 import os
 import pathlib
@@ -283,7 +283,7 @@ import sentinel_pb2
 if not __debug__:
     raise SystemExit("the test requires Python assertions")
 
-keystone_endpoint, sentinel_endpoint, executor_endpoint, bootstrap_file, operator_password_file, admin_token_file, liaison_endpoint, pilot_endpoint = sys.argv[1:]
+keystone_endpoint, sentinel_endpoint, executor_endpoint, bootstrap_file, operator_password_file, admin_token_file, liaison_endpoint, pilot_endpoint, executor_log = sys.argv[1:]
 bootstrap_path = pathlib.Path(bootstrap_file)
 credentials = dict(
     line.split("=", 1)
@@ -622,6 +622,14 @@ with grpc.insecure_channel(executor_endpoint) as channel:
     assert not streamed_terminal.leaf_result.success, streamed_terminal
     assert "require_admin_user" in streamed_terminal.leaf_result.error, streamed_terminal
 
+for plan_id in ("user-policy-user", "user-policy-stream-user"):
+    decisions = [line for line in pathlib.Path(executor_log).read_text().splitlines()
+                 if "decision=Deny" in line and f'plan_id="{plan_id}"' in line]
+    assert len(decisions) == 1, decisions
+    assert all(field in decisions[0] for field in (
+        "check_id=", 'capability="robonix/system/executor/builtin/list_dir"',
+        f'call_id="{plan_id}:list-workspace"', f'user_id="{user_response.user.user_id}"',
+    )), decisions
 print("PASS SRDL matched the configured user ID on complete and streamed execution paths")
 PY
 
@@ -939,5 +947,12 @@ with grpc.insecure_channel(sys.argv[1]) as channel:
         assert not failed.success
         after_failure = run("after-failure", "write_file", {"path":path,"content":"after failure"})
         assert after_failure.success, after_failure
+decisions = [line for line in (workspace / "executor.log").read_text().splitlines()
+             if "decision=Deny" in line and 'plan_id="blocked"' in line]
+assert len(decisions) == 1, decisions
+assert "check_id=" not in decisions[0] and all(field in decisions[0] for field in (
+    'call_id="blocked"', 'capability="robonix/system/executor/builtin/write_file"',
+    "user_id=null", "conflicts with",
+)), decisions
 print("PASS exclusions blocked concurrent plans without rules and released after success/failure")
 PYEXCLUDE

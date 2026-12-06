@@ -53,17 +53,6 @@ pub(super) fn value(value: &InputValue) -> &dyn std::fmt::Debug {
     }
 }
 
-pub(super) fn error(error: &super::evaluator::Error) -> String {
-    match error {
-        // Transport failures may contain arbitrary provider response text.
-        super::evaluator::Error::Input(input) => format!(
-            "input acquisition failed: input={:?} source={:?}",
-            input.input, input.capability
-        ),
-        error => error.to_string(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -98,7 +87,7 @@ mod tests {
                 "test-provider-credential-value"
             ))),
         });
-        let message = error(&failure);
+        let message = failure.summary();
         assert!(!message.contains("test-provider-credential-value"));
         assert!(message.contains("ready"));
         assert!(message.contains("sensor/state"));

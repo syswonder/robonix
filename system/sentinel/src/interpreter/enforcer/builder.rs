@@ -20,6 +20,8 @@ pub struct HookCall {
 pub struct EnforcementBuilder {
     /// Accumulated admission or cancellation decision for this trigger timing.
     effect: Effect,
+    /// Identifies the first while rule to stop this invocation and wakes its peers.
+    while_stop: Option<(usize, tokio::sync::watch::Sender<Option<usize>>)>,
     /// Report messages appended in hook execution order.
     messages: Vec<String>,
     /// Requirement and enforcement feedback retained in rule declaration order.
@@ -31,6 +33,22 @@ pub struct EnforcementBuilder {
 }
 
 impl EnforcementBuilder {
+    pub(in crate::interpreter) fn for_while_rule(
+        index: usize,
+        stop: tokio::sync::watch::Sender<Option<usize>>,
+    ) -> Self {
+        Self {
+            while_stop: Some((index, stop)),
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn peer_stopped(&self) -> bool {
+        self.while_stop
+            .as_ref()
+            .is_some_and(|(index, signal)| signal.borrow().is_some_and(|owner| owner != *index))
+    }
+
     /// Make denial irreversible for this event, including across later allow hooks.
     pub fn deny(&mut self) {
         self.effect = Effect::Deny;
@@ -39,6 +57,15 @@ impl EnforcementBuilder {
     /// Request cancellation without allowing later hooks to reverse it.
     pub fn stop(&mut self) {
         self.effect = Effect::Stop;
+        if let Some((index, signal)) = &self.while_stop {
+            signal.send_if_modified(|owner| {
+                if owner.is_some() {
+                    return false;
+                }
+                *owner = Some(*index);
+                true
+            });
+        }
     }
 
     /// Apply a check failure according to its capability lifecycle timing.

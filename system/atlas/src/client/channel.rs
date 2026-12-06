@@ -121,15 +121,15 @@ impl ChannelContract for Mcp {
     }
 
     fn execution(response: &Value) -> Result<(bool, String)> {
+        if response.get("accepted") == Some(&Value::Bool(false)) {
+            return Ok((false, String::new()));
+        }
         let run_id = match response.get("run_id") {
             None | Some(Value::Null) => String::new(),
             Some(Value::String(id)) => id.clone(),
             _ => bail!("run_id must be a string"),
         };
-        Ok((
-            response.get("accepted") != Some(&Value::Bool(false)),
-            run_id,
-        ))
+        Ok((true, run_id))
     }
 
     async fn status(channel: Channel<Self>) -> Result<Value> {
@@ -664,12 +664,11 @@ impl<C: ChannelContract> Channel<C> {
             })
             .collect::<Vec<_>>()
             .join("\n");
-        let rejected = result.is_error.unwrap_or(false);
-        // A tool error rejects the start before there is a run to cancel.
-        if rejected || !self.is_async() {
+        // An async provider can start work and then fail while producing its reply.
+        if !self.is_async() {
             self.mark_terminal();
         }
-        ensure!(!rejected, "MCP tool error: {text}");
+        ensure!(!result.is_error.unwrap_or(false), "MCP tool error: {text}");
         let value = match result.structured_content {
             Some(v) => {
                 // FastMCP may wrap the structured reply while leaving the text reply flat.

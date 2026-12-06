@@ -14,7 +14,7 @@
 
 mod active_plans;
 mod capability_execution;
-mod config;
+use robonix_executor::config;
 mod dispatch;
 mod execution_context;
 mod expression;
@@ -64,7 +64,8 @@ async fn main() -> Result<()> {
 }
 
 async fn run() -> Result<()> {
-    let parsed = Args::parse();
+    let mut parsed = Args::parse();
+    let ready_file = parsed.ready_file.take();
     // Apply the manifest's per-component `log:` level (delivered inside
     // --config-json) to scribe's file sink before the first log line.
     robonix_scribe::init_from_config("executor", parsed.config_json.as_deref());
@@ -98,10 +99,14 @@ async fn run() -> Result<()> {
         .with_context(|| format!("bind executor gRPC at {listen_addr}"))?
         .with_nodelay(Some(true));
     let listen_addr = incoming.local_addr().context("executor listener address")?;
-    let advertised = lifecycle::advertised_endpoint(listen_addr);
+    let advertised = config::advertised_endpoint(listen_addr).to_string();
     let sentinel_advertised = sentinel_incoming
         .as_ref()
-        .map(|incoming| incoming.local_addr().map(lifecycle::advertised_endpoint))
+        .map(|incoming| {
+            incoming
+                .local_addr()
+                .map(|addr| config::advertised_endpoint(addr).to_string())
+        })
         .transpose()
         .context("Sentinel listener address")?;
     let mut providers = Vec::new();
@@ -335,6 +340,14 @@ async fn run() -> Result<()> {
                 .context("Executor or Sentinel gRPC server failed before readiness")?;
             anyhow::bail!("Executor and Sentinel servers stopped before readiness");
         }
+    }
+
+    if let Some(path) = ready_file {
+        // The launcher reads this only after rename, including for an ephemeral port.
+        let pending = path.with_extension("pending");
+        let file = std::fs::File::create_new(&pending).context("create Executor readiness file")?;
+        serde_json::to_writer(file, &(&cfg.id, &advertised))?;
+        std::fs::rename(pending, path).context("publish Executor readiness")?;
     }
 
     // Atlas evicts providers after ~60s without a heartbeat. Send one every

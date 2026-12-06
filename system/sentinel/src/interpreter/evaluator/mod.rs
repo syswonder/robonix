@@ -32,7 +32,8 @@ use super::{
 use crate::srdl::ast::{Program, Rule, TriggerTiming};
 
 const CAPACITY: usize = 256;
-type CallKey = (String, String, TriggerTiming);
+// Before and after batch matching rules. Each while rule submits independently.
+type CallKey = (String, String, TriggerTiming, Option<usize>);
 
 const RULE_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_FRESHNESS_RETRIES: usize = 2;
@@ -128,6 +129,19 @@ pub enum Error {
         /// The rule that could not finish all declared inputs and requirements.
         rule: String,
     },
+}
+
+impl Error {
+    /// Describe the failed check without exposing a provider's diagnostic or observation.
+    pub fn summary(&self) -> String {
+        match self {
+            Self::Input(input) => format!(
+                "input acquisition failed: input={:?} source={:?}",
+                input.input, input.capability
+            ),
+            error => error.to_string(),
+        }
+    }
 }
 
 /// One independently owned lifecycle check submitted to the shared pool.
@@ -246,6 +260,7 @@ impl<'a> RuleEvaluator<'a> {
                 context.plan_id.to_owned(),
                 context.call_id.to_owned(),
                 timing,
+                (timing == TriggerTiming::While).then(|| rules[0]),
             ),
             check_id,
             deadline,

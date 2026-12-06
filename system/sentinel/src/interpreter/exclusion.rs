@@ -162,12 +162,6 @@ impl ExclusionChecker {
             }
         }
         if let Some(conflicting) = conflict {
-            super::logging::log(
-                robonix_scribe::Level::Warn,
-                format!(
-                    "[sentinel] exclusion denied plan_id={plan_id:?} call_id={call_id:?} capability={capability:?} conflicting={conflicting:?}"
-                ),
-            );
             builder.exclusion(Err(Error::Exclusion {
                 capability: capability.to_owned(),
                 conflicting,
@@ -213,13 +207,6 @@ impl ExclusionChecker {
         assert_eq!(call.id, *id, "commit must refer to the reserved admission");
         // Another arrival may have invalidated this reservation during rule or hook execution.
         if let Some(conflicting) = call.conflict.clone() {
-            super::logging::log(
-                robonix_scribe::Level::Warn,
-                format!(
-                    "[sentinel] exclusion denied plan_id={plan_id:?} call_id={call_id:?} capability={:?} conflicting={conflicting:?}",
-                    call.capability
-                ),
-            );
             builder.exclusion(Err(Error::Exclusion {
                 capability: call.capability.clone(),
                 conflicting,

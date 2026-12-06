@@ -25,7 +25,7 @@ use robonix_atlas::{client::AtlasClient, pb};
 use robonix_scribe::Level;
 use serde_json::Value;
 use tokio::{
-    sync::{oneshot, watch},
+    sync::{Semaphore, oneshot, watch},
     time::{Instant, sleep_until},
 };
 
@@ -212,6 +212,8 @@ pub enum InputErrorKind {
 pub struct InputAdapter {
     /// Clones share the underlying Atlas connection without serializing queries.
     atlas: AtlasClient,
+    /// Bounds Atlas observation channels whose allocation or release is still outstanding.
+    channel_slots: Arc<Semaphore>,
     /// Strategy implementations shared by all checks using this adapter.
     strategies: strategy::Strategies,
     /// Shared queue metadata; locks never cover discovery or transport awaits.
@@ -329,6 +331,7 @@ impl InputAdapter {
     pub fn new(atlas: AtlasClient) -> Self {
         Self {
             atlas,
+            channel_slots: Arc::new(Semaphore::new(MAX_CONCURRENT_BINDINGS)),
             strategies: strategy::Strategies::default(),
             scheduling: Arc::new(Mutex::new(Scheduler::default())),
         }
@@ -565,6 +568,7 @@ impl InputAdapter {
                 };
                 transport::acquire(
                     &self.atlas,
+                    &self.channel_slots,
                     &provider,
                     &request.capability,
                     &request.consumer,

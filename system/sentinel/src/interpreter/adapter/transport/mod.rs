@@ -2,11 +2,14 @@
 
 //! Capability transport calls and connection cleanup, independent of SRDL rules.
 
-use std::{future::Future, time::Duration};
+use std::{future::Future, sync::Arc, time::Duration};
 
 use robonix_atlas::{client::AtlasClient, pb};
 use serde_json::Value;
-use tokio::time::{Instant, timeout};
+use tokio::{
+    sync::Semaphore,
+    time::{Instant, sleep, timeout},
+};
 
 mod grpc;
 mod mcp;
@@ -27,6 +30,8 @@ pub struct Response {
 pub enum Error {
     #[error("no supported transport for capability '{0}'")]
     UnsupportedTransport(String),
+    #[error("Sentinel observation channel limit reached")]
+    ChannelLimit,
     #[error("Atlas connection failed: {0}")]
     AtlasConnect(#[source] anyhow::Error),
     #[error("Atlas channel cleanup failed: {0}")]
@@ -47,6 +52,7 @@ pub enum Error {
 /// Receipt notifies the scheduler before cleanup, while completion still waits for disconnect.
 pub async fn acquire(
     atlas: &AtlasClient,
+    channel_slots: &Arc<Semaphore>,
     provider: &pb::CapabilityProvider,
     capability: &str,
     consumer_id: &str,
@@ -57,17 +63,46 @@ pub async fn acquire(
         Ok(transport) => transport,
         Err(error) => return Some(Err(error)),
     };
+    let Ok(slot) = channel_slots.try_acquire() else {
+        return Some(Err(Error::ChannelLimit));
+    };
+    // Atlas may allocate before the reply arrives. Restore the slot only on confirmation.
+    slot.forget();
     let mut atlas = atlas.clone();
-    // Once sent, Connect must finish so cancellation cannot discard a known channel ID.
-    let connection = timeout(
+    let connection = match timeout(
         CONTROL_TIMEOUT,
         atlas.connect_capability(consumer_id, &provider.id, capability, transport),
     )
-    .await;
-    let (channel_id, endpoint, _) = match connection {
-        Ok(Ok(connection)) => connection,
-        Ok(Err(error)) => return Some(Err(Error::AtlasConnect(error))),
-        Err(_) => return Some(Err(Error::TimedOut("Atlas connection"))),
+    .await
+    {
+        Ok(Ok((id, endpoint, _))) if !id.trim().is_empty() => Ok((id, endpoint)),
+        Ok(Ok(_)) => Err(Error::AtlasConnect(anyhow::anyhow!(
+            "Atlas returned an empty channel ID"
+        ))),
+        Ok(Err(error)) => {
+            // Atlas rejects these requests before allocating a channel.
+            if matches!(
+                error
+                    .downcast_ref::<tonic::Status>()
+                    .map(tonic::Status::code),
+                Some(tonic::Code::InvalidArgument | tonic::Code::NotFound)
+            ) {
+                channel_slots.add_permits(1);
+                return Some(Err(Error::AtlasConnect(error)));
+            }
+            Err(Error::AtlasConnect(error))
+        }
+        Err(_) => Err(Error::TimedOut("Atlas connection")),
+    };
+    let (channel_id, endpoint) = match connection {
+        Ok(channel) => channel,
+        Err(error) => {
+            robonix_scribe::warn!(
+                "[sentinel] Atlas allocation for {capability:?} on {:?} is unconfirmed; retaining an observation channel slot",
+                provider.id
+            );
+            return Some(Err(error));
+        }
     };
     let result = match transport {
         pb::Transport::Mcp => mcp::acquire(&endpoint, capability, cancelled, received)
@@ -81,27 +116,36 @@ pub async fn acquire(
         _ => unreachable!(),
     };
     // Cleanup runs after success, failure or cancellation; it must not race cancellation.
-    let cleanup = match timeout(CONTROL_TIMEOUT, atlas.disconnect_capability(&channel_id)).await {
-        Ok(Ok(_)) => Ok(()),
-        Ok(Err(error)) => Err(Error::AtlasDisconnect(error)),
-        Err(_) => Err(Error::TimedOut("Atlas channel cleanup")),
-    };
-    match (result, cleanup) {
-        (Some(Ok(value)), Ok(())) => Some(Ok(value)),
-        (Some(Err(error)), cleanup) => {
-            // Preserve the invocation failure and report any additional cleanup failure separately.
-            if let Err(cleanup) = cleanup {
-                robonix_scribe::warn!("{cleanup}");
+    let cleanup = disconnect(&mut atlas, &channel_id).await;
+    if let Err(error) = &cleanup {
+        robonix_scribe::warn!("[sentinel] retrying disconnect for {channel_id:?}: {error}");
+        let slots = channel_slots.clone();
+        tokio::spawn(async move {
+            let mut delay = Duration::from_secs(1);
+            loop {
+                sleep(delay).await;
+                if disconnect(&mut atlas, &channel_id).await.is_ok() {
+                    slots.add_permits(1);
+                    return;
+                }
+                delay = (delay * 2).min(Duration::from_secs(30));
             }
-            Some(Err(error))
-        }
-        (Some(Ok(_)), Err(error)) => Some(Err(error)),
-        (None, Err(error)) => {
-            robonix_scribe::warn!("{error}");
-            None
-        }
-        (None, Ok(())) => None,
+        });
+    } else {
+        channel_slots.add_permits(1);
     }
+    match result {
+        Some(Ok(value)) => Some(cleanup.map(|()| value)),
+        outcome => outcome,
+    }
+}
+
+async fn disconnect(atlas: &mut AtlasClient, channel_id: &str) -> Result<(), Error> {
+    timeout(CONTROL_TIMEOUT, atlas.disconnect_capability(channel_id))
+        .await
+        .map_err(|_| Error::TimedOut("Atlas channel cleanup"))?
+        .map(|_| ())
+        .map_err(Error::AtlasDisconnect)
 }
 
 /// Prefer typed gRPC for known contracts, then MCP; only exact contract matches qualify.

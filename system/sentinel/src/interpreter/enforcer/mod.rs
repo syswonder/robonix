@@ -92,7 +92,7 @@ impl Enforcer {
         results: impl IntoIterator<Item = (usize, Result<RuleResult, evaluator::Error>)>,
         timing: TriggerTiming,
         builder: &mut EnforcementBuilder,
-        violated: &mut std::collections::BTreeSet<usize>,
+        violated: &mut bool,
     ) {
         for (index, evaluation) in results {
             let rule = &self.rules[index];
@@ -100,7 +100,8 @@ impl Enforcer {
             match &evaluation {
                 Ok(result) if !result.passed() => {
                     // Stop ends monitoring, so all hooks can share the same recovery gate.
-                    if timing != TriggerTiming::While || violated.insert(index) {
+                    if timing != TriggerTiming::While || !*violated {
+                        *violated = true;
                         for hook in &rule.hooks {
                             hook.execute(builder);
                         }
@@ -109,7 +110,7 @@ impl Enforcer {
                 }
                 Err(_) => builder.fail(timing),
                 Ok(_) => {
-                    violated.remove(&index);
+                    *violated = false;
                 }
             }
             builder.reports.push(RuleReport {

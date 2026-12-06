@@ -22,6 +22,7 @@ use robonix_sentinel::interpreter::{
     adapter::strategy::StrategyConfig,
     enforcer::{Effect, EnforcementResult, Error as HookError, HookRuntime},
 };
+use robonix_sentinel::srdl::ast::TriggerTiming;
 use serde_json::{Map, Value};
 use tokio::sync::{mpsc::Sender, watch};
 use tokio_stream::StreamExt;
@@ -153,7 +154,7 @@ impl ExecutorHooks<'_> {
         &self,
         call: &CapabilityCall,
     ) -> Result<EnforcementResult, serde_json::Error> {
-        let values = self.values(&call.args_json)?;
+        let values = self.values(call, TriggerTiming::Before)?;
         Ok(self
             .interpreter
             .on_arrival(self.context(call, &values), self)
@@ -193,18 +194,15 @@ impl ExecutorHooks<'_> {
                     ..*self
                 };
                 let monitor = hooks.monitor(call, tx);
-                tokio::pin!(monitor, execute);
-                let (outcome, detail) = tokio::select! {
-                    biased;
-                    result = &mut execute => {
-                        // Let active checks and hooks finish their cleanup before releasing exclusions.
-                        if !self.runtime.is_cancelled(&self.node.plan_id).await {
-                            completed.send_replace(true);
-                        }
-                        (result, monitor.await)
+                let execute = async {
+                    let outcome = execute.await;
+                    if !self.runtime.is_cancelled(&self.node.plan_id).await {
+                        completed.send_replace(true);
                     }
-                    detail = &mut monitor => (execute.await, detail),
+                    outcome
                 };
+                // Keep polling every admitted hook through completion and cancellation cleanup.
+                let (outcome, detail) = tokio::join!(biased; execute, monitor);
                 (outcome, detail, stopped.load(Ordering::Acquire))
             } else {
                 (execute.await, String::new(), false)
@@ -228,7 +226,7 @@ impl ExecutorHooks<'_> {
         succeeded: bool,
     ) -> Result<EnforcementResult, serde_json::Error> {
         let values = if succeeded {
-            self.values(&call.args_json)
+            self.values(call, TriggerTiming::After)
         } else {
             Ok(Value::Null)
         };
@@ -251,10 +249,13 @@ impl ExecutorHooks<'_> {
         tx: Option<&Sender<Result<RtdlEvent, Status>>>,
     ) -> String {
         let mut detail = String::new();
-        let values = match self.values(&call.args_json) {
+        let values = match self.values(call, TriggerTiming::While) {
             Ok(values) => values,
             Err(error) => {
                 self.stop().await;
+                if self.depth > 0 {
+                    return "invalid corrective call arguments".into();
+                }
                 return serde_json::json!({"effect":"stop", "context_error":error.to_string()})
                     .to_string();
             }
@@ -265,13 +266,21 @@ impl ExecutorHooks<'_> {
         tokio::pin!(checks);
         while let Some(result) = checks.next().await {
             // Execution ending can cancel an in-flight check; discard that check's error.
-            if self.completed.is_some_and(|completed| *completed.borrow())
+            if self.execution_completed()
                 || (self.runtime.is_cancelled(&self.node.plan_id).await
                     && !self
                         .stopped
                         .is_some_and(|stopped| stopped.load(Ordering::Acquire)))
             {
-                return detail;
+                continue;
+            }
+            // A nested call returns its stop reason to the rule that dispatched it.
+            if self.depth > 0 {
+                if result.effect == Effect::Stop {
+                    detail =
+                        decision_reason(&result).unwrap_or_else(|| "policy requested stop".into());
+                }
+                continue;
             }
             if result.effect == Effect::Stop
                 || result
@@ -294,7 +303,7 @@ impl ExecutorHooks<'_> {
                                 "[executor] while progress channel full; retaining latest feedback for the terminal event"
                             );
                         }
-                        Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => return detail,
+                        Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => {}
                     }
                 }
             }
@@ -302,16 +311,35 @@ impl ExecutorHooks<'_> {
         detail
     }
 
-    fn values(&self, args_json: &str) -> Result<Value, serde_json::Error> {
-        let arguments: Map<String, Value> = serde_json::from_str(args_json)?;
-        Ok(serde_json::json!({
-            "arguments": arguments,
+    fn values(
+        &self,
+        call: &CapabilityCall,
+        timing: TriggerTiming,
+    ) -> Result<Value, serde_json::Error> {
+        let mut values = serde_json::json!({
             "identity": {
                 "known": self.identity.known,
                 "user_id": if self.identity.known && !self.identity.user_id.is_empty() { Some(&self.identity.user_id) } else { None },
-                "roles": if self.identity.known { self.identity.roles.clone() } else { Vec::new() },
+                "roles": if self.identity.known { &self.identity.roles[..] } else { &[] },
             },
-        }))
+        });
+        let arguments: Map<String, Value> =
+            serde_json::from_str(&call.args_json).inspect_err(|_| {
+                let effect = match timing {
+                    TriggerTiming::Before => Effect::Deny,
+                    TriggerTiming::While => Effect::Stop,
+                    TriggerTiming::After => return,
+                };
+                self.context(call, &values).warn_decision(
+                    timing,
+                    effect,
+                    None,
+                    &[],
+                    &["invalid call arguments".to_owned()],
+                );
+            })?;
+        values["arguments"] = Value::Object(arguments);
+        Ok(values)
     }
 
     fn context<'a>(&'a self, call: &'a CapabilityCall, values: &'a Value) -> CheckContext<'a> {
@@ -328,9 +356,7 @@ impl ExecutorHooks<'_> {
 #[tonic::async_trait]
 impl HookRuntime for ExecutorHooks<'_> {
     async fn stop(&self) {
-        if self.runtime.is_cancelled(&self.node.plan_id).await
-            || self.completed.is_some_and(|completed| *completed.borrow())
-        {
+        if self.runtime.is_cancelled(&self.node.plan_id).await || self.execution_completed() {
             return;
         }
         let Some(stopped) = self.stopped else { return };
@@ -339,6 +365,10 @@ impl HookRuntime for ExecutorHooks<'_> {
         self.runtime
             .stop_for_sentinel(&self.node.plan_id, stopped)
             .await;
+    }
+
+    fn execution_completed(&self) -> bool {
+        self.completed.is_some_and(|completed| *completed.borrow())
     }
 
     async fn cancelled(&self) {
@@ -357,25 +387,29 @@ impl HookRuntime for ExecutorHooks<'_> {
         }
     }
 
-    async fn call(&self, capability: &str) -> Result<(), HookError> {
-        if self.depth >= 8 {
-            return Err(HookError::Runtime(
-                "capability hook nesting exceeds 8 calls".into(),
-            ));
-        }
-        let corrective;
-        let runtime = match self.stopped {
-            Some(owner)
-                if owner.load(Ordering::Acquire)
-                    && self.runtime.corrective_deadline().is_none() =>
-            {
-                corrective = self.runtime.for_corrective_calls(owner);
-                &corrective
+    async fn call_after_stop(&self, capability: &str) -> Result<(), HookError> {
+        if let Some(owner) = self.stopped
+            && owner.load(Ordering::Acquire)
+            && self.runtime.corrective_deadline().is_none()
+        {
+            let runtime = self.runtime.for_corrective_calls(owner);
+            return ExecutorHooks {
+                runtime: &runtime,
+                ..*self
             }
-            _ => self.runtime,
-        };
+            .call(capability)
+            .await;
+        }
+        self.call(capability).await
+    }
+
+    async fn call(&self, capability: &str) -> Result<(), HookError> {
+        let failed =
+            |reason: &str| HookError::Runtime(format!("hook capability '{capability}': {reason}"));
+        if self.depth >= 8 {
+            return Err(failed("nesting exceeds 8 calls"));
+        }
         let hooks = ExecutorHooks {
-            runtime,
             depth: self.depth + 1,
             ..*self
         };
@@ -383,22 +417,22 @@ impl HookRuntime for ExecutorHooks<'_> {
         let providers = tokio::select! {
             biased;
             _ = hooks.cancelled() => {
-                return Err(HookError::Runtime("capability hook cancelled".into()));
+                return Err(failed("cancelled"));
             }
             result = tokio::time::timeout(
                 ATLAS_CONTROL_TIMEOUT,
                 atlas.query_capabilities("", capability, robonix_atlas::pb::Transport::Mcp),
             ) => result
-                .map_err(|_| HookError::Runtime("resolve hook capability timed out".into()))?
-                .map_err(|error| HookError::Runtime(format!("resolve hook capability: {error:#}")))?,
+                .map_err(|_| failed("discovery timed out"))?
+                .map_err(|_| failed("discovery failed"))?,
         };
         let providers: Vec<_> = providers
             .into_iter()
             .filter(|provider| !provider.capabilities.is_empty())
             .collect();
         if providers.len() != 1 {
-            return Err(HookError::Runtime(format!(
-                "hook capability '{capability}' requires exactly one provider, found {}",
+            return Err(failed(&format!(
+                "requires exactly one provider, found {}",
                 providers.len()
             )));
         }
@@ -411,35 +445,33 @@ impl HookRuntime for ExecutorHooks<'_> {
         let before = hooks
             .on_arrival(&call)
             .await
-            .map_err(|error| HookError::Runtime(error.to_string()))?;
+            .map_err(|_| failed("invalid corrective call arguments"))?;
         if before.effect == Effect::Deny {
-            return Err(HookError::Runtime(format!(
-                "hook capability '{capability}' denied: {}",
-                check_error(&before).unwrap_or_else(|| {
-                    if before.messages.is_empty() {
-                        "requirements were not satisfied".into()
-                    } else {
-                        before.messages.join("\n")
-                    }
-                })
-            )));
+            let reason =
+                decision_reason(&before).unwrap_or_else(|| "policy denied dispatch".into());
+            return Err(failed(&format!("denied: {reason}")));
         }
-        let (result, _, _) = hooks.on_execution(&call, before.admission_id, None).await;
+        let (result, state, stop_reason) =
+            hooks.on_execution(&call, before.admission_id, None).await;
         // Nested corrective calls follow the same explicit completion path as plan calls.
         let after = hooks
             .on_complete(&call, before.admission_id, result.success)
             .await
-            .map_err(|error| HookError::Runtime(error.to_string()))?;
+            .map_err(|_| failed("invalid corrective call arguments"))?;
         if !result.success {
-            return Err(HookError::Runtime(format!(
-                "hook capability '{capability}' failed: {}",
-                result.error
-            )));
+            let reason = if state == RtdlNodeStateEnum::Canceled as u32 {
+                if stop_reason.is_empty() {
+                    "cancelled".into()
+                } else {
+                    format!("stopped: {stop_reason}")
+                }
+            } else {
+                "execution failed".into()
+            };
+            return Err(failed(&reason));
         }
-        if let Some(error) = check_error(&after) {
-            return Err(HookError::Runtime(format!(
-                "hook capability after check failed: {error}"
-            )));
+        if let Some(error) = decision_reason(&after) {
+            return Err(failed(&format!("after check failed: {error}")));
         }
         Ok(())
     }
@@ -474,21 +506,31 @@ pub fn feedback(result: &EnforcementResult) -> Value {
     serde_json::json!({"effect":result.effect, "messages":result.messages, "calls":calls, "reports":reports})
 }
 
-fn check_error(result: &EnforcementResult) -> Option<String> {
-    result.reports.iter().find_map(|report| {
-        report
-            .evaluation
-            .as_ref()
-            .err()
-            .map(ToString::to_string)
-            .or_else(|| {
-                report
-                    .enforcement
-                    .as_ref()
-                    .and_then(|result| result.as_ref().err())
-                    .map(ToString::to_string)
-            })
-    })
+/// Nested decisions carry policy facts and explicit reports back to the calling rule.
+fn decision_reason(result: &EnforcementResult) -> Option<String> {
+    let failure = result.reports.iter().find_map(|report| {
+        let cause = match (&report.evaluation, &report.enforcement) {
+            (Err(error), _) => error.summary(),
+            (_, Some(Err(error))) => error.to_string(),
+            _ => return None,
+        };
+        Some(format!("rule '{}': {cause}", report.rule))
+    });
+    let mut reason = failure.or_else(|| {
+        let report = result
+            .reports
+            .iter()
+            .find(|report| matches!(report.enforcement, Some(Ok(Effect::Deny | Effect::Stop))))?;
+        Some(format!(
+            "rule '{}' requirements were not satisfied",
+            report.rule
+        ))
+    })?;
+    for message in &result.messages {
+        reason.push('\n');
+        reason.push_str(message);
+    }
+    Some(reason)
 }
 
 pub(crate) async fn resolve_session_identity(

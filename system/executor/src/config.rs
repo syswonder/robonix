@@ -9,7 +9,7 @@ use clap::Parser;
 use robonix_sentinel::interpreter::adapter::strategy::StrategyConfig;
 use serde::Deserialize;
 use std::collections::HashSet;
-use std::net::SocketAddr;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 
 pub const DEFAULT_EXECUTOR_PROVIDER_ID: &str = "executor";
@@ -86,6 +86,10 @@ pub struct Args {
     /// the Python API / liaison use) as an alias; see `env_atlas`.
     #[arg(long, env = "ROBONIX_ATLAS_ENDPOINT")]
     pub atlas: Option<String>,
+
+    /// Private boot notification written after Atlas acknowledges activation.
+    #[arg(long, hide = true)]
+    pub ready_file: Option<PathBuf>,
 
     /// Address the SystemExecutor gRPC service binds to.
     #[arg(long, env = "ROBONIX_EXECUTOR_LISTEN")]
@@ -268,6 +272,16 @@ impl ExecutorConfig {
     }
 }
 
+/// Use a dialable address of the same family when binding all interfaces.
+pub fn advertised_endpoint(listen_addr: SocketAddr) -> SocketAddr {
+    let ip = match listen_addr.ip() {
+        IpAddr::V4(ip) if ip.is_unspecified() => IpAddr::V4(Ipv4Addr::LOCALHOST),
+        IpAddr::V6(ip) if ip.is_unspecified() => IpAddr::V6(Ipv6Addr::LOCALHOST),
+        ip => ip,
+    };
+    SocketAddr::new(ip, listen_addr.port())
+}
+
 fn default_sentinel_listen(listen: &str) -> Result<SocketAddr> {
     let address: std::net::SocketAddr = listen
         .parse()
@@ -387,6 +401,7 @@ mod tests {
 
     fn args(config_json: Option<&str>) -> Args {
         Args {
+            ready_file: None,
             atlas: None,
             listen: None,
             sentinel_listen: None,
