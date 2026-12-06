@@ -198,7 +198,7 @@ impl AtlasFixture {
             axum::serve(listener, router).await.unwrap();
         }));
         self.register("mcp", true).await;
-        for name in ["value", "scalar", "error", "slow", "timed", "recovering"] {
+        for name in ["value", "scalar", "error", "slow", "recovering"] {
             self.registry
                 .declare(
                     "mcp",
@@ -256,10 +256,6 @@ impl rmcp::ServerHandler for McpHandler {
                 "reading":42, "ratio":1.5, "ready":true, "label":"42", "nil":null, "items":[]
             })),
             "scalar" => CallToolResult::success(vec![Content::text("42")]),
-            "timed" => {
-                sleep(Duration::from_millis(30)).await;
-                CallToolResult::structured(serde_json::json!({"ready":true}))
-            }
             "recovering" => CallToolResult::structured(serde_json::json!({"ready":count == 2})),
             "error" => CallToolResult::error(vec![Content::text("sensor unavailable")]),
             "slow" => {
@@ -272,32 +268,61 @@ impl rmcp::ServerHandler for McpHandler {
 }
 
 #[tokio::test]
-async fn while_checks_use_measured_intervals_and_reacquire_until_recovery() {
+async fn while_checks_skip_missed_ticks_and_keep_each_calls_schedule() {
+    let fixture = AtlasFixture::new().await;
+    let interpreter = fixture.interpreter(
+        r#"trigger r while A interval 0.25;
+        rule r { require false; enforce call "robot/stop"; }"#,
+    );
+    tokio::time::pause();
+    let runtime = BlockingHook::default();
+    let context = check_context("plan", "slow", "A", &Value::Null);
+    let start = Instant::now();
+    let checks = interpreter.on_execution(context, &runtime);
+    tokio::pin!(checks);
+    let slow_hook = async {
+        runtime.entered.notified().await;
+        assert!(start.elapsed() < Duration::from_millis(10));
+        let other = BlockingHook::default();
+        other.release.notify_one();
+        let independent = interpreter.on_execution(
+            CheckContext {
+                call_id: "other",
+                ..context
+            },
+            &other,
+        );
+        tokio::pin!(independent);
+        assert_eq!(independent.next().await.unwrap().effect, Effect::Allow);
+        tokio::time::sleep_until(start + Duration::from_millis(810)).await;
+        runtime.release.notify_one();
+    };
+    let (first, ()) = tokio::join!(checks.next(), slow_hook);
+    assert_eq!(first.unwrap().effect, Effect::Allow);
+    // The hook crossed the 250, 500 and 750 ms ticks. The next is at 1000 ms.
+    assert!(
+        tokio::time::timeout_at(start + Duration::from_millis(990), checks.next())
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        tokio::time::timeout_at(start + Duration::from_millis(1010), checks.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .effect,
+        Effect::Allow
+    );
+}
+
+#[tokio::test]
+async fn while_checks_reacquire_until_recovery() {
     let mut fixture = AtlasFixture::new().await;
     fixture.serve_mcp().await;
+    let context = check_context("plan", "call", "robot/move", &Value::Null);
     let interpreter = fixture.interpreter(
         r#"
-        trigger r while "robot/move";
-        rule r { input from "sensor/timed" select boolean ready = ready;
-            require ready; enforce stop; }
-    "#,
-    );
-    let values = Value::Null;
-    let context = check_context("plan", "call", "robot/move", &values);
-    let checks = interpreter.on_execution(context, &());
-    tokio::pin!(checks);
-    let started = Instant::now();
-    assert_eq!(checks.next().await.unwrap().effect, Effect::Allow);
-    let elapsed = started.elapsed();
-    assert!(timeout(elapsed * 2, checks.next()).await.is_err());
-    assert_eq!(fixture.calls.load(Ordering::SeqCst), 1);
-    assert_eq!(checks.next().await.unwrap().effect, Effect::Allow);
-    assert_eq!(fixture.calls.load(Ordering::SeqCst), 2);
-
-    fixture.calls.store(0, Ordering::SeqCst);
-    let interpreter = fixture.interpreter(
-        r#"
-        trigger r while "robot/move" interval 1;
+        trigger r while "robot/move" interval 0.1;
         rule r { input from "sensor/recovering" select boolean ready = ready;
             require ready; enforce report "unsafe"; }
     "#,

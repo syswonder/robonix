@@ -80,8 +80,14 @@ manifest mapping disables strategies configured in YAML.
 
 A `before` rule can deny dispatch. Executor starts a monitor only for calls
 that match a `while` trigger, including `while always`.
-The trigger's `interval` factor (default 5) multiplies the rule's average check time.
+The first check is due when the call starts. The trigger's `interval` is a period
+in seconds (default 5). For example, `interval 0.2` schedules checks every 200 ms.
+If a check or its hooks run past a scheduled tick, the monitor skips that tick.
+When migrating a policy that used a multiplier, choose a period for each rule.
 A `stop`, an unavailable while check, or a failed while hook cancels the plan.
+Executor requests cancellation of in-flight async MCP calls through `cancel`
+and checks `status` for confirmation. A synchronous MCP call already in progress
+can run to completion after `stop`.
 When a rule combines `stop` and `call`, the plan stops first. Its corrective
 call has five seconds to finish and a later cancellation interrupts it.
 An `after` rule runs only on success and reports violations in node feedback.

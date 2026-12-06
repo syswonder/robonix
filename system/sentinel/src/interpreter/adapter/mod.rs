@@ -386,7 +386,7 @@ impl InputAdapter {
         let mut values = context::bind(rule, context, names)?;
         for (name, value) in &values {
             logging::log(
-                Level::Info,
+                Level::Debug,
                 format!(
                     "[sentinel] check_id={check_id} rule={:?} context={name:?} value={:?}",
                     rule.name.0,
@@ -437,7 +437,7 @@ impl InputAdapter {
             for selected in acquired.fields {
                 let name = selected.field.name().0.as_str();
                 logging::log(
-                    Level::Info,
+                    Level::Debug,
                     format!(
                         "[sentinel] check_id={check_id} rule={:?} input={name:?} source={:?} value={:?} age_s={:?} maxage_s={:?}",
                         rule.name.0,

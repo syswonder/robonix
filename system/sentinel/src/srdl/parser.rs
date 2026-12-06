@@ -10,6 +10,7 @@ use nom::error::{ErrorKind as NomErrorKind, ParseError};
 use nom::multi::separated_list1;
 use nom::sequence::preceded;
 use nom::{Input, Parser};
+use std::time::Duration;
 
 pub type IResult<'a, Output> = nom::IResult<Tokens<'a>, Output, Error>;
 
@@ -469,13 +470,14 @@ fn trigger_clause(input: Tokens<'_>) -> IResult<'_, TriggerClause> {
                 )));
             }
             let start = input.take_from(1);
-            let (rest, interval) = number_literal(start.clone())?;
-            if interval <= 0.0 {
-                return Err(Err::Error(expected(&start, "a positive interval factor")));
-            }
+            let (rest, seconds) = number_literal(start.clone())?;
+            let interval = Duration::try_from_secs_f64(seconds)
+                .ok()
+                .filter(|period| !period.is_zero())
+                .ok_or_else(|| Err::Error(expected(&start, "a positive duration in seconds")))?;
             (rest, interval)
         } else {
-            (input, 5.0)
+            (input, Duration::from_secs(5))
         };
     Ok((
         input,

@@ -566,8 +566,14 @@ fn parses_while_intervals_and_stop_and_rejects_invalid_intervals() {
     )
     .unwrap();
     assert_eq!(program.triggers[0].timing, TriggerTiming::While);
-    assert_eq!(program.triggers[0].interval, 5.0);
-    assert_eq!(program.triggers[1].interval, 2.5);
+    assert_eq!(
+        program.triggers[0].interval,
+        std::time::Duration::from_secs(5)
+    );
+    assert_eq!(
+        program.triggers[1].interval,
+        std::time::Duration::from_millis(2500)
+    );
     assert_eq!(program.rules[0].enforce.hooks[0], EnforceBehavior::Stop);
     for clause in [
         "trigger r before A interval 2;",
@@ -575,6 +581,8 @@ fn parses_while_intervals_and_stop_and_rejects_invalid_intervals() {
         "trigger r while A interval 0;",
         "trigger r while A interval -2;",
         "trigger r while A interval 1e999;",
+        "trigger r while A interval 1e100;",
+        "trigger r while A interval 1e-12;",
         "trigger r while A interval;",
     ] {
         assert!(parse(clause).is_err(), "{clause}");

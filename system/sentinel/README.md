@@ -1,14 +1,19 @@
 # Sentinel
 
-Sentinel checks rules written in the Sentinel Rule Description Language (SRDL)
-around Executor capability calls. A `before`
-rule can deny dispatch, a `while` rule can stop the running plan, and an `after`
+Sentinel enforces rules written in the Sentinel Rule Description Language (SRDL)
+only on calls dispatched by Executor. Other Atlas consumers can call a provider
+directly without going through these checks.
+
+A `before` rule can deny dispatch, a `while` rule can stop the running plan, and an `after`
 rule can report a violation after a successful call. Only Executor-managed calls whose
 contract ID appears on either side of an `exclude` declaration reserve an exclusion
 admission. Before rules can also check the robot's observed state.
 Sentinel skips each `before` or `after` check unless a trigger for that phase
 matches the call's contract ID or targets `always`.
 Executor monitors a running call when a `while` trigger matches its contract ID or targets `always`.
+The first `while` check is due at call start. `interval` sets the period in seconds
+(default 5). Each call has its own schedule. A rule finishes its check and hooks
+before its next check, skipping any ticks it missed.
 
 Sentinel is disabled by default. Set `system.executor.sentinel_rules` to the SRDL file. Executor loads it at
 startup. To use `Summarize`, configure its endpoint, model, and dedicated API
@@ -59,3 +64,6 @@ Set `SENTINEL_SUMMARIZE_BASE_URL` to an HTTPS endpoint or a loopback HTTP server
 The five-second rule evaluation deadline includes time spent waiting for a free evaluation slot.
 Each matched check receives a `check_id` before it enters the queue. Its start,
 evaluation errors, and final decision use the same ID, including on timeout or cancellation.
+Set `SCRIBE_CONSOLE_LEVEL=debug` to see routine checks and `Allow` decisions.
+An explicit `report` on an allowed call is logged at Info. Evaluation errors,
+failed hooks, and `Deny` or `Stop` decisions are logged at Warn.

@@ -441,7 +441,7 @@ impl<'a> RuleEvaluator<'a> {
         }
         entry.retries += 1;
         logging::log(
-            robonix_scribe::Level::Info,
+            Level::Debug,
             format!(
                 "[sentinel] check_id={} rule={:?} freshness_retry={}",
                 call.check_id, self.program.rules[key.1].name.0, entry.retries,
@@ -553,7 +553,7 @@ pub(super) fn evaluate(
                 source,
             })?;
         logging::log(
-            Level::Info,
+            Level::Debug,
             format!(
                 "[sentinel] check_id={check_id} rule={:?} require={} result={result:?}",
                 rule.name.0,

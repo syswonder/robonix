@@ -242,8 +242,8 @@ pub struct TriggerClause {
     pub timing: TriggerTiming,
     /// Alternative selectors; any match applies all named rules to the call.
     pub capabilities: Vec<TriggerTarget>,
-    /// Multiplier of average check duration for while checks; defaults to five.
-    pub interval: f64,
+    /// Period between scheduled while checks. Defaults to five seconds.
+    pub interval: std::time::Duration,
 }
 
 /// The capability lifecycle event that starts an independent rule check.

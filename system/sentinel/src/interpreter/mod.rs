@@ -194,10 +194,9 @@ impl SrdlInterpreter {
                 () = ready => {}
             }
             let rule = next.unwrap();
-            let started = Instant::now();
             // Await one due rule at a time so checks for this invocation never overlap.
             let mut builder = EnforcementBuilder::default();
-            let (check_id, elapsed) = self
+            let check_id = self
                 .evaluate(
                     &context,
                     runtime,
@@ -210,11 +209,12 @@ impl SrdlInterpreter {
             // A stop must reach execution before a corrective call can delay it.
             runtime.execute(&mut builder, TriggerTiming::While).await;
 
-            // Acquisition/evaluation cost sets a start-to-start interval for this rule.
-            rule.samples = rule.samples.saturating_add(1);
-            rule.average += (elapsed.as_secs_f64() - rule.average) / rule.samples as f64;
-            let delay = Duration::try_from_secs_f64(rule.interval * rule.average.max(1e-9)).ok();
-            match delay.and_then(|delay| started.checked_add(delay)) {
+            // Keep the original cadence and skip ticks missed during evaluation or hooks.
+            let now = Instant::now();
+            let elapsed = now.duration_since(rule.next);
+            let remainder =
+                Duration::from_nanos_u128(elapsed.as_nanos() % rule.interval.as_nanos());
+            match now.checked_add(rule.interval - remainder) {
                 Some(next) => rule.next = next,
                 None => {
                     builder.error(
@@ -283,7 +283,7 @@ impl SrdlInterpreter {
         if rules.is_empty() {
             return None;
         }
-        let (check_id, _) = self
+        let check_id = self
             .evaluate(
                 context,
                 runtime,
@@ -306,11 +306,10 @@ impl SrdlInterpreter {
         rules: Vec<usize>,
         violated: &mut BTreeSet<usize>,
         builder: &mut EnforcementBuilder,
-    ) -> (u64, Duration) {
-        let started = tokio::time::Instant::now();
+    ) -> u64 {
         let check_id = NEXT_CHECK_ID.fetch_add(1, Ordering::Relaxed);
         logging::log(
-            Level::Info,
+            Level::Debug,
             format!(
                 "[sentinel] check_id={check_id} plan_id={:?} call_id={:?} timing={timing:?} capability={:?} consumer={:?} triggered_rules={:?}",
                 context.plan_id,
@@ -332,8 +331,7 @@ impl SrdlInterpreter {
             Ok(results) => self.enforcer.enforce(results, timing, builder, violated),
             Err(error) => builder.error(error, timing),
         }
-        // The measured cost excludes corrective calls, which execute after this stage.
-        (check_id, started.elapsed())
+        check_id
     }
 
     /// Correlate lifecycle reports without logging bound strings.
@@ -341,7 +339,11 @@ impl SrdlInterpreter {
         for report in &decision.reports {
             match &report.evaluation {
                 Ok(result) => logging::log(
-                    Level::Info,
+                    if matches!(report.enforcement, Some(Err(_))) {
+                        Level::Warn
+                    } else {
+                        Level::Debug
+                    },
                     format!(
                         "[sentinel] check_id={check_id} rule={:?} timing={:?} result={} requirements={:?} enforcement={:?}",
                         report.rule,
@@ -370,7 +372,11 @@ impl SrdlInterpreter {
             }
         }
         logging::log(
-            Level::Info,
+            match decision.effect {
+                Effect::Allow if decision.messages.is_empty() => Level::Debug,
+                Effect::Allow => Level::Info,
+                Effect::Deny | Effect::Stop => Level::Warn,
+            },
             format!(
                 "[sentinel] check_id={check_id} decision={:?} messages={:?}",
                 decision.effect, decision.messages
@@ -387,23 +393,20 @@ struct WhileChecks {
     violated: BTreeSet<usize>,
 }
 
-/// Timing measurements for one repeatedly evaluated rule.
+/// Fixed schedule for one while rule during this invocation.
 struct WhileRule {
     /// Source rule index passed to the existing evaluator.
     index: usize,
-    /// Factor applied to this rule's average check duration.
-    interval: f64,
+    /// Period between scheduled starts.
+    interval: Duration,
     /// Earliest next start; checks for one invocation never overlap.
     next: Instant,
-    /// Arithmetic mean of completed acquisition and evaluation durations, in seconds.
-    average: f64,
-    /// Number of measurements contributing to the mean.
-    samples: u64,
 }
 
 impl WhileChecks {
     /// Build fresh timing and recovery history from the statically checked trigger associations.
     fn new(program: &Program, capability: &str) -> Self {
+        let start = Instant::now();
         let rules = program
             .rules
             .iter()
@@ -420,9 +423,7 @@ impl WhileChecks {
                     .map(|trigger| WhileRule {
                         index,
                         interval: trigger.interval,
-                        next: Instant::now(),
-                        average: 0.0,
-                        samples: 0,
+                        next: start,
                     })
             })
             .collect();
