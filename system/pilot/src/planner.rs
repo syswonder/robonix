@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: MulanPSL-2.0
 // Author: wheatfox <wheatfox17@icloud.com>
 //
+use crate::channel::{self, CapabilityChannel, ResponseStream};
 use crate::discovery::{self, llm_name};
 use crate::history;
 use crate::memory;
-use crate::pb::contracts::robonix_system_executor_control_plan_client::RobonixSystemExecutorControlPlanClient;
-use crate::pb::contracts::robonix_system_executor_execute_client::RobonixSystemExecutorExecuteClient;
-use crate::pb::contracts::robonix_system_executor_execute_stream_client::RobonixSystemExecutorExecuteStreamClient;
-use crate::pb::contracts::robonix_system_executor_list_active_plans_client::RobonixSystemExecutorListActivePlansClient;
 use crate::pb::executor::rtdl_event::RtdlEventEnum;
-use crate::pb::executor::{ControlPlanRequest, ListActivePlansRequest};
+use crate::pb::executor::{
+    ControlPlanRequest, ControlPlanResponse, ExecuteStreamInput, ListActivePlansRequest,
+    ListActivePlansResponse, RtdlEvent, SystemExecutorControlPlan, SystemExecutorExecute,
+    SystemExecutorExecuteStream, SystemExecutorListActivePlans,
+};
 use crate::pb::pilot::rtdl_node_state::RtdlNodeStateEnum;
 use crate::pb::pilot::{
     BatchResult, CapabilityCall, CapabilityCallResult, PilotEvent, Plan, RtdlNodeState,
@@ -27,32 +28,201 @@ use crate::vlm::{Message, ReplyShape, VlmClient, VlmStreamItem};
 use anyhow::{Context, Result};
 use futures_util::StreamExt;
 use robonix_atlas::client::AtlasClient;
+use robonix_atlas::client::channel::ChannelContract;
 use robonix_atlas::pb as atlas_pb;
 use robonix_scribe::{debug, info, warn};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::LazyLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
-use tokio::sync::{mpsc, watch};
-use tonic::Request;
-use tonic::transport::Channel;
+use tokio::sync::{Mutex, TryAcquireError, mpsc, watch};
 use uuid::Uuid;
 
-/// gRPC client for executor's plan-dispatch contract. Pilot only ever calls
-/// `Execute(Plan)` — discovery happens directly against atlas now.
+/// Keeps calls for a turn on the same Executor, including out-of-band cancellation.
 pub struct ExecutorConn {
-    /// Submits RTDL nodes while model output is still arriving.
-    pub streaming: RobonixSystemExecutorExecuteStreamClient<Channel>,
-    /// Executes complete plans for internal context probes.
-    pub graph: RobonixSystemExecutorExecuteClient<Channel>,
-    /// Cancels submitted plans independently of their execution streams.
-    pub control: RobonixSystemExecutorControlPlanClient<Channel>,
-    /// Reads active plan state for the next planning request.
-    pub active: RobonixSystemExecutorListActivePlansClient<Channel>,
+    /// Atlas client that tracks the execution of each call.
+    pub atlas: AtlasClient,
+    /// Pilot instance responsible for the calls.
+    pub consumer_id: String,
+    /// Executor instance selected for the turn.
+    pub provider_id: String,
+    /// Atlas registration that owns plans and may receive the turn's credential.
+    pub registration_id: String,
     /// Credential for this request's Executor plan submissions and cancellations.
     pub auth_session_token: String,
+    /// Capability bindings retained for this turn and shared with its live streams.
+    pub(crate) channels: Mutex<ExecutorChannels>,
+}
+
+type Cached<C> = Option<Arc<CapabilityChannel<C>>>;
+
+/// Owns the Executor capability connections opened by a turn.
+#[derive(Default)]
+pub(crate) struct ExecutorChannels {
+    /// Reusable connection for complete plan submissions, including context probes.
+    execute: Cached<SystemExecutorExecute>,
+    /// Reusable connection for incremental RTDL submissions.
+    execute_stream: Cached<SystemExecutorExecuteStream>,
+    /// Channels retained for cancellation while earlier control calls finish.
+    control_plan: Vec<Arc<CapabilityChannel<SystemExecutorControlPlan>>>,
+    /// Active-plan snapshot queried before each planning request.
+    list_active_plans: Cached<SystemExecutorListActivePlans>,
+}
+
+async fn release_idle<C: ChannelContract>(slot: &mut Cached<C>) -> bool {
+    if slot.as_ref().is_some_and(cached_channel_idle)
+        && let Some(channel) = slot.take()
+    {
+        match channel.close().await {
+            Ok(()) => return true,
+            Err(error) => warn!("[pilot] release idle '{}': {error:#}", C::ID),
+        }
+    }
+    false
+}
+
+async fn release_idle_control(channels: &mut ExecutorChannels) -> bool {
+    // Keep one idle control Channel ready if Atlas goes offline.
+    let spare = channels
+        .control_plan
+        .iter()
+        .enumerate()
+        .filter(|(_, channel)| cached_channel_idle(channel))
+        .skip(1)
+        .last();
+    if let Some((index, _)) = spare {
+        return release_idle(&mut Some(channels.control_plan.swap_remove(index))).await;
+    }
+    false
+}
+
+fn cached_channel_idle<C: ChannelContract>(channel: &Arc<CapabilityChannel<C>>) -> bool {
+    // A checkout can precede the call, and a timed-out caller can leave work running.
+    Arc::strong_count(channel) == 1 && !channel.has_active_call()
+}
+
+impl ExecutorConn {
+    pub(crate) async fn connect<C: ChannelContract>(&self) -> Result<CapabilityChannel<C>> {
+        let channel = channel::connect(&self.atlas, &self.consumer_id, &self.provider_id).await?;
+        self.validate_provider().await?;
+        Ok(channel)
+    }
+
+    async fn validate_provider(&self) -> Result<()> {
+        // Atlas can replace a provider under the same ID while a turn is in progress.
+        let current = self
+            .atlas
+            .clone()
+            .query_capabilities(&self.provider_id, "", atlas_pb::Transport::Unspecified)
+            .await?;
+        anyhow::ensure!(
+            current
+                .iter()
+                .any(|provider| provider.registration_id == self.registration_id),
+            "Executor '{}' registration changed during the turn",
+            self.provider_id
+        );
+        Ok(())
+    }
+
+    async fn cached<C: ChannelContract>(
+        &self,
+        channels: &mut ExecutorChannels,
+        slot: fn(&mut ExecutorChannels) -> &mut Cached<C>,
+    ) -> Result<Arc<CapabilityChannel<C>>> {
+        if let Some(channel) = slot(channels)
+            && cached_channel_idle(channel)
+        {
+            return Ok(channel.clone());
+        }
+        let channel = self.connect_cached(channels).await?;
+        slot(channels).get_or_insert_with(|| channel.clone());
+        Ok(channel)
+    }
+
+    async fn connect_cached<C: ChannelContract>(
+        &self,
+        channels: &mut ExecutorChannels,
+    ) -> Result<Arc<CapabilityChannel<C>>> {
+        let channel = match self.connect::<C>().await {
+            Err(error)
+                if error.downcast_ref::<TryAcquireError>().is_some()
+                    && (release_idle(&mut channels.list_active_plans).await
+                        || release_idle(&mut channels.execute).await
+                        || release_idle(&mut channels.execute_stream).await
+                        || release_idle_control(channels).await) =>
+            {
+                self.connect::<C>().await?
+            }
+            result => result?,
+        };
+        Ok(Arc::new(channel))
+    }
+
+    pub(crate) async fn control_plan(
+        &self,
+        request: ControlPlanRequest,
+    ) -> Result<ControlPlanResponse> {
+        let channel = self
+            .control_channel(&mut *self.channels.lock().await)
+            .await?;
+        channel.call(request).await
+    }
+
+    async fn control_channel(
+        &self,
+        channels: &mut ExecutorChannels,
+    ) -> Result<Arc<CapabilityChannel<SystemExecutorControlPlan>>> {
+        if let Some(channel) = channels
+            .control_plan
+            .iter()
+            .find(|channel| cached_channel_idle(channel))
+        {
+            return Ok(channel.clone());
+        }
+        let control = self.connect_cached(channels).await?;
+        channels.control_plan.push(control.clone());
+        Ok(control)
+    }
+
+    async fn active_plans(
+        &self,
+        request: ListActivePlansRequest,
+    ) -> Result<ListActivePlansResponse> {
+        let channel = self
+            .cached(&mut *self.channels.lock().await, |channels| {
+                &mut channels.list_active_plans
+            })
+            .await?;
+        channel.call(request).await
+    }
+
+    pub(crate) async fn execute(&self, plan: Plan) -> Result<ResponseStream<RtdlEvent>> {
+        self.validate_provider().await?;
+        let channel = self
+            .cached(&mut *self.channels.lock().await, |channels| {
+                &mut channels.execute
+            })
+            .await?;
+        channel.call_stream(plan).await
+    }
+
+    pub(crate) async fn execute_stream(
+        &self,
+        input: Pin<Box<dyn futures_util::Stream<Item = ExecuteStreamInput> + Send>>,
+    ) -> Result<ResponseStream<RtdlEvent>> {
+        self.validate_provider().await?;
+        let mut channels = self.channels.lock().await;
+        self.control_channel(&mut channels).await?;
+        let channel = self
+            .cached(&mut channels, |channels| &mut channels.execute_stream)
+            .await?;
+        drop(channels);
+        channel.call_stream(input).await
+    }
 }
 
 pub(crate) type CapabilityTarget = (String, String);
@@ -694,17 +864,14 @@ async fn cancel_forest_plans(executor: &mut ExecutorConn, forest: &HashMap<Strin
         .map(|(plan_id, _)| plan_id.clone())
         .collect();
     for target in targets {
-        let cancel = executor
-            .control
-            .control_plan(Request::new(ControlPlanRequest {
-                action: "cancel".to_string(),
-                plan_id: target.clone(),
-                wait_ms: 5_000,
-                session_token: executor.auth_session_token.clone(),
-            }));
+        let cancel = executor.control_plan(ControlPlanRequest {
+            action: "cancel".to_string(),
+            plan_id: target.clone(),
+            wait_ms: 5_000,
+            session_token: executor.auth_session_token.clone(),
+        });
         match tokio::time::timeout(std::time::Duration::from_secs(7), cancel).await {
             Ok(Ok(response)) => {
-                let response = response.into_inner();
                 if response.success {
                     info!("[pilot] canceled executor plan {target} on stop");
                 } else {
@@ -715,7 +882,7 @@ async fn cancel_forest_plans(executor: &mut ExecutorConn, forest: &HashMap<Strin
                 }
             }
             Ok(Err(error)) => {
-                warn!("[pilot] cancel executor plan {target} failed: {error}")
+                warn!("[pilot] cancel executor plan {target} failed: {error:#}")
             }
             Err(_) => warn!("[pilot] cancel executor plan {target} timed out"),
         }
@@ -797,13 +964,9 @@ async fn execute_meta_plan_op(executor: &mut ExecutorConn, op: &MetaPlanOp) -> R
         },
     };
     let timeout = Duration::from_millis(request.wait_ms.saturating_add(2_000).max(2_000));
-    let response = tokio::time::timeout(
-        timeout,
-        executor.control.control_plan(Request::new(request)),
-    )
-    .await
-    .context("Executor plan-control RPC timed out")??
-    .into_inner();
+    let response = tokio::time::timeout(timeout, executor.control_plan(request))
+        .await
+        .context("Executor plan-control RPC timed out")??;
     if !response.success {
         anyhow::bail!(response.error);
     }
@@ -960,12 +1123,9 @@ fn executor_active_snapshot(plans_json: Option<&str>) -> (String, Option<usize>)
 }
 
 async fn fetch_executor_active_snapshot(executor: &mut ExecutorConn) -> (String, Option<usize>) {
-    let request = executor
-        .active
-        .list_active_plans(Request::new(ListActivePlansRequest::default()));
+    let request = executor.active_plans(ListActivePlansRequest::default());
     match tokio::time::timeout(Duration::from_secs(2), request).await {
         Ok(Ok(response)) => {
-            let response = response.into_inner();
             if response.success {
                 executor_active_snapshot(Some(&response.plans_json))
             } else {
@@ -977,7 +1137,7 @@ async fn fetch_executor_active_snapshot(executor: &mut ExecutorConn) -> (String,
             }
         }
         Ok(Err(error)) => {
-            warn!("[pilot/state] Executor active-plan query failed: {error}");
+            warn!("[pilot/state] Executor active-plan query failed: {error:#}");
             executor_active_snapshot(None)
         }
         Err(_) => {
@@ -1704,14 +1864,14 @@ pub async fn run_turn(
                 biased;
                 _ = term_signal.changed() => {
                     drop(stream);
-                    if let Err(error) = live.cancel(&mut executor.control, &executor.auth_session_token).await { warn!("[pilot/stream] abort cleanup: {error:#}"); }
+                    if let Err(error) = live.cancel(executor).await { warn!("[pilot/stream] abort cleanup: {error:#}"); }
                     publish_stream(live, forest, history, tx, &session_id).await;
                     return_interrupted!(&forest.trees);
                 }
                 steer = steer_rx.recv(), if !steer_rx.is_closed() => {
                     if let Some(task) = steer {
                         drop(stream);
-                        let cleanup = live.cancel(&mut executor.control, &executor.auth_session_token).await;
+                        let cleanup = live.cancel(executor).await;
                         publish_stream(live, forest, history, tx, &session_id).await;
                         append_steer(task, history, tasks);
                         cleanup?;
@@ -1726,7 +1886,7 @@ pub async fn run_turn(
                             if live.remember(event) { execution_failed = true; break; }
                         }
                         Ok(None) => { live.transport_failed = true; stream_error = Some(anyhow::anyhow!("Executor EOF during generation")); break; }
-                        Err(error) => { live.transport_failed = true; stream_error = Some(error.into()); break; }
+                        Err(error) => { live.transport_failed = true; stream_error = Some(error); break; }
                     }
                 }
                 () = &mut idle => { stream.mark_timed_out(); stream_error = Some(anyhow::anyhow!("VLM stream idle timeout")); break; }
@@ -1744,7 +1904,7 @@ pub async fn run_turn(
                                 }
                             }
                             let submission = live.submit(messages, crate::stream_execution::SubmissionGuard {
-                                client: &mut executor.streaming, forbidden: &forbidden,
+                                executor, forbidden: &forbidden,
                                 revision: &forest.revision, expected_revision: planning_revision,
                             }).await;
                             if streamed_task.is_none() && !live.plan.nodes.is_empty() {
@@ -1763,7 +1923,7 @@ pub async fn run_turn(
                                 }
                                 Ok(Some(crate::stream_execution::SubmissionInterrupt::Stale)) => {
                                     drop(stream);
-                                    live.cancel(&mut executor.control, &executor.auth_session_token).await?;
+                                    live.cancel(executor).await?;
                                     should_plan = true;
                                     continue 'supervisor;
                                 }
@@ -1786,9 +1946,7 @@ pub async fn run_turn(
         drop(stream);
         if execution_failed {
             let failed_plan_id = live.plan.plan_id.clone();
-            let cleanup = live
-                .cancel(&mut executor.control, &executor.auth_session_token)
-                .await;
+            let cleanup = live.cancel(executor).await;
             let transport_failed = live.transport_failed;
             publish_stream(live, forest, history, tx, &session_id).await;
             cleanup?;
@@ -1840,9 +1998,7 @@ pub async fn run_turn(
         let (envelope, meta_op) = match generated {
             Ok(parsed) => parsed,
             Err(error) => {
-                let cleanup = live
-                    .cancel(&mut executor.control, &executor.auth_session_token)
-                    .await;
+                let cleanup = live.cancel(executor).await;
                 let retry = invalid_output
                     && cleanup.is_ok()
                     && (live.plan.plan_id.is_empty() || (live.complete && !live.transport_failed))
@@ -2635,10 +2791,12 @@ mod tests {
     #[cfg(target_os = "linux")]
     mod clock_faults {
         use super::super::*;
+        use crate::channel::test_support::{declare_executor, executor_conn, executor_registry};
         use crate::pb::contracts::robonix_system_executor_control_plan_server::{
             RobonixSystemExecutorControlPlan, RobonixSystemExecutorControlPlanServer,
         };
         use crate::pb::executor::ControlPlanResponse;
+        use tonic::Request;
 
         include!(concat!(
             env!("CARGO_MANIFEST_DIR"),
@@ -2662,132 +2820,136 @@ mod tests {
             }
         }
 
+        const CLOCK_TEST: &str =
+            "planner::tests::clock_faults::archival_clock_failure_cancels_running_executor_plan";
+
         #[test]
         fn archival_clock_failure_cancels_running_executor_plan() {
-            run_case(
-                "planner::tests::clock_faults::archival_clock_failure_cancels_running_executor_plan",
-                || {
-                    let directory = tempfile::tempdir().unwrap();
-                    std::env::set_current_dir(directory.path()).unwrap();
-                    tokio::runtime::Builder::new_current_thread()
-                        .enable_all()
-                        .build()
-                        .unwrap()
-                        .block_on(async {
-                            let listener =
-                                tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-                            let address = listener.local_addr().unwrap();
-                            let incoming =
-                                futures_util::stream::unfold(listener, |listener| async {
-                                    let stream = listener.accept().await.map(|(stream, _)| stream);
-                                    Some((stream, listener))
-                                });
-                            let (cancel_tx, mut cancel_rx) = mpsc::channel(1);
-                            let server = tokio::spawn(
-                                tonic::transport::Server::builder()
-                                    .add_service(atlas_pb::atlas_server::AtlasServer::new(
-                                        robonix_atlas::service::AtlasService::new(Arc::new(
-                                            robonix_atlas::service::AtlasRegistry::default(),
-                                        )),
-                                    ))
-                                    .add_service(RobonixSystemExecutorControlPlanServer::new(
-                                        Control(cancel_tx),
-                                    ))
-                                    .serve_with_incoming(incoming),
-                            );
-                            let channel = Channel::from_shared(format!("http://{address}"))
-                                .unwrap()
-                                .connect()
-                                .await
-                                .unwrap();
-                            let mut executor = ExecutorConn {
-                                streaming: RobonixSystemExecutorExecuteStreamClient::new(
-                                    channel.clone(),
-                                ),
-                                graph: RobonixSystemExecutorExecuteClient::new(channel.clone()),
-                                active: RobonixSystemExecutorListActivePlansClient::new(
-                                    channel.clone(),
-                                ),
-                                control: RobonixSystemExecutorControlPlanClient::new(channel),
-                                auth_session_token: "clock-test-token".into(),
-                            };
-                            let mut atlas =
-                                AtlasClient::connect(address.to_string()).await.unwrap();
-                            let vlm = VlmClient::new(&crate::config::VlmConfig {
-                                upstream: "http://127.0.0.1:1/v1".into(),
-                                api_key: String::new(),
-                                model: "unused".into(),
-                                reasoning_effort: None,
-                                catalog_id: None,
-                                context_window_tokens: None,
-                                api_format: "openai".into(),
-                            });
-                            let mut forest = SessionForest::default();
-                            forest.trees.insert(
-                                "running-plan".into(),
-                                TreeMeta {
-                                    description: "active work".into(),
-                                    control_only: false,
-                                    call_signatures: HashMap::new(),
-                                    steps: Vec::new(),
-                                    repeat_counts: HashMap::new(),
-                                },
-                            );
-                            let task = Task {
-                                session_id: "clock-error".into(),
-                                text: "continue working".into(),
-                                auth_session_token: executor.auth_session_token.clone(),
-                                ..Default::default()
-                            };
-                            let mut history = Vec::new();
-                            let mut tasks = TaskTable::default();
-                            let mut transcript =
-                                Transcript::new(&task.session_id, &history, &tasks);
-                            let (events, _events_rx) = mpsc::channel(8);
-                            let (_stop, stop_rx) = watch::channel(false);
-                            let (_steers, steer_rx) = mpsc::channel(1);
-                            mode(1);
-                            let result = tokio::time::timeout(
-                                Duration::from_secs(5),
-                                run_turn(
-                                    &task,
-                                    &mut history,
-                                    &mut tasks,
-                                    &mut forest,
-                                    &vlm,
-                                    &mut executor,
-                                    &mut atlas,
-                                    "clock-error-consumer",
-                                    &events,
-                                    stop_rx,
-                                    steer_rx,
-                                    Arc::new(AtomicU64::new(0)),
-                                    &HistoryBudget::new(None, "unavailable"),
-                                    &mut transcript,
-                                ),
-                            )
+            if std::env::var("ROBONIX_CLOCK_TEST_CHILD").as_deref() == Ok(CLOCK_TEST) {
+                run_case(CLOCK_TEST, exercise_clock_failure);
+                return;
+            }
+
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(async {
+                    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                    let address = listener.local_addr().unwrap().to_string();
+                    let registry = executor_registry().await;
+                    declare_executor::<SystemExecutorControlPlan>(&registry, &address).await;
+                    let (cancel_tx, mut cancel_rx) = mpsc::channel(1);
+                    let server = tokio::spawn(
+                        tonic::transport::Server::builder()
+                            .add_service(atlas_pb::atlas_server::AtlasServer::new(
+                                robonix_atlas::service::AtlasService::new(registry),
+                            ))
+                            .add_service(RobonixSystemExecutorControlPlanServer::new(Control(
+                                cancel_tx,
+                            )))
+                            .serve_with_incoming(tokio_stream::wrappers::TcpListenerStream::new(
+                                listener,
+                            )),
+                    );
+                    // Only Pilot's process sees the injected clock failure.
+                    tokio::task::spawn_blocking(move || {
+                        run_case_with_env(
+                            CLOCK_TEST,
+                            &[("ROBONIX_CLOCK_TEST_ATLAS", std::ffi::OsStr::new(&address))],
+                            exercise_clock_failure,
+                        );
+                    })
+                    .await
+                    .unwrap();
+                    let cancel = cancel_rx
+                        .try_recv()
+                        .expect("Pilot did not request cancellation");
+                    assert_eq!(cancel.action, "cancel");
+                    assert_eq!(cancel.plan_id, "running-plan");
+                    assert_eq!(cancel.session_token, "clock-test-token");
+                    assert_eq!(cancel.wait_ms, 5_000);
+                    server.abort();
+                });
+        }
+
+        fn exercise_clock_failure() {
+            let directory = tempfile::tempdir().unwrap();
+            std::env::set_current_dir(directory.path()).unwrap();
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(async {
+                    let mut atlas =
+                        AtlasClient::connect(std::env::var("ROBONIX_CLOCK_TEST_ATLAS").unwrap())
                             .await
                             .unwrap();
-                            mode(0);
-                            assert!(
-                                result
-                                    .unwrap_err()
-                                    .downcast_ref::<std::io::Error>()
-                                    .is_some()
-                            );
-                            let cancel = cancel_rx
-                                .try_recv()
-                                .expect("cancel must precede the turn error");
-                            assert_eq!(cancel.action, "cancel");
-                            assert_eq!(cancel.plan_id, "running-plan");
-                            assert_eq!(cancel.session_token, task.auth_session_token);
-                            assert_eq!(cancel.wait_ms, 5_000);
-                            assert!(forest.kill_pending.contains("running-plan"));
-                            server.abort();
-                            let _ = server.await;
-                        });
-                },
-            );
+                    let mut executor =
+                        executor_conn(atlas.clone(), "executor", "clock-test-token").await;
+                    let vlm = VlmClient::new(&crate::config::VlmConfig {
+                        upstream: "http://127.0.0.1:1/v1".into(),
+                        api_key: String::new(),
+                        model: "unused".into(),
+                        reasoning_effort: None,
+                        catalog_id: None,
+                        context_window_tokens: None,
+                        api_format: "openai".into(),
+                    });
+                    let mut forest = SessionForest::default();
+                    forest.trees.insert(
+                        "running-plan".into(),
+                        TreeMeta {
+                            description: "active work".into(),
+                            control_only: false,
+                            call_signatures: HashMap::new(),
+                            steps: Vec::new(),
+                            repeat_counts: HashMap::new(),
+                        },
+                    );
+                    let task = Task {
+                        session_id: "clock-error".into(),
+                        text: "continue working".into(),
+                        auth_session_token: executor.auth_session_token.clone(),
+                        ..Default::default()
+                    };
+                    let mut history = Vec::new();
+                    let mut tasks = TaskTable::default();
+                    let mut transcript = Transcript::new(&task.session_id, &history, &tasks);
+                    let (events, _events_rx) = mpsc::channel(8);
+                    let (_stop, stop_rx) = watch::channel(false);
+                    let (_steers, steer_rx) = mpsc::channel(1);
+                    mode(1);
+                    let result = tokio::time::timeout(
+                        Duration::from_secs(5),
+                        run_turn(
+                            &task,
+                            &mut history,
+                            &mut tasks,
+                            &mut forest,
+                            &vlm,
+                            &mut executor,
+                            &mut atlas,
+                            "clock-error-consumer",
+                            &events,
+                            stop_rx,
+                            steer_rx,
+                            Arc::new(AtomicU64::new(0)),
+                            &HistoryBudget::new(None, "unavailable"),
+                            &mut transcript,
+                        ),
+                    )
+                    .await
+                    .unwrap();
+                    mode(0);
+                    assert!(
+                        result
+                            .unwrap_err()
+                            .downcast_ref::<std::io::Error>()
+                            .is_some()
+                    );
+                    assert!(forest.kill_pending.contains("running-plan"));
+                });
         }
     }
 
@@ -3451,18 +3613,10 @@ mod tests {
 
     #[tokio::test]
     async fn fast_business_failure_during_generation_replans_with_real_results() {
+        use crate::channel::test_support::{declare_executor, executor_conn, executor_registry};
+        use crate::pb::executor::{SystemExecutorControlPlan, SystemExecutorExecuteStream};
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let registry = std::sync::Arc::new(robonix_atlas::service::AtlasRegistry::default());
-        registry
-            .register(
-                "executor",
-                atlas_pb::Kind::Service,
-                "robonix/system/executor",
-                "",
-                "",
-            )
-            .await
-            .unwrap();
+        let registry = executor_registry().await;
         registry
             .declare(
                 "executor",
@@ -3482,6 +3636,8 @@ mod tests {
         let execution = FastLeafExecutor::default();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
+        declare_executor::<SystemExecutorExecuteStream>(&registry, &address.to_string()).await;
+        declare_executor::<SystemExecutorControlPlan>(&registry, &address.to_string()).await;
         let incoming = futures_util::stream::unfold(listener, |listener| async {
             let stream = listener.accept().await.map(|(stream, _)| stream);
             Some((stream, listener))
@@ -3529,18 +3685,10 @@ mod tests {
             }
             while handlers.join_next().await.is_some() {}
         });
-        let channel = tonic::transport::Channel::from_shared(format!("http://{address}"))
-            .unwrap()
-            .connect()
+        let mut atlas = super::AtlasClient::connect(address.to_string())
             .await
             .unwrap();
-        let mut executor = super::ExecutorConn {
-            auth_session_token: "test-turn-token".into(),
-            streaming: super::RobonixSystemExecutorExecuteStreamClient::new(channel.clone()),
-            graph: super::RobonixSystemExecutorExecuteClient::new(channel.clone()),
-            control: super::RobonixSystemExecutorControlPlanClient::new(channel.clone()),
-            active: super::RobonixSystemExecutorListActivePlansClient::new(channel),
-        };
+        let mut executor = executor_conn(atlas.clone(), "executor", "test-turn-token").await;
         let vlm = crate::vlm::VlmClient::new(&crate::config::VlmConfig {
             upstream: format!("http://{model_address}"),
             api_key: String::new(),
@@ -3572,9 +3720,7 @@ mod tests {
                 &mut forest,
                 &vlm,
                 &mut executor,
-                &mut robonix_atlas::client::AtlasClient::connect(format!("http://{address}"))
-                    .await
-                    .unwrap(),
+                &mut atlas,
                 "pilot",
                 &tx,
                 term,
@@ -4098,6 +4244,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "build robonix-atlas and robonix-executor binaries before running"]
     async fn rtdl_controls_cross_the_executor_rpc_boundary() {
+        use futures_util::StreamExt;
         struct Processes(Vec<std::process::Child>);
         impl Drop for Processes {
             fn drop(&mut self) {
@@ -4140,7 +4287,7 @@ mod tests {
                 .spawn()
                 .unwrap(),
         );
-        let _atlas = robonix_atlas::client::AtlasClient::connect_with_retry(
+        let atlas = robonix_atlas::client::AtlasClient::connect_with_retry(
             format!("http://{atlas_address}"),
             100,
             Duration::from_millis(20),
@@ -4220,16 +4367,12 @@ mod tests {
             "conditions and loops",
         )
         .unwrap();
-        let mut stream = super::RobonixSystemExecutorExecuteClient::connect(endpoint)
-            .await
-            .unwrap()
-            .execute(tonic::Request::new(plan))
-            .await
-            .unwrap()
-            .into_inner();
+        let executor =
+            crate::channel::test_support::executor_conn(atlas, "executor-rtdl-test", "").await;
+        let mut stream = executor.execute(plan).await.unwrap();
         let mut outputs = Vec::new();
         let mut complete = false;
-        while let Some(event) = stream.message().await.unwrap() {
+        while let Some(event) = stream.next().await.transpose().unwrap() {
             if let Some(result) = event.node_state.and_then(|state| state.leaf_result) {
                 assert!(result.success, "{}", result.error);
                 outputs.push(result.output);

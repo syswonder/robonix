@@ -147,15 +147,19 @@ with ATLAS.connect_channel(
 | `channel.status(*, timeout=30.0)` / `channel.cancel(*, timeout=30.0)` | Query or cancel an async execution using its `run_id`. |
 | `channel.close(*, timeout=5.0)` / `with channel:` | Close communication and release the allocation after confirming termination; failed close raises and retains the handle. |
 | `ATLAS.get_channel(channel_id)` | Recover a retained Channel, or return `None` if absent. |
-| `channel.run_id` / `channel.raw_response` | Inspect the execution ID or decoded business response. |
+| `channel.run_id` / `channel.raw_response` | Inspect the Channel's run ID and latest recorded response. |
 
-Each RPC channel allows one `call`; create a new channel for another execution.
+An RPC Channel can make repeated calls over one Atlas allocation. It rejects a
+second call while the first is active. Use separate Channels for overlapping
+calls. A local timeout can leave the first RPC active until it finishes.
 `call` accepts a generated request or a dictionary and returns the generated
 response, subject to the streaming forms below. These methods are synchronous;
 asyncio callers should use a worker thread. MCP sessions share a client-owned
 event loop and connect directly to providers without shell proxy settings.
 
-For long tasks, `status()` and `cancel()` resolve companion capabilities and
+An async capability allows one active execution per Channel. Start another
+after `status()` confirms that the current one reached a terminal state.
+`status()` and `cancel()` resolve companion capabilities and
 pass `run_id` automatically. Missing legacy IDs produce empty companion requests.
 `close(timeout=5)` requests cancellation and polls every two seconds until a
 terminal state is confirmed. Cancellation acceptance, local timeouts, invalid

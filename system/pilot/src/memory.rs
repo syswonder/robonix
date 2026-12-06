@@ -11,9 +11,9 @@ use crate::pb::executor::rtdl_event::RtdlEventEnum;
 use crate::pb::pilot::rtdl_node_state::RtdlNodeStateEnum;
 use crate::pb::pilot::{CapabilityCall, CapabilityCallResult, Plan, RtdlNode};
 use crate::planner::ExecutorConn;
+use futures_util::StreamExt;
 use robonix_atlas::client::AtlasClient;
 use robonix_scribe::debug;
-use tonic::Request;
 use uuid::Uuid;
 
 const RTDL_SEQUENCE: u32 = 0;
@@ -77,13 +77,8 @@ pub async fn prefetch(
     let submitted_plan = plan.clone();
     plan.auth_session_token
         .clone_from(&executor.auth_session_token);
-    let mut stream = executor
-        .graph
-        .execute(Request::new(plan))
-        .await
-        .ok()?
-        .into_inner();
-    while let Ok(Some(event)) = stream.message().await {
+    let mut stream = executor.execute(plan).await.ok()?;
+    while let Some(Ok(event)) = stream.next().await {
         if event.event_kind == RtdlEventEnum::NodeState as u32
             && let Some(ns) = event.node_state
             && is_terminal_executor_state(ns.state)
@@ -132,15 +127,10 @@ pub async fn try_compact(executor: &mut ExecutorConn, atlas: &mut AtlasClient, _
     let submitted_plan = plan.clone();
     plan.auth_session_token
         .clone_from(&executor.auth_session_token);
-    let Ok(mut stream) = executor
-        .graph
-        .execute(Request::new(plan))
-        .await
-        .map(|r| r.into_inner())
-    else {
+    let Ok(mut stream) = executor.execute(plan).await else {
         return;
     };
-    while let Ok(Some(event)) = stream.message().await {
+    while let Some(Ok(event)) = stream.next().await {
         if event.event_kind == RtdlEventEnum::NodeState as u32
             && let Some(ns) = event.node_state
             && is_terminal_executor_state(ns.state)
