@@ -34,6 +34,11 @@ const MAX_IN_FLIGHT: usize = 2;
 const MAX_PENDING: usize = 32;
 /// One revision attempt when the first draft fails strict validation.
 const MAX_REVISIONS: usize = 1;
+const MAX_SAVED_PROPOSALS: usize = 128;
+const MAX_PROPOSAL_BYTES: usize = 128 * 1024;
+const MAX_AUTO_INSTALL_RULES: usize = 256;
+const MAX_AUDIT_BYTES: u64 = 1024 * 1024;
+const AUDIT_ARCHIVES: usize = 2;
 
 // ── Runtime ──────────────────────────────────────────────────────────────────
 
@@ -292,7 +297,7 @@ pub(crate) fn build_episode(
     let original_request = previous
         .and_then(|index| history[index].content.as_deref())
         .and_then(user_body)
-        .map(str::to_string);
+        .map(|text| truncate_chars(text, 4_000));
     let mut evidence: Vec<String> = history[previous.map_or(0, |index| index + 1)..last]
         .iter()
         .filter_map(evidence_line)
@@ -405,16 +410,22 @@ text only; it can be used alone or as an additional AND gate and provides no tem
   - any: (or all:) an optional non-empty list of leaf matchers {{contract: \"<exact contract id>\", \
 success: true|false (optional), error: \"substring\" or {{regex: \"...\"}}, output: same}}; a leaf \
 matcher tests executor feedback already present in the conversation history\n\
-- window: {{max_rounds: N or null}}\n\
+- window: {{max_rounds: N or null}} (optional; omit when no explicit limit is needed)\n\
 - actions: exactly one {{kind: inject_message, template: \"...\"}}; the template is at most 1200 \
-bytes; {{name}} placeholders must be captured by named groups in EVERY branch of the condition. \
+bytes; {{{{name}}}} placeholders must be captured by named groups in EVERY branch of the condition. \
 For an explicit instruction to require the user's coordinates before navigating to a named place, \
 also add {{kind: require_user_coordinates}}. This blocks navigation unless its goal matches the \
 latest request's x=<number>, y=<number>. It requires a request-only condition. Use \
 latest_user_request regex \"(?s).+\" for this action: a model checks the destination against \
 the template before the coordinate restriction is applied. State the protected destination \
 and the requested behavior clearly in the template.\n\
-- the regex dialect is Rust regex: no lookahead, no lookbehind, no backreferences\n\n\
+- the regex dialect is Rust regex: no lookahead, no lookbehind, no backreferences\n\
+- `when`, `window`, and `actions` are siblings in `rule`. Never put `window` or `actions` inside `when`.\n\n\
+A complete example of the `rule` object for a standing coordinate instruction (adapt the destination):\n\
+{{\"apiVersion\":\"robonix.pilot/correction/v1\",\"id\":\"study_coordinates\",\"enabled\":false,\
+\"scope\":\"current_message\",\"when\":{{\"latest_user_request\":{{\"regex\":\"(?s).+\"}}}},\
+\"actions\":[{{\"kind\":\"inject_message\",\"template\":\"Ask for explicit map coordinates before going to the study.\"}},\
+{{\"kind\":\"require_user_coordinates\"}}]}}\n\n\
 ## Hard constraints\n\
 - For corrections of a past failure, trigger on a specific error signal whenever possible. \
 For clear standing instructions, match relevant future requests before execution and avoid \
@@ -644,13 +655,117 @@ fn hash_hex(text: &str) -> String {
 }
 
 fn append_audit(root: &Path, line: &Json) -> Result<()> {
+    append_audit_with_limit(root, line, MAX_AUDIT_BYTES)
+}
+
+fn append_audit_with_limit(root: &Path, line: &Json, limit: u64) -> Result<()> {
     use std::io::Write;
+    let mut record = serde_json::to_vec(line)?;
+    record.push(b'\n');
+    anyhow::ensure!(
+        record.len() as u64 <= limit,
+        "correction audit record exceeds its byte limit"
+    );
+    let path = root.join("audit.jsonl");
+    match std::fs::symlink_metadata(&path) {
+        Ok(meta) => {
+            anyhow::ensure!(
+                meta.is_file(),
+                "correction audit path is not a regular file"
+            );
+            if meta.len() > limit.saturating_sub(record.len() as u64) {
+                for index in (1..AUDIT_ARCHIVES).rev() {
+                    let older = root.join(format!("audit.jsonl.{index}"));
+                    let archive = root.join(format!("audit.jsonl.{}", index + 1));
+                    rename_if_present(&older, &archive)?;
+                }
+                std::fs::rename(&path, root.join("audit.jsonl.1"))
+                    .context("rotate the correction-learning audit log")?;
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error).context("stat the correction-learning audit log"),
+    }
     let mut file = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
-        .open(root.join("audit.jsonl"))
+        .open(path)
         .context("open the correction-learning audit log")?;
-    writeln!(file, "{line}").context("append to the correction-learning audit log")?;
+    file.write_all(&record)
+        .context("append to the correction-learning audit log")
+}
+
+fn rename_if_present(source: &Path, destination: &Path) -> Result<()> {
+    match std::fs::rename(source, destination) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error).context("rotate a correction-learning audit archive"),
+    }
+}
+
+fn prune_proposals(dir: &Path, keep: usize) -> Result<()> {
+    let mut proposals = Vec::new();
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        if !entry.file_type()?.is_dir() {
+            continue;
+        }
+        let name = entry.file_name();
+        let Some((stamp, rest)) = name
+            .to_str()
+            .and_then(|name| name.strip_prefix('p'))
+            .and_then(|name| name.split_once('-'))
+        else {
+            continue;
+        };
+        let Ok(stamp) = stamp.parse::<u64>() else {
+            continue;
+        };
+        let (key, serial) = rest.split_once('-').unwrap_or((rest, "1"));
+        let Ok(serial) = serial.parse::<u64>() else {
+            continue;
+        };
+        if key.len() != 8 || !key.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            continue;
+        }
+        let mut files = Vec::new();
+        let mut managed = true;
+        for file in std::fs::read_dir(entry.path())? {
+            let file = file?;
+            if !file.file_type()?.is_file()
+                || !matches!(
+                    file.file_name().to_str(),
+                    Some("rule.yaml" | "metadata.json" | "tests.json" | ".notified")
+                )
+            {
+                managed = false;
+                break;
+            }
+            files.push(file.path());
+        }
+        if managed {
+            proposals.push((
+                stamp,
+                entry.metadata()?.modified()?,
+                serial,
+                entry.path(),
+                files,
+            ));
+        }
+    }
+    proposals.sort_unstable();
+    let excess = proposals.len().saturating_sub(keep);
+    for (_, _, _, path, files) in proposals.into_iter().take(excess) {
+        for file in files {
+            match std::fs::remove_file(file) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error).context("evict old correction proposal file"),
+            }
+        }
+        std::fs::remove_dir(&path)
+            .with_context(|| format!("evict old correction proposal {}", path.display()))?;
+    }
     Ok(())
 }
 
@@ -713,7 +828,7 @@ fn unique_dir(dir: PathBuf) -> PathBuf {
     dir
 }
 
-fn save_disabled_rule(dir: &Path, outcome: &mut DraftOutcome) -> Result<String> {
+fn save_disabled_rule(dir: &Path, outcome: &mut DraftOutcome) -> Result<Option<String>> {
     use std::io::Write;
 
     let yaml = outcome
@@ -728,6 +843,7 @@ fn save_disabled_rule(dir: &Path, outcome: &mut DraftOutcome) -> Result<String> 
         .take(96)
         .collect();
     let mut ids = std::collections::HashSet::new();
+    let mut yaml_files = 0;
     for entry in
         std::fs::read_dir(dir).with_context(|| format!("read corrections_dir {}", dir.display()))?
     {
@@ -739,6 +855,13 @@ fn save_disabled_rule(dir: &Path, outcome: &mut DraftOutcome) -> Result<String> 
                 .is_some_and(|s| matches!(s, "yaml" | "yml"))
         {
             continue;
+        }
+        yaml_files += 1;
+        if yaml_files >= MAX_AUTO_INSTALL_RULES {
+            warn!(
+                "[pilot/learning] corrections_dir has reached its automatic install limit; keeping the candidate only"
+            );
+            return Ok(None);
         }
         let text =
             std::fs::read_to_string(&path).with_context(|| format!("read {}", path.display()))?;
@@ -793,7 +916,7 @@ fn save_disabled_rule(dir: &Path, outcome: &mut DraftOutcome) -> Result<String> 
         result?;
         outcome.rule_id = Some(id);
         outcome.rule_yaml = Some(text);
-        return Ok(filename);
+        return Ok(Some(filename));
     }
 }
 
@@ -808,15 +931,36 @@ fn save_outcome(
     active_rule_ids: &[String],
     outcome: &mut DraftOutcome,
 ) -> Result<String> {
+    std::fs::create_dir_all(root).context("create the correction learning directory")?;
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(root.join(".persist.lock"))
+        .context("open the correction-learning storage lock")?;
+    lock.try_lock()
+        .context("lock the correction-learning storage")?;
     let content_key = hash_hex(&format!(
         "{}\n{}",
         outcome.decision,
-        outcome
-            .rule_yaml
-            .clone()
-            .unwrap_or_else(|| outcome.diagnosis.clone())
+        outcome.rule_yaml.as_deref().unwrap_or(&outcome.diagnosis)
     ));
     let candidates_dir = root.join("candidates");
+    std::fs::create_dir_all(&candidates_dir)
+        .context("create the correction candidates directory")?;
+    anyhow::ensure!(
+        std::fs::symlink_metadata(&candidates_dir)?.is_dir(),
+        "correction candidates path is not a directory"
+    );
+    let canonical_candidates = candidates_dir.canonicalize()?;
+    if let Some(active) = corrections_dir {
+        let active = active.canonicalize().context("resolve corrections_dir")?;
+        anyhow::ensure!(
+            !active.starts_with(&canonical_candidates),
+            "corrections_dir must not be inside the correction candidates directory"
+        );
+    }
+    prune_proposals(&candidates_dir, MAX_SAVED_PROPOSALS)?;
     let existing = find_duplicate(&candidates_dir, &content_key, corrections_dir);
     if let Some(existing) = existing {
         outcome.status = "duplicate";
@@ -837,60 +981,79 @@ fn save_outcome(
         .and_then(|name| name.to_str())
         .context("invalid candidate directory name")?
         .to_string();
-    std::fs::create_dir_all(&dir)
-        .with_context(|| format!("create the candidate dir {}", dir.display()))?;
-    let active_rule_file = if outcome.rule_yaml.is_some() {
-        corrections_dir
-            .map(|active| save_disabled_rule(active, outcome))
-            .transpose()?
-    } else {
-        None
-    };
-    if let Some(yaml) = &outcome.rule_yaml {
-        std::fs::write(dir.join("rule.yaml"), yaml).context("write the candidate rule.yaml")?;
-    }
-    let metadata = json!({
-        "proposal_id": proposal_id,
-        "status": outcome.status,
-        "decision": outcome.decision,
-        "created_unix": now_unix(),
-        "model": model,
-        "rule_id": outcome.rule_id,
-        "active_rule_file": active_rule_file,
-        "content_key": content_key,
-        "validation_error": outcome.validation_error,
-        "episode": {
-            "session_id": episode.session_id,
-            "turn_task_id": episode.turn_task_id,
-            "correction_text": episode.correction_text,
-            "original_request": episode.original_request,
-            "evidence_lines": episode.evidence.len(),
-            "captured_at_unix": episode.captured_at_unix,
-        },
-        "diagnosis": outcome.diagnosis,
-        "active_rules_at_draft": active_rule_ids,
-        "note": if active_rule_file.is_some() {
-            "Disabled draft is in corrections_dir. Review it, enable it, and restart Pilot."
-        } else {
-            "Disabled draft requires a configured corrections_dir; review, copy, enable, and restart Pilot."
-        },
-    });
-    std::fs::write(
-        dir.join("metadata.json"),
-        serde_json::to_vec_pretty(&metadata).context("serialize the candidate metadata")?,
-    )
-    .context("write the candidate metadata.json")?;
-    let tests = json!({
+    let tests = serde_json::to_vec_pretty(&json!({
         "positive_tests": outcome.positive_tests,
         "negative_tests": outcome.negative_tests,
         "behavior_expectations": outcome.behavior_expectations,
         "open_questions": outcome.open_questions,
-    });
-    std::fs::write(
-        dir.join("tests.json"),
-        serde_json::to_vec_pretty(&tests).context("serialize the candidate tests")?,
-    )
-    .context("write the candidate tests.json")?;
+    }))?;
+    let metadata = |outcome: &DraftOutcome, active_rule_file: Option<&str>| {
+        json!({
+            "proposal_id": proposal_id,
+            "status": outcome.status,
+            "decision": outcome.decision,
+            "created_unix": now_unix(),
+            "model": model,
+            "rule_id": outcome.rule_id,
+            "active_rule_file": active_rule_file,
+            "content_key": content_key,
+            "validation_error": outcome.validation_error,
+            "episode": {
+                "session_id": episode.session_id,
+                "turn_task_id": episode.turn_task_id,
+                "correction_text": episode.correction_text,
+                "original_request": episode.original_request,
+                "evidence_lines": episode.evidence.len(),
+                "captured_at_unix": episode.captured_at_unix,
+            },
+            "diagnosis": outcome.diagnosis,
+            "active_rules_at_draft": active_rule_ids,
+            "note": if active_rule_file.is_some() {
+                "Disabled draft is in corrections_dir. Review it, enable it, and restart Pilot."
+            } else {
+                "Disabled draft is in the learning directory; review and copy it into corrections_dir before enabling."
+            },
+        })
+    };
+    let check_size = |metadata: &[u8], outcome: &DraftOutcome, reserve: usize| -> Result<()> {
+        let rule_bytes = outcome.rule_yaml.as_ref().map_or(0, String::len);
+        anyhow::ensure!(
+            metadata.len() + tests.len() + rule_bytes + reserve <= MAX_PROPOSAL_BYTES,
+            "correction proposal exceeds its byte limit"
+        );
+        Ok(())
+    };
+    let audit_fits = serde_json::to_vec(&json!({
+        "ts": now_unix(), "session_id": episode.session_id, "status": outcome.status,
+        "proposal_id": proposal_id, "rule_id": outcome.rule_id,
+    }))?
+    .len();
+    anyhow::ensure!(
+        (audit_fits as u64) < MAX_AUDIT_BYTES,
+        "correction audit record exceeds its byte limit"
+    );
+    let mut record = serde_json::to_vec_pretty(&metadata(outcome, None))?;
+    let install = corrections_dir.filter(|_| outcome.rule_yaml.is_some());
+    check_size(&record, outcome, if install.is_some() { 512 } else { 0 })?;
+    let staging = tempfile::Builder::new()
+        .prefix(".proposal-")
+        .tempdir_in(&candidates_dir)?;
+    std::fs::write(staging.path().join("tests.json"), tests.as_slice())
+        .context("write the candidate tests.json")?;
+    if let Some(active) = install
+        && let Some(file) = save_disabled_rule(active, outcome)?
+    {
+        record = serde_json::to_vec_pretty(&metadata(outcome, Some(&file)))?;
+        check_size(&record, outcome, 0)?;
+    }
+    if let Some(yaml) = &outcome.rule_yaml {
+        std::fs::write(staging.path().join("rule.yaml"), yaml)
+            .context("write the candidate rule.yaml")?;
+    }
+    std::fs::write(staging.path().join("metadata.json"), &record)
+        .context("write the candidate metadata.json")?;
+    prune_proposals(&candidates_dir, MAX_SAVED_PROPOSALS - 1)?;
+    std::fs::rename(staging.path(), &dir).context("publish the correction proposal")?;
     append_audit(
         root,
         &json!({
@@ -980,12 +1143,8 @@ async fn run_episode(runtime: &LearningRuntime, episode: Episode) -> Result<()> 
 mod tests {
     use super::*;
 
-    #[tokio::test]
-    #[ignore = "requires a configured live model"]
-    async fn live_model_understands_standing_navigation_instruction() {
-        let root = tempfile::tempdir().unwrap();
-        std::fs::create_dir(root.path().join("active")).unwrap();
-        let vlm = crate::config::VlmConfig {
+    fn live_vlm_config() -> crate::config::VlmConfig {
+        crate::config::VlmConfig {
             upstream: std::env::var("ROBONIX_TEST_VLM_BASE_URL").unwrap(),
             api_key: std::env::var("ROBONIX_TEST_VLM_API_KEY").unwrap(),
             model: std::env::var("ROBONIX_TEST_VLM_MODEL").unwrap(),
@@ -993,7 +1152,24 @@ mod tests {
             catalog_id: None,
             context_window_tokens: None,
             api_format: "openai".into(),
-        };
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a configured live model"]
+    async fn live_model_understands_standing_navigation_instruction() {
+        check_standing_instruction(live_vlm_config()).await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a configured live model"]
+    async fn live_model_classifies_coordinate_restrictions() {
+        check_coordinate_classification(&VlmClient::new(&live_vlm_config())).await;
+    }
+
+    async fn check_standing_instruction(vlm: crate::config::VlmConfig) {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir(root.path().join("active")).unwrap();
         let runtime = LearningRuntime::new(
             LearningConfig {
                 root_dir: root.path().into(),
@@ -1016,8 +1192,18 @@ mod tests {
             .collect::<Result<Vec<_>, _>>()
             .unwrap();
         assert_eq!(candidates.len(), 1);
-        let rule = std::fs::read_to_string(candidates[0].path().join("rule.yaml")).unwrap();
+        let candidate = candidates[0].path();
+        let metadata: Json =
+            serde_json::from_slice(&std::fs::read(candidate.join("metadata.json")).unwrap())
+                .unwrap();
+        assert_eq!(
+            metadata["status"], "drafted",
+            "validation: {}",
+            metadata["validation_error"]
+        );
+        let rule = std::fs::read_to_string(candidate.join("rule.yaml")).unwrap();
         validate_rule_text(&rule).unwrap();
+        assert!(rule.contains("enabled: false"), "{rule}");
         assert!(rule.contains("require_user_coordinates"), "{rule}");
         let notices = runtime.pending_notices("test");
         assert_eq!(notices.len(), 1);
@@ -1027,20 +1213,101 @@ mod tests {
                 .contains(root.path().join("active").to_str().unwrap())
         );
         assert!(notices[0].1.contains("restart Pilot"));
-        let client = VlmClient::new(&vlm);
+        check_coordinate_classification(runtime.client()).await;
+    }
+
+    async fn check_coordinate_classification(client: &VlmClient) {
         let instruction = "When asked to navigate to the living room, request explicit map coordinates; do not use its default destination.";
-        assert!(
-            crate::corrections::coordinate_restriction_applies(&client, "请回客厅", instruction) // i18n-ok
-                .await
-        );
-        assert!(
-            !crate::corrections::coordinate_restriction_applies(
-                &client,
-                "我在客厅，请去厨房", // i18n-ok
-                instruction
-            )
-            .await
-        );
+        for (request, expected) in [
+            ("请回客厅", true),            // i18n-ok
+            ("我在客厅，请去厨房", false), // i18n-ok
+        ] {
+            let applies =
+                crate::corrections::classify_coordinate_restriction(client, request, instruction)
+                    .await
+                    .unwrap_or_else(|error| {
+                        panic!("classification for {request:?} failed: {error:?}")
+                    });
+            assert_eq!(applies, expected, "classification for {request:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn standing_instruction_workflow_with_stub_model() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let draft = json!({
+                "decision": "new_rule",
+                "rule": {
+                    "apiVersion": "robonix.pilot/correction/v1",
+                    "id": "living_room_coordinates",
+                    "when": { "latest_user_request": {"regex": "(?s).+"} },
+                    "actions": [
+                        {"kind": "inject_message", "template": "Ask for explicit map coordinates before going to the living room."},
+                        {"kind": "require_user_coordinates"},
+                    ],
+                },
+            });
+            for (reply, max_tokens) in [
+                (draft, 4096),
+                (json!({"applies": true}), 256),
+                (json!({"applies": false}), 256),
+            ] {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut request = Vec::new();
+                let mut buffer = [0; 4096];
+                loop {
+                    let count = socket.read(&mut buffer).await.unwrap();
+                    assert!(count > 0);
+                    request.extend_from_slice(&buffer[..count]);
+                    if let Some(header_end) = request.windows(4).position(|w| w == b"\r\n\r\n") {
+                        let header = String::from_utf8_lossy(&request[..header_end]);
+                        let length: usize = header
+                            .lines()
+                            .find_map(|line| {
+                                let (key, value) = line.split_once(':')?;
+                                key.eq_ignore_ascii_case("content-length")
+                                    .then(|| value.trim().parse().unwrap())
+                            })
+                            .unwrap();
+                        if request.len() >= header_end + 4 + length {
+                            let body: Json = serde_json::from_slice(
+                                &request[header_end + 4..header_end + 4 + length],
+                            )
+                            .unwrap();
+                            assert_eq!(body["max_tokens"], max_tokens);
+                            assert_eq!(body["stream"], false);
+                            break;
+                        }
+                    }
+                }
+                let body =
+                    json!({"choices": [{"message": {"content": reply.to_string()}}]}).to_string();
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                socket.write_all(response.as_bytes()).await.unwrap();
+            }
+        });
+        let vlm = crate::config::VlmConfig {
+            upstream: format!("http://{address}/v1"),
+            api_key: "stub".into(),
+            model: "stub".into(),
+            reasoning_effort: None,
+            catalog_id: None,
+            context_window_tokens: None,
+            api_format: "openai".into(),
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            check_standing_instruction(vlm).await;
+            server.await.unwrap();
+        })
+        .await
+        .unwrap();
     }
 
     fn user_message(n: u32, text: &str) -> Message {
@@ -1399,6 +1666,142 @@ mod tests {
         assert_eq!(duplicate, new_id);
         assert_eq!(again.status, "duplicate");
         assert_eq!(std::fs::read_dir(&active_dir).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn saving_evicts_old_proposal_history_but_not_operator_files() {
+        let root = tempfile::tempdir().unwrap();
+        let candidates = root.path().join("candidates");
+        let active = root.path().join("rules");
+        std::fs::create_dir(&candidates).unwrap();
+        std::fs::create_dir(&active).unwrap();
+        std::fs::write(active.join("operator.yaml"), "enabled: true\n").unwrap();
+        let foreign = candidates.join("p0-00000000");
+        std::fs::create_dir(&foreign).unwrap();
+        std::fs::write(foreign.join("operator-notes.txt"), "keep").unwrap();
+        for n in 1..=MAX_SAVED_PROPOSALS {
+            let path = candidates.join(format!("p{n}-aabbccdd"));
+            std::fs::create_dir(&path).unwrap();
+            std::fs::write(path.join("metadata.json"), "{}").unwrap();
+            std::fs::write(path.join("tests.json"), "{}").unwrap();
+        }
+        let episode = Episode {
+            session_id: "test".into(),
+            turn_task_id: "task".into(),
+            correction_text: "test".into(),
+            original_request: None,
+            evidence: vec![],
+            captured_at_unix: 1,
+        };
+        let mut outcome = draft_outcome(
+            &[],
+            &new_rule_reply("fresh", "robonix/system/scene/goal_near"),
+        );
+        let id = save_outcome(
+            root.path(),
+            Some(&active),
+            &episode,
+            "test",
+            &[],
+            &mut outcome,
+        )
+        .unwrap();
+        assert!(!candidates.join("p1-aabbccdd").exists());
+        assert!(candidates.join("p2-aabbccdd/metadata.json").exists());
+        assert!(candidates.join(id).join("rule.yaml").exists());
+        assert_eq!(
+            std::fs::read_dir(&candidates).unwrap().count(),
+            MAX_SAVED_PROPOSALS + 1
+        );
+        assert!(foreign.join("operator-notes.txt").exists());
+        assert_eq!(
+            std::fs::read_to_string(active.join("operator.yaml")).unwrap(),
+            "enabled: true\n"
+        );
+    }
+
+    #[test]
+    fn oversized_proposals_do_not_install_rules_or_publish_partial_records() {
+        let root = tempfile::tempdir().unwrap();
+        let active = root.path().join("rules");
+        std::fs::create_dir(&active).unwrap();
+        let episode = Episode {
+            session_id: "test".into(),
+            turn_task_id: "task".into(),
+            correction_text: "test".into(),
+            original_request: None,
+            evidence: vec![],
+            captured_at_unix: 1,
+        };
+        let mut outcome = draft_outcome(
+            &[],
+            &new_rule_reply("large", "robonix/system/scene/goal_near"),
+        );
+        outcome.diagnosis = "x".repeat(MAX_PROPOSAL_BYTES);
+        let error = save_outcome(
+            root.path(),
+            Some(&active),
+            &episode,
+            "test",
+            &[],
+            &mut outcome,
+        )
+        .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("proposal exceeds its byte limit")
+        );
+        assert_eq!(std::fs::read_dir(&active).unwrap().count(), 0);
+        assert_eq!(
+            std::fs::read_dir(root.path().join("candidates"))
+                .unwrap()
+                .count(),
+            0
+        );
+    }
+
+    #[test]
+    fn full_rule_directory_keeps_the_candidate_without_replacing_rules() {
+        let active = tempfile::tempdir().unwrap();
+        for n in 0..MAX_AUTO_INSTALL_RULES {
+            std::fs::write(
+                active.path().join(format!("operator_{n}.yaml")),
+                "enabled: true\n",
+            )
+            .unwrap();
+        }
+        let mut outcome = draft_outcome(
+            &[],
+            &new_rule_reply("fresh", "robonix/system/scene/goal_near"),
+        );
+        assert_eq!(
+            save_disabled_rule(active.path(), &mut outcome).unwrap(),
+            None
+        );
+        assert_eq!(
+            std::fs::read_dir(active.path()).unwrap().count(),
+            MAX_AUTO_INSTALL_RULES
+        );
+        assert!(outcome.rule_yaml.unwrap().contains("enabled: false"));
+    }
+
+    #[test]
+    fn audit_rotates_whole_records_and_drops_the_oldest_archive() {
+        let root = tempfile::tempdir().unwrap();
+        for n in 0..5 {
+            append_audit_with_limit(root.path(), &json!({"seq": n}), 12).unwrap();
+        }
+        let files = ["audit.jsonl", "audit.jsonl.1", "audit.jsonl.2"];
+        for (file, n) in files.into_iter().zip([4, 3, 2]) {
+            let bytes = std::fs::read(root.path().join(file)).unwrap();
+            assert!(bytes.ends_with(b"\n") && bytes.len() <= 12);
+            assert_eq!(
+                serde_json::from_slice::<Json>(&bytes).unwrap(),
+                json!({"seq": n})
+            );
+        }
+        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), files.len());
     }
 
     #[test]

@@ -3317,6 +3317,7 @@ dependencies = [
  "resvg",
  "robonix-atlas",
  "robonix-codegen",
+ "robonix-liaison",
  "robonix-llm-catalog",
  "robonix-pilot",
  "robonix-scribe",

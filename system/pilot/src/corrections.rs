@@ -354,12 +354,22 @@ pub(crate) fn navigation_uses_user_coordinates(history: &[Message], args: &str) 
         && position["y"].as_f64().is_some_and(|v| (v - y).abs() < 1e-6)
 }
 
-/// Check whether a request falls within a coordinate restriction; uncertain replies are restrictive.
-pub(crate) async fn coordinate_restriction_applies(
+const COORDINATE_CLASSIFICATION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+const COORDINATE_CLASSIFICATION_MAX_TOKENS: u32 = 256;
+
+#[derive(Debug)]
+pub(crate) enum CoordinateClassificationError {
+    Timeout,
+    Http(reqwest::StatusCode),
+    RequestFailed,
+    InvalidReply,
+}
+
+pub(crate) async fn classify_coordinate_restriction(
     vlm: &crate::vlm::VlmClient,
     request: &str,
     instruction: &str,
-) -> bool {
+) -> std::result::Result<bool, CoordinateClassificationError> {
     let system = "Decide whether the user requests navigation to the destination described by the restriction. \
         Consider the requested destination, not merely where the user or robot currently is. \
         Reply only with JSON: {\"applies\":true} or {\"applies\":false}. \
@@ -367,30 +377,73 @@ pub(crate) async fn coordinate_restriction_applies(
     let request: String = request.chars().take(4_000).collect();
     let instruction: String = instruction.chars().take(4_000).collect();
     let input = serde_json::json!({"request": request, "restriction": instruction}).to_string();
-    let response = tokio::time::timeout(
-        std::time::Duration::from_secs(8),
-        vlm.chat_once(None, system, &input),
-    )
-    .await;
-    let applies = response
-        .ok()
-        .and_then(Result::ok)
-        .and_then(|text| {
-            let text = text
-                .trim()
-                .trim_start_matches("```json")
-                .trim_start_matches("```")
-                .trim_end_matches("```")
-                .trim();
-            serde_json::from_str::<serde_json::Value>(text).ok()
-        })
-        .and_then(|value| value.get("applies").and_then(|value| value.as_bool()));
-    if applies.is_none() {
-        warn!(
-            "[pilot/correction] coordinate restriction classification failed; retaining the restriction"
-        );
+    let text = vlm
+        .chat_once_bounded(
+            None,
+            system,
+            &input,
+            COORDINATE_CLASSIFICATION_MAX_TOKENS,
+            Some(COORDINATE_CLASSIFICATION_TIMEOUT),
+        )
+        .await
+        .map_err(|error| {
+            if let Some(error) = error.downcast_ref::<reqwest::Error>() {
+                if error.is_timeout() {
+                    return CoordinateClassificationError::Timeout;
+                }
+                if let Some(status) = error.status() {
+                    return CoordinateClassificationError::Http(status);
+                }
+            }
+            CoordinateClassificationError::RequestFailed
+        })?;
+    parse_coordinate_classification(&text)
+}
+
+fn parse_coordinate_classification(
+    text: &str,
+) -> std::result::Result<bool, CoordinateClassificationError> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Classification {
+        applies: bool,
     }
-    applies.unwrap_or(true)
+    let text = text.trim();
+    let text = text
+        .strip_prefix("```json")
+        .or_else(|| text.strip_prefix("```"))
+        .and_then(|inner| inner.strip_suffix("```"))
+        .unwrap_or(text);
+    serde_json::from_str::<Classification>(text.trim())
+        .map(|result| result.applies)
+        .map_err(|_| CoordinateClassificationError::InvalidReply)
+}
+
+/// Check whether a request falls within a coordinate restriction; uncertain replies are restrictive.
+pub(crate) async fn coordinate_restriction_applies(
+    vlm: &crate::vlm::VlmClient,
+    request: &str,
+    instruction: &str,
+) -> bool {
+    match classify_coordinate_restriction(vlm, request, instruction).await {
+        Ok(applies) => applies,
+        Err(error) => {
+            let reason = match error {
+                CoordinateClassificationError::Timeout => "timeout".to_string(),
+                CoordinateClassificationError::Http(status) => format!("HTTP {status}"),
+                CoordinateClassificationError::RequestFailed => {
+                    "request failed or completion missing".to_string()
+                }
+                CoordinateClassificationError::InvalidReply => {
+                    "invalid classifier output".to_string()
+                }
+            };
+            warn!(
+                "[pilot/correction] coordinate restriction classification failed ({reason}); retaining the restriction"
+            );
+            true
+        }
+    }
 }
 
 /// A fully validated rule file plus its on/off switch. Validation always
@@ -1141,6 +1194,28 @@ actions:
             set.evaluate(&kitchen, 0, &mut CorrectionState::default())
                 .is_none()
         );
+    }
+
+    #[test]
+    fn coordinate_classifier_accepts_only_an_explicit_boolean_decision() {
+        for (reply, expected) in [
+            (r#"{"applies":true}"#, true),
+            ("```json\n{\"applies\":false}\n```", false),
+        ] {
+            assert_eq!(parse_coordinate_classification(reply).unwrap(), expected);
+        }
+        for reply in [
+            "",
+            "```json\n{\"applies\":false}",
+            "The answer is false.",
+            r#"{"applies":"false"}"#,
+            r#"{"applies":false,"applies":true}"#,
+        ] {
+            assert!(matches!(
+                parse_coordinate_classification(reply),
+                Err(CoordinateClassificationError::InvalidReply)
+            ));
+        }
     }
 
     #[tokio::test]

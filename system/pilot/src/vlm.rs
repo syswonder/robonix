@@ -625,6 +625,18 @@ impl VlmClient {
         system: &str,
         user: &str,
     ) -> Result<String> {
+        self.chat_once_bounded(model_override, system, user, 4096, None)
+            .await
+    }
+
+    pub(crate) async fn chat_once_bounded(
+        &self,
+        model_override: Option<&str>,
+        system: &str,
+        user: &str,
+        max_tokens: u32,
+        timeout: Option<Duration>,
+    ) -> Result<String> {
         #[derive(serde::Serialize)]
         struct OnceMessage<'a> {
             role: &'a str,
@@ -637,7 +649,7 @@ impl VlmClient {
                 OnceMessage { role: "user", content: user },
             ],
             "stream": false,
-            "max_tokens": 4096,
+            "max_tokens": max_tokens,
         });
         let url = format!("{}/chat/completions", self.api_base);
         let model = model_override.unwrap_or(&self.model);
@@ -649,11 +661,11 @@ impl VlmClient {
             model,
             false,
         );
-        let response = self
-            .inner
-            .post(&url)
-            .bearer_auth(&self.api_key)
-            .json(&body)
+        let mut request = self.inner.post(&url).bearer_auth(&self.api_key).json(&body);
+        if let Some(timeout) = timeout {
+            request = request.timeout(timeout);
+        }
+        let response = request
             .send()
             .await
             .inspect_err(|error| {
@@ -668,6 +680,7 @@ impl VlmClient {
             })
             .context("open VLM chat completion")?;
         let status = response.status();
+        let http_error = response.error_for_status_ref().err();
         let text = response
             .text()
             .await
@@ -684,6 +697,10 @@ impl VlmClient {
             .context("read VLM chat completion body")?;
         if !status.is_success() {
             call.finish(Status::HttpError, Some(status.as_u16()));
+            if let Some(error) = http_error {
+                return Err(error)
+                    .with_context(|| format!("VLM chat completion: HTTP {status}: {text}"));
+            }
             bail!("VLM chat completion: HTTP {status}: {text}");
         }
         let value: Value = serde_json::from_str(&text)
