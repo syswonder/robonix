@@ -20,7 +20,7 @@ pub struct ModelSpec {
     pub id: String,
     /// Provider family, for diagnostics; the resolver does not match on it.
     pub provider: String,
-    /// OpenAI-compatible base URL the consumer connects to.
+    /// Base URL for the entry's protocol; a consumer appends its protocol path.
     pub base_url: String,
     /// Model name sent in the request body.
     pub model: String,
@@ -43,7 +43,8 @@ pub struct ModelSpec {
     /// Output price in USD per million tokens.
     #[serde(default)]
     pub price_output_per_mtok: f64,
-    /// Wire protocol the consumer must speak; currently `openai-chat`.
+    /// Wire protocol the consumer must speak, such as `openai-chat` or
+    /// `openrouter-decisions`; requirements must match it exactly.
     #[serde(
         default = "default_protocol",
         deserialize_with = "deserialize_protocol"
@@ -89,8 +90,8 @@ pub struct ModelCatalog {
     pub models: Vec<ModelSpec>,
 }
 
-/// Features and request size the caller requires from a model.
-#[derive(Debug, Clone, Default)]
+/// Features, wire protocol and request size the caller requires from a model.
+#[derive(Debug, Clone)]
 pub struct Requirements {
     /// Features the model must support; all of them are required.
     pub features: Vec<String>,
@@ -98,6 +99,19 @@ pub struct Requirements {
     pub input_tokens: u64,
     /// Maximum tokens the model may generate.
     pub max_output_tokens: u64,
+    /// Wire protocol the consumer speaks; defaults to `openai-chat`.
+    pub protocol: String,
+}
+
+impl Default for Requirements {
+    fn default() -> Self {
+        Self {
+            features: Vec::new(),
+            input_tokens: 0,
+            max_output_tokens: 0,
+            protocol: "openai-chat".to_owned(),
+        }
+    }
 }
 
 impl Requirements {
@@ -122,6 +136,7 @@ impl Requirements {
                 .ok()
                 .and_then(|value| value.parse().ok())
                 .unwrap_or(0),
+            protocol: "openai-chat".to_owned(),
         }
     }
 }
@@ -169,6 +184,7 @@ impl ModelCatalog {
                     .features
                     .iter()
                     .all(|feature| model.supports(feature))
+                    && model.protocol == requirements.protocol
                     && model.context.is_none_or(|context| wanted_tokens <= context)
             })
             .cloned()
@@ -275,8 +291,9 @@ pub fn resolve_from_env(requirements: &Requirements) -> Result<Option<ModelSpec>
     let targets = catalog.resolve(requirements);
     if targets.is_empty() {
         bail!(
-            "no model in {path} satisfies {}",
-            requirements.features.join(",")
+            "no model in {path} satisfies {} with protocol {:?}",
+            requirements.features.join(","),
+            requirements.protocol
         );
     }
     for target in &targets {
@@ -291,8 +308,9 @@ pub fn resolve_from_env(requirements: &Requirements) -> Result<Option<ModelSpec>
     missing.sort_unstable();
     missing.dedup();
     bail!(
-        "no usable model in {path} for {}; set one of {}",
+        "no usable model in {path} for {} with protocol {:?}; set one of {}",
         requirements.features.join(","),
+        requirements.protocol,
         missing.join(", ")
     )
 }

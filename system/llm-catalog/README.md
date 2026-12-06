@@ -25,10 +25,13 @@ if let Some(target) = resolve_from_env(&Requirements::default())? {
 
 The API mirrors `robonix_api.llm`: load, model lookup, resolve, env helper
 and key helper. Matching models are ordered by latency, then combined token
-price, then id. All requested features must be supported, and a model's
-`context` must fit `input_tokens + max_output_tokens`. The environment helper
-skips matching targets whose credentials are missing.
-`Requirements::from_env` reads comma-separated `ROBONIX_LLM_FEATURES`.
+price, then id. All requested features must be supported, the model's
+`protocol` must equal `Requirements::protocol` (default `openai-chat`), and a
+model's `context` must fit `input_tokens + max_output_tokens`. Supported
+consumers currently use `openai-chat`; the VLM Verifier's jev mode uses
+`openrouter-decisions`. The environment helper skips matching targets whose
+credentials are missing. `Requirements::from_env` reads comma-separated
+`ROBONIX_LLM_FEATURES` and leaves the protocol at `openai-chat`.
 
 Omit `api_key_env` for keyless endpoints. When set, it must match
 `[A-Za-z_][A-Za-z0-9_]*` so launchers can forward it as an environment variable.

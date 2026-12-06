@@ -82,6 +82,34 @@ fn missing_keys_are_an_error() {
 }
 
 #[test]
+fn env_resolution_honors_the_protocol() {
+    let body = r#"{
+      "models": [
+        {"id": "openrouter/jev", "provider": "openrouter",
+         "base_url": "https://openrouter.ai/api/alpha",
+         "model": "typesafe/jev-1.14", "protocol": "openrouter-decisions",
+         "features": {"vision": true}}
+      ]
+    }"#;
+    with_catalog("protocol", body, || {
+        let error = resolve_from_env(&Requirements {
+            features: vec!["vision".into()],
+            ..Requirements::default()
+        })
+        .expect_err("openai-chat must not match the decisions target");
+        assert!(format!("{error:#}").contains("openai-chat"), "{error:#}");
+        let target = resolve_from_env(&Requirements {
+            features: vec!["vision".into()],
+            protocol: "openrouter-decisions".into(),
+            ..Requirements::default()
+        })
+        .expect("resolve")
+        .expect("catalog enabled");
+        assert_eq!(target.id, "openrouter/jev");
+    });
+}
+
+#[test]
 fn empty_api_key_env_is_rejected() {
     let body = r#"{
       "models": [

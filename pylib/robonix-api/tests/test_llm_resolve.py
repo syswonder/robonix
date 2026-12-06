@@ -13,13 +13,15 @@ def _catalog(*models):
     return ModelCatalog.from_dict({"models": list(models)})
 
 
-def _model(model_id, *, latency=None, vision=True, json_schema=True, context=None):
+def _model(model_id, *, latency=None, vision=True, json_schema=True, context=None,
+           protocol="openai-chat"):
     return {
         "id": model_id,
         "provider": "vllm",
         "base_url": "http://127.0.0.1:8000/v1",
         "model": model_id,
         "api_key_env": "VLLM_API_KEY",
+        "protocol": protocol,
         "features": {
             "vision": vision,
             "json_object": True,
@@ -72,6 +74,24 @@ class ResolveTests(unittest.TestCase):
             Requirements(features=("json_schema",)),
         )
         self.assertEqual(targets, [])
+
+    def test_protocol_is_a_hard_filter_and_defaults_to_openai_chat(self):
+        catalog = _catalog(
+            _model("chat", latency=500),
+            _model("jev", latency=1, protocol="openrouter-decisions"),
+        )
+        self.assertEqual(
+            [target.id for target in catalog.resolve(Requirements(features=("vision",)))],
+            ["chat"],
+        )
+        self.assertEqual(
+            [target.id for target in catalog.resolve(Requirements(
+                features=("vision",), protocol="openrouter-decisions"))],
+            ["jev"],
+        )
+        self.assertEqual(
+            catalog.resolve(Requirements(features=("vision",), protocol="unknown")), []
+        )
 
 
 MODELS = [
@@ -155,8 +175,19 @@ class ResolveFromEnvTests(unittest.TestCase):
             self.assertEqual(resolve_from_env(Requirements(features=("vision",))).id, "local/keyless")
 
     def test_no_match_is_an_error(self):
-        with _env_catalog(MODELS), self.assertRaises(RuntimeError):
+        with _env_catalog(MODELS), self.assertRaises(RuntimeError) as ctx:
             resolve_from_env(Requirements(features=("audio",)))
+        self.assertIn("protocol 'openai-chat'", str(ctx.exception))
+
+    def test_env_resolution_honors_the_protocol(self):
+        jev = {**MODELS[0], "id": "jev/model", "protocol": "openrouter-decisions"}
+        del jev["api_key_env"]
+        with _env_catalog([jev]):
+            with self.assertRaisesRegex(RuntimeError, "openai-chat"):
+                resolve_from_env(Requirements(features=("vision",)))
+            target = resolve_from_env(Requirements(
+                features=("vision",), protocol="openrouter-decisions"))
+            self.assertEqual(target.id, "jev/model")
 
     def test_missing_schema_key_does_not_relax_features(self):
         schema = {**MODELS[0], "features": {"json_schema": True}}

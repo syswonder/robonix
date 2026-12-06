@@ -43,6 +43,35 @@
       }
     },
     {
+      "name": "openrouter decisions body",
+      "body": {
+        "id": "gen-dec-1794949771-example",
+        "model": "typesafe/jev-1.14-20261014",
+        "provider": "TypeSafe",
+        "answers": {
+          "result": {
+            "type": "choice",
+            "choice": "success"
+          }
+        },
+        "usage": {
+          "input_tokens": 475,
+          "output_tokens": 74,
+          "cost": 0.00001995,
+          "input_tokens_details": {
+            "cached_tokens": 32
+          }
+        }
+      },
+      "expected": {
+        "input_tokens": 475,
+        "output_tokens": 74,
+        "cached_input_tokens": 32,
+        "reasoning_tokens": null,
+        "provider_model": "typesafe/jev-1.14-20261014"
+      }
+    },
+    {
       "name": "stream chunk without usage",
       "body": {
         "model": "m",

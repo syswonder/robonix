@@ -24,8 +24,15 @@ models:
 resolver returns it so the consumer can read the key locally and connect
 directly. Omit it for a keyless endpoint such as a local vLLM/Ollama server.
 
+`protocol` names the wire API a consumer must speak and defaults to
+`openai-chat`. The other built-in protocol is `openrouter-decisions`, used by
+the VLM Verifier's `jev` mode for OpenRouter's Decisions API
+(`POST {base_url}/decisions`). Requirements carry a protocol as well; a model
+matches only when its protocol equals the requested one, so a Decisions entry
+cannot be selected by the chat consumers.
+
 [catalog.example.yaml](catalog.example.yaml) also shows protocol, context,
-latency and price fields.
+latency, price and OpenRouter Decisions fields.
 
 ## Python
 
@@ -47,9 +54,10 @@ client = OpenAI(
 client.chat.completions.create(model=target.model, messages=...)
 ```
 
-All requested features must be supported, and the model's `context` must fit
-`input_tokens + max_output_tokens` when both are set. Matching models are
-ordered by latency, then combined token price, then id.
+All requested features must be supported, the model's `protocol` must equal
+`Requirements.protocol` (default `"openai-chat"`), and the model's `context`
+must fit `input_tokens + max_output_tokens` when both are set. Matching models
+are ordered by latency, then combined token price, then id.
 The caller tries the first and may try the next on failure.
 
 ## Consumer integration
@@ -86,7 +94,9 @@ Pilot follows the same idea with its `vlm` block rather than environment
 variables: a complete block (upstream, model, key) is explicit, a bare
 `vlm.model` selects a catalog id, and no block resolves by features. The
 verifier accepts either a complete block or a bare model and rejects a partial
-one, rather than mixing a block with catalog fields.
+one, rather than mixing a block with catalog fields. Its `vlm.mode` selects
+the protocol: `vlm` requires `openai-chat` and `jev` requires
+`openrouter-decisions`; a selected catalog entry must match that protocol.
 
 ### Deployment
 
@@ -118,17 +128,18 @@ Scene forwards only the legacy `VLM_API_KEY` and `OPENAI_API_KEY` variables.
 
 The requirements used by the in-tree consumers:
 
-| Consumer | Features |
-|---|---|
-| Pilot | `vision, tools, stream` (schema is downgraded at request time) |
-| Scene relation/caption | `vision` |
-| Scene perception | `vision` |
-| Memory search | `json_object` |
-| Memory observe | `vision` |
-| Memsearch compact | text (no hard feature) |
-| VLM Verifier | `vision` |
-| CI diagnose | `json_object` |
-| CI label judge | text (no hard feature) |
+| Consumer | Features | Protocol |
+|---|---|---|
+| Pilot | `vision, tools, stream` (schema is downgraded at request time) | `openai-chat` |
+| Scene relation/caption | `vision` | `openai-chat` |
+| Scene perception | `vision` | `openai-chat` |
+| Memory search | `json_object` | `openai-chat` |
+| Memory observe | `vision` | `openai-chat` |
+| Memsearch compact | text (no hard feature) | `openai-chat` |
+| VLM Verifier (`vlm` mode) | `vision` | `openai-chat` |
+| VLM Verifier (`jev` mode) | `vision` | `openrouter-decisions` |
+| CI diagnose | `json_object` | `openai-chat` |
+| CI label judge | text (no hard feature) | `openai-chat` |
 
 ## Rust
 
@@ -154,6 +165,12 @@ with metrics.Call("scene", "relations", base_url, model) as call:
 
 `finish(response)` reads `status_code` and the token usage in `response.json()`;
 call it for any answer, including an error status, so the attempt is counted.
+The usage parser accepts Chat Completions fields (`prompt_tokens`,
+`completion_tokens`, `prompt_tokens_details.cached_tokens`) and OpenRouter
+Decisions fields (`input_tokens`, `output_tokens`,
+`input_tokens_details.cached_tokens`). A Decisions response's
+`usage.cost` is not recorded; cost stays a join of token totals and a price
+list, using the catalog's `price_*` fields when available.
 `retry()` counts one more request sent for the same call. Leaving the block
 without `finish` records `timeout`, `cancelled` or `transport_error` from
 the exception, and the exception still propagates; so call `finish` before

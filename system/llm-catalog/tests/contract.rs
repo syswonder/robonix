@@ -38,6 +38,9 @@ struct CaseRequirements {
     /// Maximum tokens the model may generate.
     #[serde(default)]
     max_output_tokens: u64,
+    /// Wire protocol; omitted means the shared `openai-chat` default.
+    #[serde(default)]
+    protocol: Option<String>,
 }
 
 fn contract_path() -> std::path::PathBuf {
@@ -54,6 +57,11 @@ fn shared_resolve_cases() {
             features: case.requirements.features.clone(),
             input_tokens: case.requirements.input_tokens,
             max_output_tokens: case.requirements.max_output_tokens,
+            protocol: case
+                .requirements
+                .protocol
+                .clone()
+                .unwrap_or_else(|| "openai-chat".to_owned()),
         };
         let targets = fixture.catalog.resolve(&requirements);
         let ids: Vec<String> = targets.iter().map(|model| model.id.clone()).collect();
@@ -66,7 +74,7 @@ fn loads_the_example_yaml_catalog() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../pylib/robonix-api/robonix_api/llm/catalog.example.yaml");
     let catalog = ModelCatalog::load(&path).expect("load catalog.example.yaml");
-    assert_eq!(catalog.models.len(), 3);
+    assert_eq!(catalog.models.len(), 4);
     let deepseek = catalog
         .models
         .iter()
@@ -75,6 +83,12 @@ fn loads_the_example_yaml_catalog() {
     assert_eq!(deepseek.base_url, "https://api.deepseek.com");
     assert!(deepseek.supports("vision"));
     assert!(!deepseek.supports("json_schema"));
+    let jev = catalog
+        .model("openrouter/jev-1.14")
+        .expect("jev example entry");
+    assert_eq!(jev.protocol, "openrouter-decisions");
+    assert_eq!(jev.base_url, "https://openrouter.ai/api/alpha");
+    assert!(jev.supports("vision"));
 }
 
 #[test]

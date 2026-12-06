@@ -28,6 +28,7 @@ class ModelSpec:
     latency_p95_ms: float | None = None
     price_input_per_mtok: float = 0.0
     price_output_per_mtok: float = 0.0
+    # Wire protocol; consumers select it through Requirements.protocol.
     protocol: str = "openai-chat"
 
     @classmethod

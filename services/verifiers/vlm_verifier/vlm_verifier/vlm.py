@@ -64,6 +64,12 @@ class InsufficientEvidence(RuntimeError):
     """The model cannot judge the action from the supplied visual evidence."""
 
 
+MODE_PROTOCOLS = {
+    "vlm": "openai-chat",
+    "jev": "openrouter-decisions",
+}
+
+
 @dataclass(frozen=True)
 class VlmConfig:
     base_url: str
@@ -76,13 +82,15 @@ class VlmConfig:
     def parse(cls, cfg):
         """Validate independent model configuration without exposing secrets.
 
-        A complete ``vlm`` block is explicit and wins over the catalog. A block
-        with only ``model`` selects a catalog id; no ``vlm`` block resolves by
-        the verifier's feature requirements.
+        ``mode`` selects both the request shape and the catalog protocol. A
+        complete ``vlm`` block is explicit and wins over the catalog. A block
+        with only ``model`` selects a catalog id whose protocol matches the
+        mode; no endpoint fields resolve by features and that protocol.
         """
+        mode = "vlm"
         if isinstance(cfg, dict):
             mode = cfg.get("mode", "vlm")
-            if mode not in ("vlm", "jev"):
+            if not isinstance(mode, str) or mode not in MODE_PROTOCOLS:
                 raise ValueError("vlm.mode must be vlm or jev")
             base_url = cfg.get("base_url")
             api_key = cfg.get("api_key")
@@ -92,8 +100,6 @@ class VlmConfig:
             has_model = isinstance(model, str) and bool(model.strip())
             if has_base and has_key and has_model:
                 return cls(_validated_base_url(base_url), api_key, model, mode=mode)
-            if mode == "jev":
-                raise ValueError("jev mode requires an explicit vlm base_url, api_key and model")
             if has_model and not has_base and not has_key:
                 catalog = catalog_from_env()
                 if catalog is None:
@@ -101,7 +107,7 @@ class VlmConfig:
                         f"vlm.model {model!r} names a catalog id, "
                         "but ROBONIX_LLM_CATALOG is unset"
                     )
-                return cls._from_target(catalog.model(model))
+                return cls._from_target(catalog.model(model), mode)
             if has_base or has_key or has_model:
                 missing = next(
                     key
@@ -115,21 +121,25 @@ class VlmConfig:
                 raise ValueError(f"vlm.{missing} is required")
 
         try:
-            target = resolve_from_env(Requirements(features=("vision",)))
+            target = resolve_from_env(Requirements(
+                features=("vision",),
+                protocol=MODE_PROTOCOLS[mode],
+            ))
         except RuntimeError as exc:
             raise ValueError(str(exc)) from exc
         if target is not None:
-            return cls._from_target(target)
+            return cls._from_target(target, mode)
         if not isinstance(cfg, dict):
             raise ValueError("vlm must be an object")
         raise ValueError("vlm.base_url is required")
 
     @classmethod
-    def _from_target(cls, target):
-        if target.protocol != "openai-chat":
+    def _from_target(cls, target, mode):
+        protocol = MODE_PROTOCOLS[mode]
+        if target.protocol != protocol:
             raise ValueError(
-                f"catalog target {target.id!r} uses protocol {target.protocol!r}; "
-                "the verifier only speaks openai-chat"
+                f"vlm.mode {mode!r} requires catalog protocol {protocol!r}, "
+                f"but catalog target {target.id!r} uses {target.protocol!r}"
             )
         api_key = api_key_for(target)
         if target.api_key_env is not None and not api_key:
@@ -141,6 +151,7 @@ class VlmConfig:
             api_key,
             target.model,
             requires_key=target.api_key_env is not None,
+            mode=mode,
         )
 
 
