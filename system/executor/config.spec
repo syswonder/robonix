@@ -31,25 +31,17 @@ properties:
     type: string
     default: 127.0.0.1:50062
     description: >-
-      Loopback socket address the Sentinel rule-management services bind to.
+      Loopback socket address for rule management when sentinel_rules is set.
       The address must use 127.0.0.1. When absent, Executor uses its own port
       incremented by one. ROBONIX_SENTINEL_LISTEN overrides this value.
 
   sentinel_rules:
     type: string
-    default: rbnx-boot/data/sentinel-rules.srdl
     description: >-
-      Robot-local Sentinel SRDL source file. When absent, Executor uses
-      $ROBONIX_DATA_DIR/sentinel-rules.srdl, or
-      rbnx-boot/data/sentinel-rules.srdl when that environment variable is
-      unset. ROBONIX_SENTINEL_RULES overrides this value.
-
-  sentinel_rules_seed:
-    type: string
-    description: >-
-      Optional initial Sentinel rule file. Executor copies it to
-      sentinel_rules only when the active rule file does not exist.
-      ROBONIX_SENTINEL_RULES_SEED overrides this value.
+      Path to the SRDL file that enables Sentinel, relative to the manifest
+      directory or absolute. Sentinel is disabled when omitted. A policy
+      load error or a legacy sentinel-rules.json file stops Executor startup.
+      ROBONIX_SENTINEL_RULES overrides this value.
 
   sentinel_strategies:
     type: object

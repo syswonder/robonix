@@ -99,57 +99,65 @@ pub(crate) async fn execute_call(
         verification,
         ..
     } = executor;
-    let hooks = sentinel.hooks(&node, identity, &runtime, &provider_id);
-    let checked = hooks.on_arrival(call).await;
-    let cancelled = runtime.is_cancelled(&node.plan_id).await;
-    let admission_id = checked.as_ref().ok().and_then(|value| value.admission_id);
-    let (allow, feedback) = match checked {
-        Ok(result) => (
-            result.effect == Effect::Allow,
-            sentinel_runtime::feedback(&result),
-        ),
-        Err(error) => (
-            false,
-            serde_json::json!({"effect":"deny", "context_error":error.to_string()}),
-        ),
+    let hooks = sentinel
+        .as_ref()
+        .map(|s| s.hooks(&node, identity, &runtime, &provider_id));
+    let (admission_id, feedback) = if let Some(hooks) = &hooks {
+        let checked = hooks.on_arrival(call).await;
+        let cancelled = runtime.is_cancelled(&node.plan_id).await;
+        let admission_id = checked.as_ref().ok().and_then(|value| value.admission_id);
+        let (allow, feedback) = match checked {
+            Ok(result) => (
+                result.effect == Effect::Allow,
+                sentinel_runtime::feedback(&result),
+            ),
+            Err(error) => (
+                false,
+                serde_json::json!({"effect":"deny", "context_error":error.to_string()}),
+            ),
+        };
+        if cancelled || !allow {
+            // An allowed arrival can race cancellation before dispatch begins.
+            hooks
+                .on_complete(call, admission_id, false)
+                .await
+                .expect("failed calls do not parse postcondition context");
+            let state = if cancelled {
+                RtdlNodeStateEnum::Canceled
+            } else {
+                RtdlNodeStateEnum::Failed
+            } as u32;
+            let error = if cancelled {
+                "cancelled during Sentinel check".to_owned()
+            } else {
+                format!("Sentinel denied capability call: {feedback}")
+            };
+            let result = CapabilityCallResult {
+                call_id: call.call_id.clone(),
+                provider_id: call.provider_id.clone(),
+                contract_id: call.contract_id.clone(),
+                success: false,
+                output: String::new(),
+                error,
+            };
+            runtime
+                .record_op_state(&node.plan_id, &node.op_id, state)
+                .await;
+            let _ = tx
+                .send(Ok(rtdl_events::node_state(
+                    &node,
+                    state,
+                    feedback.to_string(),
+                    Some(result),
+                )))
+                .await;
+            return NodeExecution::finished(true);
+        }
+
+        (admission_id, feedback)
+    } else {
+        (None, serde_json::Value::Null)
     };
-    if cancelled || !allow {
-        // An allowed arrival can race cancellation before dispatch begins.
-        hooks
-            .on_complete(call, admission_id, false)
-            .await
-            .expect("failed calls do not parse postcondition context");
-        let state = if cancelled {
-            RtdlNodeStateEnum::Canceled
-        } else {
-            RtdlNodeStateEnum::Failed
-        } as u32;
-        let error = if cancelled {
-            "cancelled during Sentinel check".to_owned()
-        } else {
-            format!("Sentinel denied capability call: {feedback}")
-        };
-        let result = CapabilityCallResult {
-            call_id: call.call_id.clone(),
-            provider_id: call.provider_id.clone(),
-            contract_id: call.contract_id.clone(),
-            success: false,
-            output: String::new(),
-            error,
-        };
-        runtime
-            .record_op_state(&node.plan_id, &node.op_id, state)
-            .await;
-        let _ = tx
-            .send(Ok(rtdl_events::node_state(
-                &node,
-                state,
-                feedback.to_string(),
-                Some(result),
-            )))
-            .await;
-        return NodeExecution::finished(true);
-    }
 
     // Log the args too (bounded) so the log shows what each call requested —
     // useful for debugging capability calls. Truncated to keep large payloads
@@ -199,7 +207,21 @@ pub(crate) async fn execute_call(
     )
     .await
     {
-        Ok(()) => hooks.on_execution(call, admission_id, Some(&tx)).await,
+        Ok(()) => match &hooks {
+            Some(hooks) => hooks.on_execution(call, admission_id, Some(&tx)).await,
+            None => {
+                let (result, state) = dispatch::run_until_terminal(
+                    call,
+                    &provider_id,
+                    &mut atlas,
+                    &runtime,
+                    &node,
+                    |_| {},
+                )
+                .await;
+                (result, state, String::new())
+            }
+        },
         Err(error) => (
             dispatch::error_result(
                 call,
@@ -210,22 +232,24 @@ pub(crate) async fn execute_call(
         ),
     };
 
-    let succeeded = result.success && state == RtdlNodeStateEnum::Succeeded as u32;
-    let checked = hooks.on_complete(call, admission_id, succeeded).await;
-    if succeeded {
-        if runtime.is_cancelled(&node.plan_id).await {
-            result.success = false;
-            result.error = "cancelled during Sentinel postcondition check".into();
-            state = RtdlNodeStateEnum::Canceled as u32;
-        } else {
-            match checked {
-                Ok(checked) => {
-                    if !checked.reports.is_empty() {
-                        sentinel_detail = sentinel_runtime::feedback(&checked).to_string();
+    if let Some(hooks) = &hooks {
+        let succeeded = result.success && state == RtdlNodeStateEnum::Succeeded as u32;
+        let checked = hooks.on_complete(call, admission_id, succeeded).await;
+        if succeeded {
+            if runtime.is_cancelled(&node.plan_id).await {
+                result.success = false;
+                result.error = "cancelled during Sentinel postcondition check".into();
+                state = RtdlNodeStateEnum::Canceled as u32;
+            } else {
+                match checked {
+                    Ok(checked) => {
+                        if !checked.reports.is_empty() {
+                            sentinel_detail = sentinel_runtime::feedback(&checked).to_string();
+                        }
                     }
-                }
-                Err(error) => {
-                    sentinel_detail = serde_json::json!({"effect":"allow", "timing":"after", "context_error":error.to_string()}).to_string();
+                    Err(error) => {
+                        sentinel_detail = serde_json::json!({"effect":"allow", "timing":"after", "context_error":error.to_string()}).to_string();
+                    }
                 }
             }
         }
@@ -417,10 +441,6 @@ mod tests {
 
     use crate::sentinel_runtime::SentinelRuntime;
 
-    fn sentinel_runtime(atlas: &AtlasClient) -> SentinelRuntime {
-        SentinelRuntime::new("", atlas.clone()).expect("empty SRDL policy")
-    }
-
     #[tokio::test]
     async fn before_denial_stays_local_and_while_stop_cancels_the_plan() {
         let address = reserve_address();
@@ -481,7 +501,7 @@ mod tests {
                             let mut svc = ExecutorServiceImpl::new(
                                 atlas,
                                 "executor".into(),
-                                sentinel,
+                                Some(sentinel),
                                 false,
                                 Arc::new(VerificationPolicy::new(false, vec![])),
                             );
@@ -595,7 +615,7 @@ mod tests {
                     let mut svc = ExecutorServiceImpl::new(
                         atlas.clone(),
                         "executor".into(),
-                        sentinel.clone(),
+                        Some(sentinel.clone()),
                         false,
                         Arc::new(VerificationPolicy::new(false, vec![])),
                     );
@@ -713,7 +733,7 @@ mod tests {
         let executor = ExecutorServiceImpl::new(
             atlas.clone(),
             "executor".into(),
-            sentinel_runtime(&atlas),
+            None,
             false,
             Arc::new(VerificationPolicy::new(
                 false,

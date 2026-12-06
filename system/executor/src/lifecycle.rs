@@ -5,6 +5,7 @@ use crate::active_plans::PlanRuntime;
 use crate::pb::contracts::robonix_lifecycle_driver_client::RobonixLifecycleDriverClient;
 use crate::pb::contracts::robonix_lifecycle_driver_server::RobonixLifecycleDriver;
 use crate::pb::lifecycle::{DriverRequest, DriverResponse};
+#[cfg(test)]
 use crate::sentinel_runtime::SENTINEL_PROVIDER_ID;
 use anyhow::{Context, Result};
 use robonix_atlas::client::AtlasClient;
@@ -26,8 +27,8 @@ const CMD_SHUTDOWN: u32 = 3;
 pub struct ExecutorLifecycleDriver {
     /// Registry connection for authoritative provider state.
     atlas: AtlasClient,
-    /// Registered Executor provider identity.
-    provider_id: String,
+    /// Registered services that share Executor lifecycle transitions.
+    provider_ids: Vec<String>,
     /// Execution admission and active work shared with both Execute RPCs.
     runtime: PlanRuntime,
     /// Serialize lifecycle commands through their Atlas acknowledgement.
@@ -37,11 +38,11 @@ pub struct ExecutorLifecycleDriver {
 }
 
 impl ExecutorLifecycleDriver {
-    pub fn new(atlas: AtlasClient, provider_id: String, runtime: PlanRuntime) -> Self {
+    pub fn new(atlas: AtlasClient, provider_ids: Vec<String>, runtime: PlanRuntime) -> Self {
         let (shutdown_tx, _) = watch::channel(false);
         Self {
             atlas,
-            provider_id,
+            provider_ids,
             runtime,
             transition_lock: Arc::new(Mutex::new(())),
             shutdown_tx,
@@ -68,7 +69,7 @@ impl ExecutorLifecycleDriver {
         }
         // Do not reopen admission if publishing a non-active state fails.
         let mut atlas = self.atlas.clone();
-        for id in [SENTINEL_PROVIDER_ID, self.provider_id.as_str()] {
+        for id in &self.provider_ids {
             atlas
                 .set_lifecycle_state(id, state, "")
                 .await
@@ -262,14 +263,17 @@ mod tests {
         let svc = ExecutorServiceImpl::new(
             atlas.clone(),
             provider_id.into(),
-            crate::sentinel_runtime::SentinelRuntime::new("", atlas.clone()).unwrap(),
+            Some(crate::sentinel_runtime::SentinelRuntime::new("", atlas.clone()).unwrap()),
             false,
             Arc::new(VerificationPolicy::new(false, vec![])),
         );
         let runtime = svc.runtime.clone();
         runtime.close_admission().await.unwrap();
-        let driver =
-            ExecutorLifecycleDriver::new(atlas.clone(), provider_id.into(), runtime.clone());
+        let driver = ExecutorLifecycleDriver::new(
+            atlas.clone(),
+            vec![SENTINEL_PROVIDER_ID.into(), provider_id.into()],
+            runtime.clone(),
+        );
         let shutdown = driver.subscribe_shutdown();
         let sentinel_shutdown = driver.subscribe_shutdown();
         let sentinel_server = tokio::spawn(

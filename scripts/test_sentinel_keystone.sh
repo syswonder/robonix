@@ -778,8 +778,8 @@ import robonix_contracts_pb2_grpc as contracts
 with grpc.insecure_channel(sys.argv[1]) as channel:
     execute = contracts.RobonixSystemExecutorExecuteStub(channel)
     for path, allowed in (("protected.txt", False), ("notes.txt", True)):
-        plan = pilot_pb2.Plan(plan_id=f"seed-{path}", nodes=[pilot_pb2.RtdlNode(
-            node_kind=2, op_id="write", description="test the shipped SRDL seed",
+        plan = pilot_pb2.Plan(plan_id=f"policy-{path}", nodes=[pilot_pb2.RtdlNode(
+            node_kind=2, op_id="write", description="test the Webots SRDL policy",
             call=pilot_pb2.CapabilityCall(call_id=f"write-{path}", provider_id="executor",
                 contract_id="robonix/system/executor/builtin/write_file",
                 args_json=json.dumps({"path":path,"content":"demo"})))])
@@ -790,7 +790,7 @@ with grpc.insecure_channel(sys.argv[1]) as channel:
         assert (pathlib.Path(sys.argv[2]) / path).exists() == allowed
         if not allowed:
             assert "protect_demo_file" in results[-1].error, results[-1]
-print("PASS shipped Webots SRDL seed allowed and blocked real write_file calls")
+print("PASS Webots SRDL policy allowed and blocked real write_file calls")
 PYDEMO
 
 echo "PASS Keystone, Liaison, Pilot, Sentinel, and Executor are connected"

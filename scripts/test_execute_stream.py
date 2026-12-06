@@ -400,8 +400,6 @@ try:
             atlas,
             "--listen",
             f"127.0.0.1:{executor_port}",
-            "--sentinel-rules",
-            os.devnull,
             "--id",
             "executor",
         ],

@@ -1,7 +1,7 @@
 # Webots Sentinel demo
 
-The demo manifest copies `sentinel-rules.v1.srdl` to the robot-local rule file on
-first boot. This SRDL example rejects the exact `write_file` capability
+The demo manifest loads `sentinel-rules.v1.srdl` from this directory.
+This SRDL example rejects the exact `write_file` capability
 when its `path` argument equals `protected.txt`. Other paths and capabilities
 are allowed by default; this is a parameter-check example, not a general
 filesystem or role-based policy.

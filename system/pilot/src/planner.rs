@@ -4301,15 +4301,11 @@ mod tests {
                     &atlas_address.to_string(),
                     "--listen",
                     &executor_address.to_string(),
-                    "--sentinel-listen",
-                    "127.0.0.1:0",
                     "--id",
                     "executor-rtdl-test",
                     "--config-json",
                     r#"{"verification":{"rules":[]}}"#,
                 ])
-                .arg("--sentinel-rules")
-                .arg(root.join("examples/empty.srdl"))
                 .current_dir(work.path())
                 .env("ROBONIX_WORKSPACE", work.path())
                 .env("ROBONIX_DATA_DIR", work.path())

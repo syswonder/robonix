@@ -505,7 +505,9 @@ impl PlanScheduler {
                         }
                         Some(Ok(Completion::Verified(index, failed))) => { self.execution[index].final_failed = Some(failed || self.execution[index].immediate == Some(true)); }
                         Some(Err(error)) => {
-                            self.executor.sentinel.release_failed_task(&self.input.plan().plan_id, error.id());
+                            if let Some(sentinel) = &self.executor.sentinel {
+                                sentinel.release_failed_task(&self.input.plan().plan_id, error.id());
+                            }
                             self.error = Some(Status::internal(format!("execution task failed: {error}")));
                             self.cancel().await;
                             // A panicking task has no index; mark unresolved leaves after draining survivors.
@@ -623,10 +625,6 @@ mod scheduling_tests {
     }
 
     use crate::sentinel_runtime::SentinelRuntime;
-
-    fn sentinel_runtime(atlas: &AtlasClient) -> SentinelRuntime {
-        SentinelRuntime::new("", atlas.clone()).expect("empty SRDL policy")
-    }
 
     const CARRY_CONTRACTS: [&str; 5] = [
         "test/carry",
@@ -907,7 +905,7 @@ mod scheduling_tests {
             let service = ExecutorServiceImpl::new(
                 atlas,
                 "executor".into(),
-                sentinel,
+                Some(sentinel),
                 false,
                 Arc::new(VerificationPolicy::new(false, Vec::new())),
             );
@@ -1166,7 +1164,7 @@ mod scheduling_tests {
         let executor = ExecutorServiceImpl::new(
             atlas.clone(),
             "executor".into(),
-            sentinel,
+            Some(sentinel),
             false,
             Arc::new(VerificationPolicy::new(false, Vec::new())),
         );
@@ -1294,7 +1292,7 @@ mod scheduling_tests {
             let service = ExecutorServiceImpl::new(
                 atlas,
                 "executor".into(),
-                sentinel,
+                Some(sentinel),
                 false,
                 Arc::new(VerificationPolicy::new(false, Vec::new())),
             );
@@ -1421,7 +1419,7 @@ mod scheduling_tests {
             let svc = ExecutorServiceImpl::new(
                 atlas.clone(),
                 "executor".into(),
-                sentinel_runtime(&atlas),
+                None,
                 required,
                 Arc::new(VerificationPolicy::new(false, vec![])),
             );
@@ -1542,11 +1540,10 @@ mod scheduling_tests {
             .await
             .unwrap();
 
-        let policy = sentinel_runtime(&atlas);
         let executor = ExecutorServiceImpl::new(
             atlas.clone(),
             "executor".into(),
-            policy.clone(),
+            None,
             true,
             Arc::new(VerificationPolicy::new(false, vec![])),
         );
@@ -1564,6 +1561,71 @@ mod scheduling_tests {
         assert_eq!(status.code(), tonic::Code::Unauthenticated);
         keystone.abort();
         atlas_server.abort();
+    }
+
+    #[tokio::test]
+    async fn builtin_sequences_complete_without_matching_while_rules() {
+        let (_, atlas, server) = start_carry_atlas().await;
+        for source in [
+            "",
+            "trigger guard while other; rule guard { require false; enforce stop; }",
+        ] {
+            let sentinel = SentinelRuntime::new(source, atlas.clone()).unwrap();
+            let executor = ExecutorServiceImpl::new(
+                atlas.clone(),
+                "executor".into(),
+                Some(sentinel),
+                false,
+                Arc::new(VerificationPolicy::new(false, vec![])),
+            );
+            for count in [50, 1] {
+                let mut nodes = vec![RtdlNode {
+                    op_id: "root".into(),
+                    description: "list active plans".into(),
+                    node_kind: RTDL_SEQUENCE,
+                    children: (1..=count).collect(),
+                    ..Default::default()
+                }];
+                nodes.extend((1..=count).map(|i| {
+                    carry_leaf(
+                        &format!("list-{i}"),
+                        "executor",
+                        "robonix/system/executor/builtin/get_all_plans",
+                        serde_json::json!({}),
+                    )
+                }));
+                let plan = Plan {
+                    plan_id: format!("list-{count}"),
+                    nodes,
+                    ..Default::default()
+                };
+                tokio::time::timeout(Duration::from_secs(5), async {
+                    let mut events = executor
+                        .execute(Request::new(plan))
+                        .await
+                        .unwrap()
+                        .into_inner();
+                    let mut calls = 0;
+                    let mut completed = false;
+                    while let Some(event) = events.next().await {
+                        let event = event.unwrap();
+                        if let Some(result) = event.node_state.and_then(|node| node.leaf_result) {
+                            assert!(result.success, "{}", result.error);
+                            calls += 1;
+                        }
+                        if let Some(done) = event.plan_complete {
+                            assert!(!done.any_failed);
+                            completed = true;
+                        }
+                    }
+                    assert!(completed);
+                    assert_eq!(calls, count);
+                })
+                .await
+                .expect("unmonitored plan should finish");
+            }
+        }
+        server.abort();
     }
 
     #[tokio::test]
@@ -1589,7 +1651,7 @@ rule protect_plan {
         let executor = ExecutorServiceImpl::new(
             atlas,
             "executor".into(),
-            sentinel,
+            Some(sentinel),
             false,
             Arc::new(VerificationPolicy::new(false, vec![])),
         );
@@ -1729,7 +1791,7 @@ rule protect_plan {
             let svc = ExecutorServiceImpl::new(
                 atlas.clone(),
                 "executor".into(),
-                sentinel_runtime(&atlas),
+                None,
                 false,
                 Arc::new(VerificationPolicy::new(
                     overlap,
@@ -1946,7 +2008,7 @@ rule protect_plan {
         let service = ExecutorServiceImpl::new(
             atlas.clone(),
             "executor".into(),
-            sentinel_runtime(&atlas),
+            None,
             false,
             Arc::new(VerificationPolicy::new(
                 true,

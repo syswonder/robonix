@@ -14,7 +14,7 @@ examples/webots/
 ├── boot.sh                    Variant-aware wrapper around rbnx boot.
 ├── soma.yaml                  TIAGo Lite body description (default).
 ├── soma.full.yaml             Full single-arm TIAGo body description.
-├── sentinel-rules.v1.srdl     First-boot Sentinel policy.
+├── sentinel-rules.v1.srdl     SRDL policy for the Sentinel demo.
 ├── SENTINEL_DEMO.md           Sentinel policy setup.
 ├── primitives/                One device = one package.
 │   ├── tiago_chassis/         /amcl_pose + /cmd_vel  → chassis/{state, move}

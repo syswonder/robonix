@@ -10,7 +10,7 @@ From the repository root, with Atlas running and `rules.srdl` prepared:
 
 ```sh
 cargo build -p robonix-executor
-./target/debug/robonix-executor --atlas 127.0.0.1:50051 --listen 127.0.0.1:50061 --sentinel-rules rules.srdl
+./target/debug/robonix-executor --atlas 127.0.0.1:50051 --listen 127.0.0.1:50061
 ```
 
 | Flag | Environment variable | Default / purpose |
@@ -18,8 +18,7 @@ cargo build -p robonix-executor
 | `--atlas` | `ROBONIX_ATLAS_ENDPOINT` | Atlas at `127.0.0.1:50051` |
 | `--listen` | `ROBONIX_EXECUTOR_LISTEN` | gRPC on `127.0.0.1:50061` |
 | `--sentinel-listen` | `ROBONIX_SENTINEL_LISTEN` | Loopback-only Sentinel management gRPC; port defaults to Executor's port plus one |
-| `--sentinel-rules` | `ROBONIX_SENTINEL_RULES` | Sentinel SRDL source; defaults to `$ROBONIX_DATA_DIR/sentinel-rules.srdl` |
-| `--sentinel-rules-seed` | `ROBONIX_SENTINEL_RULES_SEED` | Optional policy copied only when the active rule file is absent |
+| `--sentinel-rules` | `ROBONIX_SENTINEL_RULES` | SRDL file that enables Sentinel |
 | — | `SENTINEL_SUMMARIZE_API_KEY` | Credential for an enabled Sentinel Summarize strategy |
 | `--require-keystone` | `ROBONIX_EXECUTOR_REQUIRE_KEYSTONE` | Require a live Keystone session for execution and plan control |
 | `--id` | `ROBONIX_EXECUTOR_PROVIDER_ID` | Provider id `executor` |
@@ -48,15 +47,23 @@ the process to exit with a shutdown-timeout error.
 
 ## SRDL configuration
 
-Executor loads and type-checks the SRDL file at startup. An empty file allows
-all calls. A missing or invalid file prevents startup. For rule syntax and an
-example, see the [Sentinel README](../sentinel/README.md).
+Omit `sentinel_rules` to run Executor without Sentinel. Setting it enables
+policy checks and the loopback Sentinel management service. Executor reads
+and type-checks the file at startup. An empty file allows all calls. Any
+policy load error stops startup.
+
+Executor also refuses to start if it finds a legacy `sentinel-rules.json` in
+the data directory (`$ROBONIX_DATA_DIR`, default `rbnx-boot/data`), in the old
+Webots demo directory (`~/.robonix/data`), or beside the configured policy.
+Migrate the rules to SRDL and move the old JSON file out of those locations.
+For rule syntax, see the [Sentinel README](../sentinel/README.md).
 
 Configure strategies in the deployment manifest:
 
 ```yaml
 system:
   executor:
+    sentinel_rules: rules.srdl
     sentinel_strategies:
       Summarize:
         api_base: ${SENTINEL_SUMMARIZE_BASE_URL}
@@ -71,8 +78,9 @@ direct launch, set `SENTINEL_SUMMARIZE_API_KEY`. The deprecated
 Remote model endpoints require HTTPS. Loopback endpoints also accept HTTP. Direct YAML takes resolved values. An empty
 manifest mapping disables strategies configured in YAML.
 
-A `before` rule can deny dispatch. A `while` rule runs throughout the call.
-Its `interval` factor (default 5) multiplies the rule's average check time.
+A `before` rule can deny dispatch. Executor starts a monitor only for calls
+that match a `while` trigger, including `while always`.
+The trigger's `interval` factor (default 5) multiplies the rule's average check time.
 A `stop`, an unavailable while check, or a failed while hook cancels the plan.
 When a rule combines `stop` and `call`, the plan stops first. Its corrective
 call has five seconds to finish and a later cancellation interrupts it.

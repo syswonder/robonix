@@ -162,6 +162,14 @@ impl SrdlInterpreter {
         decision
     }
 
+    /// Whether this invocation has a while trigger, including one targeting `always`.
+    pub fn has_while_rules(&self, capability: &str) -> bool {
+        self.program
+            .triggers
+            .iter()
+            .any(|trigger| TriggerMatcher::matches(trigger, capability, TriggerTiming::While))
+    }
+
     /// Yield interval checks throughout one capability invocation, ending on stop or cancellation.
     /// Each stream owns its schedule and recovery history; await active hooks before dropping it.
     pub fn on_execution<'a>(

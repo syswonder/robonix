@@ -90,19 +90,23 @@ struct State {
 
 /// Normalized directed restrictions and the calls currently owning them.
 pub(super) struct ExclusionChecker {
-    /// Mutual declarations expand into two edges; duplicate declarations collapse here.
-    relations: BTreeSet<(String, String)>,
+    /// Outgoing exclusions for each participating contract. Target-only contracts have an empty set.
+    relations: HashMap<String, BTreeSet<String>>,
     /// Only short admission and completion operations hold this lock.
     state: Arc<Mutex<State>>,
 }
 
 impl ExclusionChecker {
     pub(super) fn new(clauses: &[ExcludeClause]) -> Self {
-        let mut relations = BTreeSet::new();
+        let mut relations: HashMap<_, BTreeSet<_>> = HashMap::new();
         for clause in clauses {
-            relations.insert((clause.source.clone(), clause.target.clone()));
+            relations
+                .entry(clause.source.clone())
+                .or_default()
+                .insert(clause.target.clone());
+            let reverse = relations.entry(clause.target.clone()).or_default();
             if clause.mutual {
-                relations.insert((clause.target.clone(), clause.source.clone()));
+                reverse.insert(clause.source.clone());
             }
         }
         Self {
@@ -113,7 +117,8 @@ impl ExclusionChecker {
 
     fn excludes(&self, source: &str, target: &str) -> bool {
         self.relations
-            .contains(&(source.to_owned(), target.to_owned()))
+            .get(source)
+            .is_some_and(|targets| targets.contains(target))
     }
 
     /// Reserve a call before rule evaluation, then recheck conflicts at commit.
@@ -125,7 +130,7 @@ impl ExclusionChecker {
         capability: &str,
         builder: &mut EnforcementBuilder,
     ) -> Option<Arc<u64>> {
-        if self.relations.is_empty() {
+        if !self.relations.contains_key(capability) {
             return None;
         }
         let key = (plan_id.to_owned(), call_id.to_owned());
@@ -236,11 +241,7 @@ impl ExclusionChecker {
             .get_mut(&(plan_id.into(), call_id.into()))
             .expect("admitted call");
         assert_eq!(call.id, id, "channel must belong to this admission");
-        if self
-            .relations
-            .iter()
-            .any(|(source, _)| source == &call.capability)
-        {
+        if !self.relations[&call.capability].is_empty() {
             channel.require_run_id();
             call.channel = Some(channel.clone());
         }
@@ -289,7 +290,7 @@ mod tests {
                 .unwrap()
                 .excludes,
         );
-        assert_eq!(processor.relations.len(), 1);
+        assert_eq!(processor.relations["A"].len(), 1);
         let b = arrive(&processor, "p", "b", "B").admission_id.unwrap();
         let a1 = arrive(&processor, "p", "a1", "A").admission_id.unwrap();
         let a2 = arrive(&processor, "q", "a2", "A").admission_id.unwrap();
@@ -350,6 +351,9 @@ mod tests {
         let denied = arrive(&processor, "q", "extra", "A");
         assert_eq!(denied.effect, Effect::Deny);
         assert!(matches!(denied.reports[0].evaluation, Err(Error::Pool(_))));
+        let unrelated = arrive(&processor, "q", "extra", "C");
+        assert_eq!(unrelated.effect, Effect::Allow);
+        assert!(unrelated.admission_id.is_none());
         processor.finish("p", &(CAPACITY - 1).to_string(), last);
         let mut builder = EnforcementBuilder::default();
         let abandoned = processor.begin("p", "pending", "A", &mut builder).unwrap();

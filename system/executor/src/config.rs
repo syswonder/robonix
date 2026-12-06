@@ -9,7 +9,7 @@ use clap::Parser;
 use robonix_sentinel::interpreter::adapter::strategy::StrategyConfig;
 use serde::Deserialize;
 use std::collections::HashSet;
-use std::io::Write;
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
 pub const DEFAULT_EXECUTOR_PROVIDER_ID: &str = "executor";
@@ -24,20 +24,25 @@ pub struct ExecutorConfig {
     pub atlas_endpoint: String,
     /// Socket address on which Executor serves its gRPC capabilities.
     pub listen: String,
-    /// Socket address for the Sentinel rule-management service.
-    pub sentinel_listen: String,
     /// Executor's registered provider ID, also used as its consumer identity.
     pub id: String,
-    /// SRDL source loaded and checked once at startup.
-    pub sentinel_rules: PathBuf,
-    /// Optional source for initializing the active rules file on first boot.
-    pub sentinel_rules_seed: Option<PathBuf>,
-    /// Enabled Sentinel strategies and their initialization settings.
-    pub sentinel_strategies: StrategyConfig,
+    /// Policy and management endpoint when SRDL is configured.
+    pub sentinel: Option<SentinelConfig>,
     /// Whether plan execution and control require a live Keystone session.
     pub require_keystone: bool,
     /// Timing and routing rules for verifying successful capability results.
     pub verification: VerificationConfig,
+}
+
+/// Startup settings for an explicitly configured SRDL policy.
+#[derive(Debug, Clone)]
+pub struct SentinelConfig {
+    /// SRDL source loaded and checked before Executor accepts plans.
+    pub rules: PathBuf,
+    /// Loopback address for Sentinel management.
+    pub listen: SocketAddr,
+    /// Observation strategies available to the policy.
+    pub strategies: StrategyConfig,
 }
 
 /// Executor-wide verification timing plus capability-specific routes.
@@ -98,10 +103,6 @@ pub struct Args {
     #[arg(long, env = "ROBONIX_SENTINEL_RULES")]
     pub sentinel_rules: Option<PathBuf>,
 
-    /// Optional versioned seed copied to `sentinel_rules` only on first boot.
-    #[arg(long, env = "ROBONIX_SENTINEL_RULES_SEED")]
-    pub sentinel_rules_seed: Option<PathBuf>,
-
     /// API key for an enabled Sentinel Summarize strategy.
     #[arg(
         long,
@@ -151,9 +152,6 @@ struct FileConfig {
     /// Path to the active Sentinel rules file.
     #[serde(default)]
     sentinel_rules: Option<PathBuf>,
-    /// Seed file used only when the active Sentinel rules file is absent.
-    #[serde(default)]
-    sentinel_rules_seed: Option<PathBuf>,
     /// Strategy settings used when the manifest does not specify them.
     #[serde(default)]
     sentinel_strategies: Option<StrategyConfig>,
@@ -174,9 +172,6 @@ struct ManifestConfig {
     /// Path to the active Sentinel rules file.
     #[serde(default)]
     sentinel_rules: Option<PathBuf>,
-    /// Seed file used only when the active Sentinel rules file is absent.
-    #[serde(default)]
-    sentinel_rules_seed: Option<PathBuf>,
     /// Enabled strategies supplied by the Executor manifest block.
     #[serde(default)]
     sentinel_strategies: Option<StrategyConfig>,
@@ -197,7 +192,9 @@ impl ExecutorConfig {
             None => FileConfig::default(),
         };
         let manifest_cfg: ManifestConfig = match args.config_json.as_deref() {
-            Some(raw) => serde_json::from_str(raw).context("parse Executor --config-json")?,
+            Some(raw) => serde_json::from_str::<Option<ManifestConfig>>(raw)
+                .context("parse Executor --config-json")?
+                .unwrap_or_default(),
             None => ManifestConfig::default(),
         };
         let mut verification = manifest_cfg
@@ -209,47 +206,50 @@ impl ExecutorConfig {
             .listen
             .or(file_cfg.listen)
             .unwrap_or_else(|| DEFAULT_LISTEN.to_string());
-        let sentinel_listen = args
-            .sentinel_listen
-            .or(manifest_cfg.sentinel_listen)
-            .or(file_cfg.sentinel_listen)
-            .map(Ok)
-            .unwrap_or_else(|| default_sentinel_listen(&listen))?;
-        let sentinel_address: std::net::SocketAddr = sentinel_listen
-            .parse()
-            .with_context(|| format!("invalid Sentinel listen address '{sentinel_listen}'"))?;
-        if sentinel_address.ip() != std::net::Ipv4Addr::LOCALHOST {
-            bail!(
-                "Sentinel management must listen on 127.0.0.1, got '{}'",
-                sentinel_listen
-            );
-        }
+        let rules = args
+            .sentinel_rules
+            .or(manifest_cfg.sentinel_rules)
+            .or(file_cfg.sentinel_rules);
         let data_dir = std::env::var_os("ROBONIX_DATA_DIR")
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("rbnx-boot/data"));
-        let sentinel_rules = args
-            .sentinel_rules
-            .or(manifest_cfg.sentinel_rules)
-            .or(file_cfg.sentinel_rules)
-            .unwrap_or_else(|| data_dir.join("sentinel-rules.srdl"));
-        let sentinel_rules_seed = args
-            .sentinel_rules_seed
-            .or(manifest_cfg.sentinel_rules_seed)
-            .or(file_cfg.sentinel_rules_seed);
+        let demo_data =
+            std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".robonix/data"));
+        reject_legacy_rules(&data_dir, demo_data.as_deref(), rules.as_deref())?;
+        let sentinel = if let Some(rules) = rules {
+            let address = args
+                .sentinel_listen
+                .or(manifest_cfg.sentinel_listen)
+                .or(file_cfg.sentinel_listen);
+            let address = match address {
+                Some(address) => address
+                    .parse()
+                    .with_context(|| format!("invalid Sentinel listen address '{address}'"))?,
+                None => default_sentinel_listen(&listen)?,
+            };
+            if address.ip() != std::net::Ipv4Addr::LOCALHOST {
+                bail!("Sentinel management must listen on 127.0.0.1, got '{address}'");
+            }
+            let mut strategies = manifest_cfg
+                .sentinel_strategies
+                .or(file_cfg.sentinel_strategies)
+                .unwrap_or_default();
+            if let (Some(config), Some(key)) = (&mut strategies.summarize, args.summarize_api_key) {
+                config.api_key = key;
+            }
+            Some(SentinelConfig {
+                rules,
+                listen: address,
+                strategies,
+            })
+        } else {
+            None
+        };
         let require_keystone = args
             .require_keystone
             .or(manifest_cfg.require_keystone)
             .or(file_cfg.require_keystone)
             .unwrap_or(false);
-        let mut sentinel_strategies = manifest_cfg
-            .sentinel_strategies
-            .or(file_cfg.sentinel_strategies)
-            .unwrap_or_default();
-        if let (Some(config), Some(key)) =
-            (&mut sentinel_strategies.summarize, args.summarize_api_key)
-        {
-            config.api_key = key;
-        }
         Ok(Self {
             atlas_endpoint: args
                 .atlas
@@ -257,21 +257,18 @@ impl ExecutorConfig {
                 .or(file_cfg.atlas_endpoint)
                 .unwrap_or_else(|| DEFAULT_ATLAS_ENDPOINT.to_string()),
             listen,
-            sentinel_listen,
+            sentinel,
             id: args
                 .id
                 .or(file_cfg.id)
                 .unwrap_or_else(|| DEFAULT_EXECUTOR_PROVIDER_ID.to_string()),
-            sentinel_rules,
-            sentinel_rules_seed,
-            sentinel_strategies,
             require_keystone,
             verification,
         })
     }
 }
 
-fn default_sentinel_listen(listen: &str) -> Result<String> {
+fn default_sentinel_listen(listen: &str) -> Result<SocketAddr> {
     let address: std::net::SocketAddr = listen
         .parse()
         .with_context(|| format!("invalid executor listen address '{listen}'"))?;
@@ -279,36 +276,43 @@ fn default_sentinel_listen(listen: &str) -> Result<String> {
         .port()
         .checked_add(1)
         .context("cannot derive Sentinel listen address from port 65535")?;
-    Ok(format!("127.0.0.1:{port}"))
+    Ok(SocketAddr::from(([127, 0, 0, 1], port)))
 }
 
-/// Copy an SRDL seed only when no local rule file exists.
-pub(crate) fn bootstrap_sentinel_rules(path: &Path, seed: Option<&Path>) -> Result<()> {
-    if path.exists() {
-        return Ok(());
+/// Check the old default, the Webots demo data directory, and the configured policy directory.
+fn reject_legacy_rules(
+    data_dir: &Path,
+    demo_data: Option<&Path>,
+    rules: Option<&Path>,
+) -> Result<()> {
+    if let Some(path) = rules
+        && path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
+    {
+        bail!(
+            "legacy JSON policy '{}': migrate it to SRDL and configure sentinel_rules",
+            path.display()
+        );
     }
-    let Some(seed) = seed else {
-        return Ok(());
-    };
-    let raw = std::fs::read_to_string(seed)
-        .with_context(|| format!("read Sentinel rules seed '{}'", seed.display()))?;
-
-    let parent = path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    std::fs::create_dir_all(parent)
-        .with_context(|| format!("create Sentinel rules directory '{}'", parent.display()))?;
-    // A partial seed can itself be valid SRDL, including the empty policy.
-    let mut target = tempfile::NamedTempFile::new_in(parent)?;
-    target.write_all(raw.as_bytes())?;
-    target.as_file().sync_all()?;
-    match target.persist_noclobber(path) {
-        Ok(_) => Ok(()),
-        Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
-        Err(error) => Err(error.error)
-            .with_context(|| format!("bootstrap Sentinel rules '{}'", path.display())),
+    for dir in [Some(data_dir), demo_data, rules.and_then(Path::parent)]
+        .into_iter()
+        .flatten()
+    {
+        let path = dir.join("sentinel-rules.json");
+        match std::fs::symlink_metadata(&path) {
+            Ok(_) => bail!(
+                "legacy Sentinel policy '{}': migrate it to SRDL and move the old file before starting Executor",
+                path.display()
+            ),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                return Err(e)
+                    .with_context(|| format!("check legacy Sentinel policy '{}'", path.display()));
+            }
+        }
     }
+    Ok(())
 }
 
 /// Normalize identifiers and reject ambiguous rules before Executor starts.
@@ -388,7 +392,6 @@ mod tests {
             sentinel_listen: None,
             id: None,
             sentinel_rules: None,
-            sentinel_rules_seed: None,
             summarize_api_key: None,
             require_keystone: None,
             config: None,
@@ -398,21 +401,21 @@ mod tests {
     }
 
     #[test]
-    fn sentinel_defaults_to_executor_adjacent_port() {
-        let cfg = ExecutorConfig::resolve(args(None)).unwrap();
-        assert_eq!(cfg.sentinel_listen, "127.0.0.1:50062");
-        assert_eq!(
-            cfg.sentinel_rules,
-            PathBuf::from("rbnx-boot/data/sentinel-rules.srdl")
-        );
+    fn sentinel_is_disabled_without_a_rules_path() {
+        for manifest in [None, Some("null"), Some("{}")] {
+            let mut options = args(manifest);
+            options.listen = Some("127.0.0.1:65535".into());
+            assert!(ExecutorConfig::resolve(options).unwrap().sentinel.is_none());
+        }
     }
 
     #[test]
     fn sentinel_default_remains_local_for_external_executor() {
         let mut args = args(None);
+        args.sentinel_rules = Some("rules.srdl".into());
         args.listen = Some("0.0.0.0:50061".to_string());
         let cfg = ExecutorConfig::resolve(args).unwrap();
-        assert_eq!(cfg.sentinel_listen, "127.0.0.1:50062");
+        assert_eq!(cfg.sentinel.unwrap().listen.to_string(), "127.0.0.1:50062");
     }
 
     #[test]
@@ -424,27 +427,22 @@ mod tests {
             }"#,
         )))
         .unwrap();
-        assert_eq!(cfg.sentinel_listen, "127.0.0.1:51062");
+        let sentinel = cfg.sentinel.unwrap();
+        assert_eq!(sentinel.listen.to_string(), "127.0.0.1:51062");
         assert_eq!(
-            cfg.sentinel_rules,
+            sentinel.rules,
             PathBuf::from("/var/lib/robonix/sentinel-rules.srdl")
         );
     }
 
     #[test]
     fn sentinel_strategies_use_manifest_over_yaml_without_logging_credentials() {
-        assert!(
-            ExecutorConfig::resolve(args(None))
-                .unwrap()
-                .sentinel_strategies
-                .summarize
-                .is_none()
-        );
         let path =
             std::env::temp_dir().join(format!("executor-config-{}.yaml", uuid::Uuid::new_v4()));
         std::fs::write(
             &path,
             r#"
+sentinel_rules: rules.srdl
 sentinel_strategies:
   Summarize:
     api_base: https://example.invalid/v1
@@ -468,7 +466,10 @@ sentinel_strategies:
             let config = ExecutorConfig::resolve(inputs).unwrap();
             assert_eq!(
                 config
-                    .sentinel_strategies
+                    .sentinel
+                    .as_ref()
+                    .unwrap()
+                    .strategies
                     .summarize
                     .as_ref()
                     .map(|config| config.model.as_str()),
@@ -480,11 +481,14 @@ sentinel_strategies:
         let mut inputs = args(Some(
             r#"{"sentinel_strategies":{"Summarize":{"api_base":"https://example.invalid","model":"model"}}}"#,
         ));
+        inputs.sentinel_rules = Some("rules.srdl".into());
         inputs.summarize_api_key = Some("strategy-only".into());
         assert_eq!(
             ExecutorConfig::resolve(inputs)
                 .unwrap()
-                .sentinel_strategies
+                .sentinel
+                .unwrap()
+                .strategies
                 .summarize
                 .unwrap()
                 .api_key,
@@ -498,8 +502,10 @@ sentinel_strategies:
 
     #[test]
     fn rejects_external_sentinel_listen() {
-        let error = ExecutorConfig::resolve(args(Some(r#"{"sentinel_listen":"0.0.0.0:50062"}"#)))
-            .unwrap_err();
+        let error = ExecutorConfig::resolve(args(Some(
+            r#"{"sentinel_rules":"rules.srdl","sentinel_listen":"0.0.0.0:50062"}"#,
+        )))
+        .unwrap_err();
 
         assert!(error.to_string().contains("must listen on 127.0.0.1"));
     }
@@ -515,70 +521,32 @@ sentinel_strategies:
     }
 
     #[test]
-    fn versioned_seed_bootstraps_fresh_rules_without_overwriting_changes() {
-        let temp = std::env::temp_dir().join(format!(
-            "executor-sentinel-seed-{}-{}",
-            std::process::id(),
-            uuid::Uuid::new_v4()
-        ));
-        std::fs::create_dir_all(&temp).expect("test directory");
-        let seed = temp.join("sentinel-rules.v1.srdl");
-        let target = temp.join("data/sentinel-rules.srdl");
-        let seed_source = "trigger demo before always; rule demo { require false; enforce deny; }";
-        std::fs::write(&seed, seed_source).expect("versioned seed");
-        let config_json = serde_json::json!({
-            "sentinel_rules": target,
-            "sentinel_rules_seed": seed,
-        })
-        .to_string();
-
-        let config = ExecutorConfig::resolve(args(Some(&config_json))).expect("seeded config");
-        assert!(
-            !target.exists(),
-            "resolving config must not write Sentinel rules"
-        );
-        bootstrap_sentinel_rules(
-            &config.sentinel_rules,
-            config.sentinel_rules_seed.as_deref(),
-        )
-        .expect("bootstrap rules");
-        assert_eq!(config.sentinel_rules, target);
-        assert_eq!(
-            std::fs::read_to_string(&target).expect("bootstrapped rules"),
-            seed_source
-        );
-
-        std::fs::write(&target, "# local policy\n").expect("local replacement");
-        let config =
-            ExecutorConfig::resolve(args(Some(&config_json))).expect("existing rules config");
-        bootstrap_sentinel_rules(
-            &config.sentinel_rules,
-            config.sentinel_rules_seed.as_deref(),
-        )
-        .expect("existing rules remain untouched");
-        assert_eq!(
-            std::fs::read_to_string(&target).expect("preserved rules"),
-            "# local policy\n"
-        );
-        std::fs::remove_dir_all(temp).expect("remove test directory");
-    }
-
-    #[test]
-    fn seed_copy_does_not_interpret_the_source() {
-        let temp =
-            std::env::temp_dir().join(format!("executor-srdl-seed-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir(&temp).unwrap();
-        let seed = temp.join("source.srdl");
-        let target = temp.join("active.srdl");
-        std::fs::write(&seed, "unchecked source").unwrap();
-        bootstrap_sentinel_rules(&target, Some(&seed)).unwrap();
-        assert_eq!(std::fs::read_to_string(target).unwrap(), "unchecked source");
-        std::fs::remove_dir_all(temp).unwrap();
+    fn rejects_legacy_policies_with_or_without_srdl() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data = tmp.path().join("data");
+        let demo = tmp.path().join("demo");
+        let rules = tmp.path().join("guard.srdl");
+        std::fs::write(&rules, "").unwrap();
+        for dir in [&data, &demo] {
+            std::fs::create_dir(dir).unwrap();
+            let legacy = dir.join("sentinel-rules.json");
+            std::fs::write(&legacy, "[]").unwrap();
+            for configured in [None, Some(rules.as_path())] {
+                let error = reject_legacy_rules(&data, Some(&demo), configured).unwrap_err();
+                assert!(error.to_string().contains(legacy.to_str().unwrap()));
+            }
+            std::fs::remove_file(legacy).unwrap();
+        }
+        let legacy = tmp.path().join("sentinel-rules.json");
+        std::fs::write(&legacy, "[]").unwrap();
+        assert!(reject_legacy_rules(&data, None, Some(&rules)).is_err());
+        assert!(reject_legacy_rules(&data, None, Some(&legacy)).is_err());
     }
 
     #[test]
     fn rejects_adjacent_sentinel_port_overflow() {
         let mut args = args(None);
+        args.sentinel_rules = Some("rules.srdl".into());
         args.listen = Some("127.0.0.1:65535".to_string());
         let error = ExecutorConfig::resolve(args).unwrap_err();
         assert!(error.to_string().contains("port 65535"));

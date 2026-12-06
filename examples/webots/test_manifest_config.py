@@ -56,10 +56,9 @@ class WebotsDeployConfigTest(unittest.TestCase):
         self.assertNotIn("keystone", system)
         for name in ("executor", "pilot", "liaison"):
             self.assertFalse(system[name].get("require_keystone", False), name)
-        seed = ROOT / system["executor"]["sentinel_rules_seed"]
-        self.assertFalse(any(line.strip() and not line.lstrip().startswith("#") for line in seed.read_text().splitlines()))
+        self.assertNotIn("sentinel_rules", system["executor"])
 
-    def test_sentinel_demo_requires_login_and_seeds_rules(self):
+    def test_sentinel_demo_requires_login_and_loads_rules(self):
         focused = yaml.safe_load(
             (ROOT / "robonix_manifest.sentinel-demo.yaml").read_text()
         )
@@ -67,11 +66,8 @@ class WebotsDeployConfigTest(unittest.TestCase):
         executor = focused["system"]["executor"]
         self.assertTrue(executor["require_keystone"])
         self.assertEqual(executor["sentinel_listen"], "127.0.0.1:50062")
-        self.assertEqual(executor["sentinel_rules"], "${HOME}/.robonix/data/sentinel-rules.srdl")
-        self.assertEqual(executor["sentinel_rules_seed"], "sentinel-rules.v1.srdl")
-        seed = ROOT / executor["sentinel_rules_seed"]
-        self.assertTrue(seed.is_file())
-        self.assertTrue(seed.read_text().strip())
+        self.assertEqual(executor["sentinel_rules"], "sentinel-rules.v1.srdl")
+        self.assertTrue((ROOT / executor["sentinel_rules"]).is_file())
 
     def test_documented_config_specs_exist(self):
         for relative in (

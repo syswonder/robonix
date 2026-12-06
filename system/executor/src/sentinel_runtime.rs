@@ -167,17 +167,7 @@ impl ExecutorHooks<'_> {
         admission_id: Option<u64>,
         tx: Option<&Sender<Result<RtdlEvent, Status>>>,
     ) -> (CapabilityCallResult, u32, String) {
-        let (completed, completion) = watch::channel(false);
-        let requested_stop = Arc::new(AtomicBool::new(false));
-        // A corrective call's stop must remain visible in its caller's feedback.
-        let stopped = self.stopped.unwrap_or(&requested_stop);
-        let hooks = ExecutorHooks {
-            completed: Some(&completion),
-            stopped: Some(stopped),
-            ..*self
-        };
         let mut atlas = self.atlas.clone();
-        let monitor = hooks.monitor(call, tx);
         let execute = dispatch::run_until_terminal(
             call,
             self.provider_id,
@@ -191,23 +181,39 @@ impl ExecutorHooks<'_> {
                 }
             },
         );
-        tokio::pin!(monitor, execute);
-        let ((mut result, mut state), detail) = tokio::select! {
-            biased;
-            result = &mut execute => {
-                // Let active checks and hooks finish their cleanup before releasing exclusions.
-                if !self.runtime.is_cancelled(&self.node.plan_id).await {
-                    completed.send_replace(true);
-                }
-                (result, monitor.await)
-            }
-            detail = &mut monitor => (execute.await, detail),
-        };
+        let ((mut result, mut state), detail, stopped) =
+            if self.interpreter.has_while_rules(&call.contract_id) {
+                let (completed, completion) = watch::channel(false);
+                let requested_stop = Arc::new(AtomicBool::new(false));
+                // A corrective call's stop must remain visible in its caller's feedback.
+                let stopped = self.stopped.unwrap_or(&requested_stop);
+                let hooks = ExecutorHooks {
+                    completed: Some(&completion),
+                    stopped: Some(stopped),
+                    ..*self
+                };
+                let monitor = hooks.monitor(call, tx);
+                tokio::pin!(monitor, execute);
+                let (outcome, detail) = tokio::select! {
+                    biased;
+                    result = &mut execute => {
+                        // Let active checks and hooks finish their cleanup before releasing exclusions.
+                        if !self.runtime.is_cancelled(&self.node.plan_id).await {
+                            completed.send_replace(true);
+                        }
+                        (result, monitor.await)
+                    }
+                    detail = &mut monitor => (execute.await, detail),
+                };
+                (outcome, detail, stopped.load(Ordering::Acquire))
+            } else {
+                (execute.await, String::new(), false)
+            };
         // Plan cancellation also owns a result that races with successful execution.
         if self.runtime.is_cancelled(&self.node.plan_id).await {
             state = RtdlNodeStateEnum::Canceled as u32;
             result.success = false;
-            if stopped.load(Ordering::Acquire) && !detail.is_empty() {
+            if stopped && !detail.is_empty() {
                 result.error = format!("Sentinel stopped plan: {detail}");
             }
         }
@@ -629,6 +635,11 @@ mod tests {
                 true,
             ),
             ("", "printf complete", false),
+            (
+                "trigger halt while always; rule halt { require false; enforce stop; }",
+                "sleep 30",
+                true,
+            ),
         ] {
             let sentinel = SentinelRuntime::new(source, atlas.clone()).unwrap();
             let runtime = PlanRuntime::default();

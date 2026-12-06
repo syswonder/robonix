@@ -521,7 +521,6 @@ listen: 127.0.0.1:50095
             serde_yaml::from_str(
                 r#"
 sentinel_rules: data/sentinel-rules.srdl
-sentinel_rules_seed: sentinel-rules.v1.srdl
 "#,
             )
             .expect("executor config"),
@@ -542,15 +541,6 @@ sentinel_rules_seed: sentinel-rules.v1.srdl
             Some(
                 manifest_dir
                     .join("data/sentinel-rules.srdl")
-                    .to_string_lossy()
-                    .as_ref()
-            )
-        );
-        assert_eq!(
-            forwarded["sentinel_rules_seed"].as_str(),
-            Some(
-                manifest_dir
-                    .join("sentinel-rules.v1.srdl")
                     .to_string_lossy()
                     .as_ref()
             )
@@ -576,10 +566,18 @@ sentinel_rules_seed: sentinel-rules.v1.srdl
     }
 
     #[test]
+    fn executor_without_rules_only_reserves_its_own_listener() {
+        let cfg = serde_yaml::from_str("listen: 127.0.0.1:65535\nsentinel_listen: 127.0.0.1:65535")
+            .unwrap();
+        assert_eq!(system_listens("executor", Some(&cfg)).unwrap().len(), 1);
+    }
+
+    #[test]
     fn executor_preflight_includes_explicit_sentinel_listen() {
         let cfg: serde_yaml::Value = serde_yaml::from_str(
             r#"
 listen: 127.0.0.1:50061
+sentinel_rules: rules.srdl
 sentinel_listen: 127.0.0.1:50062
 "#,
         )
@@ -601,8 +599,11 @@ sentinel_listen: 127.0.0.1:50062
 
     #[test]
     fn executor_preflight_rejects_external_sentinel_listen() {
-        let cfg: serde_yaml::Value =
-            serde_yaml::from_str("sentinel_listen: 0.0.0.0:50062").expect("executor config");
+        let cfg: serde_yaml::Value = serde_yaml::from_str(
+            "sentinel_rules: rules.srdl
+sentinel_listen: 0.0.0.0:50062",
+        )
+        .expect("executor config");
 
         let error = system_listens("executor", Some(&cfg)).expect_err("external Sentinel listen");
 
@@ -612,7 +613,8 @@ sentinel_listen: 127.0.0.1:50062
     #[test]
     fn executor_preflight_includes_derived_sentinel_listen() {
         let cfg: serde_yaml::Value =
-            serde_yaml::from_str("listen: 127.0.0.1:51061").expect("executor config");
+            serde_yaml::from_str("sentinel_rules: rules.srdl\nlisten: 127.0.0.1:51061")
+                .expect("executor config");
 
         let listens = system_listens("executor", Some(&cfg)).expect("Executor listen plan");
 
@@ -625,7 +627,8 @@ sentinel_listen: 127.0.0.1:50062
     #[test]
     fn executor_preflight_rejects_adjacent_port_overflow() {
         let cfg: serde_yaml::Value =
-            serde_yaml::from_str("listen: 127.0.0.1:65535").expect("executor config");
+            serde_yaml::from_str("sentinel_rules: rules.srdl\nlisten: 127.0.0.1:65535")
+                .expect("executor config");
 
         let error = system_listens("executor", Some(&cfg)).expect_err("port overflow");
         assert!(error.to_string().contains("port 65535"), "{error:#}");
@@ -636,6 +639,7 @@ sentinel_listen: 127.0.0.1:50062
         let executor: serde_yaml::Value = serde_yaml::from_str(
             r#"
 listen: 0.0.0.0:50061
+sentinel_rules: rules.srdl
 sentinel_listen: 127.0.0.1:50061
 "#,
         )
@@ -655,6 +659,7 @@ sentinel_listen: 127.0.0.1:50061
         let executor: serde_yaml::Value = serde_yaml::from_str(
             r#"
 listen: 127.0.0.1:50061
+sentinel_rules: rules.srdl
 sentinel_listen: 127.0.0.1:50061
 "#,
         )
@@ -674,7 +679,8 @@ sentinel_listen: 127.0.0.1:50061
         let atlas: serde_yaml::Value =
             serde_yaml::from_str("listen: 0.0.0.0:50062").expect("atlas config");
         let executor: serde_yaml::Value =
-            serde_yaml::from_str("listen: 127.0.0.1:50061").expect("executor config");
+            serde_yaml::from_str("sentinel_rules: rules.srdl\nlisten: 127.0.0.1:50061")
+                .expect("executor config");
         let deploy = DeployManifest {
             system: HashMap::from([
                 ("atlas".to_owned(), atlas),
@@ -1521,29 +1527,13 @@ fn resolve_executor_rule_paths(
     system: &mut HashMap<String, serde_yaml::Value>,
     manifest_dir: &Path,
 ) {
-    let Some(executor) = system
+    if let Some(serde_yaml::Value::String(path)) = system
         .get_mut("executor")
-        .and_then(serde_yaml::Value::as_mapping_mut)
-    else {
-        return;
-    };
-    for key in ["sentinel_rules", "sentinel_rules_seed"] {
-        let yaml_key = serde_yaml::Value::String(key.to_owned());
-        let Some(path) = executor
-            .get(&yaml_key)
-            .and_then(serde_yaml::Value::as_str)
-            .map(str::trim)
-            .filter(|path| !path.is_empty())
-            .map(PathBuf::from)
-        else {
-            continue;
-        };
-        if path.is_relative() {
-            executor.insert(
-                yaml_key,
-                serde_yaml::Value::String(manifest_dir.join(path).to_string_lossy().into_owned()),
-            );
-        }
+        .and_then(|cfg| cfg.get_mut("sentinel_rules"))
+        && !path.is_empty()
+        && Path::new(path).is_relative()
+    {
+        *path = manifest_dir.join(&*path).to_string_lossy().into_owned();
     }
 }
 
@@ -1704,8 +1694,9 @@ async fn spawn_system_binary(
     // (--capabilities path lists, --vlm-api-key, …). Full args are
     // available in the log file; the boot line stays terse so users
     // can scan the bring-up sequence at a glance.
-    let detail = system_boot_detail(name, args, catalog);
-    output::boot_ok(name, &detail);
+    if name != "executor" {
+        output::boot_ok(name, &system_boot_detail(name, args, catalog));
+    }
     Ok(Spawned {
         name: name.to_string(),
         kind: "system_builtin".to_string(),
@@ -2434,6 +2425,20 @@ pub async fn execute(
                     anyhow::bail!("system/{name}: {e}");
                 }
 
+                let executor_start = if *name == "executor" {
+                    let endpoint = args
+                        .windows(2)
+                        .find(|pair| pair[0] == "--atlas")
+                        .map(|pair| pair[1].as_str())
+                        .unwrap_or(&atlas_endpoint);
+                    let mut atlas =
+                        AtlasClient::connect_with_retry(endpoint, 20, Duration::from_millis(500))
+                            .await?;
+                    let before = snapshot_provider_ids(&mut atlas).await?;
+                    Some((atlas, before))
+                } else {
+                    None
+                };
                 let sp = if *name == "soma" {
                     // soma needs an inherited pipe fd for the stage-2
                     // trigger. Everything else uses the plain spawn path.
@@ -2463,7 +2468,41 @@ pub async fn execute(
                     started_at_ms,
                     &children,
                 );
-                tokio::time::sleep(Duration::from_millis(1500)).await;
+                if let Some((mut atlas, before)) = executor_start {
+                    let child = &mut children.last_mut().expect("just spawned Executor").child;
+                    let ready = async {
+                        loop {
+                            let providers = atlas
+                                .query_capabilities(
+                                    "",
+                                    "robonix/system/executor/execute",
+                                    atlas_pb::Transport::Grpc,
+                                )
+                                .await?;
+                            if providers.iter().any(|p| {
+                                robonix_cli::launch::is_new_provider_registration(p, &before)
+                                    && p.state == atlas_pb::LifecycleState::StateActive as i32
+                            }) {
+                                return Ok::<(), anyhow::Error>(());
+                            }
+                            tokio::time::sleep(Duration::from_millis(100)).await;
+                        }
+                    };
+                    tokio::select! {
+                        biased;
+                        status = child.wait() => {
+                            let log = log_path(&log_dir, name);
+                            let detail = read_provider_exit_summary(&log).unwrap_or_default();
+                            anyhow::bail!("Executor exited before readiness ({}): {detail}. See {}", status?, log.display());
+                        }
+                        result = tokio::time::timeout(driver_register_timeout(), ready) => {
+                            result.context("timed out waiting for Executor to become active")??;
+                        }
+                    }
+                    output::boot_ok(name, &system_boot_detail(name, &args, catalog.as_ref()));
+                } else {
+                    tokio::time::sleep(Duration::from_millis(1500)).await;
+                }
                 if *name == "soma" {
                     if !deploy.primitive.is_empty() {
                         output::boot_section("primitive");
@@ -3019,9 +3058,7 @@ struct SystemListen {
 }
 
 /// Extract every effective `host:port` a system binary will try to bind.
-/// Executor owns both its execution and Sentinel management endpoints; when
-/// `sentinel_listen` is omitted, Executor derives a loopback address one port
-/// above `listen`.
+/// Executor binds the Sentinel management endpoint only when a policy is configured.
 fn system_listens(name: &str, cfg: Option<&serde_yaml::Value>) -> Result<Vec<SystemListen>> {
     if !is_builtin_system(name) {
         return Ok(Vec::new());
@@ -3046,7 +3083,12 @@ fn system_listens(name: &str, cfg: Option<&serde_yaml::Value>) -> Result<Vec<Sys
         });
     }
 
-    if name == "executor" {
+    if name == "executor"
+        && map
+            .and_then(|m| m.get("sentinel_rules"))
+            .and_then(serde_yaml::Value::as_str)
+            .is_some()
+    {
         let configured_sentinel = map
             .and_then(|map| map.get(serde_yaml::Value::String("sentinel_listen".into())))
             .and_then(serde_yaml::Value::as_str)

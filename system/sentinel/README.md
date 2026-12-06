@@ -3,10 +3,12 @@
 Sentinel checks rules written in the Sentinel Rule Description Language (SRDL)
 around Executor capability calls. A `before`
 rule can deny dispatch, a `while` rule can stop the running plan, and an `after`
-rule can report a violation after a successful call. An `exclude` declaration
-covers Executor-managed calls. Before rules can also check the robot's observed state.
+rule can report a violation after a successful call. Only Executor-managed calls whose
+contract ID appears on either side of an `exclude` declaration reserve an exclusion
+admission. Before rules can also check the robot's observed state.
+Executor monitors a running call when a `while` trigger matches its contract ID or targets `always`.
 
-Set `system.executor.sentinel_rules` to the SRDL file. Executor loads it at
+Sentinel is disabled by default. Set `system.executor.sentinel_rules` to the SRDL file. Executor loads it at
 startup. To use `Summarize`, configure its endpoint, model, and dedicated API
 key under `system.executor.sentinel_strategies`. See the
 [Executor configuration example](../executor/README.md#srdl-configuration).

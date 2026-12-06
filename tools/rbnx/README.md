@@ -154,8 +154,9 @@ through `--config-json`, without rbnx's own `status` key. Components not
 present in the manifest are not started, except that Soma is added
 automatically when the deployment contains primitives or skills.
 
-Under `system.executor`, `rbnx boot` resolves relative paths for `sentinel_rules`
-and `sentinel_rules_seed` from the deployment manifest's directory.
+Under `system.executor`, set `sentinel_rules` to enable Sentinel. Relative
+paths resolve from the manifest directory. Boot reports Executor ready once it
+is active in Atlas. A policy load error fails the boot.
 
 Liaison discovers Pilot through Atlas when submitting a task.
 

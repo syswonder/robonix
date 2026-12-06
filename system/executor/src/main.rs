@@ -3,7 +3,7 @@
 //
 // robonix-executor — capability-call dispatch runtime.
 // On startup Executor:
-//   1. Registers the Executor and Sentinel providers with Atlas.
+//   1. Registers Executor and any configured Sentinel with Atlas.
 //   2. Declares their gRPC capabilities.
 //   3. Declares built-in capabilities under `robonix/system/executor/builtin/<op>`
 //      so pilot's atlas-driven discovery surfaces them to the LLM as plain
@@ -58,6 +58,12 @@ use std::time::Duration;
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    run()
+        .await
+        .inspect_err(|error| robonix_scribe::error!("{error:#}"))
+}
+
+async fn run() -> Result<()> {
     let parsed = Args::parse();
     // Apply the manifest's per-component `log:` level (delivered inside
     // --config-json) to scribe's file sink before the first log line.
@@ -65,49 +71,47 @@ async fn main() -> Result<()> {
     info!("robonix-executor starting");
 
     let cfg = ExecutorConfig::resolve(parsed)?;
-    config::bootstrap_sentinel_rules(&cfg.sentinel_rules, cfg.sentinel_rules_seed.as_deref())?;
 
     info!("connecting to atlas at {}", cfg.atlas_endpoint);
     let mut atlas =
         AtlasClient::connect_with_retry(&cfg.atlas_endpoint, 10, Duration::from_secs(2))
             .await
             .context("connect to atlas")?;
-    let sentinel =
-        SentinelRuntime::load(&cfg.sentinel_rules, atlas.clone(), cfg.sentinel_strategies)?;
+    let (sentinel, sentinel_incoming) = cfg
+        .sentinel
+        .map(|config| -> Result<_> {
+            let runtime = SentinelRuntime::load(&config.rules, atlas.clone(), config.strategies)?;
+            let incoming = tonic::transport::server::TcpIncoming::bind(config.listen)
+                .with_context(|| format!("bind Sentinel gRPC at {}", config.listen))?
+                .with_nodelay(Some(true));
+            Ok((runtime, incoming))
+        })
+        .transpose()?
+        .unzip();
 
     let listen_addr: std::net::SocketAddr = cfg
         .listen
         .parse()
         .with_context(|| format!("invalid executor listen address '{}'", cfg.listen))?;
-    let sentinel_listen_addr: std::net::SocketAddr = cfg
-        .sentinel_listen
-        .parse()
-        .with_context(|| format!("invalid Sentinel listen address '{}'", cfg.sentinel_listen))?;
     // Own the port before self-dialing, so startup cannot reach another server.
     let incoming = tonic::transport::server::TcpIncoming::bind(listen_addr)
         .with_context(|| format!("bind executor gRPC at {listen_addr}"))?
         .with_nodelay(Some(true));
-    let sentinel_incoming = tonic::transport::server::TcpIncoming::bind(sentinel_listen_addr)
-        .with_context(|| format!("bind Sentinel gRPC at {sentinel_listen_addr}"))?
-        .with_nodelay(Some(true));
     let listen_addr = incoming.local_addr().context("executor listener address")?;
-    let sentinel_listen_addr = sentinel_incoming
-        .local_addr()
-        .context("Sentinel listener address")?;
     let advertised = lifecycle::advertised_endpoint(listen_addr);
-    let sentinel_advertised = lifecycle::advertised_endpoint(sentinel_listen_addr);
-    atlas
-        .register_service(&cfg.id, EXECUTOR_NAMESPACE, "")
-        .await?;
-    info!("registered as '{}' under '{EXECUTOR_NAMESPACE}'", cfg.id);
-    atlas
-        .register_service(SENTINEL_PROVIDER_ID, SENTINEL_NAMESPACE, "")
-        .await?;
-    info!("registered as '{SENTINEL_PROVIDER_ID}' under '{SENTINEL_NAMESPACE}'");
-    for (id, endpoint) in [
-        (cfg.id.as_str(), &advertised),
-        (SENTINEL_PROVIDER_ID, &sentinel_advertised),
-    ] {
+    let sentinel_advertised = sentinel_incoming
+        .as_ref()
+        .map(|incoming| incoming.local_addr().map(lifecycle::advertised_endpoint))
+        .transpose()
+        .context("Sentinel listener address")?;
+    let mut providers = Vec::new();
+    if let Some(endpoint) = &sentinel_advertised {
+        providers.push((SENTINEL_PROVIDER_ID, SENTINEL_NAMESPACE, endpoint));
+    }
+    providers.push((cfg.id.as_str(), EXECUTOR_NAMESPACE, &advertised));
+    for &(id, namespace, endpoint) in &providers {
+        atlas.register_service(id, namespace, "").await?;
+        info!("registered as '{id}' under '{namespace}'");
         atlas
             .declare_capability(
                 id,
@@ -153,29 +157,31 @@ async fn main() -> Result<()> {
         )
         .await?;
 
-    for (contract_id, contract_path, service_name, method_path) in [
-        (
-            "robonix/system/sentinel/list_rules",
-            "capabilities/system/sentinel/list_rules.v1.toml",
-            "robonix.contracts.RobonixSystemSentinelListRules",
-            "/robonix.contracts.RobonixSystemSentinelListRules/ListRules",
-        ),
-        (
-            "robonix/system/sentinel/replace_rules",
-            "capabilities/system/sentinel/replace_rules.v1.toml",
-            "robonix.contracts.RobonixSystemSentinelReplaceRules",
-            "/robonix.contracts.RobonixSystemSentinelReplaceRules/ReplaceRules",
-        ),
-    ] {
-        atlas
-            .declare_capability(
-                SENTINEL_PROVIDER_ID,
-                contract_id,
-                atlas_pb::Transport::Grpc,
-                &sentinel_advertised,
-                atlas_client::grpc_params(contract_path, service_name, method_path),
-            )
-            .await?;
+    if let Some(endpoint) = &sentinel_advertised {
+        for (contract_id, contract_path, service_name, method_path) in [
+            (
+                "robonix/system/sentinel/list_rules",
+                "capabilities/system/sentinel/list_rules.v1.toml",
+                "robonix.contracts.RobonixSystemSentinelListRules",
+                "/robonix.contracts.RobonixSystemSentinelListRules/ListRules",
+            ),
+            (
+                "robonix/system/sentinel/replace_rules",
+                "capabilities/system/sentinel/replace_rules.v1.toml",
+                "robonix.contracts.RobonixSystemSentinelReplaceRules",
+                "/robonix.contracts.RobonixSystemSentinelReplaceRules/ReplaceRules",
+            ),
+        ] {
+            atlas
+                .declare_capability(
+                    SENTINEL_PROVIDER_ID,
+                    contract_id,
+                    atlas_pb::Transport::Grpc,
+                    endpoint,
+                    atlas_client::grpc_params(contract_path, service_name, method_path),
+                )
+                .await?;
+        }
     }
 
     // Out-of-band RTDL meta operations. These never enter PlanRuntime as a
@@ -271,7 +277,10 @@ async fn main() -> Result<()> {
         "loaded {} executor verification rule(s)",
         verification.len()
     );
-    let sentinel_svc = SentinelServiceImpl;
+    let provider_ids: Vec<String> = providers
+        .iter()
+        .map(|(id, _, _)| (*id).to_owned())
+        .collect();
     let svc = ExecutorServiceImpl::new(
         atlas.clone(),
         cfg.id.clone(),
@@ -284,7 +293,7 @@ async fn main() -> Result<()> {
         .await
         .map_err(anyhow::Error::msg)?;
     let lifecycle =
-        ExecutorLifecycleDriver::new(atlas.clone(), cfg.id.clone(), svc.runtime.clone());
+        ExecutorLifecycleDriver::new(atlas.clone(), provider_ids.clone(), svc.runtime.clone());
     let server_shutdown = lifecycle.subscribe_shutdown();
     let sentinel_shutdown = lifecycle.subscribe_shutdown();
     let server_lifecycle = lifecycle.clone();
@@ -298,16 +307,24 @@ async fn main() -> Result<()> {
             .add_service(RobonixSystemExecutorListActivePlansServer::new(svc.clone()))
             .add_service(RobonixSystemExecutorGetHealthServer::new(svc))
             .serve_with_incoming_shutdown(incoming, lifecycle::wait_for_shutdown(server_shutdown));
-        let sentinel_server = tonic::transport::Server::builder()
-            .add_service(RobonixLifecycleDriverServer::new(server_lifecycle))
-            .add_service(RobonixSystemSentinelListRulesServer::new(
-                sentinel_svc.clone(),
-            ))
-            .add_service(RobonixSystemSentinelReplaceRulesServer::new(sentinel_svc))
-            .serve_with_incoming_shutdown(
-                sentinel_incoming,
-                lifecycle::wait_for_shutdown(sentinel_shutdown),
-            );
+        let sentinel_server = async move {
+            let Some(sentinel_incoming) = sentinel_incoming else {
+                return Ok(());
+            };
+            tonic::transport::Server::builder()
+                .add_service(RobonixLifecycleDriverServer::new(server_lifecycle))
+                .add_service(RobonixSystemSentinelListRulesServer::new(
+                    SentinelServiceImpl,
+                ))
+                .add_service(RobonixSystemSentinelReplaceRulesServer::new(
+                    SentinelServiceImpl,
+                ))
+                .serve_with_incoming_shutdown(
+                    sentinel_incoming,
+                    lifecycle::wait_for_shutdown(sentinel_shutdown),
+                )
+                .await
+        };
         tokio::try_join!(executor_server, sentinel_server)?;
         Ok::<(), tonic::transport::Error>(())
     });
@@ -324,7 +341,6 @@ async fn main() -> Result<()> {
     // 20s so we stay registered for the lifetime of the process.
     {
         let mut hb = atlas.clone();
-        let provider_id = cfg.id.clone();
         let shutdown = lifecycle::wait_for_shutdown(lifecycle.subscribe_shutdown());
         tokio::spawn(async move {
             let mut tick = tokio::time::interval(Duration::from_secs(20));
@@ -334,7 +350,7 @@ async fn main() -> Result<()> {
                 tokio::select! {
                     _ = &mut shutdown => break,
                     _ = tick.tick() => {
-                        for id in [provider_id.as_str(), SENTINEL_PROVIDER_ID] {
+                        for id in &provider_ids {
                             if let Err(e) = hb.heartbeat(id).await {
                                 warn!("heartbeat for '{id}' failed: {e:#}");
                             }
@@ -346,7 +362,9 @@ async fn main() -> Result<()> {
     }
 
     info!("executor gRPC on {listen_addr}");
-    info!("sentinel gRPC on {sentinel_listen_addr}");
+    if let Some(endpoint) = sentinel_advertised {
+        info!("sentinel gRPC on {endpoint}");
+    }
     info!("robonix-executor ready on {listen_addr}");
 
     let result = tokio::select! {
