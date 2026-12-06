@@ -2040,7 +2040,7 @@ pub async fn run_turn(
                                 }
                                 Ok(Some(crate::stream_execution::SubmissionInterrupt::Blocked)) => {
                                     drop(stream);
-                                    let cleanup = live.cancel(&mut executor.control, &executor.auth_session_token).await;
+                                    let cleanup = live.cancel(executor).await;
                                     publish_stream(live, forest, history, tx, &session_id).await;
                                     cleanup?;
                                     history.push(Message::user("Pilot blocked navigation because the goal did not match explicit map coordinates in the latest user request. Ask the user for coordinates as x=<number>, y=<number>; do not retry navigation without them."));
@@ -3947,18 +3947,10 @@ mod tests {
         rules: &crate::corrections::CorrectionSet,
         user_text: &str,
     ) -> Vec<String> {
+        use crate::channel::test_support::{declare_executor, executor_conn, executor_registry};
+        use crate::pb::executor::{SystemExecutorControlPlan, SystemExecutorExecuteStream};
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let registry = std::sync::Arc::new(robonix_atlas::service::AtlasRegistry::default());
-        registry
-            .register(
-                "executor",
-                atlas_pb::Kind::Service,
-                "robonix/system/executor",
-                "",
-                "",
-            )
-            .await
-            .unwrap();
+        let registry = executor_registry().await;
         registry
             .declare(
                 "executor",
@@ -3981,6 +3973,8 @@ mod tests {
         };
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
+        declare_executor::<SystemExecutorExecuteStream>(&registry, &address.to_string()).await;
+        declare_executor::<SystemExecutorControlPlan>(&registry, &address.to_string()).await;
         let incoming = futures_util::stream::unfold(listener, |listener| async {
             let stream = listener.accept().await.map(|(stream, _)| stream);
             Some((stream, listener))
@@ -4028,18 +4022,10 @@ mod tests {
             }
             while handlers.join_next().await.is_some() {}
         });
-        let channel = tonic::transport::Channel::from_shared(format!("http://{address}"))
-            .unwrap()
-            .connect()
+        let mut atlas = super::AtlasClient::connect(address.to_string())
             .await
             .unwrap();
-        let mut executor = super::ExecutorConn {
-            auth_session_token: "test-turn-token".into(),
-            streaming: super::RobonixSystemExecutorExecuteStreamClient::new(channel.clone()),
-            graph: super::RobonixSystemExecutorExecuteClient::new(channel.clone()),
-            control: super::RobonixSystemExecutorControlPlanClient::new(channel.clone()),
-            active: super::RobonixSystemExecutorListActivePlansClient::new(channel),
-        };
+        let mut executor = executor_conn(atlas.clone(), "executor", "test-turn-token").await;
         let vlm = crate::vlm::VlmClient::new(&crate::config::VlmConfig {
             upstream: format!("http://{model_address}"),
             api_key: String::new(),
@@ -4071,9 +4057,7 @@ mod tests {
                 &mut forest,
                 &vlm,
                 &mut executor,
-                &mut robonix_atlas::client::AtlasClient::connect(format!("http://{address}"))
-                    .await
-                    .unwrap(),
+                &mut atlas,
                 "pilot",
                 &tx,
                 term,

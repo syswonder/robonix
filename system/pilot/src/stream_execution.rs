@@ -299,9 +299,17 @@ mod tests {
             input: Some(input),
             ..Default::default()
         };
-        let mut client = RobonixSystemExecutorExecuteStreamClient::new(
-            Channel::from_static("http://127.0.0.1:1").connect_lazy(),
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(
+            tonic::transport::Server::builder()
+                .add_service(AtlasServer::new(AtlasService::new(
+                    executor_registry().await,
+                )))
+                .serve_with_incoming(tokio_stream::wrappers::TcpListenerStream::new(listener)),
         );
+        let atlas = AtlasClient::connect(address.to_string()).await.unwrap();
+        let executor = executor_conn(atlas, "executor", "").await;
         let message = ExecuteStreamInput {
             message_kind: EXECUTE_STREAM_NODE,
             node: Some(crate::pb::pilot::RtdlNode {
@@ -324,7 +332,7 @@ mod tests {
             .submit(
                 vec![message.clone()],
                 SubmissionGuard {
-                    client: &mut client,
+                    executor: &executor,
                     forbidden: &forbidden,
                     revision: &revision,
                     expected_revision: 0,
@@ -347,7 +355,7 @@ mod tests {
             .submit(
                 vec![message],
                 SubmissionGuard {
-                    client: &mut client,
+                    executor: &executor,
                     forbidden: &forbidden,
                     revision: &revision,
                     expected_revision: 0,
@@ -359,6 +367,7 @@ mod tests {
             .unwrap();
         assert!(result.is_none());
         assert_eq!(rx.try_recv().unwrap().message_kind, EXECUTE_STREAM_NODE);
+        server.abort();
     }
 
     #[tokio::test]
