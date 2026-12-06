@@ -12,7 +12,10 @@ pub mod type_checker;
 
 use std::{
     collections::BTreeSet,
-    sync::{Arc, atomic::AtomicU64},
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
     time::Duration,
 };
 
@@ -137,17 +140,9 @@ impl SrdlInterpreter {
         if builder.effect() != Effect::Allow {
             return builder.finish();
         }
-        let (check_id, _) = self
-            .evaluate(
-                &context,
-                runtime,
-                TriggerTiming::Before,
-                None,
-                &mut BTreeSet::new(),
-                &mut builder,
-            )
+        let check_id = self
+            .check_matching(&context, runtime, TriggerTiming::Before, &mut builder)
             .await;
-        runtime.execute(&mut builder, TriggerTiming::Before).await;
 
         // Corrective calls may have changed admission; commit only the final decision.
         // Commit also releases denied or cancelled reservations explicitly.
@@ -207,7 +202,7 @@ impl SrdlInterpreter {
                     &context,
                     runtime,
                     TriggerTiming::While,
-                    Some(vec![rule.index]),
+                    vec![rule.index],
                     &mut checks.violated,
                     &mut builder,
                 )
@@ -230,9 +225,7 @@ impl SrdlInterpreter {
                 }
             }
             let decision = builder.finish();
-            if let Some(check_id) = check_id {
-                Self::log_decision(check_id, &decision);
-            }
+            Self::log_decision(check_id, &decision);
             let checks = (decision.effect != Effect::Stop).then_some(checks);
             Some((decision, checks))
         })
@@ -269,22 +262,39 @@ impl SrdlInterpreter {
             return EnforcementBuilder::default().finish();
         }
         let mut builder = EnforcementBuilder::default();
-        let (check_id, _) = self
-            .evaluate(
-                &context,
-                runtime,
-                TriggerTiming::After,
-                None,
-                &mut BTreeSet::new(),
-                &mut builder,
-            )
+        let check_id = self
+            .check_matching(&context, runtime, TriggerTiming::After, &mut builder)
             .await;
-        runtime.execute(&mut builder, TriggerTiming::After).await;
         let decision = builder.finish();
         if let Some(check_id) = check_id {
             Self::log_decision(check_id, &decision);
         }
         decision
+    }
+
+    async fn check_matching(
+        &self,
+        context: &CheckContext<'_>,
+        runtime: &dyn HookRuntime,
+        timing: TriggerTiming,
+        builder: &mut EnforcementBuilder,
+    ) -> Option<u64> {
+        let rules = TriggerMatcher::match_indices(&self.program, context.capability, timing);
+        if rules.is_empty() {
+            return None;
+        }
+        let (check_id, _) = self
+            .evaluate(
+                context,
+                runtime,
+                timing,
+                rules,
+                &mut BTreeSet::new(),
+                builder,
+            )
+            .await;
+        runtime.execute(builder, timing).await;
+        Some(check_id)
     }
 
     /// Acquire and enforce predicates, leaving corrective calls and admission to the caller.
@@ -293,28 +303,35 @@ impl SrdlInterpreter {
         context: &CheckContext<'_>,
         runtime: &dyn HookRuntime,
         timing: TriggerTiming,
-        rules: Option<Vec<usize>>,
+        rules: Vec<usize>,
         violated: &mut BTreeSet<usize>,
         builder: &mut EnforcementBuilder,
-    ) -> (Option<u64>, Duration) {
+    ) -> (u64, Duration) {
         let started = tokio::time::Instant::now();
+        let check_id = NEXT_CHECK_ID.fetch_add(1, Ordering::Relaxed);
+        logging::log(
+            Level::Info,
+            format!(
+                "[sentinel] check_id={check_id} plan_id={:?} call_id={:?} timing={timing:?} capability={:?} consumer={:?} triggered_rules={:?}",
+                context.plan_id,
+                context.call_id,
+                context.capability,
+                context.consumer_id,
+                rules
+                    .iter()
+                    .map(|index| self.program.rules[*index].name.0.as_str())
+                    .collect::<Vec<_>>()
+            ),
+        );
         let evaluated = tokio::select! {
             biased;
             _ = runtime.cancelled() => Err(evaluator::Error::Pool("Sentinel check cancelled")),
-            result = RuleEvaluator::check(&self.evaluator, context.plan_id, context.call_id, context.capability,
-                context.consumer_id, context.values, timing, rules) => result,
+            result = RuleEvaluator::check(&self.evaluator, check_id, context, timing, rules) => result,
         };
-        let check_id = match evaluated {
-            Ok(evaluation) => {
-                self.enforcer
-                    .enforce(evaluation.rules, timing, builder, violated);
-                Some(evaluation.check_id)
-            }
-            Err(error) => {
-                builder.error(error, timing);
-                None
-            }
-        };
+        match evaluated {
+            Ok(results) => self.enforcer.enforce(results, timing, builder, violated),
+            Err(error) => builder.error(error, timing),
+        }
         // The measured cost excludes corrective calls, which execute after this stage.
         (check_id, started.elapsed())
     }

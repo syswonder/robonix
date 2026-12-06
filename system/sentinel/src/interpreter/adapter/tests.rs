@@ -803,6 +803,66 @@ async fn admission_conflicts_during_hooks_preserve_completed_call_feedback() {
 }
 
 #[tokio::test]
+async fn matched_checks_keep_their_ids_when_the_queue_or_reply_times_out() {
+    let fixture = AtlasFixture::new().await;
+    let mut interpreter =
+        fixture.interpreter("trigger guard before A; rule guard { require true; enforce allow; }");
+    tokio::time::pause();
+    let (sender, _receiver) = tokio::sync::mpsc::channel(1);
+    let permits = Arc::new(tokio::sync::Semaphore::new(0));
+    interpreter.evaluator = (sender, permits.clone());
+    let context = check_context("plan", "call", "A", &Value::Null);
+    let mut previous_id = None;
+    for message in [
+        "Sentinel check timed out waiting for capacity",
+        "Sentinel overall check timed out",
+    ] {
+        let start = Instant::now();
+        let mut builder = crate::interpreter::enforcer::EnforcementBuilder::default();
+        let id = interpreter
+            .check_matching(&context, &(), TriggerTiming::Before, &mut builder)
+            .await
+            .expect("a matched check must retain its ID on timeout");
+        assert_ne!(previous_id, Some(id));
+        previous_id = Some(id);
+        let decision = builder.finish();
+        assert_eq!(decision.effect, Effect::Deny);
+        assert!(
+            matches!(decision.reports[0].evaluation, Err(Error::Pool(error)) if error == message)
+        );
+        let elapsed = Instant::now() - start;
+        assert!((Duration::from_secs(5)..=Duration::from_millis(5001)).contains(&elapsed));
+        permits.add_permits(1);
+    }
+}
+
+#[tokio::test]
+async fn unmatched_calls_do_not_need_evaluator_capacity() {
+    let fixture = AtlasFixture::new().await;
+    let interpreter = fixture.interpreter(
+        r#"exclude A B;
+        trigger guard before C; trigger guard after C;
+        rule guard { require true; enforce allow; }"#,
+    );
+    let permits = &interpreter.evaluator.1;
+    let _occupied = permits
+        .try_acquire_many(permits.available_permits() as u32)
+        .unwrap();
+    let a = check_context("p", "a", "A", &Value::Null);
+    let b = check_context("p", "b", "B", &Value::Null);
+    timeout(Duration::from_secs(1), async {
+        let admission = interpreter.on_arrival(a, &()).await.admission_id.unwrap();
+        assert_eq!(interpreter.on_arrival(b, &()).await.effect, Effect::Deny);
+        let after = interpreter.on_complete(a, &(), Some(admission), true).await;
+        assert_eq!(after.effect, Effect::Allow);
+        assert!(after.reports.is_empty());
+        assert_eq!(interpreter.on_arrival(b, &()).await.effect, Effect::Allow);
+    })
+    .await
+    .expect("unmatched calls should complete while the evaluator is full");
+}
+
+#[tokio::test]
 async fn completion_releases_exclusions_and_checks_after_rules_only_on_success() {
     let fixture = AtlasFixture::new().await;
     let source = r#"exclude mutual A B;

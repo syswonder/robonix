@@ -8,7 +8,7 @@ pub use super::adapter::ContextError;
 
 use std::{
     collections::{BTreeMap, HashMap, VecDeque},
-    sync::{Arc, atomic::Ordering},
+    sync::Arc,
     time::Duration,
 };
 
@@ -25,10 +25,9 @@ use tokio::{
 };
 
 use super::{
-    NEXT_CHECK_ID,
+    CheckContext,
     adapter::{Deadline, InputAdapter, InputError, Prepared},
     logging,
-    trigger_matcher::TriggerMatcher,
 };
 use crate::srdl::ast::{Program, Rule, TriggerTiming};
 
@@ -39,13 +38,8 @@ const RULE_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_FRESHNESS_RETRIES: usize = 2;
 type RuleKey = (CallKey, usize);
 
-/// Completed requirement checks handed back before any hook executes.
-pub(super) struct Evaluation {
-    /// Correlates input evaluation with the later enforcement log.
-    pub check_id: u64,
-    /// Source indices keep rule results in declaration order.
-    pub rules: BTreeMap<usize, Result<RuleResult, Error>>,
-}
+/// Completed requirement checks in rule declaration order.
+type Evaluation = BTreeMap<usize, Result<RuleResult, Error>>;
 
 /// Predicate results for one triggered rule, in source declaration order.
 #[derive(Debug, PartialEq, Eq)]
@@ -144,10 +138,8 @@ pub(super) struct Check {
     check_id: u64,
     /// End of the check budget, measured from submission.
     deadline: Instant,
-    /// Contract used to select rules for this event.
-    capability: String,
-    /// An explicit subset for independently scheduled while rules; None matches all triggers.
-    rules: Option<Vec<usize>>,
+    /// Indices of the rules selected for this event.
+    rules: Vec<usize>,
     /// Atlas consumer identity used to acquire inputs.
     consumer: String,
     /// Trusted call arguments and identity for this event's conditions.
@@ -233,16 +225,12 @@ impl<'a> RuleEvaluator<'a> {
     }
 
     /// Lifecycle checks share acquisition, evaluation, timeout and cancellation behavior.
-    #[allow(clippy::too_many_arguments)]
     pub(in crate::interpreter) async fn check(
         queue: &(mpsc::Sender<Check>, Arc<Semaphore>),
-        plan_id: &str,
-        call_id: &str,
-        capability: &str,
-        consumer: &str,
-        context: &Value,
+        check_id: u64,
+        context: &CheckContext<'_>,
         timing: TriggerTiming,
-        rules: Option<Vec<usize>>,
+        rules: Vec<usize>,
     ) -> Result<Evaluation, Error> {
         let (sender, permits) = queue;
         let deadline = Instant::now() + RULE_TIMEOUT;
@@ -250,18 +238,20 @@ impl<'a> RuleEvaluator<'a> {
             .await
             .map_err(|_| Error::Pool("Sentinel check timed out waiting for capacity"))?
             .expect("private check semaphore stays open");
-        let check_id = NEXT_CHECK_ID.fetch_add(1, Ordering::Relaxed);
         // Keep cancellation ownership local so no state survives the check future.
         let (_owner, cancel) = watch::channel(());
         let (reply, receive) = oneshot::channel();
         let check = Check {
-            key: (plan_id.to_owned(), call_id.to_owned(), timing),
+            key: (
+                context.plan_id.to_owned(),
+                context.call_id.to_owned(),
+                timing,
+            ),
             check_id,
             deadline,
-            capability: capability.to_owned(),
             rules,
-            consumer: consumer.to_owned(),
-            context: Arc::new(context.clone()),
+            consumer: context.consumer_id.to_owned(),
+            context: Arc::new(context.values.clone()),
             cancel,
             reply,
             permit,
@@ -335,13 +325,12 @@ impl<'a> RuleEvaluator<'a> {
         call.rules.get_mut(&index).unwrap()
     }
 
-    /// Register all trigger timings through the same matching and acquisition path.
+    /// Schedule acquisition for the rules selected for this event.
     fn register(&mut self, check: Check) {
         let Check {
             key,
             check_id,
             deadline,
-            capability,
             rules,
             consumer,
             context,
@@ -349,28 +338,6 @@ impl<'a> RuleEvaluator<'a> {
             reply,
             permit,
         } = check;
-        let rules = rules
-            .unwrap_or_else(|| TriggerMatcher::match_indices(self.program, &capability, key.2));
-        logging::log(
-            robonix_scribe::Level::Info,
-            format!(
-                "[sentinel] check_id={check_id} plan_id={:?} call_id={:?} timing={:?} capability={capability:?} consumer={consumer:?} triggered_rules={:?}",
-                key.0,
-                key.1,
-                key.2,
-                rules
-                    .iter()
-                    .map(|index| self.program.rules[*index].name.0.as_str())
-                    .collect::<Vec<_>>()
-            ),
-        );
-        if rules.is_empty() {
-            let _ = reply.send(Ok(Evaluation {
-                check_id,
-                rules: BTreeMap::new(),
-            }));
-            return;
-        }
         if self
             .calls
             .get(&key)
@@ -548,14 +515,12 @@ impl<'a> RuleEvaluator<'a> {
             return;
         }
         let call = self.remove(key);
-        let _ = call.reply.send(Ok(Evaluation {
-            check_id: call.check_id,
-            rules: call
-                .rules
-                .into_iter()
-                .map(|(index, entry)| (index, entry.result.unwrap()))
-                .collect(),
-        }));
+        let results = call
+            .rules
+            .into_iter()
+            .map(|(index, entry)| (index, entry.result.unwrap()))
+            .collect();
+        let _ = call.reply.send(Ok(results));
     }
 
     /// Abort acquisition and retire the watcher even if its caller never polls the reply.

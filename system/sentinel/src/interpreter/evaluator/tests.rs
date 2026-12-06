@@ -38,8 +38,11 @@ fn register(
         key: key.clone(),
         check_id,
         deadline: Instant::now() + RULE_TIMEOUT,
-        capability: "robot/pick".into(),
-        rules: None,
+        rules: crate::interpreter::trigger_matcher::TriggerMatcher::match_indices(
+            evaluator.program,
+            "robot/pick",
+            key.2,
+        ),
         consumer: "test".into(),
         context: Arc::new(Value::Null),
         cancel,
@@ -99,7 +102,7 @@ async fn queued_expiry_retries_before_evaluating_predicates() {
     });
     let result = receive.await.unwrap().unwrap();
     assert!(matches!(
-        result.rules[&0],
+        result[&0],
         Err(Error::Expression {
             source: crate::interpreter::evaluator::expression::Error::DivisionByZero,
             ..
@@ -156,7 +159,6 @@ async fn retries_expired_results_at_the_combined_decision_and_bounds_attempts() 
             .await
             .unwrap()
             .unwrap()
-            .rules
             .values()
             .all(|result| result.as_ref().unwrap().passed())
     );
@@ -189,7 +191,7 @@ async fn retries_expired_results_at_the_combined_decision_and_bounds_attempts() 
         }
     }
     let result = receive.await.unwrap().unwrap();
-    assert!(matches!(result.rules[&0], Err(Error::Expired { .. })));
+    assert!(matches!(result[&0], Err(Error::Expired { .. })));
     assert!(evaluator.calls.is_empty());
     server.abort();
 }
@@ -239,7 +241,6 @@ async fn cancelled_reuse_ignores_old_work_and_releases_capacity_after_checks() {
             .await
             .unwrap()
             .unwrap()
-            .rules
             .values()
             .all(|result| result.as_ref().unwrap().passed())
     );
@@ -485,24 +486,4 @@ mod expression {
             Err(Error::AbsentOption)
         );
     }
-}
-
-#[tokio::test(start_paused = true)]
-async fn queue_contention_uses_the_rule_deadline() {
-    let (tx, _rx) = mpsc::channel(1);
-    let queue = (tx, Arc::new(Semaphore::new(0)));
-    let start = Instant::now();
-    let result = RuleEvaluator::check(
-        &queue,
-        "plan",
-        "call",
-        "capability",
-        "consumer",
-        &Value::Null,
-        TriggerTiming::Before,
-        None,
-    )
-    .await;
-    assert!(matches!(result, Err(Error::Pool(_))));
-    assert_eq!(Instant::now() - start, RULE_TIMEOUT);
 }
