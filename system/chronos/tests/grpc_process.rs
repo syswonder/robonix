@@ -614,6 +614,7 @@ async fn ros_reference_reader_preserves_time_and_owns_its_lifecycle() {
     })
     .await;
     assert_eq!(running.generation, initial.generation);
+    send_reference(&mut source, Some(running.timestamp_ns)).await;
     tokio::time::sleep(Duration::from_millis(100)).await;
     // A fresh subscription checks the current sample after the pause.
     let mut paused_stream = client.reference_time(()).await.unwrap().into_inner();
