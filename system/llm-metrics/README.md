@@ -14,6 +14,9 @@ call.finish(Status::Ok, Some(200));
 drop(call); // the record is written here
 ```
 
+The shared usage parser accepts both Chat Completions fields
+(`prompt_tokens`/`completion_tokens`) and OpenRouter Decisions fields
+(`input_tokens`/`output_tokens`, with `input_tokens_details.cached_tokens`).
 A call dropped without `finish` is recorded as `cancelled`. Records go to
 `<directory>/<consumer>-<pid>.jsonl`, each appended with one write; a `None`
 directory writes nothing, and a write failure is logged once through Scribe.

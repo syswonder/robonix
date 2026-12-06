@@ -11,11 +11,12 @@ from .catalog import ModelCatalog, ModelSpec
 
 @dataclass(frozen=True)
 class Requirements:
-    """Features and request size the caller requires from a model."""
+    """Features, wire protocol and request size the caller requires."""
 
     features: tuple[str, ...] = ()
     input_tokens: int = 0
     max_output_tokens: int = 0
+    protocol: str = "openai-chat"
 
     @classmethod
     def default(cls) -> "Requirements":
@@ -38,6 +39,7 @@ def _resolve(catalog: ModelCatalog, requirements: Requirements) -> list[ModelSpe
         model
         for model in catalog.models
         if all(model.supports(feature) for feature in requirements.features)
+        and model.protocol == requirements.protocol
         and (model.context is None or wanted_tokens <= model.context)
     ]
     return sorted(matches, key=_preference)
@@ -83,14 +85,16 @@ def resolve_from_env(
     targets = catalog.resolve(requirements)
     if not targets:
         raise RuntimeError(
-            f"no model in {path} satisfies {sorted(requirements.features)}"
+            f"no model in {path} satisfies {sorted(requirements.features)} "
+            f"with protocol {requirements.protocol!r}"
         )
     for target in targets:
         if target.api_key_env is None or api_key_for(target):
             return target
     missing = sorted({target.api_key_env for target in targets if target.api_key_env})
     raise RuntimeError(
-        f"no usable model in {path} for {sorted(requirements.features)}; "
+        f"no usable model in {path} for {sorted(requirements.features)} "
+        f"with protocol {requirements.protocol!r}; "
         f"set one of {', '.join(missing)}"
     )
 

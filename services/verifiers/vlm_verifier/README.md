@@ -13,9 +13,12 @@ Add the service entry and verification rule to your deployment manifest.
 Merge these entries into the existing `service` list and `system.executor`
 mapping; do not create duplicate YAML keys or replace other providers.
 
-With `ROBONIX_LLM_CATALOG` set, omit `vlm` to select a vision model, or set
-only `vlm.model` to a catalog id. A complete explicit `vlm` block takes
-precedence. The package hook uses the
+With `ROBONIX_LLM_CATALOG` set, omit the endpoint fields to resolve a catalog
+target, or set only `vlm.model` to a catalog id. `vlm.mode` selects the wire
+protocol: `vlm` requires a catalog target with `protocol: openai-chat`, and
+`jev` requires `protocol: openrouter-decisions`. A complete explicit `vlm`
+block (`base_url`, `api_key`, `model`) takes precedence over the catalog. The
+package hook uses the
 [catalog launcher](../../../pylib/robonix-api/robonix_api/llm/README.md#deployment)
 to restrict inherited environment variables.
 
@@ -46,10 +49,10 @@ system:
 | --- | --- |
 | `service[].name` | Provider ID used by `verifier_provider_id`. |
 | `service[].path` | Package directory containing `package_manifest.yaml`. |
-| `config.vlm.base_url` | API base URL for the selected mode. |
-| `config.vlm.mode` | Defaults to `vlm`. Use `jev` in a complete explicit block to run Jev. |
-| `config.vlm.api_key` | API credential. Required; sent as a Bearer token. |
-| `config.vlm.model` | Model ID supporting image_url data URIs. Required; no model default. |
+| `config.vlm.base_url` | API base URL for the selected mode, without the protocol path the verifier appends. |
+| `config.vlm.mode` | Defaults to `vlm` (`openai-chat`). `jev` uses OpenRouter Decisions (`openrouter-decisions`). |
+| `config.vlm.api_key` | API credential. Required for a complete explicit block; sent as a Bearer token. |
+| `config.vlm.model` | API model ID, or a catalog id when the block has no `base_url`/`api_key`. Required; no model default. |
 | `target_contract_id` | Completed capability to verify. Required. |
 | `target_provider_id` | Optional exact target provider filter. An exact rule takes precedence over a contract-only rule. |
 | `verifier_provider_id` | Exact verifier provider to invoke. Required. |
@@ -78,7 +81,38 @@ through lifecycle initialization; it does not read `.env` or Pilot config itself
 Independent environment variable names may be used in the manifest if the
 verifier should use a different model or account.
 
-To use Jev for visual verification, put this block under the service's config:
+### Jev through the catalog
+
+To use Jev for visual verification, add an OpenRouter Decisions entry to the
+model catalog, then set only `mode: jev` (and optionally `model: <catalog id>`):
+
+```yaml
+# in the catalog file referenced by ROBONIX_LLM_CATALOG
+models:
+  - id: openrouter/jev-1.14
+    provider: openrouter
+    protocol: openrouter-decisions
+    base_url: https://openrouter.ai/api/alpha
+    model: typesafe/jev-1.14
+    api_key_env: OPENROUTER_API_KEY
+    features: {vision: true}
+    context: 262144
+
+# under the service's config
+vlm:
+  mode: jev
+```
+
+The catalog supplies the endpoint, model and key; `ROBONIX_LLM_CATALOG` is set
+by the deployment, and the launcher forwards `OPENROUTER_API_KEY` because it is
+the entry's `api_key_env`. `mode: jev` never selects an `openai-chat` entry,
+and `vlm` mode never selects an `openrouter-decisions` entry; a mismatch is an
+initialization error. Other consumers request `openai-chat` by default, so a
+Decisions entry cannot be selected for them.
+
+### Explicit Jev endpoint
+
+A complete explicit block bypasses the catalog:
 
 ```yaml
 vlm:
@@ -121,7 +155,10 @@ profile enables only `pick`, not `put_down`.
    raises a verifier error with the fixed reason `insufficient visual evidence`.
    The raw model explanation is not included in this error. In Jev mode,
    `success` passes, `failure` rejects with empty detail, and `uncertain`
-   produces the same insufficient-evidence error.
+   produces the same insufficient-evidence error. Every judgment writes one
+   `vlm_verifier`/`judge` record to `ROBONIX_LLM_METRICS_DIR`; OpenRouter's
+   `input_tokens`, `output_tokens` and `input_tokens_details.cached_tokens`
+   become the record's token counts.
 
 The existing `overlap` controls only the after request. When enabled, later
 actions may affect the cached image read by after and can execute before a

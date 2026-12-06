@@ -34,11 +34,15 @@ class ModelCatalogTests(unittest.TestCase):
 
     def test_load_example_yaml(self):
         catalog = ModelCatalog.load(LLM / "catalog.example.yaml")
-        self.assertEqual(len(catalog.models), 3)
+        self.assertEqual(len(catalog.models), 4)
         deepseek = catalog.model("deepseek/flash")
         self.assertEqual(deepseek.base_url, "https://api.deepseek.com")
         self.assertTrue(deepseek.supports("vision"))
         self.assertFalse(deepseek.supports("json_schema"))
+        jev = catalog.model("openrouter/jev-1.14")
+        self.assertEqual(jev.protocol, "openrouter-decisions")
+        self.assertEqual(jev.base_url, "https://openrouter.ai/api/alpha")
+        self.assertTrue(jev.supports("vision"))
 
     def test_load_json(self):
         data = {"models": [{**MODEL, "api_key_env": "VLLM_API_KEY",
