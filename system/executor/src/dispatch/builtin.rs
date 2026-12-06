@@ -420,7 +420,6 @@ async fn run_command_in(
     use std::process::Stdio;
     let mut command = tokio::process::Command::new("bash");
     command
-        .env_remove("ROBONIX_KEYSTONE_BOOTSTRAP_ADMIN_PASSWORD")
         .env_remove("SENTINEL_SUMMARIZE_API_KEY")
         .arg("-c")
         .arg(&a.command)

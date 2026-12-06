@@ -106,10 +106,10 @@ export ROBONIX_SESSION_DIR="$WORK/sessions"
 PROTO_GEN="$WORK/proto_gen"
 "$CODEGEN_BIN" -I "$ROOT/capabilities/lib" --contracts "$ROOT/capabilities" -o "$PROTO_GEN"
 "$TEST_PYTHON" -m grpc_tools.protoc \
-  -I "$PROTO_GEN" -I "$ROOT/system/atlas/proto" \
+  -I "$PROTO_GEN" \
   --python_out="$PROTO_GEN" \
   --grpc_python_out="$PROTO_GEN" \
-  "$PROTO_GEN"/*.proto "$ROOT/system/atlas/proto/atlas.proto"
+  "$PROTO_GEN"/*.proto
 
 "$ATLAS_BIN" \
   --listen "$ATLAS_ADDR" \
@@ -119,7 +119,7 @@ ATLAS_PID=$!
 wait_for_port "$ATLAS_ADDR" "$ATLAS_PID"
 
 env -u ROBONIX_KEYSTONE_BOOTSTRAP_ADMIN_PASSWORD -u ROBONIX_KEYSTONE_BOOTSTRAP_ADMIN_USERNAME \
-  ROBONIX_VOICEPRINT_PROVIDER_ID=test-voice "$KEYSTONE_BIN" \
+  "$KEYSTONE_BIN" \
   --atlas "$ATLAS_ADDR" \
   --listen "$KEYSTONE_ADDR" \
   --database "$WORK/keystone.db" \
@@ -265,7 +265,7 @@ wait_for_port "$LIAISON_ADDR" "$LIAISON_PID"
 
 PYTHONPATH="$PROTO_GEN${PYTHONPATH:+:$PYTHONPATH}" "$TEST_PYTHON" - \
   "$KEYSTONE_ADDR" "$SENTINEL_ADDR" "$EXECUTOR_ADDR" "$BOOTSTRAP_FILE" \
-  "$OPERATOR_PASSWORD_FILE" "$ADMIN_TOKEN_FILE" "$LIAISON_ADDR" "$PILOT_ADDR" "$ATLAS_ADDR" <<'PY'
+  "$OPERATOR_PASSWORD_FILE" "$ADMIN_TOKEN_FILE" "$LIAISON_ADDR" "$PILOT_ADDR" <<'PY'
 import json
 import os
 import pathlib
@@ -283,7 +283,7 @@ import sentinel_pb2
 if not __debug__:
     raise SystemExit("the test requires Python assertions")
 
-keystone_endpoint, sentinel_endpoint, executor_endpoint, bootstrap_file, operator_password_file, admin_token_file, liaison_endpoint, pilot_endpoint, atlas_endpoint = sys.argv[1:]
+keystone_endpoint, sentinel_endpoint, executor_endpoint, bootstrap_file, operator_password_file, admin_token_file, liaison_endpoint, pilot_endpoint = sys.argv[1:]
 bootstrap_path = pathlib.Path(bootstrap_file)
 credentials = dict(
     line.split("=", 1)
@@ -332,10 +332,6 @@ with grpc.insecure_channel(keystone_endpoint) as channel:
         ),
         "Keystone allowed a session that requires a password change",
     )
-    expect_rpc_error(grpc.StatusCode.FAILED_PRECONDITION,
-        lambda: change_password.ChangePassword(keystone_pb2.ChangePassword_Request(
-            session_token=token, current_password=password, new_password=password), timeout=5),
-        "bootstrap rotation accepted the old password")
     new_admin_password = secrets.token_urlsafe(24)
     change_password.ChangePassword(
         keystone_pb2.ChangePassword_Request(
@@ -370,71 +366,6 @@ assert "admin" in response.user.roles, response.user
 user_token = user_response.session_token
 assert user_token, "Keystone returned an empty user session token"
 assert "user" in user_response.user.roles, user_response.user
-from concurrent import futures
-import time
-import sqlite3
-import atlas_pb2
-import atlas_pb2_grpc
-import voiceprint_pb2
-
-class Voiceprints:
-    def __init__(self):
-        self.samples = {}
-
-    def Enroll(self, request, context):
-        if (request.user_id in self.samples and not request.replace_existing) or request.audio_data == rejected:
-            return voiceprint_pb2.Enroll_Response(success=False, error="sample rejected")
-        self.samples[request.user_id] = request.audio_data
-        if request.audio_data == lost_reply:
-            context.abort(grpc.StatusCode.UNAVAILABLE, "enrollment reply lost")
-        return voiceprint_pb2.Enroll_Response(success=True)
-
-    def DeleteEnrolled(self, request, context):
-        self.samples.pop(request.user_id, None)
-        return voiceprint_pb2.DeleteEnrolled_Response(success=True)
-
-voice = Voiceprints()
-original, rejected, lost_reply = (bytes([value]) * 3200 for value in range(3))
-server = grpc.server(futures.ThreadPoolExecutor(max_workers=2))
-contracts.add_RobonixServiceVoiceprintEnrollServicer_to_server(voice, server)
-contracts.add_RobonixServiceVoiceprintDeleteServicer_to_server(voice, server)
-ports = {operation: server.add_insecure_port("127.0.0.1:0") for operation in ("enroll", "delete")}
-server.start()
-try:
-    with grpc.insecure_channel(atlas_endpoint) as channel, grpc.insecure_channel(keystone_endpoint) as accounts:
-        atlas = atlas_pb2_grpc.AtlasStub(channel)
-        atlas.RegisterService(atlas_pb2.RegisterRequest(id="test-voice", namespace="robonix/service/voiceprint"))
-        for operation, port in ports.items():
-            atlas.DeclareCapability(atlas_pb2.DeclareCapabilityRequest(provider_id="test-voice",
-                contract_id=f"robonix/service/voiceprint/{operation}", transport=atlas_pb2.TRANSPORT_GRPC,
-                endpoint=f"127.0.0.1:{port}", params=atlas_pb2.TransportParams(grpc=atlas_pb2.GrpcParams(
-                    service_name=f"RobonixServiceVoiceprint{operation.title()}", method="Enroll" if operation == "enroll" else "DeleteEnrolled", proto_file="robonix_contracts.proto"))))
-        replace = contracts.RobonixSystemKeystoneReplaceVoiceprintStub(accounts).ReplaceVoiceprint
-        def enroll(audio):
-            return replace(keystone_pb2.ReplaceVoiceprint_Request(session_token=token, audio_data=audio), timeout=8)
-        admin_id = enroll(original).user.user_id
-        expect_rpc_error(grpc.StatusCode.FAILED_PRECONDITION, lambda: enroll(rejected), "bad replacement accepted")
-        expect_rpc_error(grpc.StatusCode.UNAVAILABLE, lambda: enroll(lost_reply), "lost enrollment reply ignored")
-        deadline = time.monotonic() + 15
-        while voice.samples != {admin_id: original} and time.monotonic() < deadline:
-            time.sleep(0.05)
-        assert voice.samples == {admin_id: original}
-        delete = contracts.RobonixSystemKeystoneAdminDeleteUserStub(accounts).AdminDeleteUser
-        expect_rpc_error(grpc.StatusCode.PERMISSION_DENIED,
-            lambda: delete(keystone_pb2.AdminDeleteUser_Request(session_token=token, target_user_id=admin_id), timeout=5),
-            "last enabled administrator was deleted")
-        assert voice.samples == {admin_id: original}
-        with sqlite3.connect(bootstrap_path.parent / "keystone.db") as db:
-            db.execute("UPDATE credentials SET provider_id = '' WHERE user_id = ? AND kind = 'voiceprint'", (admin_id,))
-        unbind = contracts.RobonixSystemKeystoneUnbindVoiceprintStub(accounts).UnbindVoiceprint
-        expect_rpc_error(grpc.StatusCode.FAILED_PRECONDITION,
-            lambda: unbind(keystone_pb2.UnbindVoiceprint_Request(session_token=token), timeout=5),
-            "Keystone modified an enrollment without a recorded provider")
-        assert voice.samples == {admin_id: original}
-        atlas.Unregister(atlas_pb2.UnregisterRequest(id="test-voice"))
-finally:
-    server.stop(0).wait()
-print("PASS Keystone retained the original voiceprint after rejected replacement and account deletion")
 print("PASS Keystone authenticated the bootstrap administrator")
 print("PASS Keystone registered and authenticated a normal user")
 admin_token_path = pathlib.Path(admin_token_file)

@@ -1629,9 +1629,6 @@ async fn spawn_system_binary(
     // escapes to the terminal.  Structured logs from within the binary
     // also go through Scribe via the `log` facade auto-init.
     let mut cmd = Command::new(bin);
-    if name != "keystone" {
-        cmd.env_remove("ROBONIX_KEYSTONE_BOOTSTRAP_ADMIN_PASSWORD");
-    }
     if name == "executor" {
         if let Some(key) = credentials.summarize_key {
             cmd.env(SUMMARIZE_KEY_ENV, key);

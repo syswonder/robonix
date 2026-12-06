@@ -14,12 +14,10 @@ use tokio::fs::OpenOptions;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
 use tokio::process::Command;
 
-/// Prepare a child command without credentials reserved for Keystone and Executor.
+/// Keep the Sentinel Summarize key out of package processes.
 pub fn package_command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
     let mut command = std::process::Command::new(program);
-    command
-        .env_remove("ROBONIX_KEYSTONE_BOOTSTRAP_ADMIN_PASSWORD")
-        .env_remove("SENTINEL_SUMMARIZE_API_KEY");
+    command.env_remove("SENTINEL_SUMMARIZE_API_KEY");
     command
 }
 
