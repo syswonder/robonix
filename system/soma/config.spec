@@ -67,15 +67,11 @@ properties:
     description: >-
       Command that runs Soma's ROS 2 runtime-state reader, one argument per
       item, without a shell. `{script}` and `{config}` expand to the generated
-      reader script and its source list. Use it when ROS 2 runs elsewhere, for
-      example inside a simulator container. Empty means the config file's
-      value, then `python3 -u {script} {config}`. The first item must name a
-      program. Soma adds the ROS 2 message overlays that launched primitives
-      build (for example `gripper/msg/GripperState`) to the environment of the
-      default command only. A command that goes through `docker exec` starts the
-      reader in another environment: pass `-e PYTHONPATH -e LD_LIBRARY_PATH -e
-      AMENT_PREFIX_PATH` yourself and mount the package directory at the same
-      path inside the container.
+      reader script and its Atlas connection settings and capability list.
+      Empty means the config file's value, then `python3 -u {script} {config}`.
+      For a container, use `docker exec -i` to forward shutdown and make Atlas,
+      robonix-api, generated Atlas stubs, and ROS 2 overlays available inside
+      the container. Set ROBONIX_ATLAS there if the endpoint differs.
 
   config:
     type: string

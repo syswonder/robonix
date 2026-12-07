@@ -8,7 +8,7 @@ use robonix_scribe::{info, warn};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, Command};
 use tokio::time::{Duration, timeout};
 
@@ -16,25 +16,21 @@ const JOINT_STATES: &str = "robonix/primitive/arm/joint_states";
 const GRIPPER_STATE: &str = "robonix/primitive/gripper/state";
 const CHASSIS_ODOM: &str = "robonix/primitive/chassis/odom";
 
-/// One Atlas-resolved ROS 2 subscription target passed to `soma_runtime_ros.py`.
+/// The ROS 2 capability the reader connects to in its own process.
 #[derive(Debug, Serialize)]
 struct Source {
     /// Event tag selecting the ROS 2 message type (`joint_state`, `gripper_state`, or `odom`).
     kind: &'static str,
     /// Atlas provider identifier that owns this topic.
     provider_id: String,
-    /// Resolved ROS 2 topic name returned by Atlas.
-    topic: String,
-    /// Requested ROS 2 reliability profile (`reliable` or `best_effort`).
-    qos: String,
+    /// Contract that determines the ROS 2 message type.
+    contract_id: &'static str,
 }
 
-/// Handle to the child ROS 2 reader process and its open Atlas channels.
+/// Owns the child process that holds the runtime state subscriptions.
 pub struct RuntimeMonitor {
     /// Background `soma_runtime_ros.py` child process.
     child: Child,
-    /// Atlas capability channels opened for the active ROS 2 subscriptions.
-    channel_ids: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -46,6 +42,7 @@ enum StartupEvent {
 
 pub async fn start(
     atlas: &mut AtlasClient,
+    atlas_endpoint: &str,
     consumer_id: &str,
     state: RuntimeStateStore,
     runtime_dir: &Path,
@@ -53,7 +50,6 @@ pub async fn start(
     package_dirs: &[PathBuf],
 ) -> Result<Option<RuntimeMonitor>> {
     let mut sources = Vec::new();
-    let mut channel_ids = Vec::new();
     for (contract_id, kind) in [
         (JOINT_STATES, "joint_state"),
         (GRIPPER_STATE, "gripper_state"),
@@ -63,38 +59,16 @@ pub async fn start(
             .query_capabilities("", contract_id, atlas_pb::Transport::Ros2)
             .await
             .with_context(|| format!("discover {contract_id}"))?;
-        for provider in providers {
-            if provider.state != atlas_pb::LifecycleState::StateActive as i32 {
-                continue;
-            }
-            match atlas
-                .connect_capability(
-                    consumer_id,
-                    &provider.id,
+        sources.extend(
+            providers
+                .into_iter()
+                .filter(|provider| provider.state == atlas_pb::LifecycleState::StateActive as i32)
+                .map(|provider| Source {
+                    kind,
+                    provider_id: provider.id,
                     contract_id,
-                    atlas_pb::Transport::Ros2,
-                )
-                .await
-            {
-                Ok((channel_id, topic, params)) if !topic.trim().is_empty() => {
-                    let qos = match params.kind {
-                        Some(atlas_pb::transport_params::Kind::Ros2(value)) => value.qos_profile,
-                        _ => String::new(),
-                    };
-                    sources.push(Source {
-                        kind,
-                        provider_id: provider.id,
-                        topic,
-                        qos,
-                    });
-                    channel_ids.push(channel_id);
-                }
-                Ok((channel_id, _, _)) => {
-                    let _ = atlas.disconnect_capability(&channel_id).await;
-                }
-                Err(error) => warn!("[soma/state] connect {contract_id} failed: {error:#}"),
-            }
-        }
+                }),
+        );
     }
     if sources.is_empty() {
         warn!(
@@ -111,49 +85,39 @@ pub async fn start(
         .with_context(|| format!("write {}", script.display()))?;
     std::fs::write(
         &config,
-        serde_json::to_vec_pretty(&serde_json::json!({ "sources": sources }))?,
+        serde_json::to_vec_pretty(&serde_json::json!({
+            "atlas_endpoint": atlas_endpoint,
+            "consumer_id": consumer_id,
+            "sources": sources,
+        }))?,
     )
     .with_context(|| format!("write {}", config.display()))?;
 
-    let mut command = match build_command(command_template, &script, &config) {
-        Ok(command) => command,
-        Err(error) => {
-            disconnect_channels(atlas, &channel_ids).await;
-            return Err(error);
-        }
-    };
+    let mut command = build_command(command_template, &script, &config)?;
     apply_ros2_overlays(&mut command, package_dirs);
-    let mut child = match command
+    let mut child = command
+        .env(
+            "ROBONIX_ATLAS",
+            atlas_endpoint
+                .trim_start_matches("http://")
+                .trim_start_matches("https://"),
+        )
+        .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true)
         .spawn()
-        .context("spawn Soma ROS 2 runtime reader")
-    {
-        Ok(child) => child,
-        Err(error) => {
-            disconnect_channels(atlas, &channel_ids).await;
-            return Err(error);
+        .context("spawn Soma ROS 2 runtime reader")?;
+    let stdout = child.stdout.take().expect("reader stdout is piped");
+    let stderr = child.stderr.take().expect("reader stderr is piped");
+    tokio::spawn(async move {
+        let mut lines = BufReader::new(stderr).lines();
+        while let Ok(Some(line)) = lines.next_line().await {
+            warn!("[soma/state/ros] {line}");
         }
-    };
-    let stdout = match child.stdout.take().context("capture runtime reader stdout") {
-        Ok(stdout) => stdout,
-        Err(error) => {
-            let _ = child.kill().await;
-            disconnect_channels(atlas, &channel_ids).await;
-            return Err(error);
-        }
-    };
-    let stderr = match child.stderr.take().context("capture runtime reader stderr") {
-        Ok(stderr) => stderr,
-        Err(error) => {
-            let _ = child.kill().await;
-            disconnect_channels(atlas, &channel_ids).await;
-            return Err(error);
-        }
-    };
+    });
     let mut lines = BufReader::new(stdout).lines();
-    let readiness: Result<(String, usize)> = async {
+    let readiness: Result<usize> = async {
         let startup_line = timeout(Duration::from_secs(15), lines.next_line())
             .await
             .context("Soma runtime reader readiness timed out")??
@@ -168,18 +132,17 @@ pub async fn start(
             }
             StartupEvent::Warning { message } => anyhow::bail!(message),
         };
-        Ok((startup_line, subscriptions))
+        state.apply_line(&startup_line).await?;
+        Ok(subscriptions)
     }
     .await;
-    let (startup_line, subscriptions) = match readiness {
+    let subscriptions = match readiness {
         Ok(readiness) => readiness,
         Err(error) => {
-            let _ = child.kill().await;
-            disconnect_channels(atlas, &channel_ids).await;
+            RuntimeMonitor { child }.shutdown().await;
             return Err(error);
         }
     };
-    state.apply_line(&startup_line).await?;
     tokio::spawn({
         let state = state.clone();
         async move {
@@ -190,20 +153,8 @@ pub async fn start(
             }
         }
     });
-    tokio::spawn(async move {
-        let mut lines = BufReader::new(stderr).lines();
-        while let Ok(Some(line)) = lines.next_line().await {
-            warn!("[soma/state/ros] {line}");
-        }
-    });
     info!("[soma/state] runtime reader ready with {subscriptions} subscription(s)");
-    Ok(Some(RuntimeMonitor { child, channel_ids }))
-}
-
-async fn disconnect_channels(atlas: &mut AtlasClient, channel_ids: &[String]) {
-    for channel_id in channel_ids {
-        let _ = atlas.disconnect_capability(channel_id).await;
-    }
+    Ok(Some(RuntimeMonitor { child }))
 }
 
 fn build_command(template: &[String], script: &Path, config: &Path) -> Result<Command> {
@@ -230,7 +181,16 @@ fn build_command(template: &[String], script: &Path, config: &Path) -> Result<Co
 /// Expose package-built `ros2_idl/install` overlays (such as `gripper/msg/GripperState`)
 /// to the spawned reader before dynamic linker startup.
 fn apply_ros2_overlays(command: &mut Command, package_dirs: &[PathBuf]) {
-    let (ament_prefixes, lib_dirs, python_dirs) = collect_ros2_overlay_paths(package_dirs);
+    let (ament_prefixes, lib_dirs, mut python_dirs) = collect_ros2_overlay_paths(package_dirs);
+    if let Some(root) = std::env::var_os("ROBONIX_SOURCE_PATH") {
+        python_dirs.push(PathBuf::from(root).join("pylib/robonix-api"));
+    }
+    python_dirs.extend(
+        package_dirs
+            .iter()
+            .map(|dir| dir.join("rbnx-build/codegen/proto_gen"))
+            .filter(|dir| dir.join("atlas_pb2.py").is_file()),
+    );
     prepend_env_paths(command, "AMENT_PREFIX_PATH", &ament_prefixes);
     prepend_env_paths(command, "LD_LIBRARY_PATH", &lib_dirs);
     prepend_env_paths(command, "PYTHONPATH", &python_dirs);
@@ -312,10 +272,22 @@ fn prepend_env_paths(command: &mut Command, key: &str, additions: &[PathBuf]) {
 }
 
 impl RuntimeMonitor {
-    pub async fn shutdown(mut self, atlas: &mut AtlasClient) {
-        let _ = self.child.kill().await;
-        for channel_id in self.channel_ids {
-            let _ = atlas.disconnect_capability(&channel_id).await;
+    pub async fn shutdown(mut self) {
+        let result = timeout(Duration::from_secs(10), async {
+            if let Some(mut stdin) = self.child.stdin.take() {
+                let _ = stdin.write_all(b"stop\n").await;
+            }
+            self.child.wait().await
+        })
+        .await;
+        match result {
+            Ok(Ok(status)) if status.success() => {}
+            Ok(Ok(status)) => warn!("[soma/state] runtime reader exited with {status}"),
+            Ok(Err(error)) => warn!("[soma/state] wait for runtime reader: {error}"),
+            Err(_) => {
+                warn!("[soma/state] runtime reader shutdown timed out");
+                let _ = self.child.kill().await;
+            }
         }
     }
 }

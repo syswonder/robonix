@@ -330,8 +330,9 @@ components:
 
 ### Runtime chassis, arm, and gripper state
 
-Soma reads live state through standard ROS 2 primitive capabilities discovered
-in Atlas; it does not depend on a task skill:
+Soma uses Atlas `connect_channel` for its startup Driver, the primitive health
+streams, and the ROS 2 runtime state subscriptions. The ROS 2 reader subscribes
+to the following capabilities:
 
 - `robonix/primitive/chassis/odom`: produces `body/chassis/<provider_id>` plus
   `linear_speed`, `angular_speed`, and `moving` metrics.
@@ -344,11 +345,16 @@ in Atlas; it does not depend on a task skill:
 
 When a launched primitive builds a ROS 2 message overlay under
 `rbnx-build/codegen/ros2_idl/install` (for example `gripper/msg/GripperState`),
-Soma prepends that overlay to the runtime reader's environment automatically.
-This applies to the default reader command only. A `runtime_reader_command` that
-goes through `docker exec` starts the reader in another environment, so pass
-`-e PYTHONPATH -e LD_LIBRARY_PATH -e AMENT_PREFIX_PATH` yourself and mount the
-package directory at the same path inside the container.
+Soma prepends that overlay and the primitive's generated Atlas Python stubs to
+the reader's environment. The reader's Python needs `robonix-api`, its
+dependencies, and `rclpy` from the sourced ROS 2 environment. When
+`ROBONIX_SOURCE_PATH` is set by `rbnx boot`, Soma adds the in-tree
+`robonix-api` to `PYTHONPATH`.
+
+A custom `runtime_reader_command` must make the same modules and Atlas
+endpoint reachable. Use `docker exec -i` for a container reader so it receives
+Soma's shutdown request and can close its Channels. Mount any generated stubs
+or ROS 2 overlays the reader uses inside the container.
 
 Gripper freshness is measured from `GripperState.stamp` when the provider sets
 it, and from the time Soma received the message when `stamp` is `(0, 0)`.
