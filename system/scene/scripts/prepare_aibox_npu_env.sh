@@ -21,8 +21,10 @@ RELEASES_JSON=""
 BOARD_INFO=""
 
 expand_home() {
+    # The removal pattern must stay quoted: bash tilde-expands ${1#~/} into
+    # $HOME/, which never matches the literal "~/" prefix and strips nothing.
     case "$1" in
-        '~/'*) printf '%s/%s' "$HOME" "${1#~/}" ;;
+        '~/'*) printf '%s/%s' "$HOME" "${1#"~/"}" ;;
         *) printf '%s' "$1" ;;
     esac
 }
