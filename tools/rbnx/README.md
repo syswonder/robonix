@@ -256,6 +256,9 @@ concurrently cannot receive the instance's lifecycle config. If that id is
 already live in Atlas before spawn, startup fails rather than taking over the
 existing provider.
 
+Soma's package launcher shares the lifecycle Driver calls used by
+`rbnx start` and managed shutdown. These calls use Atlas `connect_channel`.
+
 Package authors normally omit Driver from `capabilities`; rbnx and current
 codegen automatically select and register `robonix/lifecycle/driver`. Explicit
 shared selection is accepted, and one explicitly selected namespace Driver
