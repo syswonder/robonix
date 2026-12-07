@@ -120,7 +120,7 @@ def _resolve_provider_id(default_id: str) -> str:
     return instance_id
 
 
-def _mcp_loopback_allowed_hosts(bind_host: str) -> list[str]:
+def mcp_loopback_allowed_hosts(bind_host: str) -> list[str]:
     """Return exact/wildcard Host values accepted by a loopback MCP server."""
 
     if not ipaddress.ip_address(bind_host).is_loopback:
@@ -651,7 +651,7 @@ class _ProviderBase:
             host=self._bind_host,
             transport_security=TransportSecuritySettings(
                 enable_dns_rebinding_protection=protect_loopback,
-                allowed_hosts=_mcp_loopback_allowed_hosts(self._bind_host),
+                allowed_hosts=mcp_loopback_allowed_hosts(self._bind_host),
             ),
         )
 
