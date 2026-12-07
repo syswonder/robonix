@@ -67,7 +67,10 @@ from . import find as find_impl
 from mcp.server.fastmcp import FastMCP
 from mcp.server.transport_security import TransportSecuritySettings
 from robonix_api import mcp_contract
-from robonix_api.capability import mcp_loopback_allowed_hosts
+from robonix_api.capability import (
+    mcp_loopback_allowed_hosts,
+    provider_bind_host,
+)
 
 log = logging.getLogger(__name__)
 
@@ -409,8 +412,8 @@ def _object_id_hint(reference: str, objects: list[SceneObject]) -> str:
 
 
 # Scene installs this FastMCP instance on the provider, so use the same
-# bind-host policy as MCP apps created by the provider.
-_mcp_bind_host = os.environ.get("ROBONIX_PROVIDER_BIND_HOST", "0.0.0.0")
+# validated bind host and allow-list as MCP apps created by the provider.
+_mcp_bind_host = provider_bind_host()
 _mcp_allowed_hosts = mcp_loopback_allowed_hosts(_mcp_bind_host)
 mcp = FastMCP(
     "scene_provider",

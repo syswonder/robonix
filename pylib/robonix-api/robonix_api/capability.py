@@ -74,7 +74,7 @@ _MODE_TRANSPORT_OK = {
 }
 
 
-def _provider_bind_host(value: str | None = None) -> str:
+def provider_bind_host(value: str | None = None) -> str:
     """Return the validated IPv4 address used by provider gRPC servers."""
     raw = (
         os.environ.get("ROBONIX_PROVIDER_BIND_HOST", "0.0.0.0")
@@ -166,7 +166,7 @@ class _ProviderBase:
         self.namespace = namespace.strip("/")
         if not self.namespace:
             raise ValueError("namespace must be non-empty")
-        self._bind_host = _provider_bind_host()
+        self._bind_host = provider_bind_host()
 
         # Locate pkg_root from the caller's frame if not given.
         if pkg_root is None:

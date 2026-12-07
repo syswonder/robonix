@@ -9,21 +9,21 @@ from unittest import mock
 
 from robonix_api.capability import (
     Service,
-    _provider_bind_host,
     mcp_loopback_allowed_hosts,
+    provider_bind_host,
 )
 
 
 class ProviderBindHostTest(unittest.TestCase):
     def test_default_and_loopback_values_are_normalized(self) -> None:
         with mock.patch.dict(os.environ, {}, clear=True):
-            self.assertEqual(_provider_bind_host(), "0.0.0.0")
-        self.assertEqual(_provider_bind_host(" 127.0.0.1 "), "127.0.0.1")
+            self.assertEqual(provider_bind_host(), "0.0.0.0")
+        self.assertEqual(provider_bind_host(" 127.0.0.1 "), "127.0.0.1")
 
     def test_hostname_ipv6_and_empty_values_are_rejected(self) -> None:
         for value in ("", "localhost", "::1", "not-an-address"):
             with self.subTest(value=value), self.assertRaises(ValueError):
-                _provider_bind_host(value)
+                provider_bind_host(value)
 
     def test_loopback_bind_is_advertised_without_route_probe(self) -> None:
         with tempfile.TemporaryDirectory() as directory, mock.patch.dict(
