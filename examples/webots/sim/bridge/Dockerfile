@@ -124,7 +124,10 @@ COPY bridge/entrypoint.sh /entrypoint.sh
 COPY bridge/viewer_server.py /viewer_server.py
 COPY bridge/webots_stream_proxy.py /webots_stream_proxy.py
 COPY bridge/streaming_healthcheck.py /streaming_healthcheck.py
-RUN chmod +x /entrypoint.sh /viewer_server.py /webots_stream_proxy.py /streaming_healthcheck.py
+COPY bridge/zenoh_scouting_iface.py /zenoh_scouting_iface.py
+COPY bridge/zenoh_pin_config.py /zenoh_pin_config.py
+COPY bridge/zenoh_router_ready.py /zenoh_router_ready.py
+RUN chmod +x /entrypoint.sh /viewer_server.py /webots_stream_proxy.py /streaming_healthcheck.py /zenoh_scouting_iface.py /zenoh_pin_config.py /zenoh_router_ready.py
 
 WORKDIR /
 ENTRYPOINT ["/entrypoint.sh"]
