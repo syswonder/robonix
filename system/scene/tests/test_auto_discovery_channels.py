@@ -15,7 +15,7 @@ def test_auto_discovery_does_not_reconnect_known_kinds():
         ("rgb", "robonix/primitive/camera/rgb", "Image"),
         ("pose", "robonix/service/map/pose", "PoseWithCovarianceStamped"),
     ]
-    pose_spec = TopicSpec("pose", "/pose", "PoseWithCovarianceStamped", "default")
+    pose_spec = TopicSpec("pose", "robonix/service/map/pose", "mapping")
 
     with (
         patch.object(service, "_SCENE_CONTRACTS", contracts),
@@ -27,7 +27,6 @@ def test_auto_discovery_does_not_reconnect_known_kinds():
         ) as resolve,
     ):
         specs = service._resolve_auto(
-            None,
             int(Transport.ROS2),
             known_kinds={"rgb"},
         )
@@ -37,6 +36,5 @@ def test_auto_discovery_does_not_reconnect_known_kinds():
         Transport.ROS2,
         "pose",
         "robonix/service/map/pose",
-        "PoseWithCovarianceStamped",
         provider_id="",
     )

@@ -326,40 +326,26 @@ def _map_rpc(op: str, payload: Optional[dict] = None, timeout_s: float = 20.0) -
     """Call one robonix/service/map operation through Atlas and gRPC; the
     response's set fields as a dict, or {ok: False, detail}."""
     import grpc  # lazy: web debug imports should not fail without grpc
-    import map_pb2  # type: ignore
-    import robonix_contracts_pb2_grpc as contracts_grpc  # type: ignore
-
     assert op in _MAP_OPS, op
-    method_name = "".join(part.title() for part in op.split("_"))
     contract_id = f"robonix/service/map/{op}"
-    stub_name = f"RobonixServiceMap{method_name}Stub"
-    req_name = f"{method_name}_Request"
     caps = ATLAS.find_capability(contract_id=contract_id, transport="grpc")
     if not caps:
         return {"ok": False, "detail": f"no provider for {contract_id}"}
     cap = caps[0]
-    channel_ref = ATLAS.connect_capability(
-        consumer_id="scene",
-        provider_id=cap.provider_id,
-        contract_id=contract_id,
-        transport="grpc",
-    )
     try:
-        endpoint = (channel_ref.endpoint or "").strip()
-        if not endpoint:
-            return {"ok": False, "detail": f"{contract_id} resolved to an empty endpoint"}
-        with grpc.insecure_channel(endpoint) as grpc_channel:
-            stub = getattr(contracts_grpc, stub_name)(grpc_channel)
-            req = getattr(map_pb2, req_name)(**(payload or {}))
-            resp = getattr(stub, method_name)(req, timeout=timeout_s)
+        with ATLAS.connect_channel(
+            consumer_id="scene",
+            provider_id=cap.provider_id,
+            contract_id=contract_id,
+            transport="grpc",
+        ) as channel:
+            resp = channel.call(payload or {}, timeout=timeout_s)
         return {field.name: value for field, value in resp.ListFields()}
     except grpc.RpcError as e:
         return {"ok": False, "detail": f"{contract_id} rpc failed: {e.code().name}: {e.details()}"}
     except Exception as e:  # noqa: BLE001
         log.exception("scene map rpc %s failed", contract_id)
         return {"ok": False, "detail": str(e)}
-    finally:
-        channel_ref.close()
 
 
 def _maps_payload() -> dict:

@@ -623,8 +623,9 @@ properties:
         msg_type:
           type: string
           description: >-
-            ROS message type. Defaults to the one Scene knows for the contract;
-            an entry with neither is skipped with a warning.
+            Defaults to the message type Scene knows for the contract. An
+            entry with neither is skipped with a warning. Channel subscriptions
+            get their message type from the contract.
         provider_id:
           type: string
           x-provider: true

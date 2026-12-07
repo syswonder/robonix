@@ -1,106 +1,59 @@
 # SPDX-License-Identifier: MulanPSL-2.0
-"""ROS 2 ingest: an rclpy node on its own thread keeps the latest message of
-each observation kind in a thread-safe slot that asyncio code reads on its own
-schedule. Topics come from Atlas or `observations[]` in the config.
-"""
+"""Latest messages from Scene's ROS 2 observation channels and TF."""
 from __future__ import annotations
 
+import asyncio
 import logging
 import threading
 import time
 from dataclasses import dataclass
 from typing import Any
 
+from robonix_api import ATLAS, Channel, Transport
+
 log = logging.getLogger(__name__)
 
 
-# Deferred so Scene imports without rclpy (unit tests).
-def _import_ros():
-    import rclpy  # type: ignore
-    from rclpy.node import Node  # type: ignore
-    from rclpy.qos import QoSProfile, ReliabilityPolicy, DurabilityPolicy, HistoryPolicy  # type: ignore
-    from rclpy.duration import Duration  # type: ignore
-    from rclpy.time import Time  # type: ignore
-    from sensor_msgs.msg import Image, LaserScan, PointCloud2, CameraInfo  # type: ignore
-    from geometry_msgs.msg import PoseWithCovarianceStamped, TransformStamped  # type: ignore
-    from nav_msgs.msg import Odometry, OccupancyGrid  # type: ignore
-    from tf2_ros import Buffer, TransformListener  # type: ignore
-    # From the generated ros2_idl overlay; without it only this subscription is lost.
-    try:
-        from map.msg import MapLifecycle  # type: ignore
-    except ImportError:
-        MapLifecycle = None
-    return {
-        "rclpy": rclpy,
-        "Node": Node,
-        "QoSProfile": QoSProfile,
-        "ReliabilityPolicy": ReliabilityPolicy,
-        "DurabilityPolicy": DurabilityPolicy,
-        "HistoryPolicy": HistoryPolicy,
-        "Duration": Duration,
-        "Time": Time,
-        "Image": Image,
-        "LaserScan": LaserScan,
-        "CameraInfo": CameraInfo,
-        "PointCloud2": PointCloud2,
-        "PoseWithCovarianceStamped": PoseWithCovarianceStamped,
-        "TransformStamped": TransformStamped,
-        "Odometry": Odometry,
-        "OccupancyGrid": OccupancyGrid,
-        "MapLifecycle": MapLifecycle,
-        "Buffer": Buffer,
-        "TransformListener": TransformListener,
-    }
-
-
-@dataclass
+@dataclass(frozen=True)
 class TopicSpec:
-    """One observation kind (rgb, depth, lidar2d, pose, ...) wired to a ROS topic;
-    `qos_profile` is the publisher's declaration from Atlas."""
+    """Atlas capability selected for one observation kind."""
+
     kind: str
-    topic: str
-    msg_type: str            # "Image" | "LaserScan" | "PoseWithCovarianceStamped" | "Odometry"
-    qos_profile: str = "default"
+    contract_id: str
+    provider_id: str
+    transport: Transport = Transport.ROS2
 
 
-def topic_qos_policy(spec: TopicSpec) -> tuple[str, str, int]:
-    """Reliability, durability and depth for one topic. Follows the publisher's
-    declaration: a RELIABLE request cannot connect to a BEST_EFFORT publisher."""
-    sensor_kinds = {"rgb", "depth", "lidar2d", "lidar3d", "intrinsics"}
-    if spec.kind in {
-        "rgb",
-        "depth",
-        "intrinsics",
-        "occupancy_grid",
-        "nav_costmap",
-        "map_lifecycle",
-        "camera_extrinsics",
-    }:
-        depth = 1
-    elif spec.kind in {"lidar2d", "lidar3d"}:
+def _subscription_qos(kind: str, declared: str):
+    from robonix_api.ros import RosBackend
+
+    sensors = {"rgb", "depth", "lidar2d", "lidar3d", "intrinsics"}
+    grids = {"occupancy_grid", "nav_costmap"}
+    latched = grids | {"map_lifecycle", "camera_extrinsics"}
+    depth = 10
+    if kind in {"lidar2d", "lidar3d"}:
         depth = 2
-    else:
-        depth = 10
-    declared = str(spec.qos_profile or "default").strip().lower().replace("-", "_")
-    if declared in {"best_effort", "sensor_data"}:
-        return "best_effort", "volatile", depth
-    if declared == "reliable" and spec.kind in {"occupancy_grid", "nav_costmap"}:
-        return "reliable", "transient_local", depth
-    if declared == "reliable":
-        return "reliable", "volatile", depth
-    if declared in {"latched", "transient_local"}:
-        return "reliable", "transient_local", depth
-    if declared not in {"", "default"}:
-        log.warning(
-            "[scene-ros] unsupported Atlas QoS %r for %s; using safe kind default",
-            spec.qos_profile,
-            spec.kind,
-        )
-    if spec.kind in sensor_kinds:
-        return "best_effort", "volatile", depth
-    if spec.kind in {"occupancy_grid", "nav_costmap", "map_lifecycle", "camera_extrinsics"}:
-        return "reliable", "transient_local", depth
-    return "reliable", "volatile", depth
+    elif kind in sensors or kind in latched:
+        depth = 1
+
+    profile = declared.strip().lower().replace("-", "_")
+    if profile == "transient_local" or (profile == "reliable" and kind in grids):
+        # Older map providers declare reliable and still publish latched grids.
+        profile = "latched"
+    elif profile == "sensor_data":
+        profile = "best_effort"
+    if profile not in {"best_effort", "reliable", "latched"}:
+        if profile not in {"", "default"}:
+            log.warning("[scene-ros] unsupported Atlas QoS %r for %s", declared, kind)
+        if kind in sensors:
+            profile = "best_effort"
+        elif kind in latched:
+            profile = "latched"
+        else:
+            profile = "reliable"
+    qos = RosBackend.qos(profile)
+    qos.depth = depth
+    return qos
 
 
 class _LatestSlot:
@@ -124,159 +77,107 @@ class _LatestSlot:
 
 
 class SubscribersHub:
-    """The rclpy node, its spin thread and one latest-message slot per kind."""
+    """Own one subscription Channel and latest-message slot per observation."""
 
-    def __init__(self, specs: list[TopicSpec], *, node_name: str = "scene_subscribers") -> None:
-        self.specs = specs
-        self.node_name = node_name
-        self._slots: dict[str, _LatestSlot] = {s.kind: _LatestSlot() for s in specs}
-        self._ros: dict[str, Any] | None = None
-        self._node: Any = None
-        self._spin_thread: threading.Thread | None = None
-        self._stop_evt = threading.Event()
+    def __init__(self, consumer_id: str) -> None:
+        self._consumer_id = consumer_id
+        self._subscriptions: dict[str, tuple[Channel, _LatestSlot | None]] = {}
+        self._lock = threading.Lock()
+        self._stopped = False
         self._tf_buffer: Any = None
         self._tf_listener: Any = None
 
-    # ── lifecycle ──────────────────────────────────────────────────────────
-    async def start(self) -> None:
-        if self._ros is not None:
-            return
+    async def start(self, specs: list[TopicSpec]) -> None:
         try:
-            self._ros = _import_ros()
-        except ImportError as e:
-            log.error("[scene-ros] rclpy not available: %s", e)
-            self._ros = None
-            return
-        rclpy = self._ros["rclpy"]
-        rclpy.init(args=None)
-        Node = self._ros["Node"]
-        node = Node(self.node_name)
-        self._node = node
-        Buffer = self._ros["Buffer"]
-        TransformListener = self._ros["TransformListener"]
-        self._tf_buffer = Buffer()
-        self._tf_listener = TransformListener(self._tf_buffer, node)
-        for spec in self.specs:
-            self._subscribe(spec)
-        self._spin_thread = threading.Thread(
-            target=self._spin_loop,
-            name="scene-rclpy-spin",
-            daemon=True,
-        )
-        self._spin_thread.start()
-        log.info("[scene-ros] hub up: %d topic(s) + tf2", len(self.specs))
+            from robonix_api.ros import RosBackend
+            from tf2_ros import Buffer, TransformListener
 
-    def add_spec(self, spec: TopicSpec) -> bool:
-        """Subscribe to a topic that appeared after start(). False when the kind
-        is already known or its message class is unavailable."""
-        if self._ros is None:
+            self._tf_buffer = Buffer()
+            self._tf_listener = TransformListener(self._tf_buffer, RosBackend.get().node)
+        except ImportError as exc:
+            log.warning("[scene-ros] TF listener unavailable: %s", exc)
+        for spec in specs:
+            await self.add_spec(spec)
+
+    async def add_spec(self, spec: TopicSpec) -> bool:
+        if spec.transport != Transport.ROS2:
             return False
-        if spec.kind in self._slots:
-            return False
-        self._slots[spec.kind] = _LatestSlot()
-        if not self._subscribe(spec):
-            del self._slots[spec.kind]
-            return False
-        self.specs.append(spec)
-        log.info("[scene-ros] dynamic add: %s on %s", spec.kind, spec.topic)
-        return True
+        return await asyncio.to_thread(self._subscribe, spec)
+
+    def _subscribe(self, spec: TopicSpec) -> bool:
+        with self._lock:
+            if self._stopped:
+                return False
+            existing = self._subscriptions.get(spec.kind)
+            if existing is not None and existing[1] is not None:
+                return False
+            slot = _LatestSlot()
+            channel = None
+            try:
+                if existing is not None:
+                    existing[0].close()
+                    del self._subscriptions[spec.kind]
+                channel = ATLAS.connect_channel(
+                    consumer_id=self._consumer_id,
+                    provider_id=spec.provider_id,
+                    contract_id=spec.contract_id,
+                    transport=spec.transport,
+                )
+                qos = _subscription_qos(spec.kind, channel.params.qos_profile)
+                channel.subscribe(slot.write, qos=qos)
+            except Exception as exc:
+                log.warning("[scene-ros] subscribe %s from %s: %s",
+                            spec.contract_id, spec.provider_id, exc)
+                if channel is not None:
+                    try:
+                        channel.close()
+                    except Exception:
+                        self._subscriptions[spec.kind] = (channel, None)
+                        log.exception("[scene-ros] close failed subscription %s", spec.kind)
+                return False
+            self._subscriptions[spec.kind] = (channel, slot)
+            log.info("[scene-ros] subscribed: %s on %s", spec.kind, channel.endpoint)
+            return True
 
     def has_kinds(self) -> set[str]:
-        return set(self._slots.keys())
+        return {kind for kind, (_, slot) in self._subscriptions.copy().items() if slot is not None}
 
     async def stop(self) -> None:
-        if self._ros is None:
-            return
-        self._stop_evt.set()
-        try:
-            if self._node is not None:
-                self._node.destroy_node()
-        except Exception:  # noqa: BLE001
-            pass
-        try:
-            self._ros["rclpy"].shutdown()
-        except Exception:  # noqa: BLE001
-            pass
-        if self._spin_thread is not None:
-            self._spin_thread.join(timeout=2.0)
-        self._ros = None
-        self._node = None
+        await asyncio.to_thread(self._stop)
 
-    # ── spin loop ──────────────────────────────────────────────────────────
-    def _spin_loop(self) -> None:
-        rclpy = self._ros["rclpy"]  # type: ignore[index]
-        while not self._stop_evt.is_set():
-            try:
-                rclpy.spin_once(self._node, timeout_sec=0.1)
-            except Exception as e:  # noqa: BLE001
-                log.debug("[scene-ros] spin tick: %s", e)
-
-    # ── subscription wiring ────────────────────────────────────────────────
-    def _subscribe(self, spec: TopicSpec) -> bool:
-        """Create one subscription; False (with a warning) when the message class is missing."""
-        assert self._ros is not None
-        msg_cls = self._ros.get(spec.msg_type)
-        if msg_cls is None:
-            log.warning(
-                "[scene-ros] msg type %r unavailable — skipping %s on %s "
-                "(generated interface overlay missing?)",
-                spec.msg_type, spec.kind, spec.topic,
-            )
-            return False
-        QoSProfile = self._ros["QoSProfile"]
-        ReliabilityPolicy = self._ros["ReliabilityPolicy"]
-        DurabilityPolicy = self._ros["DurabilityPolicy"]
-        HistoryPolicy = self._ros["HistoryPolicy"]
-
-        reliability_name, durability_name, depth = topic_qos_policy(spec)
-        reliability = (
-            ReliabilityPolicy.BEST_EFFORT
-            if reliability_name == "best_effort"
-            else ReliabilityPolicy.RELIABLE
-        )
-        durability = (
-            DurabilityPolicy.TRANSIENT_LOCAL
-            if durability_name == "transient_local"
-            else DurabilityPolicy.VOLATILE
-        )
-        qos = QoSProfile(
-            reliability=reliability,
-            durability=durability,
-            history=HistoryPolicy.KEEP_LAST,
-            depth=depth,
-        )
-
-        slot = self._slots[spec.kind]
-        _kind = spec.kind  # closure capture
-
-        def _cb(msg: Any, _slot: _LatestSlot = slot, _k: str = _kind) -> None:
-            _slot.write(msg)
-            # Proves the wiring works; "subscribed but nothing arrives" is otherwise silent.
-            if _slot._count == 1:
-                log.info("[scene-ros] FIRST msg on %s (kind=%s)", spec.topic, _k)
-
-        self._node.create_subscription(msg_cls, spec.topic, _cb, qos)
-        log.info(
-            "[scene-ros] subscribed: %s on %s (%s, qos=%s/%s depth=%d)",
-            spec.kind,
-            spec.topic,
-            spec.msg_type,
-            reliability_name,
-            durability_name,
-            depth,
-        )
-        return True
+    def _stop(self) -> None:
+        with self._lock:
+            self._stopped = True
+            errors = []
+            if self._tf_listener is not None:
+                try:
+                    self._tf_listener.unregister()
+                except Exception as exc:
+                    errors.append(f"TF listener: {exc}")
+                else:
+                    self._tf_listener = None
+                    self._tf_buffer = None
+            for kind, (channel, _) in list(self._subscriptions.items()):
+                try:
+                    channel.close()
+                except Exception as exc:
+                    errors.append(f"{kind}: {exc}")
+                else:
+                    del self._subscriptions[kind]
+            if errors:
+                raise RuntimeError("close Scene subscriptions: " + "; ".join(errors))
 
     # ── consumer-side accessors ────────────────────────────────────────────
     def latest(self, kind: str) -> tuple[Any, float, int]:
         """(msg, stamp_unix, count); msg is None until the first message arrives."""
-        slot = self._slots.get(kind)
-        if slot is None:
+        subscription = self._subscriptions.get(kind)
+        if subscription is None or subscription[1] is None:
             return None, 0.0, 0
-        return slot.read()
+        return subscription[1].read()
 
     def has(self, kind: str) -> bool:
-        return kind in self._slots
+        subscription = self._subscriptions.get(kind)
+        return subscription is not None and subscription[1] is not None
 
     # ── tf2 accessors ────────────────────────────────────────────────────
     def lookup_transform_4x4(
@@ -292,15 +193,16 @@ class SubscribersHub:
         the pose it has once detection on it has finished. Outside the buffered
         history the latest transform is used, as before.
         """
-        if self._ros is None or self._tf_buffer is None:
+        buffer = self._tf_buffer
+        if buffer is None:
             return None
         import numpy as np
-        Time = self._ros["Time"]
-        Duration = self._ros["Duration"]
+        from rclpy.duration import Duration
+        from rclpy.time import Time
         tf = None
         if stamp is not None:
             try:
-                tf = self._tf_buffer.lookup_transform(
+                tf = buffer.lookup_transform(
                     source_frame, target_frame,
                     Time.from_msg(stamp),
                     Duration(seconds=0.1),
@@ -310,7 +212,7 @@ class SubscribersHub:
                           source_frame, target_frame, e)
         if tf is None:
             try:
-                tf = self._tf_buffer.lookup_transform(
+                tf = buffer.lookup_transform(
                     source_frame, target_frame,
                     Time(),
                     Duration(seconds=0.1),
