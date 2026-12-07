@@ -1,4 +1,3 @@
-import json
 import os
 import subprocess
 import unittest
@@ -27,12 +26,15 @@ class WebotsDeployConfigTest(unittest.TestCase):
         self.assertEqual(primitive["tiago_chassis"]["config"], {})
         self.assertEqual(primitive["audio_client_bridge"]["config"], {})
 
-    def test_mapping_uses_deploy_owned_file(self):
+    def test_mapping_configuration_matches_each_deployment(self):
         mapping = entries(self.document, "service")["mapping"]["config"]
-        self.assertEqual(mapping["params_file"], "config/rtabmap_params.yaml")
-        self.assertNotIn("rtabmap_profile", mapping)
-        self.assertNotIn("rtabmap_params", mapping)
-        self.assertTrue((ROOT / mapping["params_file"]).is_file())
+        self.assertEqual(mapping["algo"], "slam_toolbox")
+        for manifest in ("robonix_manifest.scene-eval.yaml", "robonix_manifest.scene-eval.nav.yaml"):
+            with self.subTest(manifest=manifest):
+                document = yaml.safe_load((ROOT / manifest).read_text())
+                config = entries(document, "service")["mapping"]["config"]
+                self.assertEqual(config["params_file"], "config/rtabmap_params.yaml")
+                self.assertTrue((ROOT / config["params_file"]).is_file())
 
     def test_navigation_uses_deploy_owned_file(self):
         navigation = entries(self.document, "service")["nav2"]["config"]
@@ -54,9 +56,9 @@ class WebotsDeployConfigTest(unittest.TestCase):
         self.assertNotIn("keystone", system)
         for name in ("executor", "pilot", "liaison"):
             self.assertFalse(system[name].get("require_keystone", False), name)
-        self.assertNotIn("sentinel_rules_seed", system["executor"])
+        self.assertNotIn("sentinel_rules", system["executor"])
 
-    def test_sentinel_demo_requires_login_and_seeds_rules(self):
+    def test_sentinel_demo_requires_login_and_loads_rules(self):
         focused = yaml.safe_load(
             (ROOT / "robonix_manifest.sentinel-demo.yaml").read_text()
         )
@@ -64,11 +66,8 @@ class WebotsDeployConfigTest(unittest.TestCase):
         executor = focused["system"]["executor"]
         self.assertTrue(executor["require_keystone"])
         self.assertEqual(executor["sentinel_listen"], "127.0.0.1:50062")
-        self.assertEqual(executor["sentinel_rules"], "${HOME}/.robonix/data/sentinel-rules.json")
-        seed = ROOT / executor["sentinel_rules_seed"]
-        rules = json.loads(seed.read_text())
-        self.assertTrue(rules)
-        self.assertEqual(len({rule["id"] for rule in rules}), len(rules))
+        self.assertEqual(executor["sentinel_rules"], "sentinel-rules.v1.srdl")
+        self.assertTrue((ROOT / executor["sentinel_rules"]).is_file())
 
     def test_documented_config_specs_exist(self):
         for relative in (

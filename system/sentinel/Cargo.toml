@@ -13,3 +13,26 @@ path = "src/lib.rs"
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+logos = "0.16.1"
+nom = "8.0.0"
+
+anyhow.workspace = true
+futures = "0.3"
+reqwest.workspace = true
+rmcp = { workspace = true, features = ["transport-streamable-http-client-reqwest"] }
+robonix-atlas = { path = "../atlas" }
+robonix-scribe.workspace = true
+prost.workspace = true
+tokio.workspace = true
+tonic.workspace = true
+tonic-prost.workspace = true
+
+[dev-dependencies]
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
+rmcp = { workspace = true, features = ["transport-streamable-http-server"] }
+tokio = { workspace = true, features = ["test-util"] }
+
+[build-dependencies]
+robonix-codegen.workspace = true
+tonic-prost-build.workspace = true
+protoc-bin-vendored.workspace = true

@@ -135,6 +135,9 @@ pub enum Commands {
         /// Password captured before the CLI starts deployment subprocesses.
         #[arg(skip)]
         bootstrap_password: Option<std::ffi::OsString>,
+        /// Summarize key captured before any helper process can inherit it.
+        #[arg(skip)]
+        summarize_key: Option<String>,
         /// Path to the deployment manifest (default: `./robonix_manifest.yaml`).
         #[arg(short = 'f', long, default_value = "robonix_manifest.yaml")]
         file: PathBuf,
@@ -521,6 +524,7 @@ pub async fn execute(command: Commands, config: Config) -> Result<()> {
         }
         Commands::Boot {
             bootstrap_password,
+            summarize_key,
             file,
             log_dir,
             skip_system,
@@ -534,7 +538,10 @@ pub async fn execute(command: Commands, config: Config) -> Result<()> {
                 skip_system,
                 no_update_check,
                 verbose,
-                bootstrap_password,
+                deploy::SystemCredentials {
+                    bootstrap_password: bootstrap_password.as_deref(),
+                    summarize_key: summarize_key.as_deref(),
+                },
             )
             .await
         }

@@ -47,7 +47,7 @@ pub struct ExecutorServiceImpl {
     /// Shared plan progress and cancellation state used by all RPC handlers.
     pub(crate) runtime: PlanRuntime,
     /// Active policy shared with the Sentinel rule-management service.
-    pub(crate) sentinel: SentinelRuntime,
+    pub(crate) sentinel: Option<SentinelRuntime>,
     /// Whether execution and cancellation require a live Keystone session.
     require_keystone: bool,
     /// Immutable verification timing and routing rules applied to submitted plans.
@@ -59,7 +59,7 @@ impl ExecutorServiceImpl {
     pub fn new(
         atlas: AtlasClient,
         provider_id: String,
-        sentinel: SentinelRuntime,
+        sentinel: Option<SentinelRuntime>,
         require_keystone: bool,
         verification: Arc<VerificationPolicy>,
     ) -> Self {

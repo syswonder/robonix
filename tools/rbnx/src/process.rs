@@ -14,6 +14,13 @@ use tokio::fs::OpenOptions;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
 use tokio::process::Command;
 
+/// Keep the Sentinel Summarize key out of package processes.
+pub fn package_command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
+    let mut command = std::process::Command::new(program);
+    command.env_remove("SENTINEL_SUMMARIZE_API_KEY");
+    command
+}
+
 /// Information about a running process for a capability or skill
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProcessInfo {
@@ -365,11 +372,11 @@ impl ProcessManager {
         // Use `bash -c` (not `-lc`) so we inherit the parent environment (PATH, conda, etc.).
         // A login shell can reset PATH via /etc/profile and pick a different `python3` than the caller.
         #[cfg(unix)]
-        let mut cmd = Command::new("bash");
+        let mut cmd = Command::from(package_command("bash"));
         #[cfg(unix)]
         cmd.arg("-c").arg(start_script);
         #[cfg(not(unix))]
-        let mut cmd = Command::new("sh");
+        let mut cmd = Command::from(package_command("sh"));
         #[cfg(not(unix))]
         cmd.arg("-c").arg(start_script);
 

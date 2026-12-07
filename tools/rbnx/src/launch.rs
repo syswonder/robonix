@@ -398,7 +398,7 @@ async fn run_package_stop_hook(
         warn!("shutdown {} has stop hook but no package_dir", record.name);
         return;
     };
-    let mut cmd = Command::new("bash");
+    let mut cmd = Command::from(crate::process::package_command("bash"));
     cmd.arg("-c")
         .arg(stop)
         .current_dir(PathBuf::from(package_dir))

@@ -27,20 +27,55 @@ type ActivationSlot = Arc<tokio::sync::Mutex<Option<(String, Channel<LifecycleDr
 static ACTIVATIONS: LazyLock<Mutex<HashMap<String, ActivationSlot>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
-/// Dispatch a single CapabilityCall and return its result.
-///
-/// `self_provider_id` is the executor's own provider_id (used to short-circuit
-/// builtins that target this process). `atlas` is used to ConnectCapability
-/// for any external provider call; the channel is released as soon as the call
-/// finishes.
-pub async fn dispatch(
+/// Run a plan call or a Sentinel corrective call through the same execution channel.
+pub async fn run_until_terminal(
     call: &CapabilityCall,
-    self_provider_id: &str,
+    consumer: &str,
     atlas: &mut AtlasClient,
     runtime: &PlanRuntime,
-    plan_id: &str,
-) -> CapabilityCallResult {
-    dispatch_with_timeout(call, self_provider_id, atlas, runtime, plan_id, None).await
+    node: &crate::rtdl_events::NodeEventContext,
+    connected: impl FnOnce(&Channel),
+) -> (CapabilityCallResult, u32) {
+    use crate::pb::pilot::rtdl_node_state::RtdlNodeStateEnum as State;
+    let canceled = |reason: &str| (error_result(call, reason.into()), State::Canceled as u32);
+    if runtime.is_cancelled(&node.plan_id).await {
+        return canceled("cancelled before capability dispatch");
+    }
+    if call.provider_id == consumer {
+        let result = builtin::execute(call, runtime, atlas, &node.plan_id).await;
+        let state = crate::capability_execution::leaf_terminal_state(
+            result.success,
+            runtime.is_cancelled(&node.plan_id).await,
+        );
+        return (result, state);
+    }
+    let channel = tokio::select! {
+        biased;
+        _ = runtime.wait_cancelled(&node.plan_id) => return canceled("cancelled before capability dispatch"),
+        channel = connect_channel(call, consumer, atlas) => match channel {
+            Ok(channel) => channel,
+            Err(error) => return (error_result(call, format!("{error:#}")), State::Failed as u32),
+        },
+    };
+    connected(&channel);
+    let run = async_poll::run_until_terminal(call, &channel, node, runtime);
+    if runtime.corrective_deadline().is_some() {
+        tokio::select! {
+            biased;
+            _ = runtime.wait_cancelled(&node.plan_id) => {},
+            result = run => return result,
+        }
+        runtime
+            .unregister_async_call(&node.plan_id, &call.call_id)
+            .await;
+        tokio::spawn(async move {
+            if let Err(error) = channel.close().await {
+                robonix_scribe::warn!("corrective call cleanup failed: {error:#}");
+            }
+        });
+        return canceled("Sentinel corrective call cancelled");
+    }
+    run.await
 }
 
 /// Bound verifier waiting without releasing an execution that may still be active.

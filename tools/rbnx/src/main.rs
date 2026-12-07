@@ -5,7 +5,9 @@
 
 use anyhow::Result;
 use clap::Parser;
-use robonix_cli::manifest::{KEYSTONE_BOOTSTRAP_PASSWORD_ENV, SESSION_TOKEN_ENV};
+use robonix_cli::manifest::{
+    KEYSTONE_BOOTSTRAP_PASSWORD_ENV, SESSION_TOKEN_ENV, SUMMARIZE_KEY_ENV,
+};
 use robonix_cli::{Config, build_info::BuildInfo};
 use robonix_scribe::warn;
 use std::path::{Path, PathBuf};
@@ -99,10 +101,13 @@ fn main() -> Result<()> {
 
     let mut cli = Cli::parse();
     if let cmd::Commands::Boot {
-        bootstrap_password, ..
+        bootstrap_password,
+        summarize_key,
+        ..
     } = &mut cli.command
     {
         *bootstrap_password = std::env::var_os(KEYSTONE_BOOTSTRAP_PASSWORD_ENV);
+        *summarize_key = std::env::var(SUMMARIZE_KEY_ENV).ok();
     }
     let verbose_boot = matches!(&cli.command, cmd::Commands::Boot { verbose: true, .. });
     prepare_boot_log_dir(&cli.command)?;
@@ -110,6 +115,7 @@ fn main() -> Result<()> {
     // or model catalog can inherit or expand them.
     unsafe {
         std::env::remove_var(KEYSTONE_BOOTSTRAP_PASSWORD_ENV);
+        std::env::remove_var(SUMMARIZE_KEY_ENV);
         if !matches!(
             cli.command,
             cmd::Commands::Ask { .. } | cmd::Commands::Chat { .. } | cmd::Commands::Logout { .. }

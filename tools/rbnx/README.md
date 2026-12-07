@@ -27,6 +27,9 @@ cargo install --force --path tools/rbnx --bin rbnx
 
 ## Subcommands
 
+`rbnx boot` passes a configured Summarize API key to Executor in
+`SENTINEL_SUMMARIZE_API_KEY`. Git, its helpers and package lifecycle commands run without this key.
+
 | Command | What it does |
 | --- | --- |
 | `rbnx build [-f MANIFEST \| -p PKG \| -g NAME]` | Build a deploy or a single package (incl. ROS workspaces) |
@@ -150,8 +153,10 @@ through `--config-json`, without rbnx's own `status` key. Components not
 present in the manifest are not started, except that Soma is added
 automatically when the deployment contains primitives or skills.
 
-Under `system.executor`, `rbnx boot` resolves relative paths for `sentinel_rules`
-and `sentinel_rules_seed` from the deployment manifest's directory.
+Under `system.executor`, set `sentinel_rules` to enable Sentinel. Relative
+paths resolve from the manifest directory. Boot checks port conflicts using Executor’s effective configuration, including
+environment and YAML settings. It waits for a new active registration in Atlas
+with the configured Executor ID (`system.executor.id`) and bound endpoint. A policy load error fails the boot.
 
 Liaison discovers Pilot through Atlas when submitting a task.
 

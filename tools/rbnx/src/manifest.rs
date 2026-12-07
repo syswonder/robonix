@@ -31,6 +31,8 @@ pub const SHARED_LIFECYCLE_DRIVER_CONTRACT: &str = "robonix/lifecycle/driver";
 
 /// First-boot password passed only to the Keystone process.
 pub const KEYSTONE_BOOTSTRAP_PASSWORD_ENV: &str = "ROBONIX_KEYSTONE_BOOTSTRAP_ADMIN_PASSWORD";
+/// Model credential passed only to Executor.
+pub const SUMMARIZE_KEY_ENV: &str = "SENTINEL_SUMMARIZE_API_KEY";
 /// Bearer credential for the operator's CLI session.
 pub const SESSION_TOKEN_ENV: &str = "ROBONIX_SESSION_TOKEN";
 
@@ -146,7 +148,7 @@ pub fn prepare_deployment_manifest(
         .filter(|(key, _)| {
             !matches!(
                 key.as_str(),
-                KEYSTONE_BOOTSTRAP_PASSWORD_ENV | SESSION_TOKEN_ENV
+                KEYSTONE_BOOTSTRAP_PASSWORD_ENV | SESSION_TOKEN_ENV | SUMMARIZE_KEY_ENV
             )
         })
         .map(|(key, value)| (key, expand_deployment_env(value)))
@@ -204,6 +206,21 @@ pub fn validate_deployment_instance_names(root: &serde_yaml::Value) -> Result<()
 }
 
 pub fn expand_deployment_env(s: &str) -> String {
+    expand_deployment_env_with(s, |name| std::env::var(name).unwrap_or_default())
+}
+
+/// Expand a model credential without exporting it to other deployment processes.
+pub fn expand_summarize_key(template: &str, key: Option<&str>) -> String {
+    expand_deployment_env_with(template, |name| {
+        if name == SUMMARIZE_KEY_ENV {
+            key.unwrap_or_default().to_owned()
+        } else {
+            std::env::var(name).unwrap_or_default()
+        }
+    })
+}
+
+fn expand_deployment_env_with(s: &str, lookup: impl Fn(&str) -> String) -> String {
     let mut out = String::with_capacity(s.len());
     let bytes = s.as_bytes();
     let mut i = 0;
@@ -211,7 +228,7 @@ pub fn expand_deployment_env(s: &str) -> String {
         if bytes[i] == b'$' && i + 1 < bytes.len() {
             if bytes[i + 1] == b'{' {
                 if let Some(end) = s[i + 2..].find('}') {
-                    out.push_str(&std::env::var(&s[i + 2..i + 2 + end]).unwrap_or_default());
+                    out.push_str(&lookup(&s[i + 2..i + 2 + end]));
                     i = i + 2 + end + 1;
                     continue;
                 }
@@ -223,7 +240,7 @@ pub fn expand_deployment_env(s: &str) -> String {
                 {
                     end += 1;
                 }
-                out.push_str(&std::env::var(&s[start..end]).unwrap_or_default());
+                out.push_str(&lookup(&s[start..end]));
                 i = end;
                 continue;
             }

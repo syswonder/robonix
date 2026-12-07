@@ -1,13 +1,8 @@
 # Configuration of the `system.executor:` block in robonix_manifest.yaml.
 #
-# rbnx boot passes the whole block to robonix-executor as `--config-json` and
-# derives `--listen`, `--atlas` and `--log` from it. Only string values are
-# turned into flags; a key with another type is dropped silently. Every string
-# in the manifest has `$VAR` / `${VAR}` expanded first, and an unset variable
-# becomes an empty string.
-#
-# Executor also reads `require_keystone` and `verification` from the JSON.
-# A wrong type for either stops Executor at startup.
+# rbnx boot passes this block through --config-json and derives --listen,
+# --atlas and --log from it. It removes the Summarize API key from the JSON
+# and supplies it to Executor through SENTINEL_SUMMARIZE_API_KEY.
 #
 # `status: enabled | disabled` is read by rbnx, not by Executor. Executor
 # cannot be disabled; `status: disabled` stops the boot.
@@ -36,25 +31,36 @@ properties:
     type: string
     default: 127.0.0.1:50062
     description: >-
-      Loopback socket address the Sentinel rule-management services bind to.
+      Loopback socket address for rule management when sentinel_rules is set.
       The address must use 127.0.0.1. When absent, Executor uses its own port
       incremented by one. ROBONIX_SENTINEL_LISTEN overrides this value.
 
   sentinel_rules:
     type: string
-    default: rbnx-boot/data/sentinel-rules.json
     description: >-
-      Robot-local Sentinel rule file. When absent, Executor uses
-      $ROBONIX_DATA_DIR/sentinel-rules.json, or
-      rbnx-boot/data/sentinel-rules.json when that environment variable is
-      unset. ROBONIX_SENTINEL_RULES overrides this value.
+      Path to the SRDL file that enables Sentinel, relative to the manifest
+      directory or absolute. Sentinel is disabled when omitted. A policy
+      load error or a legacy sentinel-rules.json file stops Executor startup.
+      ROBONIX_SENTINEL_RULES overrides this value.
 
-  sentinel_rules_seed:
-    type: string
+  sentinel_strategies:
+    type: object
     description: >-
-      Optional initial Sentinel rule file. Executor validates and copies it to
-      sentinel_rules only when the active rule file does not exist.
-      ROBONIX_SENTINEL_RULES_SEED overrides this value.
+      Observation strategies available to SRDL yield clauses. An empty
+      mapping disables strategies configured in the Executor YAML file.
+    properties:
+      Summarize:
+        type: object
+        properties:
+          api_base:
+            type: string
+            description: Chat completions API base URL including its version prefix.
+          model:
+            type: string
+            description: Model identifier sent to the endpoint.
+          api_key:
+            type: string
+            description: Bearer credential for the configured endpoint.
 
   atlas:
     type: string

@@ -2,10 +2,12 @@
 
 use std::{fs, process::Command};
 
-use robonix_cli::manifest::{KEYSTONE_BOOTSTRAP_PASSWORD_ENV, SESSION_TOKEN_ENV};
+use robonix_cli::manifest::{
+    KEYSTONE_BOOTSTRAP_PASSWORD_ENV, SESSION_TOKEN_ENV, SUMMARIZE_KEY_ENV,
+};
 
 #[test]
-fn deployment_build_scripts_cannot_inherit_keystone_credentials() {
+fn deployment_build_scripts_cannot_inherit_boot_credentials() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let config = robonix_cli::Config {
@@ -26,7 +28,8 @@ start: "true"
 build: |
   test -z "${ROBONIX_KEYSTONE_BOOTSTRAP_ADMIN_PASSWORD+x}" &&
   test -z "${ROBONIX_SESSION_TOKEN+x}" &&
-  test -z "$COPIED_PASSWORD$COPIED_TOKEN" &&
+  test -z "${SENTINEL_SUMMARIZE_API_KEY+x}" &&
+  test -z "$COPIED_PASSWORD$COPIED_TOKEN$COPIED_KEY" &&
   test "$PACKAGE_SETTING" = kept
 "#,
     )
@@ -38,6 +41,8 @@ build: |
 env:
   ROBONIX_KEYSTONE_BOOTSTRAP_ADMIN_PASSWORD: manifest-bootstrap
   ROBONIX_SESSION_TOKEN: manifest-token
+  SENTINEL_SUMMARIZE_API_KEY: manifest-key
+  COPIED_KEY: ${SENTINEL_SUMMARIZE_API_KEY}
   COPIED_PASSWORD: ${ROBONIX_KEYSTONE_BOOTSTRAP_ADMIN_PASSWORD}
   COPIED_TOKEN: ${ROBONIX_SESSION_TOKEN}
   PACKAGE_SETTING: kept
@@ -51,6 +56,7 @@ service: [{name: probe, path: .}]
         .env("ROBONIX_HOME", root)
         .env(KEYSTONE_BOOTSTRAP_PASSWORD_ENV, "operator-bootstrap")
         .env(SESSION_TOKEN_ENV, "operator-token")
+        .env(SUMMARIZE_KEY_ENV, "operator-key")
         .output()
         .unwrap();
     assert!(

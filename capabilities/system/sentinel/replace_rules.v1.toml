@@ -4,7 +4,7 @@ version = "1"
 kind = "service"
 llm_callable = false
 idl = "sentinel/srv/ReplaceRules.srv"
-description = "Atomically replace robot-wide Sentinel rules as an authenticated administrator."
+description = "Reserved for replacing Sentinel rules. Executor currently returns UNIMPLEMENTED."
 
 [mode]
 type = "rpc"
