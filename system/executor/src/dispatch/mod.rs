@@ -5,7 +5,6 @@
 
 pub mod async_poll;
 pub mod builtin;
-pub mod grpc;
 
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex};
@@ -27,12 +26,7 @@ type ActivationSlot = Arc<tokio::sync::Mutex<Option<(String, Channel<LifecycleDr
 static ACTIVATIONS: LazyLock<Mutex<HashMap<String, ActivationSlot>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
-/// Dispatch a single CapabilityCall and return its result.
-///
-/// `self_provider_id` is the executor's own provider_id (used to short-circuit
-/// builtins that target this process). `atlas` is used to ConnectCapability
-/// for any external provider call; the channel is released as soon as the call
-/// finishes.
+/// Dispatch a capability call and return its result.
 pub async fn dispatch(
     call: &CapabilityCall,
     self_provider_id: &str,

@@ -8,19 +8,16 @@ use crate::config::{
     PILOT_GET_HEALTH_CONTRACT,
 };
 use crate::module_health::{HEALTH_ERROR, HEALTH_OK, HEALTH_WARN, SOURCE_VITALS_SYNTHESIZED_STALE};
-use crate::pb::contracts::{
-    robonix_system_executor_get_health_client::RobonixSystemExecutorGetHealthClient,
-    robonix_system_pilot_get_health_client::RobonixSystemPilotGetHealthClient,
-};
 use crate::pb::module_health::{
-    GetModuleHealthRequest, ModuleHealth, ModuleHealthEvent, ModuleHealthReport,
+    GetModuleHealthRequest, GetModuleHealthResponse, ModuleHealth, ModuleHealthEvent,
+    ModuleHealthReport, SystemExecutorGetHealth, SystemPilotGetHealth,
 };
 use crate::service::VitalsServiceImpl;
 use anyhow::{Context, Result};
-use robonix_atlas::client::{self as atlas_client, AtlasClient};
+use robonix_atlas::client::AtlasClient;
+use robonix_atlas::client::channel::ChannelContract;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
-use tonic::transport::Channel;
 
 const MODULE_HEALTH_POLL_INTERVAL: Duration = Duration::from_secs(2);
 const MODULE_HEALTH_RPC_TIMEOUT: Duration = Duration::from_secs(1);
@@ -192,41 +189,45 @@ async fn poll_target(
     svc: &VitalsServiceImpl,
     target: &ModuleHealthPollTarget,
 ) -> Result<Option<ModuleHealthPollSuccess>> {
-    let (channel_id, provider_id, channel) =
-        atlas_client::connect_to_capability(atlas, consumer_id, &target.contract_id)
+    let (provider_id, report) = match target.client_kind {
+        ModuleHealthClientKind::Executor => {
+            read_module_health::<SystemExecutorGetHealth>(
+                atlas,
+                consumer_id,
+                MODULE_HEALTH_RPC_TIMEOUT,
+            )
             .await
-            .with_context(|| format!("connect module health target '{}'", target.label))?;
-
-    let result = async {
-        let report =
-            call_get_health_with_timeout(target.client_kind, channel, MODULE_HEALTH_RPC_TIMEOUT)
-                .await
-                .with_context(|| format!("call module health target '{}'", target.label))?;
-        let module_key = report
-            .module
-            .as_ref()
-            .map(module_key_for)
-            .unwrap_or_else(|| provider_id.clone());
-
-        let event = match svc.ingest_module_health_report(report).await {
-            Ok(event) => event,
-            Err(error) if error.downcast_ref::<std::io::Error>().is_some() => {
-                log::error!("[vitals] module health time read failed: {error}");
-                return Ok(None);
-            }
-            Err(error) => {
-                return Err(error.context(format!(
-                    "ingest module health from provider '{provider_id}'"
-                )));
-            }
-        };
-
-        Ok::<_, anyhow::Error>(Some(ModuleHealthPollSuccess { module_key, event }))
+        }
+        ModuleHealthClientKind::Pilot => {
+            read_module_health::<SystemPilotGetHealth>(
+                atlas,
+                consumer_id,
+                MODULE_HEALTH_RPC_TIMEOUT,
+            )
+            .await
+        }
     }
-    .await;
+    .with_context(|| format!("read module health target '{}'", target.label))?;
+    let module_key = report
+        .module
+        .as_ref()
+        .map(module_key_for)
+        .unwrap_or_else(|| provider_id.clone());
 
-    let _ = atlas.disconnect_capability(&channel_id).await;
-    result
+    let event = match svc.ingest_module_health_report(report).await {
+        Ok(event) => event,
+        Err(error) if error.downcast_ref::<std::io::Error>().is_some() => {
+            log::error!("[vitals] module health time read failed: {error}");
+            return Ok(None);
+        }
+        Err(error) => {
+            return Err(error.context(format!(
+                "ingest module health from provider '{provider_id}'"
+            )));
+        }
+    };
+
+    Ok(Some(ModuleHealthPollSuccess { module_key, event }))
 }
 
 fn module_key_for(module: &ModuleHealth) -> String {
@@ -259,51 +260,31 @@ fn log_module_event(event: &ModuleHealthEvent, policy: ExpectedModulePolicy) {
     }
 }
 
-/// Call the module-specific health RPC and reject an empty report payload.
-async fn call_get_health(
-    client_kind: ModuleHealthClientKind,
-    channel: Channel,
-) -> Result<ModuleHealthReport> {
-    match client_kind {
-        ModuleHealthClientKind::Executor => {
-            let mut client = RobonixSystemExecutorGetHealthClient::new(channel);
-            let response = client
-                .get_module_health(GetModuleHealthRequest {})
-                .await
-                .context("executor get_module_health")?
-                .into_inner();
-            response
-                .report
-                .ok_or_else(|| anyhow::anyhow!("executor returned empty ModuleHealthReport"))
-        }
-        ModuleHealthClientKind::Pilot => {
-            let mut client = RobonixSystemPilotGetHealthClient::new(channel);
-            let response = client
-                .get_module_health(GetModuleHealthRequest {})
-                .await
-                .context("pilot get_module_health")?
-                .into_inner();
-            response
-                .report
-                .ok_or_else(|| anyhow::anyhow!("pilot returned empty ModuleHealthReport"))
-        }
-    }
-}
-
-/// Bound one module-health RPC so a stalled provider cannot block later targets.
-async fn call_get_health_with_timeout(
-    client_kind: ModuleHealthClientKind,
-    channel: Channel,
+async fn read_module_health<C>(
+    atlas: &mut AtlasClient,
+    consumer_id: &str,
     timeout: Duration,
-) -> Result<ModuleHealthReport> {
-    tokio::time::timeout(timeout, call_get_health(client_kind, channel))
-        .await
+) -> Result<(String, ModuleHealthReport)>
+where
+    C: ChannelContract<Input = GetModuleHealthRequest, Output = GetModuleHealthResponse>,
+{
+    let channel = crate::connect_discovered_channel::<C>(atlas, consumer_id)
+        .await?
+        .with_context(|| format!("no Atlas provider for '{}'", C::ID))?;
+    let response = tokio::time::timeout(timeout, channel.call(GetModuleHealthRequest {})).await;
+    if let Err(error) = channel.close().await {
+        log::warn!("[vitals] close module health channel: {error:#}");
+    }
+    let report = response
         .with_context(|| {
             format!(
                 "module health RPC timed out after {}ms",
                 timeout.as_millis()
             )
-        })?
+        })??
+        .report
+        .context("provider returned empty ModuleHealthReport")?;
+    Ok((channel.provider_id, report))
 }
 
 fn health_label(health: u32) -> &'static str {
@@ -318,25 +299,68 @@ fn health_label(health: u32) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pb::contracts::robonix_system_pilot_get_health_server::{
+        RobonixSystemPilotGetHealth, RobonixSystemPilotGetHealthServer,
+    };
+    use robonix_atlas::contract_registry::ContractRegistry;
+    use robonix_atlas::pb::{Kind, Transport, atlas_server::AtlasServer};
+    use robonix_atlas::service::{AtlasRegistry, AtlasService};
+    use std::sync::Arc;
     use tokio::net::TcpListener;
-    use tonic::transport::Endpoint;
+    use tokio_stream::wrappers::TcpListenerStream;
+
+    /// Accepts a module-health RPC and leaves it pending until the client cancels.
+    struct HangingPilot;
+
+    #[tonic::async_trait]
+    impl RobonixSystemPilotGetHealth for HangingPilot {
+        async fn get_module_health(
+            &self,
+            _request: tonic::Request<GetModuleHealthRequest>,
+        ) -> Result<tonic::Response<GetModuleHealthResponse>, tonic::Status> {
+            std::future::pending().await
+        }
+    }
 
     /// A connected peer that never answers must fail within the configured timeout.
     #[tokio::test]
-    async fn hanging_module_health_rpc_times_out() {
+    async fn hanging_module_health_rpc_times_out_and_releases_channel() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let server = tokio::spawn(async move {
-            let (_socket, _) = listener.accept().await.unwrap();
-            std::future::pending::<()>().await;
-        });
-        let channel = Endpoint::from_shared(format!("http://{address}"))
-            .unwrap()
-            .connect_lazy();
+        let address = listener.local_addr().unwrap().to_string();
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../capabilities");
+        let registry = Arc::new(AtlasRegistry::with_contracts(
+            ContractRegistry::load_from_capabilities_dir(&root).unwrap(),
+        ));
+        registry
+            .register("pilot", Kind::Service, "robonix/system/pilot", "", "")
+            .await
+            .unwrap();
+        registry
+            .declare(
+                "pilot",
+                SystemPilotGetHealth::ID,
+                Transport::Grpc,
+                &address,
+                robonix_atlas::client::grpc_params(
+                    "robonix_contracts.proto",
+                    SystemPilotGetHealth::SERVICE,
+                    SystemPilotGetHealth::METHOD,
+                ),
+                "",
+            )
+            .await
+            .unwrap();
+        let server = tokio::spawn(
+            tonic::transport::Server::builder()
+                .add_service(AtlasServer::new(AtlasService::new(registry.clone())))
+                .add_service(RobonixSystemPilotGetHealthServer::new(HangingPilot))
+                .serve_with_incoming(TcpListenerStream::new(listener)),
+        );
+        let mut atlas = AtlasClient::connect(&address).await.unwrap();
 
-        let result = call_get_health_with_timeout(
-            ModuleHealthClientKind::Pilot,
-            channel,
+        let result = read_module_health::<SystemPilotGetHealth>(
+            &mut atlas,
+            "vitals",
             Duration::from_millis(25),
         )
         .await;
@@ -348,5 +372,8 @@ mod tests {
                 .to_string()
                 .contains("module health RPC timed out after 25ms")
         );
+        let inspection: serde_json::Value =
+            serde_json::from_str(&registry.inspect_json().await.unwrap()).unwrap();
+        assert!(inspection["channels"].as_object().unwrap().is_empty());
     }
 }

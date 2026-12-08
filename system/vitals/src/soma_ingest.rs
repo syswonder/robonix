@@ -6,13 +6,15 @@
 use crate::pb::contracts::robonix_system_soma_health_client::RobonixSystemSomaHealthClient;
 use crate::pb::soma::{
     ActuatorState, ComponentStatus, PowerSourceState, Scalar, SomaHealthSnapshot,
-    StreamHealthRequest,
+    StreamHealthRequest, SystemSomaHealth,
 };
 use crate::pb::vitals::{BodyComponent, BodyHealth, ComponentHealth, PowerState, VitalsSnapshot};
 use anyhow::{Context, Result};
-use robonix_atlas::client::{self as atlas_client, AtlasClient};
+use robonix_atlas::client::AtlasClient;
+use robonix_atlas::client::channel::{Channel, ChannelContract};
 use std::collections::HashMap;
-use tonic::transport::{Channel, Endpoint};
+use tokio_stream::StreamExt;
+use tonic::transport::Endpoint;
 
 /// Component health is nominal.
 pub const HEALTH_OK: u32 = 0;
@@ -85,50 +87,64 @@ struct ThresholdBounds {
     error_below: Option<f64>,
 }
 
-/// Open the Soma health stream, either from an explicit endpoint or via Atlas
-/// discovery.  Returns `Ok(None)` when Atlas discovery finds no provider and
-/// no explicit endpoint was supplied, signalling that no Soma is available.
-pub async fn open_soma_stream(
+/// Connect to Soma before opening its health stream so shutdown can close the allocation.
+pub async fn connect_soma(
     atlas: &mut AtlasClient,
     consumer_id: &str,
     endpoint: Option<&str>,
-) -> Result<Option<tonic::codec::Streaming<SomaHealthSnapshot>>> {
-    let channel = if let Some(endpoint) = endpoint {
-        ChannelSource::Direct(connect_direct(endpoint).await?)
-    } else {
-        match atlas_client::connect_to_capability(atlas, consumer_id, "robonix/system/soma/health")
-            .await
-        {
-            Ok((_channel_id, provider_id, channel)) => {
-                log::info!("[vitals] connected to Soma provider '{provider_id}' through Atlas");
-                ChannelSource::Discovered(channel)
-            }
-            Err(e) => {
-                log::info!("[vitals] Soma health stream not available: {e:#}");
-                return Ok(None);
-            }
+) -> Result<Option<SomaConnection>> {
+    if let Some(endpoint) = endpoint {
+        return Ok(Some(SomaConnection::Direct(
+            connect_direct(endpoint).await?,
+        )));
+    }
+    match crate::connect_discovered_channel::<SystemSomaHealth>(atlas, consumer_id).await {
+        Ok(Some(channel)) => {
+            log::info!(
+                "[vitals] connected to Soma provider '{}' through Atlas",
+                channel.provider_id
+            );
+            Ok(Some(SomaConnection::Discovered(Box::new(channel))))
         }
-    };
-
-    let mut client = RobonixSystemSomaHealthClient::new(channel.into_channel());
-    let stream = client
-        .stream_health(StreamHealthRequest {})
-        .await
-        .context("open Soma StreamHealth")?
-        .into_inner();
-    Ok(Some(stream))
+        Ok(None) => Ok(None),
+        Err(error) => {
+            log::info!("[vitals] Soma health stream not available: {error:#}");
+            Ok(None)
+        }
+    }
 }
 
-enum ChannelSource {
-    Direct(Channel),
-    Discovered(Channel),
+/// Owns the Soma connection until its current stream finishes.
+pub enum SomaConnection {
+    Direct(
+        /// Transport for an explicitly configured Soma endpoint.
+        tonic::transport::Channel,
+    ),
+    Discovered(
+        /// Atlas allocation for the selected Soma provider's health stream.
+        Box<Channel<SystemSomaHealth>>,
+    ),
 }
 
-impl ChannelSource {
-    fn into_channel(self) -> Channel {
+impl SomaConnection {
+    pub async fn stream(&self) -> Result<<SystemSomaHealth as ChannelContract>::Output> {
         match self {
-            Self::Direct(c) | Self::Discovered(c) => c,
+            Self::Direct(channel) => {
+                let stream = RobonixSystemSomaHealthClient::new(channel.clone())
+                    .stream_health(StreamHealthRequest {})
+                    .await?
+                    .into_inner();
+                Ok(Box::pin(stream.map(|result| result.map_err(Into::into))))
+            }
+            Self::Discovered(channel) => channel.call(StreamHealthRequest {}).await,
         }
+    }
+
+    pub async fn close(self) -> Result<()> {
+        if let Self::Discovered(channel) = self {
+            channel.close().await?;
+        }
+        Ok(())
     }
 }
 
@@ -428,7 +444,7 @@ fn connect_endpoint(raw: &str) -> Result<Endpoint> {
         .with_context(|| format!("invalid Soma endpoint '{raw}'"))
 }
 
-async fn connect_direct(endpoint: &str) -> Result<Channel> {
+async fn connect_direct(endpoint: &str) -> Result<tonic::transport::Channel> {
     connect_endpoint(endpoint)?
         .connect()
         .await

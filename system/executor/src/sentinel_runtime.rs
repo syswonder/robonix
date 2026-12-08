@@ -9,29 +9,23 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
 use chrono::{Datelike, Local, Timelike};
-use robonix_atlas::client::{self as atlas_client, AtlasClient};
+use robonix_atlas::client::AtlasClient;
+use robonix_atlas::client::channel::{Channel, ChannelContract};
+use robonix_atlas::pb::Transport;
 use robonix_scribe::warn;
 use robonix_sentinel::{EvaluationContext, Rule, Sentinel};
 use tokio::sync::RwLock;
 use tonic::{Request, Response, Status};
 
-use crate::pb::contracts::robonix_system_keystone_get_profile_client::RobonixSystemKeystoneGetProfileClient;
-use crate::pb::contracts::robonix_system_scene_get_robot_context_client::RobonixSystemSceneGetRobotContextClient;
 use crate::pb::contracts::robonix_system_sentinel_list_rules_server::RobonixSystemSentinelListRules;
 use crate::pb::contracts::robonix_system_sentinel_replace_rules_server::RobonixSystemSentinelReplaceRules;
-use crate::pb::contracts::robonix_system_soma_get_health_client::RobonixSystemSomaGetHealthClient;
-use crate::pb::contracts::robonix_system_vitals_get_client::RobonixSystemVitalsGetClient;
-use crate::pb::keystone::GetProfileRequest;
-use crate::pb::semantic_map::GetRobotContextRequest;
+use crate::pb::keystone::{GetProfileRequest, SystemKeystoneGetProfile};
+use crate::pb::semantic_map::{GetRobotContextRequest, SystemSceneGetRobotContext};
 use crate::pb::sentinel::{
     ListRulesRequest, ListRulesResponse, ReplaceRulesRequest, ReplaceRulesResponse,
 };
-use crate::pb::soma::{GetHealthRequest, Scalar, SomaHealthSnapshot};
-use crate::pb::vitals::{GetVitalsRequest, VitalsSnapshot};
-const KEYSTONE_GET_PROFILE: &str = "robonix/system/keystone/get_profile";
-const SOMA_GET_HEALTH: &str = "robonix/system/soma/get_health";
-const VITALS_GET: &str = "robonix/system/vitals/get";
-const SCENE_GET_ROBOT_CONTEXT: &str = "robonix/system/scene/get_robot_context";
+use crate::pb::soma::{GetHealthRequest, Scalar, SomaHealthSnapshot, SystemSomaGetHealth};
+use crate::pb::vitals::{GetVitalsRequest, SystemVitalsGet, VitalsSnapshot};
 const ATLAS_CONTROL_TIMEOUT: Duration = Duration::from_millis(250);
 const SNAPSHOT_TIMEOUT: Duration = Duration::from_millis(750);
 const ADMIN_RPC_TIMEOUT: Duration = Duration::from_secs(2);
@@ -180,9 +174,9 @@ async fn collect_trusted_state(
     roots: &BTreeSet<String>,
 ) -> serde_json::Value {
     let (soma, vitals, scene) = tokio::join!(
-        collect_optional_root(roots, "soma", fetch_soma(atlas.clone(), consumer_id)),
-        collect_optional_root(roots, "vitals", fetch_vitals(atlas.clone(), consumer_id)),
-        collect_optional_root(roots, "scene", fetch_scene(atlas.clone(), consumer_id)),
+        collect_optional_root(roots, "soma", fetch_soma(atlas, consumer_id)),
+        collect_optional_root(roots, "vitals", fetch_vitals(atlas, consumer_id)),
+        collect_optional_root(roots, "scene", fetch_scene(atlas, consumer_id)),
     );
     let mut state = serde_json::Map::new();
     for (name, value) in [("soma", soma), ("vitals", vitals), ("scene", scene)] {
@@ -213,35 +207,45 @@ where
     })
 }
 
-async fn fetch_soma(mut atlas: AtlasClient, consumer_id: &str) -> Result<serde_json::Value> {
-    let (channel_id, _, channel) = tokio::time::timeout(
-        ATLAS_CONTROL_TIMEOUT,
-        atlas_client::connect_to_capability(&mut atlas, consumer_id, SOMA_GET_HEALTH),
-    )
-    .await
-    .context("connect to Soma get_health timed out")?
-    .context("connect to Soma get_health")?;
-    let result = match tokio::time::timeout(SNAPSHOT_TIMEOUT, async {
-        let response = RobonixSystemSomaGetHealthClient::new(channel)
-            .get_health(GetHealthRequest {})
+async fn read_snapshot<C: ChannelContract>(
+    atlas: &AtlasClient,
+    consumer_id: &str,
+    request: C::Input,
+) -> Result<C::Output> {
+    let channel = tokio::time::timeout(ATLAS_CONTROL_TIMEOUT, async {
+        let providers = atlas
+            .clone()
+            .flatten_capabilities(C::ID, "", Transport::Grpc)
+            .await?;
+        let provider = providers
+            .first()
+            .with_context(|| format!("no Atlas provider for '{}' over gRPC", C::ID))?;
+        if providers.len() > 1 {
+            warn!(
+                "[sentinel] multiple providers for '{}'; using '{}'",
+                C::ID,
+                provider.provider_id
+            );
+        }
+        atlas
+            .connect_channel::<C>(consumer_id, &provider.provider_id, C::ID, Transport::Grpc)
             .await
-            .context("call Soma get_health")?
-            .into_inner();
-        let snapshot = response
-            .snapshot
-            .context("Soma has not published a health snapshot")?;
-        Ok(soma_json(snapshot))
     })
     .await
-    {
-        Ok(result) => result,
-        Err(_) => Err(anyhow::anyhow!(
-            "Soma snapshot timed out after {} ms",
-            SNAPSHOT_TIMEOUT.as_millis()
-        )),
-    };
-    disconnect_bounded(&mut atlas, &channel_id).await;
-    result
+    .with_context(|| format!("snapshot '{}' channel setup timed out", C::ID))?
+    .with_context(|| format!("connect to '{}'", C::ID))?;
+    call_bounded(channel, request, SNAPSHOT_TIMEOUT)
+        .await
+        .with_context(|| format!("read snapshot '{}'", C::ID))
+}
+
+async fn fetch_soma(atlas: &AtlasClient, consumer_id: &str) -> Result<serde_json::Value> {
+    let response =
+        read_snapshot::<SystemSomaGetHealth>(atlas, consumer_id, GetHealthRequest {}).await?;
+    let snapshot = response
+        .snapshot
+        .context("Soma has not published a health snapshot")?;
+    Ok(soma_json(snapshot))
 }
 
 fn soma_json(snapshot: SomaHealthSnapshot) -> serde_json::Value {
@@ -358,33 +362,11 @@ fn snapshot_is_fresh(timestamp_ns: i64, ttl_ms: u32) -> bool {
     age_ns >= 0 && age_ns <= i128::from(ttl_ms) * 1_000_000
 }
 
-async fn fetch_vitals(mut atlas: AtlasClient, consumer_id: &str) -> Result<serde_json::Value> {
-    let (channel_id, _, channel) = tokio::time::timeout(
-        ATLAS_CONTROL_TIMEOUT,
-        atlas_client::connect_to_capability(&mut atlas, consumer_id, VITALS_GET),
-    )
-    .await
-    .context("connect to Vitals get timed out")?
-    .context("connect to Vitals get")?;
-    let result = match tokio::time::timeout(SNAPSHOT_TIMEOUT, async {
-        let response = RobonixSystemVitalsGetClient::new(channel)
-            .get_vitals(GetVitalsRequest {})
-            .await
-            .context("call Vitals get")?
-            .into_inner();
-        let snapshot = response.snapshot.context("Vitals returned no snapshot")?;
-        Ok(vitals_json(snapshot))
-    })
-    .await
-    {
-        Ok(result) => result,
-        Err(_) => Err(anyhow::anyhow!(
-            "Vitals snapshot timed out after {} ms",
-            SNAPSHOT_TIMEOUT.as_millis()
-        )),
-    };
-    disconnect_bounded(&mut atlas, &channel_id).await;
-    result
+async fn fetch_vitals(atlas: &AtlasClient, consumer_id: &str) -> Result<serde_json::Value> {
+    let response =
+        read_snapshot::<SystemVitalsGet>(atlas, consumer_id, GetVitalsRequest {}).await?;
+    let snapshot = response.snapshot.context("Vitals returned no snapshot")?;
+    Ok(vitals_json(snapshot))
 }
 
 fn vitals_json(snapshot: VitalsSnapshot) -> serde_json::Value {
@@ -462,74 +444,53 @@ fn vitals_json(snapshot: VitalsSnapshot) -> serde_json::Value {
     })
 }
 
-async fn fetch_scene(mut atlas: AtlasClient, consumer_id: &str) -> Result<serde_json::Value> {
-    let (channel_id, _, channel) = tokio::time::timeout(
-        ATLAS_CONTROL_TIMEOUT,
-        atlas_client::connect_to_capability(&mut atlas, consumer_id, SCENE_GET_ROBOT_CONTEXT),
-    )
-    .await
-    .context("connect to Scene get_robot_context timed out")?
-    .context("connect to Scene get_robot_context")?;
-    let result = match tokio::time::timeout(SNAPSHOT_TIMEOUT, async {
-        let response = RobonixSystemSceneGetRobotContextClient::new(channel)
-            .get_robot_context(GetRobotContextRequest {})
-            .await
-            .context("call Scene get_robot_context")?
-            .into_inner();
-        let fresh = response.pose_known && !response.stale;
-        let mut output = serde_json::json!({
-            "available": true,
-            "fresh": fresh,
-            "reason": response.reason,
-            "observed_at_unix": response.observed_at_unix,
-            "snapshot_at_unix": response.snapshot_at_unix,
-        });
-        if fresh {
-            let nearby_objects = response
-                .nearby_objects
-                .into_iter()
-                .map(|object| {
-                    serde_json::json!({
-                        "id": object.id,
-                        "label": object.label,
-                        "x": object.x,
-                        "y": object.y,
-                        "z": object.z,
-                        "yaw": object.yaw,
-                        "size_x": object.size_x,
-                        "size_y": object.size_y,
-                        "size_z": object.size_z,
-                        "frame_id": object.frame_id,
-                        "observation_count": object.observation_count,
-                        "last_seen_unix": object.last_seen_unix,
-                    })
-                })
-                .collect::<Vec<_>>();
-            output.as_object_mut().unwrap().insert(
-                "data".to_owned(),
+async fn fetch_scene(atlas: &AtlasClient, consumer_id: &str) -> Result<serde_json::Value> {
+    let response =
+        read_snapshot::<SystemSceneGetRobotContext>(atlas, consumer_id, GetRobotContextRequest {})
+            .await?;
+    let fresh = response.pose_known && !response.stale;
+    let mut output = serde_json::json!({
+        "available": true,
+        "fresh": fresh,
+        "reason": response.reason,
+        "observed_at_unix": response.observed_at_unix,
+        "snapshot_at_unix": response.snapshot_at_unix,
+    });
+    if fresh {
+        let nearby_objects = response
+            .nearby_objects
+            .into_iter()
+            .map(|object| {
                 serde_json::json!({
-                    "map_id": response.map_id,
-                    "pose": {"x": response.x, "y": response.y, "z": response.z, "yaw": response.yaw},
-                    "region_id": response.region_id,
-                    "region_name": response.region_name,
-                    "containing_area_ids": response.containing_area_ids,
-                    "containing_area_names": response.containing_area_names,
-                    "nearby_objects": nearby_objects,
-                }),
-            );
-        }
-        Ok(output)
-    })
-    .await
-    {
-        Ok(result) => result,
-        Err(_) => Err(anyhow::anyhow!(
-            "Scene snapshot timed out after {} ms",
-            SNAPSHOT_TIMEOUT.as_millis()
-        )),
-    };
-    disconnect_bounded(&mut atlas, &channel_id).await;
-    result
+                    "id": object.id,
+                    "label": object.label,
+                    "x": object.x,
+                    "y": object.y,
+                    "z": object.z,
+                    "yaw": object.yaw,
+                    "size_x": object.size_x,
+                    "size_y": object.size_y,
+                    "size_z": object.size_z,
+                    "frame_id": object.frame_id,
+                    "observation_count": object.observation_count,
+                    "last_seen_unix": object.last_seen_unix,
+                })
+            })
+            .collect::<Vec<_>>();
+        output.as_object_mut().unwrap().insert(
+            "data".to_owned(),
+            serde_json::json!({
+                "map_id": response.map_id,
+                "pose": {"x": response.x, "y": response.y, "z": response.z, "yaw": response.yaw},
+                "region_id": response.region_id,
+                "region_name": response.region_name,
+                "containing_area_ids": response.containing_area_ids,
+                "containing_area_names": response.containing_area_names,
+                "nearby_objects": nearby_objects,
+            }),
+        );
+    }
+    Ok(output)
 }
 
 pub(crate) async fn resolve_session_identity(
@@ -540,36 +501,37 @@ pub(crate) async fn resolve_session_identity(
     if token.is_empty() {
         return Err(Status::unauthenticated("login session is required"));
     }
-    let mut atlas = atlas.clone();
     let provider_id =
         std::env::var("ROBONIX_KEYSTONE_PROVIDER_ID").unwrap_or_else(|_| "keystone".into());
-    let (channel_id, channel) = tokio::time::timeout(
+    let channel = tokio::time::timeout(
         ATLAS_CONTROL_TIMEOUT,
-        atlas_client::connect_to_provider(
-            &mut atlas,
+        atlas.connect_channel::<SystemKeystoneGetProfile>(
             consumer_id,
             &provider_id,
-            KEYSTONE_GET_PROFILE,
+            SystemKeystoneGetProfile::ID,
+            Transport::Grpc,
         ),
     )
     .await
     .map_err(|_| Status::deadline_exceeded("resolve Keystone timed out"))?
     .map_err(|error| Status::unavailable(format!("resolve Keystone: {error:#}")))?;
-    let response = match tokio::time::timeout(
-        ADMIN_RPC_TIMEOUT,
-        RobonixSystemKeystoneGetProfileClient::new(channel).get_profile(GetProfileRequest {
+    let response = call_bounded(
+        channel,
+        GetProfileRequest {
             session_token: token.to_owned(),
-        }),
+        },
+        ADMIN_RPC_TIMEOUT,
     )
-    .await
-    {
-        Ok(result) => result.map(|response| response.into_inner()),
-        Err(_) => Err(Status::deadline_exceeded(
-            "Keystone profile lookup timed out",
-        )),
-    };
-    disconnect_bounded(&mut atlas, &channel_id).await;
-    let user = response?
+    .await;
+    let user = response
+        .map_err(|error| {
+            if error.is::<tokio::time::error::Elapsed>() {
+                return Status::deadline_exceeded("Keystone profile lookup timed out");
+            }
+            error.downcast::<Status>().unwrap_or_else(|error| {
+                Status::unavailable(format!("Keystone profile lookup failed: {error:#}"))
+            })
+        })?
         .user
         .filter(|user| !user.user_id.is_empty())
         .ok_or_else(|| Status::internal("Keystone returned an empty profile"))?;
@@ -588,17 +550,23 @@ async fn require_admin(atlas: &AtlasClient, token: &str) -> Result<(), Status> {
     Ok(())
 }
 
-async fn disconnect_bounded(atlas: &mut AtlasClient, channel_id: &str) {
-    match tokio::time::timeout(
-        ATLAS_CONTROL_TIMEOUT,
-        atlas.disconnect_capability(channel_id),
-    )
-    .await
-    {
-        Ok(Ok(_)) => {}
-        Ok(Err(error)) => warn!("disconnect Atlas channel '{channel_id}' failed: {error:#}"),
-        Err(_) => warn!("disconnect Atlas channel '{channel_id}' timed out"),
-    }
+async fn call_bounded<C: ChannelContract>(
+    channel: Channel<C>,
+    request: C::Input,
+    timeout: Duration,
+) -> Result<C::Output> {
+    // A dropped policy request must still release its Channel.
+    tokio::spawn(async move {
+        let response = tokio::time::timeout(timeout, channel.call(request)).await;
+        let id = &channel.channel_id;
+        match tokio::time::timeout(ATLAS_CONTROL_TIMEOUT, channel.close()).await {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => warn!("[sentinel] close Atlas channel '{id}' failed: {error:#}"),
+            Err(_) => warn!("[sentinel] close Atlas channel '{id}' is still pending"),
+        }
+        response?
+    })
+    .await?
 }
 
 #[tonic::async_trait]

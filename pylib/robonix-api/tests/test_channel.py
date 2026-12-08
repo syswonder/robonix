@@ -690,6 +690,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         f"--python_out={self.work / 'types'}", f"--grpc_python_out={self.work / 'types'}",
                         *map(str, proto.glob("*.proto"))], check=True, stderr=subprocess.DEVNULL)
         import executor_pb2
+        import module_health_pb2
         import pilot_pb2
         import robonix_contracts_pb2_grpc as contracts
         port = free_port()
@@ -700,6 +701,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         try:
             wait_port(process, port)
             with grpc.insecure_channel(f"127.0.0.1:{port}", options=[("grpc.enable_http_proxy", 0)]) as wire:
+                health = contracts.RobonixSystemExecutorGetHealthStub(wire)
+                deadline = time.monotonic() + 5
+                while True:
+                    report = health.GetModuleHealth(module_health_pb2.GetModuleHealth_Request(), timeout=1)
+                    if report.report.module.state == "active":
+                        break
+                    self.assertLess(time.monotonic(), deadline, "Executor did not become active")
+                    time.sleep(0.02)
                 execute = contracts.RobonixSystemExecutorExecuteStub(wire)
                 control = contracts.RobonixSystemExecutorControlPlanStub(wire)
 
