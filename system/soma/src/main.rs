@@ -459,7 +459,6 @@ async fn main() -> Result<()> {
         .collect();
     let runtime_monitor = match robonix_soma::runtime_monitor::start(
         &mut atlas,
-        &config.atlas_endpoint,
         &config.provider_id,
         runtime_state,
         &runtime_dir,
@@ -565,7 +564,7 @@ async fn main() -> Result<()> {
         warn!("[soma-health] join collector: {error:#}");
     }
     if let Some(runtime_monitor) = runtime_monitor {
-        runtime_monitor.shutdown().await;
+        runtime_monitor.shutdown(&mut atlas).await;
     }
     stage2_launcher.lock().await.stop_all().await?;
     serve_result?;

@@ -23,15 +23,11 @@ fn reserve_address() -> std::net::SocketAddr {
 }
 
 #[cfg(target_os = "linux")]
-async fn spawn_test_atlas() -> (AtlasClient, String) {
+async fn spawn_test_atlas() -> AtlasClient {
     use robonix_atlas::service::{AtlasRegistry, serve_atlas};
 
     let atlas_addr = reserve_address();
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../capabilities");
-    let contracts =
-        robonix_atlas::contract_registry::ContractRegistry::load_from_capabilities_dir(&root)
-            .expect("load test contracts");
-    let registry = Arc::new(AtlasRegistry::with_contracts(contracts));
+    let registry = Arc::new(AtlasRegistry::default());
     tokio::spawn(serve_atlas(Arc::clone(&registry), atlas_addr));
 
     let mut atlas = AtlasClient::connect_with_retry(
@@ -85,13 +81,13 @@ async fn spawn_test_atlas() -> (AtlasClient, String) {
         .set_lifecycle_state("jodell_gripper", atlas_pb::LifecycleState::StateActive, "")
         .await
         .expect("activate gripper provider");
-    (atlas, atlas_addr.to_string())
+    atlas
 }
 
 /// Non-Linux hosts cannot read Chronos Linux clocks inside `AtlasRegistry`, so
 /// serve the three Atlas RPCs `runtime_monitor` calls over tonic directly.
 #[cfg(not(target_os = "linux"))]
-async fn spawn_test_atlas() -> (AtlasClient, String) {
+async fn spawn_test_atlas() -> AtlasClient {
     use tonic::{Request, Response, Status};
 
     /// Minimal in-process Atlas server answering discovery and channel RPCs without Linux clocks.
@@ -191,19 +187,9 @@ async fn spawn_test_atlas() -> (AtlasClient, String) {
         }
         async fn query_contract(
             &self,
-            req: Request<atlas_pb::QueryContractRequest>,
+            _: Request<atlas_pb::QueryContractRequest>,
         ) -> Result<Response<atlas_pb::QueryContractResponse>, Status> {
-            let contract_id = req.into_inner().contract_id;
-            assert_eq!(contract_id, "robonix/primitive/gripper/state");
-            Ok(Response::new(atlas_pb::QueryContractResponse {
-                contract: Some(atlas_pb::ContractDescriptor {
-                    id: contract_id,
-                    mode: "topic_out".into(),
-                    io_msg_type: "gripper/msg/GripperState".into(),
-                    ..Default::default()
-                }),
-                found: true,
-            }))
+            Err(Status::unimplemented("unused"))
         }
         async fn list_contracts(
             &self,
@@ -223,19 +209,31 @@ async fn spawn_test_atlas() -> (AtlasClient, String) {
             .expect("serve stub atlas");
     });
 
-    let atlas = AtlasClient::connect_with_retry(
+    AtlasClient::connect_with_retry(
         format!("http://{atlas_addr}"),
         50,
         Duration::from_millis(10),
     )
     .await
-    .expect("connect stub Atlas");
-    (atlas, atlas_addr.to_string())
+    .expect("connect stub Atlas")
 }
 
 fn write_fake_ros2_overlay(site_dir: &Path) {
     std::fs::create_dir_all(site_dir.join("rclpy")).expect("rclpy dir");
+    std::fs::create_dir_all(site_dir.join("nav_msgs")).expect("nav_msgs dir");
+    std::fs::create_dir_all(site_dir.join("sensor_msgs")).expect("sensor_msgs dir");
     std::fs::create_dir_all(site_dir.join("gripper")).expect("gripper dir");
+
+    std::fs::write(
+        site_dir.join("nav_msgs/msg.py"),
+        "class Odometry:\n    pass\n",
+    )
+    .expect("nav_msgs/msg.py");
+    std::fs::write(
+        site_dir.join("sensor_msgs/msg.py"),
+        "class JointState:\n    pass\n",
+    )
+    .expect("sensor_msgs/msg.py");
     std::fs::write(
         site_dir.join("gripper/msg.py"),
         "class GripperState:\n\
@@ -247,83 +245,49 @@ fn write_fake_ros2_overlay(site_dir: &Path) {
          \x20       self.stamp = type('Time', (), {'sec': 0, 'nanosec': 0})()\n",
     )
     .expect("gripper/msg.py");
-    for (name, source) in [
-        (
-            "qos",
-            r#"
-class QoSProfile:
-    def __init__(self, **kwargs): pass
-class ReliabilityPolicy:
-    RELIABLE, BEST_EFFORT = 0, 1
-class DurabilityPolicy:
-    VOLATILE, TRANSIENT_LOCAL = 0, 1
-class HistoryPolicy:
-    KEEP_LAST = 0
-"#,
-        ),
-        (
-            "callback_groups",
-            "class MutuallyExclusiveCallbackGroup: pass\n",
-        ),
-        ("handle", "class InvalidHandle(Exception): pass\n"),
-        (
-            "executors",
-            r#"
-import time
-
-class MultiThreadedExecutor:
-    def add_node(self, node):
-        self.node = node
-
-    def spin_once(self, timeout_sec):
-        with self.node.lock:
-            pending = list(self.node.pending)
-            self.node.pending.clear()
-        for msg_cls, topic, cb in pending:
-            assert topic == '/jodell_gripper/state'
-            uninit = msg_cls()
-            uninit.opening_width_valid = False
-            uninit.opening_width_m = float('nan')
-            cb(uninit)
-            cb(msg_cls())
-        time.sleep(timeout_sec)
-"#,
-        ),
-        (
-            "__init__",
-            r#"
-import threading
-
-class Node:
-    def __init__(self):
-        self.lock = threading.Lock()
-        self.pending = []
-
-    def create_subscription(self, msg_cls, topic, cb, qos, callback_group):
-        with self.lock:
-            self.pending.append((msg_cls, topic, cb))
-        return cb
-
-    def destroy_subscription(self, subscription):
-        with self.lock:
-            self.pending = [entry for entry in self.pending if entry[2] != subscription]
-
-def ok():
-    return True
-
-def create_node(name):
-    return Node()
-"#,
-        ),
-    ] {
-        std::fs::write(site_dir.join(format!("rclpy/{name}.py")), source)
-            .expect("fake rclpy module");
-    }
+    std::fs::write(
+        site_dir.join("rclpy/qos.py"),
+        "class ReliabilityPolicy:\n\
+         \x20   BEST_EFFORT = 1\n\
+         class QoSProfile:\n\
+         \x20   def __init__(self, depth=10):\n\
+         \x20       self.depth = depth\n\
+         \x20       self.reliability = 0\n",
+    )
+    .expect("rclpy/qos.py");
+    std::fs::write(
+        site_dir.join("rclpy/__init__.py"),
+        "import time\n\
+         class _Node:\n\
+         \x20   def __init__(self):\n\
+         \x20       self.subs = []\n\
+         \x20   def create_subscription(self, msg_cls, topic, cb, qos):\n\
+         \x20       self.subs.append((msg_cls, topic, cb))\n\
+         \x20       return (msg_cls, topic)\n\
+         \x20   def destroy_node(self):\n\
+         \x20       pass\n\
+         def init(args=None):\n\
+         \x20   pass\n\
+         def create_node(name):\n\
+         \x20   return _Node()\n\
+         def spin(node):\n\
+         \x20   for msg_cls, topic, cb in node.subs:\n\
+         \x20       if topic == '/jodell_gripper/state':\n\
+         \x20           uninit = msg_cls()\n\
+         \x20           uninit.opening_width_valid = False\n\
+         \x20           uninit.opening_width_m = float('nan')\n\
+         \x20           cb(uninit)\n\
+         \x20           cb(msg_cls())\n\
+         \x20   time.sleep(30)\n\
+         def shutdown():\n\
+         \x20   pass\n",
+    )
+    .expect("rclpy/__init__.py");
 }
 
 #[tokio::test]
 async fn gripper_state_streams_across_atlas_reader_process_and_soma_grpc() {
-    let (mut atlas, atlas_addr) = spawn_test_atlas().await;
+    let mut atlas = spawn_test_atlas().await;
 
     let temp = tempfile::tempdir().expect("tempdir");
     let pkg_dir = temp.path().join("primitive-jodell");
@@ -331,21 +295,6 @@ async fn gripper_state_streams_across_atlas_reader_process_and_soma_grpc() {
     std::fs::create_dir_all(overlay_prefix.join("share/ament_index")).expect("ament_index");
     let site_dir = overlay_prefix.join("local/lib/python3.10/dist-packages");
     write_fake_ros2_overlay(&site_dir);
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let proto = root.join("system/atlas/proto");
-    let proto_dir = pkg_dir.join("rbnx-build/codegen/proto_gen");
-    std::fs::create_dir_all(&proto_dir).expect("create Python codegen directory");
-    assert!(
-        std::process::Command::new("python3")
-            .args(["-m", "grpc_tools.protoc"])
-            .arg(format!("-I{}", proto.display()))
-            .arg(format!("--python_out={}", proto_dir.display()))
-            .arg(format!("--grpc_python_out={}", proto_dir.display()))
-            .arg(proto.join("atlas.proto"))
-            .status()
-            .expect("run Python Atlas codegen")
-            .success()
-    );
 
     let fixture_yaml = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
@@ -367,7 +316,6 @@ async fn gripper_state_streams_across_atlas_reader_process_and_soma_grpc() {
     let runtime_dir = temp.path().join("soma-runtime");
     let monitor = runtime_monitor::start(
         &mut atlas,
-        &atlas_addr,
         "soma",
         service.runtime(),
         &runtime_dir,
@@ -430,16 +378,5 @@ async fn gripper_state_streams_across_atlas_reader_process_and_soma_grpc() {
         assert_eq!(val.quality, 0);
     }
 
-    monitor.shutdown().await;
-    #[cfg(target_os = "linux")]
-    {
-        let response = atlas
-            .inner()
-            .inspect_atlas(atlas_pb::InspectAtlasRequest {})
-            .await
-            .expect("inspect channels after reader shutdown")
-            .into_inner();
-        let state: serde_json::Value = serde_json::from_str(&response.json).unwrap();
-        assert_eq!(state["channels"], serde_json::json!({}));
-    }
+    monitor.shutdown(&mut atlas).await;
 }

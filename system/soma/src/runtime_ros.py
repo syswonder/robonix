@@ -1,23 +1,16 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MulanPSL-2.0
-"""Subscribe to runtime state in the process with access to ROS 2."""
+"""Internal Soma ROS 2 reader. Endpoints come exclusively from Atlas."""
 from __future__ import annotations
 
 import json
 import math
-import os
 import sys
-import threading
 import time
-from pathlib import Path
-
-
-_emit_lock = threading.Lock()
 
 
 def emit(payload: dict) -> None:
-    with _emit_lock:
-        print(json.dumps(payload, separators=(",", ":"), allow_nan=False), flush=True)
+    print(json.dumps(payload, separators=(",", ":"), allow_nan=False), flush=True)
 
 
 def finite_or_zero(value: float) -> float:
@@ -26,23 +19,40 @@ def finite_or_zero(value: float) -> float:
 
 
 def main() -> int:
-    config = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
-    endpoint = config["atlas_endpoint"].removeprefix("http://").removeprefix("https://")
-    os.environ.setdefault("ROBONIX_ATLAS", endpoint)
+    config = json.loads(open(sys.argv[1], encoding="utf-8").read())
     try:
-        from robonix_api import ATLAS, Transport
-    except ImportError as exc:
+        import rclpy
+        from nav_msgs.msg import Odometry
+        from rclpy.qos import QoSProfile, ReliabilityPolicy
+        from sensor_msgs.msg import JointState
+    except Exception as exc:
         emit({"kind": "warning", "message": f"ROS 2 runtime reader unavailable: {exc}"})
         return 2
 
-    ready = threading.Event()
-    channels = []
-    subscriptions = 0
-    try:
-        for source in config["sources"]:
-            provider = source["provider_id"]
-            kind = source["kind"]
+    sources = config.get("sources", [])
+    gripper_msg_cls = None
+    deferred_warnings: list[str] = []
+    if any(str(s.get("kind")) == "gripper_state" for s in sources):
+        try:
+            from gripper.msg import GripperState as gripper_msg_cls
+        except Exception as exc:
+            deferred_warnings.append(f"ROS 2 gripper.msg unavailable: {exc}")
 
+    rclpy.init(args=None)
+    node = rclpy.create_node("robonix_soma_runtime_state")
+    try:
+        subscriptions = []
+
+        def qos(source: dict):
+            profile = QoSProfile(depth=10)
+            if str(source.get("qos", "")).lower() == "best_effort":
+                profile.reliability = ReliabilityPolicy.BEST_EFFORT
+            return profile
+
+        for source in sources:
+            provider = str(source["provider_id"])
+            topic = str(source["topic"])
+            kind = str(source["kind"])
             if kind == "joint_state":
                 def on_joint(msg, provider_id=provider):
                     emit({
@@ -52,8 +62,10 @@ def main() -> int:
                         "names": list(msg.name),
                         "positions": [finite_or_zero(p) for p in msg.position],
                     })
-                callback = on_joint
-            elif kind == "gripper_state":
+                subscriptions.append(
+                    node.create_subscription(JointState, topic, on_joint, qos(source))
+                )
+            elif kind == "gripper_state" and gripper_msg_cls is not None:
                 def on_gripper(msg, provider_id=provider):
                     valid = bool(msg.opening_width_valid)
                     raw_width = float(msg.opening_width_m) if valid else 0.0
@@ -76,7 +88,9 @@ def main() -> int:
                         "grasp_state": int(msg.grasp_state),
                         "motion_state": int(msg.motion_state),
                     })
-                callback = on_gripper
+                subscriptions.append(
+                    node.create_subscription(gripper_msg_cls, topic, on_gripper, qos(source))
+                )
             elif kind == "odom":
                 def on_odom(msg, provider_id=provider):
                     linear = msg.twist.twist.linear
@@ -96,42 +110,26 @@ def main() -> int:
                             finite_or_zero(angular.z),
                         ],
                     })
-                callback = on_odom
-            else:
-                continue
-
-            def receive(msg, handler=callback):
-                ready.wait()
-                handler(msg)
-
-            try:
-                channel = ATLAS.connect_channel(
-                    consumer_id=config["consumer_id"],
-                    provider_id=provider,
-                    contract_id=source["contract_id"],
-                    transport=Transport.ROS2,
+                subscriptions.append(
+                    node.create_subscription(Odometry, topic, on_odom, qos(source))
                 )
-                channels.append(channel)
-                channel.subscribe(receive)
-            except Exception as exc:
-                print(f"{source['contract_id']} from {provider}: {exc}", file=sys.stderr)
-            else:
-                subscriptions += 1
 
         if not subscriptions:
-            emit({"kind": "warning", "message": "runtime reader created no subscriptions"})
+            reason = (
+                deferred_warnings[0]
+                if deferred_warnings
+                else "runtime reader created no subscriptions"
+            )
+            emit({"kind": "warning", "message": reason})
             return 3
-        emit({"kind": "ready", "subscriptions": subscriptions})
-        ready.set()
-        sys.stdin.readline()
+        emit({"kind": "ready", "subscriptions": len(subscriptions)})
+        for warning in deferred_warnings:
+            emit({"kind": "warning", "message": warning})
+        rclpy.spin(node)
         return 0
     finally:
-        ready.set()
-        for channel in channels:
-            try:
-                channel.close()
-            except Exception as exc:
-                print(f"close {channel.contract_id} channel: {exc}", file=sys.stderr)
+        node.destroy_node()
+        rclpy.shutdown()
 
 
 if __name__ == "__main__":
