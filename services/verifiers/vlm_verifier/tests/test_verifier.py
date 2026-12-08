@@ -195,15 +195,18 @@ class ParsingTests(unittest.TestCase):
         cap = SimpleNamespace(provider_id="wrist", contract_id=camera.RGB_CONTRACT)
         atlas.find_capability.return_value = [cap]
         self.assertIs(camera.resolve_camera(atlas, "verifier", "wrist"),
-                      atlas.connect_capability.return_value)
+                      atlas.connect_channel.return_value)
         atlas.find_capability.assert_called_once_with(
             contract_id=camera.RGB_CONTRACT, transport="ros2", provider_id="wrist")
+        atlas.connect_channel.assert_called_once_with(
+            consumer_id="verifier", provider_id="wrist", contract_id=camera.RGB_CONTRACT,
+            transport="ros2")
         for caps in ([], [cap, cap], [SimpleNamespace(provider_id="front", contract_id=camera.RGB_CONTRACT)]):
             atlas.find_capability.return_value = caps
-            atlas.connect_capability.reset_mock()
+            atlas.connect_channel.reset_mock()
             with self.assertRaises(RuntimeError):
                 camera.resolve_camera(atlas, "verifier", "wrist")
-            atlas.connect_capability.assert_not_called()
+            atlas.connect_channel.assert_not_called()
 
     def test_color_conversion(self):
         """Check color conversion."""

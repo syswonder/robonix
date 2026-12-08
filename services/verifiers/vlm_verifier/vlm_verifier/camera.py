@@ -2,7 +2,6 @@
 """Shared RGB subscriptions resolved through exact Atlas camera providers."""
 import asyncio
 from dataclasses import dataclass
-import logging
 import os
 from pathlib import Path
 import re
@@ -11,8 +10,6 @@ import time
 from typing import Any, Callable
 
 RGB_CONTRACT = "robonix/primitive/camera/rgb"
-
-log = logging.getLogger("vlm_verifier.camera")
 
 
 def save_verification_frame(call_id, jpeg, log_dir=None):
@@ -41,7 +38,7 @@ def resolve_camera(atlas, consumer_id, provider_id):
     caps = [cap for cap in caps if cap.provider_id == provider_id and cap.contract_id == RGB_CONTRACT]
     if len(caps) != 1:
         raise RuntimeError("configured camera RGB capability missing or ambiguous")
-    return atlas.connect_capability(
+    return atlas.connect_channel(
         consumer_id=consumer_id, provider_id=provider_id,
         contract_id=RGB_CONTRACT, transport="ros2",
     )
@@ -73,57 +70,24 @@ class _CameraEntry:
     """Resources and latest frame retained for one exact camera provider."""
 
     channel: Any
-    subscription: Any
+    """Owns the subscription for as long as this camera is cached."""
     message: Any = None
+    """Latest frame received from this provider."""
 
 
 class CameraPool:
-    """Own one ROS node and one long-lived subscription per camera provider."""
+    """Keep one long-lived subscription per camera provider."""
 
     def __init__(self, atlas: Callable[[], Any], consumer_id: str):
         self._atlas = atlas
         self._consumer_id = consumer_id
         self._condition = threading.Condition()
         self._entries: dict[str, _CameraEntry] = {}
-        self._context = None
-        self._node = None
-        self._executor = None
-        self._spin_thread = None
-        self._stop = threading.Event()
         self._closed = False
-
-    def _ensure_ros(self):
-        """Start the shared ROS context, node, executor, and spin thread once."""
-        if self._node is not None:
-            return
-        import rclpy
-        from rclpy.context import Context
-        from rclpy.executors import SingleThreadedExecutor
-
-        self._context = Context()
-        rclpy.init(context=self._context)
-        self._node = rclpy.create_node("vlm_verifier_camera_pool", context=self._context)
-        self._executor = SingleThreadedExecutor(context=self._context)
-        self._executor.add_node(self._node)
-        self._spin_thread = threading.Thread(
-            target=self._spin, name="vlm-verifier-camera", daemon=True,
-        )
-        self._spin_thread.start()
-
-    def _spin(self):
-        """Dispatch callbacks until service shutdown without owning request state."""
-        while not self._stop.is_set():
-            try:
-                self._executor.spin_once(timeout_sec=0.1)
-            except Exception:
-                if not self._stop.is_set():
-                    log.exception("shared camera ROS spin loop stopped")
-                return
 
     def _ensure_camera(self, provider_id):
         """Resolve and subscribe once, closing partial resources on failure."""
         from rclpy.qos import QoSProfile, ReliabilityPolicy, DurabilityPolicy
-        from sensor_msgs.msg import Image
 
         with self._condition:
             if self._closed:
@@ -131,9 +95,8 @@ class CameraPool:
             entry = self._entries.get(provider_id)
             if entry is not None:
                 return entry
-            self._ensure_ros()
             channel = resolve_camera(self._atlas(), self._consumer_id, provider_id)
-            entry = _CameraEntry(channel=channel, subscription=None)
+            entry = _CameraEntry(channel=channel)
 
             def receive(message):
                 """Replace this provider's cached frame and wake initial readers."""
@@ -142,10 +105,9 @@ class CameraPool:
                     self._condition.notify_all()
 
             try:
-                entry.subscription = self._node.create_subscription(
-                    Image, channel.endpoint, receive,
-                    QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT,
-                               durability=DurabilityPolicy.VOLATILE),
+                channel.subscribe(
+                    receive, qos=QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT,
+                                            durability=DurabilityPolicy.VOLATILE),
                 )
             except Exception:
                 channel.close()
@@ -177,8 +139,6 @@ class CameraPool:
             )
         finally:
             stop.set()
-            with self._condition:
-                self._condition.notify_all()
 
     def close(self):
         """Stop ROS work and release all retained channels at service shutdown."""
@@ -186,17 +146,8 @@ class CameraPool:
             if self._closed:
                 return
             self._closed = True
-            self._stop.set()
             entries = list(self._entries.values())
             self._entries.clear()
             self._condition.notify_all()
-        if self._spin_thread is not None:
-            self._spin_thread.join(timeout=2)
-        if self._executor is not None:
-            self._executor.shutdown()
-        if self._node is not None:
-            self._node.destroy_node()
-        if self._context is not None and self._context.ok():
-            self._context.shutdown()
         for entry in entries:
             entry.channel.close()
