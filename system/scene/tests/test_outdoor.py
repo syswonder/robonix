@@ -49,7 +49,8 @@ def test_manual_chassis_control_requires_post_and_preserves_feedback():
         assert response.json()['detail'] == 'no chassis feedback'
 
 
-def test_navigation_poll_failure_does_not_hold_indoor_map(monkeypatch, caplog):
+def test_navigation_poll_failure_does_not_hold_indoor_map(monkeypatch):
+    import logging
     from types import SimpleNamespace
     from unittest.mock import Mock
     from scene_service.outdoor import OutdoorScene
@@ -57,6 +58,8 @@ def test_navigation_poll_failure_does_not_hold_indoor_map(monkeypatch, caplog):
     hold = {"reason": None}
     navigation = SimpleNamespace(status=Mock(side_effect=OSError("navigation unavailable")))
     facade = OutdoorScene(None, {"map_type": "indoor"}, None, None, None, None, hold, navigation)
+    warning = Mock()
+    monkeypatch.setattr(logging.getLogger(OutdoorScene.__module__), "warning", warning)
 
     async def finish(_):
         raise asyncio.CancelledError()
@@ -66,7 +69,8 @@ def test_navigation_poll_failure_does_not_hold_indoor_map(monkeypatch, caplog):
         asyncio.run(facade.watch())
     navigation.status.assert_called_once()
     assert hold["reason"] is None
-    assert "Outdoor navigation status unavailable" in caplog.text
+    warning.assert_called_once()
+    assert "Outdoor navigation status unavailable" in warning.call_args.args[0]
 
 
 def test_outdoor_load_does_not_wait_for_grid_and_tabs_do_not_load(scene):
