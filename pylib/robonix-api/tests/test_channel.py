@@ -186,8 +186,10 @@ class ChannelTest(unittest.TestCase):
                     "robonix/service/speech/asr_stream", "robonix/primitive/audio/mic", "robonix/primitive/audio/speaker"):
             service = contracts.DESCRIPTOR.services_by_name[contract_id_to_pascal(cid)]
             method = service.methods[0]
+            proto_file = "capabilities/service/map/get_mode.v1.toml" if cid == ECHO else "robonix_contracts.proto"
             cls.atlas.declare_capability("grpc-test", cid, Transport.GRPC, f"127.0.0.1:{port}",
-                params=GrpcParams(service_name=service.full_name, method=f"/{service.full_name}/{method.name}"))
+                params=GrpcParams(proto_file=proto_file, service_name=service.full_name,
+                                  method=f"/{service.full_name}/{method.name}"))
 
     def grpc_channel(self, cid=ECHO):
         self.start_grpc()

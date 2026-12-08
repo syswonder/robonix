@@ -14,8 +14,9 @@ def binding(params, mode):
 
     if not isinstance(params, GrpcParams):
         raise ValueError("Missing gRPC transport parameters")
-    # find python module for grpc
-    module = importlib.import_module(params.proto_file.removesuffix(".proto").replace("/", ".") + "_pb2")
+    # Some providers advertise the source contract path. Codegen puts its service in the shared proto.
+    proto_file = "robonix_contracts.proto" if params.proto_file.endswith(".toml") else params.proto_file
+    module = importlib.import_module(proto_file.removesuffix(".proto").replace("/", ".") + "_pb2")
     service = module.DESCRIPTOR.pool.FindServiceByName(params.service_name)
     method = service.FindMethodByName(params.method.rsplit("/", 1)[-1])
     route = f"/{service.full_name}/{method.name}"
