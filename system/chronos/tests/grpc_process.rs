@@ -2,7 +2,8 @@
 
 #![cfg(target_os = "linux")]
 
-use std::process::{Child, Command};
+use std::io::Read;
+use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -16,7 +17,11 @@ use robonix_atlas::{
     pb as atlas_pb,
     service::{AtlasRegistry, serve_atlas},
 };
-use tokio::time::timeout;
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::{TcpListener, TcpStream},
+    time::timeout,
+};
 
 #[allow(dead_code, clippy::enum_variant_names)]
 mod pb {
@@ -27,6 +32,7 @@ use pb::contracts::{
     robonix_lifecycle_driver_client::RobonixLifecycleDriverClient,
     robonix_system_chronos_conversion_models_client::RobonixSystemChronosConversionModelsClient,
     robonix_system_chronos_quality_client::RobonixSystemChronosQualityClient,
+    robonix_system_chronos_reference_time_client::RobonixSystemChronosReferenceTimeClient,
 };
 
 /// Kill and reap the child if any assertion fails before normal shutdown.
@@ -522,4 +528,215 @@ async fn submit(
         }
     }
     unreachable!("last attempt returns its result")
+}
+
+#[tokio::test]
+async fn ros_reference_reader_preserves_time_and_owns_its_lifecycle() {
+    let reserved = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let atlas_addr = reserved.local_addr().unwrap();
+    drop(reserved);
+    let server = tokio::spawn(serve_atlas(Arc::new(AtlasRegistry::default()), atlas_addr));
+    let mut atlas =
+        AtlasClient::connect_with_retry(atlas_addr.to_string(), 50, Duration::from_millis(10))
+            .await
+            .unwrap();
+    let reader = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let script = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/support/reference_reader.py"
+    );
+    let config = serde_json::json!({
+        "reference_reader_command": ["python3", script, reader.local_addr().unwrap().port().to_string()],
+        "core": {
+            "reference": {"kind": "ros_time"},
+            "quality": {"refresh_interval_ns": 10_000_000}
+        }
+    })
+    .to_string();
+    let mut daemon = ChildGuard(
+        Command::new(env!("CARGO_BIN_EXE_robonix-chronos"))
+            .args([
+                "--atlas",
+                &atlas_addr.to_string(),
+                "--listen",
+                "127.0.0.1:0",
+                "--config-json",
+                &config,
+            ])
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let (mut source, _) = timeout(Duration::from_secs(5), reader.accept())
+        .await
+        .unwrap()
+        .unwrap();
+    let (edge, endpoint, _) = timeout(Duration::from_secs(5), async {
+        loop {
+            assert!(daemon.0.try_wait().unwrap().is_none());
+            let providers = atlas
+                .query_services("chronos", "", "", atlas_pb::Transport::Grpc)
+                .await
+                .unwrap();
+            if providers
+                .iter()
+                .any(|p| p.state == atlas_pb::LifecycleState::StateActive as i32)
+            {
+                break atlas
+                    .connect_capability(
+                        "reference-test",
+                        "chronos",
+                        "robonix/system/chronos/reference_time",
+                        atlas_pb::Transport::Grpc,
+                    )
+                    .await
+                    .unwrap();
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let address = format!("http://{endpoint}");
+    let mut client = RobonixSystemChronosReferenceTimeClient::connect(address.clone())
+        .await
+        .unwrap();
+    let mut stream = client.reference_time(()).await.unwrap().into_inner();
+    assert!(!next_reference(&mut stream, |_| true).await.available);
+
+    send_reference(&mut source, Some(0)).await;
+    let initial = next_reference(&mut stream, |r| r.available).await;
+    assert_eq!(initial.timestamp_ns, 0);
+    assert!(initial.generation > 0);
+    send_reference(&mut source, Some(1_000_000_000)).await;
+    let running = next_reference(&mut stream, |r| {
+        r.available && r.timestamp_ns == 1_000_000_000
+    })
+    .await;
+    assert_eq!(running.generation, initial.generation);
+    send_reference(&mut source, Some(running.timestamp_ns)).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    // A fresh subscription checks the current sample after the pause.
+    let mut paused_stream = client.reference_time(()).await.unwrap().into_inner();
+    let paused = next_reference(&mut paused_stream, |_| true).await;
+    assert!(paused.available);
+    assert_eq!(paused.timestamp_ns, running.timestamp_ns);
+    assert_eq!(paused.generation, running.generation);
+    drop(paused_stream);
+
+    send_reference(&mut source, Some(500_000_000)).await;
+    let reset = next_reference(&mut stream, |r| {
+        r.available && r.timestamp_ns == 500_000_000
+    })
+    .await;
+    assert_eq!(reset.generation, running.generation + 1);
+    send_reference(&mut source, None).await;
+    let lost = next_reference(&mut stream, |r| !r.available).await;
+    assert_eq!(lost.timestamp_ns, reset.timestamp_ns);
+    assert_eq!(lost.generation, reset.generation);
+    send_reference(&mut source, Some(600_000_000)).await;
+    let recovered = next_reference(&mut stream, |r| {
+        r.available && r.timestamp_ns == 600_000_000
+    })
+    .await;
+    assert_eq!(recovered.generation, lost.generation + 1);
+
+    let mut driver = RobonixLifecycleDriverClient::connect(address)
+        .await
+        .unwrap();
+    let stopped = driver
+        .driver(pb::lifecycle::DriverRequest {
+            command: 2,
+            config_json: String::new(),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(stopped.ok, "{}", stopped.error);
+    assert_eq!(
+        timeout(Duration::from_secs(2), source.read(&mut [0; 1]))
+            .await
+            .unwrap()
+            .unwrap(),
+        0
+    );
+    drop(stream);
+    atlas.disconnect_capability(&edge).await.unwrap();
+    let override_reply = driver
+        .driver(pb::lifecycle::DriverRequest {
+            command: 0,
+            config_json: r#"{"reference_reader_command":["different-reader"]}"#.into(),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(!override_reply.ok);
+    assert!(override_reply.error.contains("process configuration"));
+    let activated = driver
+        .driver(pb::lifecycle::DriverRequest {
+            command: 1,
+            config_json: String::new(),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(activated.ok, "{}", activated.error);
+    let (source, _) = timeout(Duration::from_secs(5), reader.accept())
+        .await
+        .unwrap()
+        .unwrap();
+    drop(source);
+    drop(driver);
+    drop(client);
+    let status = timeout(Duration::from_secs(8), async {
+        loop {
+            if let Some(status) = daemon.0.try_wait().unwrap() {
+                break status;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("daemon should exit when the reader stops");
+    assert!(!status.success());
+    let mut stderr = String::new();
+    daemon
+        .0
+        .stderr
+        .take()
+        .unwrap()
+        .read_to_string(&mut stderr)
+        .unwrap();
+    assert!(
+        stderr.contains("/clock reader stopped unexpectedly"),
+        "{stderr}"
+    );
+    server.abort();
+}
+
+async fn send_reference(source: &mut TcpStream, timestamp_ns: Option<i64>) {
+    let frame = serde_json::json!({
+        "timestamp_ns": timestamp_ns,
+        "available": timestamp_ns.is_some(),
+    });
+    source
+        .write_all(format!("{frame}\n").as_bytes())
+        .await
+        .unwrap();
+}
+
+async fn next_reference(
+    stream: &mut tonic::Streaming<pb::chronos::ReferenceQuality>,
+    matches: impl Fn(&pb::chronos::ReferenceQuality) -> bool,
+) -> pb::chronos::ReferenceQuality {
+    timeout(Duration::from_secs(3), async {
+        loop {
+            let sample = stream.message().await.unwrap().unwrap();
+            if matches(&sample) {
+                return sample;
+            }
+        }
+    })
+    .await
+    .expect("expected reference sample")
 }
