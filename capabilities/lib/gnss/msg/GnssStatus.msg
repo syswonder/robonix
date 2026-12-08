@@ -98,6 +98,6 @@ float32 correction_age_s
 bool corrections_fresh
 
 # Age of the latest velocity sample on the provider clock; NaN when no sample
-# has been published. The velocity contract carries the sample itself, with
-# its stamp, frame and covariance.
+# has been published. The velocity contract carries the sample with its
+# stamp and frame.
 float64 velocity_age_s
