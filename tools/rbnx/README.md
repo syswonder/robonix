@@ -71,7 +71,7 @@ manage system-installed packages. They are legacy commands, hidden from
 `rbnx --help`; deployment manifests with `rbnx build` and `rbnx boot` replace
 them.
 
-Set `ROBONIX_KEYSTONE_PROVIDER_ID` across the deployment if Keystone registers under a custom id. Signed-in `rbnx ask` and `rbnx chat` use the exact Atlas provider id `liaison`. A configured `ROBONIX_LIAISON_ENDPOINT` gives chat a trusted address directly.
+Set `ROBONIX_KEYSTONE_PROVIDER_ID` across the deployment if Keystone registers under a custom id. Signed-in `rbnx ask` and `rbnx chat` use the exact Atlas provider id `liaison`.
 When Atlas lists Keystone, `rbnx login` prompts for a password without echoing it.
 It saves the session for that Atlas endpoint in `~/.robonix/session.yaml`
 (mode `0600` on Unix). Set `ROBONIX_HOME` to change the directory.
@@ -224,10 +224,8 @@ when selected, and the configuration source.
   `rbnx codegen` runs. Without it, rbnx looks in `~/.cargo/bin`, the
   workspace `target/`, and `PATH`, then falls back to `cargo run`.
 
-`rbnx chat` also reads:
+`rbnx chat` requires Liaison to be registered in Atlas. It also reads:
 
-- `ROBONIX_LIAISON_ENDPOINT` — Liaison address. Without it, chat discovers
-  Liaison through Atlas. Anonymous chat falls back to `127.0.0.1:50081`.
 - `ROBONIX_CHAT_MIC_NODE` / `ROBONIX_CHAT_SPEAKER_NODE` — provider ids of the
   microphone and speaker to use. They override `~/.robonix/chat.yaml`, which
   stores the choices made in the chat device picker (Ctrl+A reopens it).
@@ -257,7 +255,7 @@ already live in Atlas before spawn, startup fails rather than taking over the
 existing provider.
 
 Soma's package launcher shares the lifecycle Driver calls used by
-`rbnx start` and managed shutdown. These calls use Atlas `connect_channel`.
+`rbnx start`, `rbnx boot`, and managed shutdown. These calls use Atlas `connect_channel`.
 
 Package authors normally omit Driver from `capabilities`; rbnx and current
 codegen automatically select and register `robonix/lifecycle/driver`. Explicit
