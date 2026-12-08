@@ -79,7 +79,7 @@ start_stream_helpers() {
       --proxy-pid "$_stream_proxy_pid" \
       --timeout "${WEBOTS_HELPER_READY_TIMEOUT:-10}"; then
     echo "[entrypoint] browser-stream helpers failed to become ready" >&2
-    tail -80 /tmp/viewer-http.log /tmp/webots-stream-proxy.log 2>&1 || true
+    tail -n 80 /tmp/viewer-http.log /tmp/webots-stream-proxy.log 2>&1 || true
     return 1
   fi
   echo "[entrypoint] viewer HTTP on :${viewer_port}, optimized WebSocket on :${stream_port}, raw Webots stream on :1234"
@@ -98,12 +98,12 @@ supervise_required_processes() {
   if [ "${WEBOTS_STREAM:-0}" = "1" ]; then
     if ! kill -0 "$_viewer_pid" 2>/dev/null; then
       echo "[entrypoint] viewer helper exited unexpectedly; last 80 log lines:" >&2
-      tail -80 /tmp/viewer-http.log 2>&1 || true
+      tail -n 80 /tmp/viewer-http.log 2>&1 || true
       return 1
     fi
     if ! kill -0 "$_stream_proxy_pid" 2>/dev/null; then
       echo "[entrypoint] stream proxy exited unexpectedly; last 80 log lines:" >&2
-      tail -80 /tmp/webots-stream-proxy.log 2>&1 || true
+      tail -n 80 /tmp/webots-stream-proxy.log 2>&1 || true
       return 1
     fi
   fi
@@ -174,7 +174,7 @@ start_zenoh_router() {
   for i in $(seq 1 20); do
     if ! kill -0 "$ZENOH_ROUTER_PID" 2>/dev/null; then
       echo "[entrypoint] rmw_zenohd exited early; last 80 lines:"
-      tail -80 /tmp/rmw_zenohd.log 2>&1 || true
+      tail -n 80 /tmp/rmw_zenohd.log 2>&1 || true
       return 1
     fi
     if python3 /zenoh_router_ready.py; then
@@ -184,7 +184,7 @@ start_zenoh_router() {
     sleep 0.25
   done
   echo "[entrypoint] rmw_zenohd did not listen on :7447; last 80 lines:"
-  tail -80 /tmp/rmw_zenohd.log 2>&1 || true
+  tail -n 80 /tmp/rmw_zenohd.log 2>&1 || true
   return 1
 }
 
@@ -242,7 +242,7 @@ XCONF
   done
   if ! [ -S "/tmp/.X11-unix/X${XNUM}" ]; then
     echo "[entrypoint] Xorg ${NVIDIA_DISPLAY} failed; last 40 lines of /tmp/Xorg.${XNUM}.log:"
-    tail -40 "/tmp/Xorg.${XNUM}.log" 2>&1 || true
+    tail -n 40 "/tmp/Xorg.${XNUM}.log" 2>&1 || true
     return 1
   fi
   export DISPLAY=$NVIDIA_DISPLAY
