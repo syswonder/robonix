@@ -6,7 +6,7 @@ The outdoor service follows an ordered reference path provided by a caller. It u
 
 | Capability | Type | Operation |
 | --- | --- | --- |
-| `follow_reference` | `outdoor_execution/srv/FollowReference` | Submit a reference path, map identity and a request ID |
+| `follow_reference` | `outdoor_execution/srv/FollowReference` | Submit a reference path and request ID with optional map identity |
 | `status` | `outdoor_execution/srv/Status` | Read a run or the provider's current state |
 | `cancel` | `outdoor_execution/srv/Cancel` | Cancel the identified run |
 | `stop` | `outdoor_execution/srv/Stop` | Stop the execution service |

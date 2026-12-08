@@ -6,7 +6,7 @@ id = "robonix/service/navigation_outdoor/cancel"
 version = "1"
 kind = "service"
 idl = "outdoor_execution/srv/Cancel.srv"
-description = "Outdoor reference execution cancel"
+description = "Cancel an outdoor route run."
 
 [mode]
 type = "rpc"
