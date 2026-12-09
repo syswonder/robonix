@@ -193,6 +193,34 @@ class ChannelTest(unittest.TestCase):
         self.start_grpc()
         return self.connect(cid, provider="grpc-test", transport=Transport.GRPC)
 
+    def test_native_provider_input_stream_via_atlas(self):
+        from google.protobuf.empty_pb2 import Empty
+        from robonix_api import Primitive
+
+        self.start_grpc()
+        contract = "robonix/primitive/audio/speaker"
+        received = []
+        with mock.patch("robonix_api.capability.ATLAS", self.atlas), \
+             mock.patch("robonix_api._lifecycle_internal.ATLAS", self.atlas), \
+             mock.patch("robonix_api.scribe_logger.install_stdlib_bridge"), \
+             mock.patch.dict(os.environ, {"ROBONIX_PROVIDER_BIND_HOST": "127.0.0.1",
+                                          "ROBONIX_ADVERTISE_HOST": "127.0.0.1"}):
+            provider = Primitive(id="native-speaker", namespace="robonix/primitive/audio")
+
+            @provider.grpc(contract)
+            def speaker(requests):
+                received.extend(chunk.sequence for chunk in requests)
+                return Empty()
+
+            try:
+                provider.bootstrap()
+                with self.connect(contract, provider.id, Transport.GRPC) as channel:
+                    channel.call(iter([{"sequence": 1}, {"sequence": 2}]), timeout=3)
+                self.assertEqual(received, [1, 2])
+            finally:
+                provider._stopping.set()
+                provider._teardown()
+
     def test_grpc_calls_and_execution_lifetime(self):
         from google.protobuf.message import Message
         with self.grpc_channel() as channel:

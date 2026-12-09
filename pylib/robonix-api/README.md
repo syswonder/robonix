@@ -99,6 +99,8 @@ shared only; direct exact-legacy launches use legacy when that service exists.
 - **`Ok` / `Err` / `Deferred`** — lifecycle return values
 - **`mcp_contract`** — standalone FastMCP decorator (use when you manage your own FastMCP app, e.g. in `scene_service`)
 
+Each Python provider serves up to nine concurrent gRPC calls. At most eight can be client-streaming RPCs that return one response, including `topic_in`, so these streams leave a worker available for lifecycle calls. Calls that exceed either limit receive `RESOURCE_EXHAUSTED`.
+
 The Atlas wire protocol (atlas_pb2 / atlas_pb2_grpc) is pre-generated and bundled in the wheel. Per-contract stubs (`robonix_contracts_pb2`, MCP typed dataclasses) are generated **per deployment** by `rbnx codegen` against your contract TOMLs — `robonix-api` automatically picks them up from `<pkg>/rbnx-build/codegen/` at runtime.
 
 ## LLM catalog
