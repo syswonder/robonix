@@ -760,12 +760,11 @@ class _ProviderBase:
             self._set_state(LifecycleState.REGISTERED)
 
         # 2. gRPC server
-        import grpc
         import robonix_contracts_pb2_grpc as contracts_grpc  # type: ignore
         import lifecycle_pb2  # type: ignore
-        from concurrent import futures
+        from ._grpc_server import create_provider_server
 
-        server = grpc.server(futures.ThreadPoolExecutor(max_workers=8))
+        server = create_provider_server(stream_workers=8)
 
         # 2a. Driver lifecycle servicer. Omitted manifests are the canonical
         # shared selection: current rbnx exports the shared ID and a distinct
@@ -876,7 +875,8 @@ class _ProviderBase:
                 f"[{self.id}] failed to declare required lifecycle Driver "
                 f"'{driver_contract_id}' with Atlas; provider startup cannot continue"
             ) from e
-        for contract_id, service_name, method, desc in user_grpc_decls:
+        for contract_id, base, method, desc in user_grpc_decls:
+            service_name, route = generated_grpc_metadata(base, method)
             try:
                 self.declare_capability(
                     contract_id=contract_id,
@@ -885,7 +885,7 @@ class _ProviderBase:
                     params=GrpcParams(
                         proto_file="robonix_contracts.proto",
                         service_name=service_name,
-                        method=method,
+                        method=route,
                     ),
                     description=desc,
                 )
