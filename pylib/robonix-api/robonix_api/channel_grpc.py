@@ -9,7 +9,7 @@ import time
 from .atlas_types import GrpcParams
 
 
-def binding(params, mode):
+def binding(params, mode, contract_id):
     from google.protobuf.message_factory import GetMessageClass
 
     if not isinstance(params, GrpcParams):
@@ -17,7 +17,13 @@ def binding(params, mode):
     # Some providers advertise the source contract path. Codegen puts its service in the shared proto.
     proto_file = "robonix_contracts.proto" if params.proto_file.endswith(".toml") else params.proto_file
     module = importlib.import_module(proto_file.removesuffix(".proto").replace("/", ".") + "_pb2")
-    service = module.DESCRIPTOR.pool.FindServiceByName(params.service_name)
+    name = params.service_name
+    if "." not in name and module.DESCRIPTOR.package == "robonix.contracts":
+        from .lifecycle import contract_id_to_pascal
+        if name != contract_id_to_pascal(contract_id):
+            raise ValueError(f"gRPC service does not match contract: {name}")
+        name = module.DESCRIPTOR.services_by_name[name].full_name
+    service = module.DESCRIPTOR.pool.FindServiceByName(name)
     method = service.FindMethodByName(params.method.rsplit("/", 1)[-1])
     route = f"/{service.full_name}/{method.name}"
     if params.method not in (method.name, route):
@@ -53,7 +59,7 @@ class _Grpc:
         from .channel import _remaining
         execution = self.execution
         ch = execution.channel
-        input_cls, output_cls, self.method, route = binding(ch.params, execution.descriptor.mode)
+        input_cls, output_cls, self.method, route = binding(ch.params, execution.descriptor.mode, ch.contract_id)
         execution.binding = (input_cls, output_cls)
         options = [("grpc.enable_http_proxy", 0)]
         if ch.endpoint.startswith("https://"):
