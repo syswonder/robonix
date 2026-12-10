@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import math
 import os
@@ -26,6 +27,10 @@ if TYPE_CHECKING:
 # Resolved at import time. PYTHONPATH is set by package_manifest.yaml's
 # `start:` block to include rbnx-build/codegen/{proto_gen,robonix_mcp_types}.
 import semantic_map_mcp  # type: ignore
+from outdoor_semantics_mcp import (
+    ListOutdoorTargets_Request, ListOutdoorTargets_Response, OutdoorTarget,
+    ResolveOutdoorTarget_Request, ResolveOutdoorTarget_Response,
+)
 from semantic_map_mcp import (  # type: ignore
     GoalNear_Request,
     GoalNear_Response,
@@ -1083,6 +1088,48 @@ async def list_relations(req: ListRelations_Request) -> ListRelations_Response:
     )
 
 
+_OUTDOOR_SCENE = None
+_OUTDOOR_LOOP = None
+
+
+def attach_outdoor_scene(outdoor_scene) -> None:
+    global _OUTDOOR_SCENE, _OUTDOOR_LOOP
+    _OUTDOOR_SCENE = outdoor_scene
+    _OUTDOOR_LOOP = asyncio.get_running_loop() if outdoor_scene is not None else None
+
+
+async def _outdoor_call(method, *args):
+    scene, loop = _OUTDOOR_SCENE, _OUTDOOR_LOOP
+    if scene is None or loop is None or not loop.is_running():
+        raise ValueError("Outdoor mapping is not configured")
+    call = getattr(scene, method)(*args)
+    if loop is asyncio.get_running_loop():
+        return await call
+    # The MCP server has its own thread; leave the Scene's map lock on its owner loop.
+    return await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(call, loop))
+
+
+@mcp_contract(mcp, contract_id="robonix/system/scene/list_outdoor_targets")
+async def list_outdoor_targets(_req: ListOutdoorTargets_Request) -> ListOutdoorTargets_Response:
+    """Read the active outdoor map's points, regions, named roads and robot position. Select an enabled target that matches the user's request, then call resolve_outdoor_target. If the request matches several targets, ask the user to choose."""
+    try:
+        result = await _outdoor_call("list_outdoor_targets")
+        result["targets"] = [OutdoorTarget(**entry) for entry in result["targets"]]
+        return ListOutdoorTargets_Response(ok=True, **result)
+    except (ValueError, OSError) as error:
+        return ListOutdoorTargets_Response(ok=False, detail=str(error))
+
+
+@mcp_contract(mcp, contract_id="robonix/system/scene/resolve_outdoor_target")
+async def resolve_outdoor_target(req: ResolveOutdoorTarget_Request) -> ResolveOutdoorTarget_Response:
+    """Plan an outdoor route to a target from list_outdoor_targets. Pass execution_json unchanged as request_json to navigation_outdoor/follow_reference. This tool only plans, so report arrival after the navigation run succeeds."""
+    try:
+        execution = await _outdoor_call("resolve_outdoor_target", req.map_id, req.map_version, req.target_id)
+        return ResolveOutdoorTarget_Response(ok=True, execution_json=json.dumps(execution, allow_nan=False))
+    except (ValueError, OSError) as error:
+        return ResolveOutdoorTarget_Response(ok=False, detail=str(error))
+
+
 __all__ = [
     "mcp",
     "attach_state",
@@ -1091,6 +1138,8 @@ __all__ = [
     "get_robot_context",
     "list_objects",
     "list_regions",
+    "list_outdoor_targets",
+    "resolve_outdoor_target",
     "goal_near",
     "goal_region",
     "get_scene_graph",

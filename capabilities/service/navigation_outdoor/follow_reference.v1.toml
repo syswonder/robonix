@@ -6,7 +6,7 @@ id = "robonix/service/navigation_outdoor/follow_reference"
 version = "1"
 kind = "service"
 idl = "outdoor_execution/srv/FollowReference.srv"
-description = "Submit an ordered reference path for outdoor execution."
+description = "Submit an ordered outdoor reference path. For a semantic destination, pass execution_json from Scene resolve_outdoor_target unchanged as request_json. Track the run to arrival through its status companion."
 
 [mode]
 type = "rpc"

@@ -11,6 +11,8 @@ from starlette.responses import HTMLResponse, JSONResponse
 from starlette.routing import Route
 
 from . import satellite as satellite_tiles
+from .geometry import point_in_polygon
+from .outdoor_semantics import representative, route_candidates, targets
 
 
 class OutdoorScene:
@@ -290,6 +292,74 @@ class OutdoorScene:
                   "goal":planned["goal"]}
         accepted = await asyncio.to_thread(self.navigation.submit_reference,route,body.get("request_id"),source)
         return {"ok":True,**accepted,"route":{**route,**accepted,"preview_id":token}}
+
+    async def _semantic_map(self):
+        if self.binding.get("map_type") != "outdoor" or self.hold.get("reason"):
+            raise ValueError("Load a saved outdoor route map in Scene")
+        snapshot = await asyncio.to_thread(self.clients.outdoor, "get_map")
+        if not snapshot.get("ok") or any(
+            snapshot.get(key) != self.binding.get(key) for key in ("map_id", "version")
+        ):
+            raise ValueError("The loaded outdoor map has changed")
+        annotations = (self.annotations.list_json()
+                       if self.annotations and self.annotations.map_id == snapshot["map_id"] else [])
+        return snapshot, targets(snapshot, annotations)
+
+    async def list_outdoor_targets(self):
+        await self.synchronize()
+        async with self.lock:
+            snapshot, available = await self._semantic_map()
+            result = []
+            for target_id, value in available.items():
+                point = representative(value)
+                x, y = point if point is not None else (0., 0.)
+                result.append(dict(target_id=target_id, name=value["name"], kind=value["kind"],
+                                   enabled=value["enabled"] and point is not None,
+                                   position_known=point is not None, x=x, y=y))
+            pose = None
+            if self.navigation:
+                try:
+                    nav = await asyncio.to_thread(self.navigation.status)
+                    if nav.get("coordinate_reference_matches_map"):
+                        sample = nav.get("pose") or {}
+                        if 0 <= sample.get("age_s", 99.) < 1.:
+                            pose = sample
+                except Exception as error:
+                    logging.getLogger(__name__).debug("Outdoor pose unavailable: %s", error)
+            return dict(map_id=snapshot["map_id"], map_version=snapshot["version"], targets=result,
+                        robot_pose_known=pose is not None, robot_x=pose["x"] if pose else 0.,
+                        robot_y=pose["y"] if pose else 0.)
+
+    async def resolve_outdoor_target(self, map_id, map_version, target_id):
+        if not self.navigation:
+            raise ValueError("Outdoor execution is not configured")
+        await self.synchronize()
+        async with self.lock:
+            snapshot, available = await self._semantic_map()
+            if (map_id, map_version) != (snapshot["map_id"], snapshot["version"]):
+                raise ValueError("The outdoor map has changed. Read its targets again.")
+            target = available.get(target_id)
+            if not target or not target["enabled"]:
+                raise ValueError("Select a current, enabled outdoor map target")
+            await self.idle()
+            nav = await asyncio.to_thread(self.navigation.status)
+            if not nav.get("ready") or not nav.get("pose"):
+                raise ValueError("Navigation is not ready: " + str(nav.get("not_ready_reasons", [])))
+            start = {key: nav["pose"][key] for key in ("x", "y")}
+            failure = "The target has no measured road inside it"
+            for x, y in route_candidates(target, snapshot)[:8]:
+                route = await asyncio.to_thread(self.clients.outdoor, "plan_route", {
+                    "map_id": map_id, "version": map_version, "start": start, "goal": {"x": x, "y": y},
+                })
+                if not route.get("ok"):
+                    failure = route.get("detail") or "Route planning failed"
+                    continue
+                goal = route["goal"]
+                if target["kind"] == "region" and not point_in_polygon(goal["x"], goal["y"], target["points"]):
+                    failure = "The planned goal falls outside the selected outdoor region"
+                    continue
+                return await asyncio.to_thread(self.navigation.reference_request, route, uuid.uuid4().hex)
+            raise ValueError(failure)
 
     async def save(self, map_id, body):
         await self.idle()

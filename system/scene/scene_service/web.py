@@ -743,7 +743,7 @@ def make_app(*, registry: ObjectRegistry,
              map_providers: Optional[dict] = None,
              camera_viewer_port: int = 0,
              camera_battery_port: int = 0,
-             outdoor_navigation: Optional[dict] = None) -> Starlette:
+             outdoor_navigation: Optional[dict] = None, outdoor_scene: Any = None) -> Starlette:
     """The Scene web app: the pages, /api/state, region CRUD and the map
     library façade over robonix/service/map.
 
@@ -773,13 +773,17 @@ def make_app(*, registry: ObjectRegistry,
 
     from .map_clients import MapClients
     from .outdoor import OutdoorScene
-    clients = MapClients(map_providers)
-    navigation = None
-    if outdoor_navigation:
-        from outdoor_nav.scene import SceneNavigation
-        navigation = SceneNavigation(**outdoor_navigation)
-    outdoor = OutdoorScene(clients, map_binding, anno_store, map_meta,
-                           registry, ops_lock, semantic_hold, navigation=navigation)
+    if outdoor_scene is None:
+        clients = MapClients(map_providers)
+        navigation = None
+        if outdoor_navigation:
+            from outdoor_nav.scene import SceneNavigation
+            navigation = SceneNavigation(**outdoor_navigation)
+        outdoor = OutdoorScene(clients, map_binding, anno_store, map_meta,
+                               registry, ops_lock, semantic_hold, navigation=navigation)
+    else:
+        outdoor = outdoor_scene
+        clients = outdoor.clients
     # Retain the default facade for existing single-provider deployments/tests.
     def _map_rpc(op, payload=None, timeout_s=20.0):
         if map_providers:
@@ -2031,7 +2035,8 @@ def make_app(*, registry: ObjectRegistry,
 
     @asynccontextmanager
     async def lifespan(app):
-        task = asyncio.create_task(outdoor.watch()) if map_providers and "outdoor" in map_providers else None
+        task = (asyncio.create_task(outdoor.watch())
+                if outdoor_scene is None and map_providers and "outdoor" in map_providers else None)
         try:
             yield
         finally:
