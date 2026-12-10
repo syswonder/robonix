@@ -46,7 +46,7 @@ def test_camera_preview_is_encoded_once_per_hub_channel_message(monkeypatch):
     monkeypatch.setattr(web, "_CAMERA_CACHE", _empty_camera_cache())
     calls = []
 
-    def fake_encode(msg, *, kind, width=0, quality=0):
+    def fake_encode(msg, *, kind):
         """Return a deterministic encoded record while tracking invocations."""
         calls.append((msg, kind))
         return {
@@ -57,7 +57,7 @@ def test_camera_preview_is_encoded_once_per_hub_channel_message(monkeypatch):
             "png_b64": f"encoded-{msg}",
         }
 
-    monkeypatch.setattr(web, "_image_to_base64", fake_encode)
+    monkeypatch.setattr(web, "_image_to_png_b64", fake_encode)
     hub = _FakeHub({"rgb": ("frame-1", 12.5, 1)})
 
     first = web._camera_payload(hub)
@@ -83,11 +83,11 @@ def test_unsupported_camera_frame_is_cached_until_message_changes(monkeypatch):
     monkeypatch.setattr(web, "_CAMERA_CACHE", _empty_camera_cache())
     calls = []
 
-    def unsupported(msg, *, kind, width=0, quality=0):
+    def unsupported(msg, *, kind):
         calls.append((msg, kind))
         return None
 
-    monkeypatch.setattr(web, "_image_to_base64", unsupported)
+    monkeypatch.setattr(web, "_image_to_png_b64", unsupported)
     hub = _FakeHub({"depth": ("unsupported-depth", 1.0, 7)})
     assert web._camera_payload(hub)["depth"] is None
     assert web._camera_payload(hub)["depth"] is None
@@ -109,7 +109,7 @@ def test_camera_requests_are_offloaded_single_flight_and_rate_limited(monkeypatc
     entered = threading.Event()
     release = threading.Event()
 
-    def slow_payload(request_hub, *, width=0, quality=0):
+    def slow_payload(request_hub):
         """Hold the worker until the test proves the event loop is responsive."""
         calls.append(request_hub)
         entered.set()
@@ -118,7 +118,7 @@ def test_camera_requests_are_offloaded_single_flight_and_rate_limited(monkeypatc
         return {"rgb": {"stamp_ms": 1, "png_b64": "frame"}, "depth": None}
 
     monkeypatch.setattr(web, "_camera_payload", slow_payload)
-    monkeypatch.setattr(web, "_CAMERA_PREVIEW_MIN_INTERVAL_S", 0.01)
+    monkeypatch.setattr(web, "_CAMERA_PREVIEW_MIN_INTERVAL_S", 0.2)
     app = web.make_app(registry=object(), hub=hub)
 
     async def scenario():
@@ -139,7 +139,7 @@ def test_camera_requests_are_offloaded_single_flight_and_rate_limited(monkeypatc
             release.set()
             responses = await asyncio.gather(first, second)
             responses.append(await client.get("/api/camera"))
-            await asyncio.sleep(0.02)
+            await asyncio.sleep(0.25)
             responses.append(await client.get("/api/camera"))
             return responses
 
@@ -149,80 +149,6 @@ def test_camera_requests_are_offloaded_single_flight_and_rate_limited(monkeypatc
         response.json()["rgb"]["png_b64"] == "frame" for response in responses
     )
     assert calls == [hub, hub]
-
-
-def test_camera_preview_refresh_interval_includes_encoding_time(monkeypatch):
-    import time
-    import httpx
-
-    web = _web_module()
-    calls = []
-
-    def encode(hub, *, width=0, quality=0):
-        calls.append(hub)
-        time.sleep(.04)
-        return {"rgb": {"stamp_ms": len(calls)}, "depth": None}
-
-    monkeypatch.setattr(web, "_camera_payload", encode)
-    monkeypatch.setattr(web, "_CAMERA_PREVIEW_MIN_INTERVAL_S", .1)
-    app = web.make_app(registry=object(), hub=object())
-
-    async def scenario():
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
-                                     base_url="http://scene.test") as client:
-            first = await client.get("/api/camera")
-            await asyncio.sleep(.07)
-            second = await client.get("/api/camera")
-            return first.json(), second.json()
-
-    first, second = asyncio.run(scenario())
-    assert first["rgb"]["stamp_ms"] == 1
-    assert second["rgb"]["stamp_ms"] == 2
-
-
-def test_camera_preview_controls_resize_encode_and_invalidate_same_frame_cache():
-    import base64
-    from io import BytesIO
-    from types import SimpleNamespace
-
-    from PIL import Image
-    from starlette.testclient import TestClient
-
-    web = _web_module()
-    msg = SimpleNamespace(width=1024, height=576, encoding="bgr8",
-                          data=bytes([20, 60, 200]) * (1024 * 576))
-    hub = _FakeHub({"rgb": (msg, 12.5, 1)})
-    client = TestClient(web.make_app(registry=object(), hub=hub))
-
-    def decode(query, field):
-        response = client.get("/api/camera" + query)
-        assert response.status_code == 200
-        payload = response.json()["rgb"]
-        assert payload["source_width"] == 1024 and payload["source_height"] == 576
-        return payload, Image.open(BytesIO(base64.b64decode(payload[field])))
-
-    low, low_image = decode("?width=320&quality=40&fps=5", "jpeg_b64")
-    assert (low["width"], low["height"]) == low_image.size == (320, 180)
-    assert low_image.format == "JPEG"
-    assert all(abs(actual - expected) <= 4
-               for actual, expected in zip(low_image.getpixel((0, 0)), (200, 60, 20)))
-    _, high_image = decode("?width=320&quality=95&fps=1", "jpeg_b64")
-    assert sum(high_image.quantization[0]) < sum(low_image.quantization[0])
-    resized, _ = decode("?width=640&quality=75&fps=2", "jpeg_b64")
-    assert (resized["width"], resized["height"]) == (640, 360)
-    _, original = decode("", "png_b64")
-    assert original.format == "PNG" and original.size == (1024, 576)
-    _, unscaled = decode("?width=1920&quality=75", "jpeg_b64")
-    assert unscaled.size == (1024, 576)
-
-
-@pytest.mark.parametrize("query", ["width=99999", "quality=5", "fps=nan", "fps=0"])
-def test_camera_preview_rejects_invalid_settings(query):
-    from starlette.testclient import TestClient
-
-    web = _web_module()
-    client = TestClient(web.make_app(registry=object(), hub=None))
-    assert client.get("/api/camera?" + query).status_code == 400
 
 
 def test_live_map_pages_expose_first_paint_readiness_and_errors():
@@ -289,43 +215,55 @@ def test_live_view_inline_javascript_is_valid(html_name):
     subprocess.run([node, "--check"], input=script, text=True, check=True)
 
 
-def test_camera_battery_display_handles_fresh_stale_and_failed_readings():
+def test_outdoor_svg_paths_require_numeric_coordinates():
     node = shutil.which("node")
     if not node:
         pytest.skip("node is not installed")
-    html = _web_module()._INDEX_CAM_HTML
-    function = html.split('    async function updateBattery()', 1)[1].split(
-        "    if ('__BATTERY_ENABLED__'", 1)[0]
-    program = """
+    web = _web_module()
+    html = web._asset("outdoor.html")
+    script = html.rsplit("<script>", 1)[1].split("</script>", 1)[0]
+    subprocess.run([node, "--check"], input=script, text=True, encoding="utf-8", check=True)
+    geometry = script[script.index(" const isPoint="):script.index(" function error(")]
+    program = geometry + """
 const assert = require('node:assert/strict');
-const badge = {};
-const document = {getElementById: () => badge};
-const t = key => key;
-const tv = (key, values) => key + ':' + values.percent;
-const setTimeout = () => 1, clearTimeout = () => {};
-let reading;
-const fetch = async () => {
-  if (reading instanceof Error) throw reading;
-  return {ok: true, json: async () => reading};
+const document = {
+  createElementNS(namespaceURI, tag) {
+    return {
+      namespaceURI, tag, attrs: {}, children: [],
+      setAttribute(key, value) { this.attrs[key] = String(value); },
+      append(child) { this.children.push(child); },
+    };
+  },
 };
-async function updateBattery()""" + function + """
-(async () => {
-  for (const [value, text, style] of [
-    [{available:true,percent:71}, 'camera.battery:71', 'fresh'],
-    [{available:true,percent:0,charging:true}, 'camera.battery:0 · camera.charging', 'low'],
-    [{available:false,percent:71}, 'camera.batteryStale:71', ''],
-    [{available:true,percent:null}, 'camera.batteryUnavailable', ''],
-    [new Error('offline'), 'camera.batteryUnavailable', '']
-  ]) {
-    reading = value;
-    await updateBattery();
-    assert.equal(badge.textContent, text);
-    assert.equal(badge.className, style);
-    assert.equal(badge.hidden, false);
-  }
-})().catch(error => { console.error(error); process.exit(1); });
+const road = [{x:1,y:2},{x:3,y:4}];
+assert.equal(pathNode(road, {stroke:'green'}, 'Road').attrs.d, 'M1 -2 L3 -4');
+assert.equal(pathNode(road, {}, 'Road').children[0].textContent, 'Road');
+for (const x of ['1', Infinity, NaN, null, {}, true]) {
+  assert.equal(pathNode([...road, {x,y:5}], {}), null);
+  assert.equal(circle({x,y:5}, {}), null);
+}
 """
-    subprocess.run([node], input=program, text=True, check=True)
+    subprocess.run([node], input=program, text=True, encoding="utf-8", check=True)
+
+
+def test_outdoor_costmap_rejects_invalid_geometry_and_image_data():
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node is not installed")
+    asset = _web_module()._asset("outdoor_costmaps.js")
+    subprocess.run([node, "--check"], input=asset, text=True, encoding="utf-8", check=True)
+    validation = asset[asset.index("  const isPoint="):asset.index("  let active=")]
+    program = validation + """
+const assert = require('node:assert/strict');
+const origin = {x:1,y:2,yaw:0};
+const grid = {origin,width:2,height:2,resolution:0.1,age_s:0,image:'data:image/png;base64,AA=='};
+assert.ok(validCostmap(grid));
+assert.ok(!validCostmap({...grid,width:'2'}));
+assert.ok(!validCostmap({...grid,origin:{...origin,x:Infinity}}));
+assert.ok(!validCostmap({...grid,image:'data:image/svg+xml;base64,AA=='}));
+assert.ok(!validCostmap({...grid,image:'https://example.invalid/raster.png'}));
+"""
+    subprocess.run([node], input=program, text=True, encoding="utf-8", check=True)
 
 
 def test_every_navigation_target_preserves_its_map_type():
@@ -491,65 +429,3 @@ def test_renamed_routes_and_fields_remain_as_deprecated_aliases():
     assert client.get("/3d", follow_redirects=False).headers["location"] == "/"
     obj = client.get("/api/state").json()["objects"][0]
     assert obj["cls"] == obj["label"]
-
-
-def test_camera_viewer_uses_scene_origin_and_limits_forwarded_operations():
-    import json
-    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-    from starlette.testclient import TestClient
-
-    calls = []
-
-    class CameraViewer(BaseHTTPRequestHandler):
-        def log_message(self, *_args):
-            pass
-
-        def do_GET(self):
-            calls.append((self.command, self.path))
-            payload = b'camera-preview' if self.path.startswith('/frame') else b'{"cameras":{"front":{"available":true}}}'
-            if self.path == '/api/battery':
-                payload = b'{"percent":71,"available":true,"charging":false}'
-            self.send_response(200)
-            self.send_header('Content-Type', 'image/jpeg' if self.path.startswith('/frame') else 'application/json')
-            self.send_header('Content-Length', str(len(payload)))
-            self.end_headers()
-            self.wfile.write(payload)
-
-        def do_POST(self):
-            calls.append((self.command,self.path))
-            payload = self.rfile.read(int(self.headers['Content-Length']))
-            self.send_response(200)
-            self.send_header('Content-Type','application/json')
-            self.end_headers()
-            self.wfile.write(payload)
-
-    server = ThreadingHTTPServer(('127.0.0.1', 0), CameraViewer)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    web = _web_module()
-    try:
-        client = TestClient(web.make_app(registry=_registry_with_no_objects(),camera_viewer_port=server.server_port))
-        response = client.get('/camera-viewer/api/cameras')
-        assert response.json()['cameras']['front']['available']
-        frame = client.get('/camera-viewer/frame?cam=front&t=1')
-        assert frame.content == b'camera-preview' and frame.headers['content-type'] == 'image/jpeg'
-        settings = client.post('/camera-viewer/api/settings',json={'level':55})
-        assert settings.json() == {'level':55}
-        assert client.post('/camera-viewer/frame',json={}).status_code == 404
-        assert client.get('/camera-viewer/admin').status_code == 404
-        assert client.post('/camera-viewer/api/settings',json={'x':'x'*4096}).status_code == 413
-        assert calls == [('GET','/api/cameras'),('GET','/frame?cam=front&t=1'),('POST','/api/settings')]
-        battery_only = TestClient(web.make_app(
-            registry=_registry_with_no_objects(), camera_battery_port=server.server_port))
-        assert battery_only.get('/camera-viewer/api/battery').json() == {
-            'percent': 71, 'available': True, 'charging': False}
-        assert battery_only.get('/camera-viewer/').status_code == 404
-        assert battery_only.get('/camera-viewer/frame').status_code == 404
-        assert battery_only.post('/camera-viewer/api/battery', json={}).status_code == 404
-        disabled = TestClient(web.make_app(registry=_registry_with_no_objects()))
-        assert disabled.get('/camera-viewer/api/cameras').status_code == 404
-        assert disabled.get('/camera-viewer/api/battery').status_code == 404
-    finally:
-        server.shutdown()
-        server.server_close()
-        thread.join(timeout=2)

@@ -74,10 +74,18 @@ def test_all_legacy_driver_contracts_remain_available_for_old_manifests() -> Non
     # per-package contracts are not part of the old-manifest compatibility set.
     legacy_contracts = [path for path in driver_contracts if "Legacy" in path.read_text()]
 
-    assert len(legacy_contracts) == 13
+    expected = {
+        "primitive/arm", "primitive/audio", "primitive/camera", "primitive/chassis",
+        "primitive/gnss", "primitive/health", "primitive/imu", "primitive/lidar",
+        "primitive/robot_description", "service/map", "service/memory",
+        "service/navigation", "service/speech", "service/voiceprint",
+    }
+    assert {path.parent.relative_to(ROOT / "capabilities").as_posix() for path in legacy_contracts} == expected
     for path in legacy_contracts:
         contents = path.read_text()
-        assert "idl" in contents and "lifecycle/srv/Driver.srv" in contents, path
+        namespace = path.parent.relative_to(ROOT / "capabilities").as_posix()
+        assert f'"robonix/{namespace}/driver"' in contents, path
+        assert '"lifecycle/srv/Driver.srv"' in contents, path
 
 
 def test_omitted_manifest_prefers_current_shared_stub() -> None:

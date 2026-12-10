@@ -38,10 +38,10 @@
 </style>
 <section id="outdoor-app">
   <div class="od-alert" id="od-error" hidden role="status"></div>
-  <div id="outdoor-tabs" role="tablist"><button data-mode="view" data-i18n="outdoor.view">View</button><button data-mode="capture" data-i18n="outdoor.capture">Capture</button><button data-mode="merge" data-i18n="outdoor.merge">Merge</button><button data-mode="plan" data-i18n="outdoor.plan">Plan</button><button data-mode="heading" data-i18n="outdoor.headingCalibration">航向校准</button><button data-mode="costmaps" data-i18n="outdoor.costmaps">Costmaps</button></div>
-  <div class="od-content"><div class="od-map"><svg id="od-svg" viewBox="-10 -10 20 20" aria-label="Outdoor route map"><g id="od-satellite"></g><g id="od-sensors"></g><g id="od-quality"></g><g id="od-roads"></g><g id="od-draft"></g><g id="od-regions"></g><g id="od-route"></g><g id="od-markers"></g><g id="od-conflicts"></g><g id="od-hits"></g><g id="od-joins"></g><g id="od-places"></g><g id="od-navigation-markers" pointer-events="none"></g></svg><div id="od-navigation"></div><form id="od-poi-editor" class="od-poi-editor" hidden><label for="od-poi-name" data-i18n="outdoor.annotationName">Name this annotation</label><input id="od-poi-name" type="text" maxlength="128" required autocomplete="off"><small data-i18n="outdoor.poiHint">Click the place position.</small><div class="od-row"><button type="submit" class="primary" data-i18n="regions.save">Save</button><button type="button" data-command="cancel-draw" data-i18n="regions.cancel">Cancel</button></div></form><div class="od-controls"><button id="od-satellite-btn" data-command="satellite" aria-pressed="false"><span aria-hidden="true">🛰</span> <span id="od-satellite-label">查看卫星图</span></button><button data-command="zoom-in">＋</button><button data-command="zoom-out">－</button><button data-command="fit">⛶</button></div><div class="od-legend"><span><i style="border-color:#6fbf8f"></i><b data-i18n="outdoor.flat">Flat</b></span><span><i style="border-color:#ff6666"></i><b data-i18n="outdoor.stairs">Stairs</b></span><span><i style="border-color:#e5b45e;border-top-style:dashed"></i><b data-i18n="outdoor.low">Lower accuracy</b></span><span><i style="border-color:#8b95a4"></i><b data-i18n="outdoor.unknown">Unknown</b></span></div></div><aside class="od-panel" id="od-panel"></aside></div>
-  <div id="od-heading-running" class="od-alert" hidden><span data-i18n="outdoor.headingRunning">正在校准航向</span> <button data-command="heading-stop" data-i18n="outdoor.headingStop">停止校准</button></div>
-  <dialog id="od-heading-confirm" style="max-width:420px;background:#191f29;color:#e7ebf1;border:1px solid #739fe9;border-radius:8px;padding:20px"><h2 data-i18n="outdoor.headingConfirmTitle">确认开始航向校准</h2><p data-i18n="outdoor.headingConfirmText">机器人将自动切换导航平地步态，然后按所填距离向前直走。</p><div class="od-row"><button data-command="heading-confirm" class="primary" data-i18n="outdoor.headingConfirm">确认并开始</button><button data-command="heading-dismiss" data-i18n="outdoor.cancel">取消</button></div></dialog>
+  <div id="outdoor-tabs" role="tablist"><button data-mode="view" data-i18n="outdoor.view">View</button><button data-mode="capture" data-i18n="outdoor.capture">Capture</button><button data-mode="merge" data-i18n="outdoor.merge">Merge</button><button data-mode="plan" data-i18n="outdoor.plan">Plan</button><button data-mode="heading" data-i18n="outdoor.headingCalibration">Heading calibration</button><button data-mode="costmaps" data-i18n="outdoor.costmaps">Costmaps</button></div>
+  <div class="od-content"><div class="od-map"><svg id="od-svg" viewBox="-10 -10 20 20" aria-label="Outdoor route map"><g id="od-satellite"></g><g id="od-sensors"></g><g id="od-quality"></g><g id="od-roads"></g><g id="od-draft"></g><g id="od-regions"></g><g id="od-route"></g><g id="od-markers"></g><g id="od-conflicts"></g><g id="od-hits"></g><g id="od-joins"></g><g id="od-places"></g><g id="od-navigation-markers" pointer-events="none"></g></svg><div id="od-navigation"></div><form id="od-poi-editor" class="od-poi-editor" hidden><label for="od-poi-name" data-i18n="outdoor.annotationName">Name this annotation</label><input id="od-poi-name" type="text" maxlength="128" required autocomplete="off"><small data-i18n="outdoor.poiHint">Click the place position.</small><div class="od-row"><button type="submit" class="primary" data-i18n="regions.save">Save</button><button type="button" data-command="cancel-draw" data-i18n="regions.cancel">Cancel</button></div></form><div class="od-controls"><button id="od-satellite-btn" data-command="satellite" aria-pressed="false"><span aria-hidden="true">🛰</span> <span id="od-satellite-label">Show satellite imagery</span></button><button data-command="zoom-in">＋</button><button data-command="zoom-out">－</button><button data-command="fit">⛶</button></div><div class="od-legend"><span><i style="border-color:#6fbf8f"></i><b data-i18n="outdoor.flat">Flat</b></span><span><i style="border-color:#ff6666"></i><b data-i18n="outdoor.stairs">Stairs</b></span><span><i style="border-color:#e5b45e;border-top-style:dashed"></i><b data-i18n="outdoor.low">Lower accuracy</b></span><span><i style="border-color:#8b95a4"></i><b data-i18n="outdoor.unknown">Unknown</b></span></div></div><aside class="od-panel" id="od-panel"></aside></div>
+  <div id="od-heading-running" class="od-alert" hidden><span data-i18n="outdoor.headingRunning">Calibrating heading</span> <button data-command="heading-stop" data-i18n="outdoor.headingStop">Stop calibration</button></div>
+  <dialog id="od-heading-confirm" style="max-width:420px;background:#191f29;color:#e7ebf1;border:1px solid #739fe9;border-radius:8px;padding:20px"><h2 data-i18n="outdoor.headingConfirmTitle">Confirm heading calibration</h2><p data-i18n="outdoor.headingConfirmText">The robot will switch to its flat navigation gait and drive straight for the selected distance.</p><div class="od-row"><button data-command="heading-confirm" class="primary" data-i18n="outdoor.headingConfirm">Confirm and start</button><button data-command="heading-dismiss" data-i18n="outdoor.cancel">Cancel</button></div></dialog>
   <div id="od-costmaps" class="od-costmaps" hidden></div>
   <div id="od-reference" class="od-note" data-i18n="outdoor.reference">Position marks the GNSS antenna; heading is unavailable.</div>
 </section>
@@ -56,20 +56,61 @@ document.addEventListener('DOMContentLoaded',()=>{
  const tr=k=>t('outdoor.'+k), esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
  const tabs=document.getElementById('outdoor-tabs'),bar=document.getElementById('sbar');
  if(bar){bar.classList.add('outdoor-sbar');bar.append(tabs)}
- const costmaps=window.createOutdoorCostmaps($('#od-costmaps'),tr);
+ const costmaps=window.createOutdoorCostmaps($('#od-costmaps'),tr,svgNode);
  const poiEditor=$('#od-poi-editor'), poiName=$('#od-poi-name');
   let blocked=[],requestId=null,sensorLayer=null,mapName=null,drawingMap=null,annotationSaving=false,selectedPlace=null,editingPlace=null,satellite=null,satelliteBusy=false,satelliteAuto=false;
  let chassisMode="",chassisGait="",chassisBusy=false,chassisMessage="";
  let state=null,mode='view',selected=null,merge=null,decisions={},choices={},goal=null,start=null,selectStart=false,route=null,saved=null,view=[-10,-10,20,20],fitted=false,showGait=true,showQuality=true,busy=false,drawKind=null,vertices=[];
  const button=(cmd,label,disabled=false)=>`<button data-command="${cmd}" ${disabled?'disabled':''}>${esc(tr(label))}</button>`;
  const field=(key,value)=>`<span>${esc(tr(key))}</span><span>${esc(value)}</span>`;
- const line=p=>'M'+p.map(q=>`${q.x} ${-q.y}`).join(' L');
+ const isPoint=p=>Number.isFinite(p?.x)&&Number.isFinite(p?.y);
+ const isPath=points=>Array.isArray(points)&&points.length>0&&points.every(isPoint);
+ const line=points=>'M'+points.map(p=>`${p.x} ${-p.y}`).join(' L');
+ function svgNode(tag,attrs,title){
+  const node=document.createElementNS('http://www.w3.org/2000/svg',tag);
+  for(const [name,value] of Object.entries(attrs))node.setAttribute(name,value);
+  if(title!==undefined){
+   const label=document.createElementNS(node.namespaceURI,'title');
+   label.textContent=title;
+   node.append(label);
+  }
+  return node;
+ }
+ function setLayer(layer,nodes){
+  const fragment=document.createDocumentFragment();
+  for(const node of nodes)if(node)fragment.append(node);
+  $(layer).replaceChildren(fragment);
+ }
+ const pathNode=(points,attrs,title)=>isPath(points)?svgNode('path',{...attrs,d:line(points)},title):null;
+ const circle=(point,attrs,title)=>isPoint(point)?svgNode('circle',{...attrs,cx:point.x,cy:-point.y},title):null;
+ function svgText(point,attrs,text){
+  if(!isPoint(point))return null;
+  const node=svgNode('text',{...attrs,x:point.x,y:-point.y});
+  node.textContent=text;
+  return node;
+ }
+ const gaitColor=gait=>gait==='stairs'?'#ff6666':gait==='flat'?'#6fbf8f':'#8b95a4';
  function error(message){$('#od-error').textContent=message||'';$('#od-error').hidden=!message}
  async function request(path,body,method='POST'){const response=await fetch(path,body===undefined?{cache:'no-store'}:{method,headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}),result=await response.json();if(!response.ok||result.ok===false)throw Error(result.detail||result.error||response.statusText);return result}
  const snapshot=()=>state?.map?.ok?state.map:null;
- const roads=()=>snapshot()?.network.roads||[];
+ const roads=()=>snapshot()?.network?.roads?.filter(road=>isPath(road?.points))||[];
  const selectedPoi=()=>state?.annotations?.find(a=>a.kind==='poi'&&a.annotation_id===selectedPlace);
- function fit(){const points=[...roads().flatMap(r=>r.points),...(state?.draft?.network?.roads||[]).flatMap(r=>r.points),...(state?.status.live_track||[])];if(!points.length)return;const xs=points.map(p=>p.x),ys=points.map(p=>-p.y),w=Math.max(10,Math.max(...xs)-Math.min(...xs)),h=Math.max(10,Math.max(...ys)-Math.min(...ys)),ratio=svg.clientWidth/Math.max(1,svg.clientHeight),width=Math.max(w,h*ratio)*1.3;view=[(Math.min(...xs)+Math.max(...xs))/2-width/2,(Math.min(...ys)+Math.max(...ys))/2-width/ratio/2,width,width/ratio];fitted=true;draw()}
+ function fit(){
+  const tracks=roads().map(road=>road.points);
+  for(const road of state?.draft?.network?.roads||[])if(isPath(road?.points))tracks.push(road.points);
+  if(Array.isArray(state?.status?.live_track))tracks.push(state.status.live_track);
+  let left=Infinity,right=-Infinity,top=Infinity,bottom=-Infinity;
+  for(const points of tracks)for(const p of points){
+   if(!isPoint(p))continue;
+   left=Math.min(left,p.x);right=Math.max(right,p.x);top=Math.min(top,-p.y);bottom=Math.max(bottom,-p.y);
+  }
+  if(!Number.isFinite(left))return;
+  const ratio=Math.max(1,svg.clientWidth)/Math.max(1,svg.clientHeight);
+  const width=Math.max(10,right-left,Math.max(10,bottom-top)*ratio)*1.3;
+  view=[(left+right)/2-width/2,(top+bottom)/2-width/ratio/2,width,width/ratio];
+  fitted=true;
+  draw();
+ }
  function section(points,start,end){
   const result=[];let offset=0;
   for(let i=1;i<points.length;i++){
@@ -81,27 +122,85 @@ document.addEventListener('DOMContentLoaded',()=>{
  }
  function draw(){svg.setAttribute('viewBox',view.join(' '));const stroke=view[2]/300, dot=stroke*2, pixel=Math.max(view[2]/Math.max(1,svg.clientWidth),view[3]/Math.max(1,svg.clientHeight));
   drawNavigation(pixel);
-  $('#od-satellite').innerHTML=satellite?`<image href="${satellite.image}" x="${satellite.x}" y="${-(satellite.y_top)}" width="${satellite.width}" height="${satellite.height}"/>`:'';
+  const image=satellite?.image;
+  const satelliteReady=typeof image==='string'&&/^data:image\/jpeg;base64,[A-Za-z0-9+/]+={0,2}$/.test(image)
+   &&[satellite.x,satellite.y_top,satellite.width,satellite.height].every(Number.isFinite);
+  setLayer('#od-satellite',satelliteReady?[svgNode('image',{href:image,x:satellite.x,y:-satellite.y_top,width:satellite.width,height:satellite.height})]:[]);
   const satBtn=$('#od-satellite-btn'),satLabel=$('#od-satellite-label');satBtn.setAttribute('aria-pressed',satellite||satelliteBusy?'true':'false');satBtn.disabled=satelliteBusy;satLabel.textContent=tr(satelliteBusy?'satelliteFetching':satellite?'satelliteHide':'satelliteView');
-  $('#od-sensors').innerHTML=sensorLayer?`<image href="data:image/png;base64,${sensorLayer.png_b64}" x="${sensorLayer.origin_x}" y="${-(sensorLayer.origin_y+sensorLayer.height*sensorLayer.resolution)}" width="${sensorLayer.width*sensorLayer.resolution}" height="${sensorLayer.height*sensorLayer.resolution}" opacity=".45"/>`:'';
-  $('#od-roads').innerHTML=roads().map(r=>`<path class="od-road" d="${line(r.points)}" stroke-width="${stroke}" style="stroke:${blocked.includes(r.id)?'#e58e88':showGait?({stairs:'#ff6666',flat:'#6fbf8f'}[r.gait]||'#8b95a4'):'#75a0c3'}"/>`).join('');
-  $('#od-quality').innerHTML=showQuality?roads().filter(r=>r.low_accuracy).map(r=>`<path d="${line(r.points)}" fill="none" stroke="#e5b45e" stroke-width="${stroke*2}" stroke-dasharray="${stroke} ${stroke*2}"/>`).join(''):'';
-  const draft=state?.draft?.network?.roads||[];let live=state?.status.live_track||[];let livePaths=[];for(const p of live){if(!livePaths.length||livePaths.at(-1).at(-1).segment!==p.segment)livePaths.push([]);livePaths.at(-1).push(p)}
-  $('#od-draft').innerHTML=(mode==='capture'||mode==='merge'?draft.map(r=>`<path d="${line(r.points)}" fill="none" stroke="${showGait?({stairs:'#ff6666',flat:'#6fbf8f'}[r.gait]||'#8b95a4'):'#75a0c3'}" stroke-width="${stroke}" stroke-dasharray="${stroke*2} ${stroke*2}"><title>${esc(tr(r.gait))}</title></path>`).join('')+livePaths.map(p=>`<path d="${line(p)}" fill="none" stroke="#72dec7" stroke-width="${stroke}" stroke-dasharray="${stroke*2} ${stroke*2}"/>`).join(''):'');
-  $('#od-hits').innerHTML=roads().map((r,i)=>`<path class="od-hit" data-road="${i}" d="${line(r.points)}" stroke-width="${stroke*6}"/>`).join('');
-  $('#od-joins').innerHTML=mode==='merge'&&merge?merge.candidates.map((c,i)=>`<circle data-join="${esc(c.id)}" cx="${c.point_a.x}" cy="${-c.point_a.y}" r="${dot*1.5}" fill="${decisions[c.id]==='connect'?'#628f78':'#9b7941'}" stroke="#e9c37c" stroke-width="${stroke/3}"><title>${esc(tr('connection'))} ${i+1}</title></circle>`).join(''):'';
-  $('#od-conflicts').innerHTML=mode==='merge'&&merge?merge.conflicts.map(c=>{
-   const r=merge.network.roads.find(r=>r.id===c.old_road),points=section(r.points,c.start_m,c.end_m);
-   return `<path d="${line(points)}" fill="none" stroke="${c.gait_conflict?'#ed947f':'#e5b45e'}" stroke-width="${stroke*2}" stroke-dasharray="${stroke} ${stroke}" pointer-events="none"/>`;
-  }).join(''):'';
-  $('#od-route').innerHTML=mode==='plan'&&route?`<path d="${line(route.reference_path)}" fill="none" stroke="#e8f2ff" stroke-width="${stroke/2}" stroke-dasharray="${stroke*2} ${stroke}"/>`+route.reference_path.map((p,i)=>`<circle cx="${p.x}" cy="${-p.y}" r="${3.5*pixel}" fill="#e8f2ff" stroke="#182231" stroke-width="${pixel}"><title>${i+1}</title></circle>${i%Math.max(1,Math.ceil(route.reference_path.length/30))===0?`<text x="${p.x+7*pixel}" y="${-p.y-7*pixel}" fill="#ffffff" font-size="${18*pixel}" font-weight="700" stroke="#101827" stroke-width="${3*pixel}" stroke-linejoin="round" paint-order="stroke" pointer-events="none">${i+1}</text>`:''}`).join(''):'';
-  const pose=mode==='capture'?state?.capture_pose:(state?.is_active?state.status.pose:null), markers=[];
-  if(pose){markers.push(`<circle cx="${pose.x}" cy="${-pose.y}" r="${dot}" fill="#87aff5" stroke="#d4e3ff" stroke-width="${stroke/2}"/>`);if(Number.isFinite(pose.yaw))markers.push(`<path d="M ${pose.x} ${-pose.y} l ${Math.cos(pose.yaw)*dot*3} ${-Math.sin(pose.yaw)*dot*3}" stroke="#87aff5" stroke-width="${stroke}"/>`)}
-  if(mode==='plan')for(const [p,color]of[[goal,'#c2ead8'],[start,'#84a9ee']])if(p)markers.push(`<circle cx="${p.x}" cy="${-p.y}" r="${dot}" fill="${color}"/>`);
-  if(vertices.length)markers.push(`<path d="${line(vertices)}" fill="none" stroke="#eed18e" stroke-width="${stroke/2}"/>`);
-  $('#od-markers').innerHTML=markers.join('');
-  $('#od-regions').innerHTML=(state?.annotations||[]).filter(a=>a.kind==='region').map(a=>`<polygon points="${a.points.map(p=>p[0]+','+-p[1]).join(' ')}" fill="#7ba5e426" stroke="${a.stale?'#dfba69':'#769bce'}" stroke-width="${stroke/3}"><title>${esc(a.name)}</title></polygon>`).join('');
-  $('#od-places').innerHTML=(state?.annotations||[]).filter(a=>a.kind==='poi').map(a=>`<g data-place="${esc(a.annotation_id)}" style="cursor:pointer"><circle cx="${a.points[0][0]}" cy="${-a.points[0][1]}" r="${dot}" fill="${a.stale?'#8b95a4':'#d9c290'}" stroke="${a.annotation_id===selectedPlace?'#f2dfb5':'none'}" stroke-width="${stroke/2}"/><text x="${a.points[0][0]+dot*1.5}" y="${-a.points[0][1]-dot}" font-size="${16*pixel}" font-weight="600" fill="#f2dfb5" stroke="#151b24" stroke-width="${3*pixel}" paint-order="stroke">${esc(a.name)}</text><title>${esc(a.name)}</title></g>`).join('')+(drawKind==='poi'&&vertices.length?`<circle cx="${vertices[0].x}" cy="${-vertices[0].y}" r="${dot}" fill="#eed18e"/>`:'');
+  const sensorReady=typeof sensorLayer?.png_b64==='string'&&/^[A-Za-z0-9+/]+={0,2}$/.test(sensorLayer.png_b64)
+   &&[sensorLayer.origin_x,sensorLayer.origin_y,sensorLayer.width,sensorLayer.height,sensorLayer.resolution].every(Number.isFinite);
+  setLayer('#od-sensors',sensorReady?[svgNode('image',{href:'data:image/png;base64,'+sensorLayer.png_b64,x:sensorLayer.origin_x,
+   y:-(sensorLayer.origin_y+sensorLayer.height*sensorLayer.resolution),width:sensorLayer.width*sensorLayer.resolution,
+   height:sensorLayer.height*sensorLayer.resolution,opacity:.45})]:[]);
+  setLayer('#od-roads',roads().map(r=>pathNode(r.points,{class:'od-road','stroke-width':stroke,
+   style:'stroke:'+(blocked.includes(r.id)?'#e58e88':showGait?gaitColor(r.gait):'#75a0c3')})));
+  setLayer('#od-quality',showQuality?roads().filter(r=>r.low_accuracy).map(r=>pathNode(r.points,{
+   fill:'none',stroke:'#e5b45e','stroke-width':stroke*2,'stroke-dasharray':`${stroke} ${stroke*2}`})) : []);
+  const tracks=[];
+  if(mode==='capture'||mode==='merge'){
+   for(const road of state?.draft?.network?.roads||[])tracks.push(pathNode(road?.points,{
+    fill:'none',stroke:showGait?gaitColor(road?.gait):'#75a0c3','stroke-width':stroke,'stroke-dasharray':`${stroke*2} ${stroke*2}`},tr(road?.gait)));
+   let livePath=[];
+   const addLivePath=()=>tracks.push(pathNode(livePath,{fill:'none',stroke:'#72dec7','stroke-width':stroke,'stroke-dasharray':`${stroke*2} ${stroke*2}`}));
+   for(const point of state?.status?.live_track||[]){
+    if(!isPoint(point)||livePath.length&&livePath.at(-1).segment!==point.segment){
+     addLivePath();
+     livePath=[];
+    }
+    if(isPoint(point))livePath.push(point);
+   }
+   addLivePath();
+  }
+  setLayer('#od-draft',tracks);
+  setLayer('#od-hits',roads().map((r,i)=>pathNode(r.points,{class:'od-hit','data-road':i,'stroke-width':stroke*6})));
+  setLayer('#od-joins',mode==='merge'&&merge?merge.candidates.map((c,i)=>circle(c.point_a,{'data-join':c.id,r:dot*1.5,
+   fill:decisions[c.id]==='connect'?'#628f78':'#9b7941',stroke:'#e9c37c','stroke-width':stroke/3},tr('connection')+' '+(i+1))) : []);
+  setLayer('#od-conflicts',mode==='merge'&&merge?merge.conflicts.map(c=>{
+   const road=merge.network.roads.find(r=>r.id===c.old_road);
+   if(!isPath(road?.points)||!Number.isFinite(c.start_m)||!Number.isFinite(c.end_m))return null;
+   return pathNode(section(road.points,c.start_m,c.end_m),{fill:'none',stroke:c.gait_conflict?'#ed947f':'#e5b45e',
+    'stroke-width':stroke*2,'stroke-dasharray':`${stroke} ${stroke}`,'pointer-events':'none'});
+  }):[]);
+  const routeNodes=[];
+  if(mode==='plan'&&isPath(route?.reference_path)){
+   const points=route.reference_path,labelStep=Math.max(1,Math.ceil(points.length/30));
+   routeNodes.push(pathNode(points,{fill:'none',stroke:'#e8f2ff','stroke-width':stroke/2,'stroke-dasharray':`${stroke*2} ${stroke}`}));
+   points.forEach((p,i)=>{
+    routeNodes.push(circle(p,{r:3.5*pixel,fill:'#e8f2ff',stroke:'#182231','stroke-width':pixel},i+1));
+    if(i%labelStep===0)routeNodes.push(svgText({x:p.x+7*pixel,y:p.y+7*pixel},{
+     fill:'#ffffff','font-size':18*pixel,'font-weight':700,stroke:'#101827','stroke-width':3*pixel,
+     'stroke-linejoin':'round','paint-order':'stroke','pointer-events':'none'},i+1));
+   });
+  }
+  setLayer('#od-route',routeNodes);
+  const pose=mode==='capture'?state?.capture_pose:(state?.is_active?state.status.pose:null),markers=[];
+  if(isPoint(pose)){
+   markers.push(circle(pose,{r:dot,fill:'#87aff5',stroke:'#d4e3ff','stroke-width':stroke/2}));
+   if(Number.isFinite(pose.yaw))markers.push(pathNode([pose,{x:pose.x+Math.cos(pose.yaw)*dot*3,y:pose.y+Math.sin(pose.yaw)*dot*3}],
+    {stroke:'#87aff5','stroke-width':stroke}));
+  }
+  if(mode==='plan')for(const [p,color] of [[goal,'#c2ead8'],[start,'#84a9ee']])markers.push(circle(p,{r:dot,fill:color}));
+  markers.push(pathNode(vertices,{fill:'none',stroke:'#eed18e','stroke-width':stroke/2}));
+  setLayer('#od-markers',markers);
+  const annotations=state?.annotations||[],regions=[],places=[];
+  for(const a of annotations){
+   const points=Array.isArray(a.points)?a.points.map(p=>({x:p?.[0],y:p?.[1]})):[];
+   if(!isPath(points))continue;
+   if(a.kind==='region'){
+    regions.push(svgNode('polygon',{points:points.map(p=>`${p.x},${-p.y}`).join(' '),
+     fill:'#7ba5e426',stroke:a.stale?'#dfba69':'#769bce','stroke-width':stroke/3},a.name));
+   }else if(a.kind==='poi'){
+    const p=points[0],group=svgNode('g',{'data-place':a.annotation_id,style:'cursor:pointer'},a.name);
+    group.append(circle(p,{r:dot,fill:a.stale?'#8b95a4':'#d9c290',stroke:a.annotation_id===selectedPlace?'#f2dfb5':'none','stroke-width':stroke/2}));
+    const label=svgText({x:p.x+dot*1.5,y:p.y+dot},{'font-size':16*pixel,'font-weight':600,fill:'#f2dfb5',
+     stroke:'#151b24','stroke-width':3*pixel,'paint-order':'stroke'},a.name);
+    if(label)group.append(label);
+    places.push(group);
+   }
+  }
+  if(drawKind==='poi')places.push(circle(vertices[0],{r:dot,fill:'#eed18e'}));
+  setLayer('#od-regions',regions);
+  setLayer('#od-places',places);
   if(!poiEditor.hidden&&vertices.length){const point=svg.createSVGPoint();point.x=vertices[0].x;point.y=-vertices[0].y;const screen=point.matrixTransform(svg.getScreenCTM()),bounds=svg.parentElement.getBoundingClientRect();poiEditor.style.left=Math.max(8,Math.min(bounds.width-poiEditor.offsetWidth-8,screen.x-bounds.left+12))+'px';poiEditor.style.top=Math.max(8,Math.min(bounds.height-poiEditor.offsetHeight-8,screen.y-bounds.top+12))+'px'}
  }
  function navigationData(){
@@ -120,10 +219,19 @@ document.addEventListener('DOMContentLoaded',()=>{
    +field('headingError',angle)+field('waypointDistance',meters(p.waypoint_distance_m))+field('referenceDeviation',meters(p.reference_deviation_m))+field('pathWait',seconds(p.waiting_s))+'</div></details>';
   $('#od-navigation').classList.toggle('blocked',p.obstacle_state==='blocked'||p.action==='waiting_path');
   const hit=p.obstruction,target=p.next_waypoint,markers=[];
-  const calibration=state?.navigation?.heading_calibration;if(mode==='heading'&&calibration?.start&&calibration?.end){markers.push(`<path d="${line([calibration.start,calibration.end])}" fill="none" stroke="#72dec7" stroke-width="${2*pixel}" stroke-dasharray="${5*pixel} ${3*pixel}"/>`);for(const point of [calibration.start,calibration.end])markers.push(`<circle cx="${point.x}" cy="${-point.y}" r="${5*pixel}" fill="#72dec7"/>`)}
-  if(hit)markers.push(`<circle cx="${hit.x}" cy="${-hit.y}" r="${7*pixel}" fill="#e75d5599" stroke="#ffb4ae" stroke-width="${2*pixel}"/><text x="${hit.x+10*pixel}" y="${-hit.y-10*pixel}" font-size="${14*pixel}" fill="#ffb4ae" stroke="#111b2a" stroke-width="${3*pixel}" paint-order="stroke">${esc(tr('blockedPoint'))}</text>`);
-  if(target)markers.push(`<circle cx="${target.x}" cy="${-target.y}" r="${5*pixel}" fill="#ffe098" stroke="#141b25" stroke-width="${2*pixel}"><title>${esc(tr('nextWaypoint'))}</title></circle>`);
-  $('#od-navigation-markers').innerHTML=markers.join('');
+  const calibration=state?.navigation?.heading_calibration;
+  if(mode==='heading'&&isPoint(calibration?.start)&&isPoint(calibration?.end)){
+   const endpoints=[calibration.start,calibration.end];
+   markers.push(pathNode(endpoints,{fill:'none',stroke:'#72dec7','stroke-width':2*pixel,'stroke-dasharray':`${5*pixel} ${3*pixel}`}));
+   for(const point of endpoints)markers.push(circle(point,{r:5*pixel,fill:'#72dec7'}));
+  }
+  if(isPoint(hit)){
+   markers.push(circle(hit,{r:7*pixel,fill:'#e75d5599',stroke:'#ffb4ae','stroke-width':2*pixel}));
+   markers.push(svgText({x:hit.x+10*pixel,y:hit.y+10*pixel},{'font-size':14*pixel,fill:'#ffb4ae',
+    stroke:'#111b2a','stroke-width':3*pixel,'paint-order':'stroke'},tr('blockedPoint')));
+  }
+  markers.push(circle(target,{r:5*pixel,fill:'#ffe098',stroke:'#141b25','stroke-width':2*pixel},tr('nextWaypoint')));
+  setLayer('#od-navigation-markers',markers);
  }
  function renderView(s,session,recording,map){const r=roads().find(r=>r.id===selected),a=selectedPoi();return `<h2>${esc(tr('view'))}</h2><p>${esc(state.is_active?tr('chooseRoad'):map?tr('different'):tr('noMap'))}</p>${r?`<div class="od-fields">${field('length',r.length_m.toFixed(1)+' '+tr('meters'))}${field('gait',tr(r.gait))}${field('grade',tr(r.grade))}</div>`:''}
 ${a?`<h3>${esc(a.name)}</h3><div class="od-fields"><span>${esc(t('dock.pos'))}</span><span>X ${a.points[0][0].toFixed(2)}, Y ${a.points[0][1].toFixed(2)} ${esc(tr('meters'))}</span></div>${a.stale?`<p>${esc(t('regions.stale'))}</p>`:''}<div class="od-row"><button data-command="edit-place" ${!state.is_active||annotationSaving?'disabled':''}>${esc(t('regions.rename'))}</button><button data-command="delete-place" ${!state.is_active||annotationSaving?'disabled':''}>${esc(t('regions.delete'))}</button>${button('plan-place','plan',!state.is_active||a.stale||annotationSaving)}</div>`:''}<div class="od-rule"></div><h3>${esc(tr('annotations'))}</h3><div class="od-row">${button('mark-poi','markPoi',!state.is_active)}</div>${drawKind?`<p>${esc(tr(drawKind==='region'?'regionHint':'poiHint'))}</p>${button('cancel-draw','cancel')}`:''}`;}
@@ -241,7 +349,9 @@ ${a?`<h3>${esc(a.name)}</h3><div class="od-fields"><span>${esc(t('dock.pos'))}</
    const bytes=crypto.getRandomValues(new Uint8Array(16));
    const id=Array.from(bytes,byte=>byte.toString(16).padStart(2,'0')).join('');
    const m=snapshot();
-   route=await request('/api/outdoor/plan_route',{map_id:m.map_id,version:m.version,goal,blocked_road_ids:blocked,...(start?{start}:{})});
+   const preview=await request('/api/outdoor/plan_route',{map_id:m.map_id,version:m.version,goal,blocked_road_ids:blocked,...(start?{start}:{})});
+   if(!isPath(preview.reference_path))throw Error(tr('invalidRouteGeometry'));
+   route=preview;
    requestId=id;
   }
   else if(command==='execute'){if(!route)return;if(!confirm(tr('confirmExecute')))return;const result=await request('/api/outdoor/execute',{preview_id:route.preview_id,request_id:requestId});route=result.route}

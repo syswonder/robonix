@@ -104,18 +104,13 @@ def test_untyped_load_infers_map_type_from_registration(scene, monkeypatch):
 
 
 def test_cloud_http_facade_is_read_only_and_failures_are_independent(scene):
-    import sys
-    from pathlib import Path
     from types import SimpleNamespace
-    sys.path.insert(0, str(Path(__file__).parents[4] / 'service-navigation-outdoor-rbnx'))
-    from outdoor_nav.scene import SceneNavigation
-    from outdoor_nav.http import ApiError
     from scene_service.outdoor import OutdoorScene
     from starlette.applications import Starlette
     client,backend,binding,annotations,calls=scene
-    reader=SceneNavigation(execution_enabled=False)
+    reader=SimpleNamespace()
     def clouds():
-        raise ApiError(503,'Waiting for the lidar cloud')
+        raise OSError('Waiting for the lidar cloud')
     reader.clouds=clouds
     facade=OutdoorScene(None,binding,None,None,None,None,{},reader)
     cloud_client=TestClient(Starlette(routes=facade.routes(lambda:'')))
@@ -188,19 +183,14 @@ def test_collision_and_external_version_change_hide_stale_semantics(scene):
 
 
 def test_costmap_http_facade_is_read_only_and_failures_are_independent(scene):
-    import sys
-    from pathlib import Path
     from types import SimpleNamespace
-    sys.path.insert(0, str(Path(__file__).parents[4] / 'service-navigation-outdoor-rbnx'))
-    from outdoor_nav.scene import SceneNavigation
-    from outdoor_nav.http import ApiError
     from scene_service.outdoor import OutdoorScene
     client,backend,binding,annotations,calls=scene
-    reader=SceneNavigation(execution_enabled=False)
+    reader=SimpleNamespace()
     requests=[]
     def costmap(layer):
         requests.append(layer)
-        if layer=='local':raise ApiError(503,'Waiting for local costmap')
+        if layer=='local':raise OSError('Waiting for local costmap')
         return {'frame_id':'map','image':'global-grid','age_s':4.,'stale':True}
     reader.costmap=costmap
     facade=OutdoorScene(None,binding,None,None,None,None,{},reader)
@@ -263,11 +253,11 @@ def test_startup_retries_provider_failure_and_preserves_manual_selection():
 def test_library_renames_display_name_without_changing_map_identity(scene):
     client, backend, binding, annotations, calls = scene
     original = dict(backend['map'])
-    result = client.post('/api/maps/rename', json={'map_id': 'outside', 'name': '室外演示地图'})
+    result = client.post('/api/maps/rename', json={'map_id': 'outside', 'name': 'Caf\u00e9 survey map'})
     assert result.status_code == 200, result.text
     listing = client.get('/api/maps').json()['maps']
-    assert next(m for m in listing if m['map_id'] == 'outside')['name'] == '室外演示地图'
+    assert next(m for m in listing if m['map_id'] == 'outside')['name'] == 'Caf\u00e9 survey map'
     assert backend['map'] == original
     assert not any(op in ('save_map', 'load_map', 'delete_map') for _, op, _, _ in calls)
     assert client.post('/api/maps/rename', json={'map_id': 'outside', 'name': ''}).status_code == 400
-    assert client.post('/api/maps/rename', json={'map_id': 'missing', 'name': '地图'}).status_code == 404
+    assert client.post('/api/maps/rename', json={'map_id': 'missing', 'name': 'Unknown map'}).status_code == 404

@@ -102,7 +102,7 @@ class MapMetaStore:
     def display_name(self, map_id: str) -> str:
         path = self._base / f"{sanitize_map_id(map_id)}.name.json"
         with self._lock:
-            return json.loads(path.read_text())["name"] if path.exists() else map_id
+            return json.loads(path.read_text(encoding="utf-8"))["name"] if path.exists() else map_id
 
     def rename(self, map_id: str, name: str) -> None:
         if not isinstance(name, str) or not name.strip() or len(name.strip()) > 120:
@@ -112,7 +112,7 @@ class MapMetaStore:
         path = self._base / f"{sanitize_map_id(map_id)}.name.json"
         with self._lock:
             tmp = path.with_suffix(".json.tmp")
-            tmp.write_text(json.dumps({"name": name.strip()}, ensure_ascii=False))
+            tmp.write_text(json.dumps({"name": name.strip()}, ensure_ascii=False), encoding="utf-8")
             os.replace(tmp, path)
 
     def next_partition(self, map_id: str) -> tuple[str, int]:

@@ -32,7 +32,7 @@ mod path;
 mod run_package;
 mod setup;
 mod shutdown;
-pub(crate) mod teardown;
+mod teardown;
 mod update;
 mod validate;
 mod version;
