@@ -148,11 +148,15 @@ WebViewer.prototype.start = function (...args) {
   return originalStart.apply(this, args);
 };
 """
-STATE = """() => {
+STATE = """async () => {
   const s = window.__sceneUITest;
   if (!s?.viewer?.ready) return null;
-  const id = s.viewer.get_active_recording_id();
-  const range = id && s.viewer.get_time_range(id, 'scene');
+  const {parseStoreId} = await import('/assets/rerun/index.js');
+  const {activeStoreId, recordings} = await s.viewer.getState();
+  const id = activeStoreId ? parseStoreId(activeStoreId).recordingId : null;
+  const active = recordings.find(r => r.storeId === activeStoreId);
+  const scene = active?.timelines.find(t => t.name === 'scene')?.timeRange;
+  const range = scene ? {min: Number(scene.start), max: Number(scene.end)} : null;
   return {token: s.token, starts: s.starts, id, range, events: s.events, source: s.source,
           omitted_events: s.omittedEvents};
 }"""
