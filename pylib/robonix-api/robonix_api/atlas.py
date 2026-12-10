@@ -473,11 +473,11 @@ class _Atlas:
 
     # -- contracts ----------------------------------------------------------
 
-    def query_contract(self, contract_id: str) -> ContractDescriptor | None:
+    def query_contract(self, contract_id: str, *, timeout: float | None = None) -> ContractDescriptor | None:
         import grpc
         try:
             resp = self._wire_stub.QueryContract(
-                self._wire_pb.QueryContractRequest(contract_id=contract_id)
+                self._wire_pb.QueryContractRequest(contract_id=contract_id), timeout=timeout
             )
         except grpc.RpcError as e:
             log.debug("QueryContract(%s): %s", contract_id, e)

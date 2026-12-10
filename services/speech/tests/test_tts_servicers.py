@@ -70,7 +70,7 @@ def _request(text="short text"):
     return SimpleNamespace(text=text, voice="", speed=0.0)
 
 
-class SpeechTtsServicerTest(unittest.TestCase):
+class SpeechTtsServicerTest(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         """Isolate TTS response metadata from the operator environment."""
         self._env = patch.dict(
@@ -83,6 +83,8 @@ class SpeechTtsServicerTest(unittest.TestCase):
         )
         self._env.start()
         self.addCleanup(self._env.stop)
+        self.stream_context = Mock()
+        self.stream_context.cancelled.return_value = False
 
     def test_runtime_config_applies_tencent_text_limits(self):
         """Driver config exports both limits consumed by Tencent TTS."""
@@ -197,13 +199,12 @@ class SpeechTtsServicerTest(unittest.TestCase):
         self.assertEqual(len(provider_payloads), 1)
         self.assertIn("cancelled before segment 2/3", response.error)
 
-    def test_stream_short_text_emits_audio_then_one_final_chunk(self):
+    async def test_stream_short_text_emits_audio_then_one_final_chunk(self):
         """A successful stream preserves chunk order and terminates explicitly."""
         backend = _StreamingBackend()
-        context = Mock()
-        responses = list(
-            SpeechTtsStreamServicer(backend).SynthesizeStream(_request(), context)
-        )
+        responses = [item async for item in
+            SpeechTtsStreamServicer(backend).SynthesizeStream(_request(), self.stream_context)
+        ]
 
         self.assertEqual(backend.calls, [("short text", "", 1.0)])
         self.assertEqual(
@@ -213,82 +214,75 @@ class SpeechTtsServicerTest(unittest.TestCase):
         self.assertFalse(any(response.is_final for response in responses[:-1]))
         self.assertTrue(responses[-1].is_final)
         self.assertTrue(backend.closed)
-        context.set_code.assert_not_called()
+        self.stream_context.set_code.assert_not_called()
 
-    def test_stream_failure_sets_rpc_error_without_false_final_chunk(self):
+    async def test_stream_failure_sets_rpc_error_without_false_final_chunk(self):
         """A later segment failure keeps earlier audio but never reports success."""
         backend = _StreamingBackend(fail_after_first=True)
-        context = Mock()
-        responses = list(
-            SpeechTtsStreamServicer(backend).SynthesizeStream(_request(), context)
-        )
+        responses = [item async for item in
+            SpeechTtsStreamServicer(backend).SynthesizeStream(_request(), self.stream_context)
+        ]
 
         self.assertEqual([response.chunk.data for response in responses], [b"\x00\x00"])
         self.assertFalse(any(response.is_final for response in responses))
-        context.set_code.assert_called_once_with(grpc.StatusCode.INTERNAL)
-        context.set_details.assert_called_once_with("Tencent TTS segment 2/2 failed")
+        self.stream_context.set_code.assert_called_once_with(grpc.StatusCode.INTERNAL)
+        self.stream_context.set_details.assert_called_once_with("Tencent TTS segment 2/2 failed")
         self.assertTrue(backend.closed)
 
-    def test_stream_invalid_input_sets_invalid_argument(self):
+    async def test_stream_invalid_input_sets_invalid_argument(self):
         """Streaming input errors use an explicit client-facing gRPC status."""
-        context = Mock()
-        responses = list(
+        responses = [item async for item in
             SpeechTtsStreamServicer(_RejectingBackend()).SynthesizeStream(
-                _request(), context
+                _request(), self.stream_context
             )
-        )
+        ]
 
         self.assertEqual(responses, [])
-        context.set_code.assert_called_once_with(grpc.StatusCode.INVALID_ARGUMENT)
-        context.set_details.assert_called_once_with("invalid TTS text")
+        self.stream_context.set_code.assert_called_once_with(grpc.StatusCode.INVALID_ARGUMENT)
+        self.stream_context.set_details.assert_called_once_with("invalid TTS text")
 
-    def test_stream_unexpected_value_error_sets_internal(self):
+    async def test_stream_unexpected_value_error_sets_internal(self):
         """Backend ValueError does not mislabel an internal fault as bad input."""
-        context = Mock()
-        responses = list(
+        responses = [item async for item in
             SpeechTtsStreamServicer(_UnexpectedValueErrorBackend()).SynthesizeStream(
-                _request(), context
+                _request(), self.stream_context
             )
-        )
+        ]
 
         self.assertEqual(responses, [])
-        context.set_code.assert_called_once_with(grpc.StatusCode.INTERNAL)
-        context.set_details.assert_called_once_with("backend configuration is invalid")
+        self.stream_context.set_code.assert_called_once_with(grpc.StatusCode.INTERNAL)
+        self.stream_context.set_details.assert_called_once_with("backend configuration is invalid")
 
-    def test_invalid_metadata_fails_before_stream_backend_work(self):
+    async def test_invalid_metadata_fails_before_stream_backend_work(self):
         """Streaming validates local response metadata before provider work."""
         backend = _StreamingBackend()
-        context = Mock()
         with patch.dict(
             os.environ, {"SPEECH_TTS_OUTPUT_SAMPLE_RATE": "invalid"}, clear=False
         ):
-            responses = list(
-                SpeechTtsStreamServicer(backend).SynthesizeStream(_request(), context)
-            )
+            responses = [item async for item in
+                SpeechTtsStreamServicer(backend).SynthesizeStream(_request(), self.stream_context)
+            ]
 
         self.assertEqual(responses, [])
         self.assertEqual(backend.calls, [])
-        context.set_code.assert_called_once_with(grpc.StatusCode.INTERNAL)
+        self.stream_context.set_code.assert_called_once_with(grpc.StatusCode.INTERNAL)
 
-    def test_client_cancellation_closes_backend_generator(self):
-        """Closing the synchronous RPC iterator releases its async generator."""
+    async def test_client_cancellation_closes_backend_generator(self):
+        """Closing the RPC iterator releases its async generator."""
         backend = _StreamingBackend()
-        responses = SpeechTtsStreamServicer(backend).SynthesizeStream(
-            _request(), Mock()
-        )
-        first = next(responses)
+        responses = SpeechTtsStreamServicer(backend).SynthesizeStream(_request(), self.stream_context)
+        first = await anext(responses)
         self.assertEqual(first.chunk.data, b"\x00\x00")
-        responses.close()
+        await responses.aclose()
         self.assertTrue(backend.closed)
 
-    def test_inactive_context_stops_before_requesting_another_chunk(self):
+    async def test_inactive_context_stops_before_requesting_another_chunk(self):
         """Server-side cancellation does not start additional backend work."""
         backend = _StreamingBackend()
-        context = Mock()
-        context.is_active.side_effect = (True, False)
-        responses = list(
-            SpeechTtsStreamServicer(backend).SynthesizeStream(_request(), context)
-        )
+        self.stream_context.cancelled.side_effect = (False, True)
+        responses = [item async for item in
+            SpeechTtsStreamServicer(backend).SynthesizeStream(_request(), self.stream_context)
+        ]
 
         self.assertEqual([response.chunk.data for response in responses], [b"\x00\x00"])
         self.assertFalse(any(response.is_final for response in responses))

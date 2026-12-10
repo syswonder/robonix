@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 import threading
 
@@ -184,11 +185,11 @@ def get_health_state(_request) -> "health_pb2.GetHealthState_Response":
 
 
 @tiago_health.grpc("robonix/primitive/health/stream")
-def stream_health_state(_request, context):
+async def stream_health_state(_request):
     """Yield nominal health at the configured interval until disconnected."""
-    while context.is_active() and not _stop.is_set():
+    while not _stop.is_set():
         yield build_health_state(_settings)
-        _stop.wait(_settings.interval_s)
+        await asyncio.sleep(_settings.interval_s)
 
 
 @tiago_health.on_init

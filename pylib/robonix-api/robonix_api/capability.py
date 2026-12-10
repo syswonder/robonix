@@ -30,6 +30,7 @@ import logging
 import os
 import signal
 import threading
+from concurrent.futures import Future
 from pathlib import Path
 from typing import Any, Callable
 
@@ -160,6 +161,7 @@ class _ProviderBase:
         *,
         pkg_root: Path | None = None,
         md_path: str | None = None,
+        grpc_data_limit: int = 128,
     ) -> None:
         self.default_id = id
         self.id = _resolve_provider_id(id)
@@ -167,6 +169,9 @@ class _ProviderBase:
         if not self.namespace:
             raise ValueError("namespace must be non-empty")
         self._bind_host = provider_bind_host()
+        if type(grpc_data_limit) is not int or grpc_data_limit < 1:
+            raise ValueError("grpc_data_limit must be a positive integer")
+        self._grpc_data_limit = grpc_data_limit
 
         # Locate pkg_root from the caller's frame if not given.
         if pkg_root is None:
@@ -215,8 +220,12 @@ class _ProviderBase:
         self._grpc_handlers: list[tuple[str, Callable, str]] = []
         # (contract_id, servicer instance)
         self._grpc_servicers: list[tuple[str, Any]] = []
+        self._grpc_topics = {}
         self._publishers: dict[str, Any] = {}
 
+        self._teardown_lock = threading.Lock()
+        self._shutdown_lock = threading.Lock()
+        self._shutdown_result = Future()
         self._driver_server = None
         self._mcp_server_thread: threading.Thread | None = None
         self._heartbeat_thread: threading.Thread | None = None
@@ -687,6 +696,37 @@ class _ProviderBase:
                 contract_id,
             )
 
+    def grpc_topic_in(self, contract_id: str, *, description: str = ""):
+        """Register a callback for each message on a gRPC topic_in."""
+        from google.protobuf.empty_pb2 import Empty
+
+        def decorator(callback):
+            asynchronous = inspect.iscoroutinefunction(callback) or inspect.iscoroutinefunction(callback.__call__)
+
+            async def receive(messages, context):
+                async for message in messages:
+                    if asynchronous:
+                        await callback(message)
+                    else:
+                        await self._driver_server.callbacks.run(callback, message)
+                return Empty()
+
+            self._grpc_topics[contract_id] = ("topic_in", None)
+            self.grpc(contract_id, description=description or callback.__doc__ or "")(receive)
+            return callback
+
+        return decorator
+
+    def grpc_publisher(self, contract_id: str, *, max_messages=16,
+                       max_bytes=16 * 1024 * 1024, description: str = ""):
+        """Create a gRPC topic_out publisher with a bounded queue per subscriber."""
+        from ._grpc_topic import GrpcPublisher
+
+        publisher = GrpcPublisher(max_messages, max_bytes)
+        self._grpc_topics[contract_id] = ("topic_out", publisher)
+        self.grpc(contract_id, description=description)(publisher.stream)
+        return publisher
+
     def provides_grpc(self, contract_id: str, *, description: str = ""):
         """Bind a handler to `contract_id`'s generated gRPC Servicer.
         Description is taken from the function's docstring unless
@@ -717,22 +757,36 @@ class _ProviderBase:
         """Non-blocking setup. Idempotent on re-entry."""
         if self._driver_server is not None:
             return
-        self._do_bootstrap()
+        try:
+            self._do_bootstrap()
+        except BaseException:
+            self._teardown()
+            self._driver_server = None
+            raise
 
     def run(self) -> None:
         """Blocking. Calls bootstrap() then signal.pause()-equivalents
         until SIGTERM / SIGINT."""
-        self._do_bootstrap()
+        self.bootstrap()
+        signalled = False
 
-        signal.signal(signal.SIGTERM, lambda *_: self._teardown_and_exit())
-        signal.signal(signal.SIGINT, lambda *_: self._teardown_and_exit())
+        def request_stop(*_):
+            nonlocal signalled
+            signalled = True
+            self._stopping.set()
+
+        signal.signal(signal.SIGTERM, request_stop)
+        signal.signal(signal.SIGINT, request_stop)
 
         log.info("ready -- awaiting Driver(CMD_INIT)")
         try:
             while not self._stopping.is_set():
                 self._stopping.wait(60.0)
         finally:
-            self._teardown()
+            if signalled:
+                self._teardown_and_exit()
+            else:
+                self._teardown()
 
     # Subclasses override to call the right Register* RPC.
     def _atlas_register(self) -> bool:
@@ -762,9 +816,7 @@ class _ProviderBase:
         # 2. gRPC server
         import robonix_contracts_pb2_grpc as contracts_grpc  # type: ignore
         import lifecycle_pb2  # type: ignore
-        from ._grpc_server import create_provider_server
-
-        server = create_provider_server(stream_workers=8)
+        from ._grpc_server import ProviderServer
 
         # 2a. Driver lifecycle servicer. Omitted manifests are the canonical
         # shared selection: current rbnx exports the shared ID and a distinct
@@ -782,7 +834,7 @@ class _ProviderBase:
             on_init=self._on_init,
             on_activate=self._on_activate,
             on_deactivate=self._on_deactivate,
-            on_shutdown=self._on_shutdown,
+            on_shutdown=self._shutdown_once if self._on_shutdown is not None else None,
             on_shutdown_complete=self._shutdown_after_driver_response,
             on_state_change=self._set_state,
             log_tag=self.id,
@@ -796,14 +848,21 @@ class _ProviderBase:
             driver_method,
             driver_contract_id,
         ) = lifecycle_info
-        lifecycle_add_fn(lifecycle_inst, server)
+        registrations = [(lifecycle_add_fn, lifecycle_inst)]
         driver_decl = (driver_contract_id, driver_base, driver_method)
 
         # 2b. user @provider.provides_grpc handlers
         user_grpc_decls: list[tuple[str, str, str, str]] = []
         for contract_id, fn, desc in self._grpc_handlers:
+            topic = self._grpc_topics.get(contract_id)
+            if topic:
+                descriptor = ATLAS.query_contract(contract_id, timeout=5)
+                if descriptor is None or descriptor.mode != topic[0]:
+                    raise ValueError(f"{contract_id} must be a {topic[0]} contract in Atlas")
             info = resolve_servicer(contract_id, contracts_grpc)
             if info is None:
+                if topic:
+                    raise ValueError(f"missing generated gRPC topic service for {contract_id}")
                 log.warning(
                     "@provides_grpc(%r): no generated Servicer found "
                     "(did codegen run for this contract?). Skipping.",
@@ -811,8 +870,14 @@ class _ProviderBase:
                 )
                 continue
             servicer_cls, method_name, add_fn, base = info
+            if topic and topic[1] is not None:
+                import robonix_contracts_pb2 as contracts
+                from google.protobuf.message_factory import GetMessageClass
+
+                method = contracts.DESCRIPTOR.services_by_name[base].methods_by_name[method_name]
+                topic[1].message_type = GetMessageClass(method.output_type)
             DynServicer = bind_user_handler(servicer_cls, method_name, fn)
-            add_fn(DynServicer(), server)
+            registrations.append((add_fn, DynServicer()))
             user_grpc_decls.append((contract_id, base, method_name, desc))
             log.info("wired @provides_grpc %s -> %s.%s", contract_id, base, method_name)
 
@@ -833,20 +898,26 @@ class _ProviderBase:
                     type(servicer).__name__,
                     servicer_cls.__name__,
                 )
-            add_fn(servicer, server)
+            registrations.append((add_fn, servicer))
             user_grpc_decls.append((contract_id, base, method_name, ""))
             log.info(
                 "attached gRPC servicer for %s -> %s.%s", contract_id, base, method_name
             )
 
         # 2c. bind on port 0 -- OS picks free port.
-        self._driver_port = server.add_insecure_port(f"{self._bind_host}:0")
-        if self._driver_port == 0:
-            raise RuntimeError(
-                f"cannot bind lifecycle gRPC server on {self._bind_host}"
-            )
-        server.start()
+        def register(server):
+            for add_fn, servicer in registrations:
+                add_fn(servicer, server)
+
+        _, driver_route = generated_grpc_metadata(driver_base, driver_method)
+        companion_routes = {
+            generated_grpc_metadata(base, method)[1] for cid, base, method, _ in user_grpc_decls
+            if cid.rsplit("/", 1)[-1] in {"status", "cancel"}
+        }
+        server = ProviderServer(f"{self._bind_host}:0", driver_route, register,
+                                companion_routes=companion_routes, data_limit=self._grpc_data_limit)
         self._driver_server = server
+        self._driver_port = server.port
         log.info(
             "Lifecycle gRPC serving on %s:%d", self._bind_host, self._driver_port
         )
@@ -948,6 +1019,16 @@ class _ProviderBase:
             except Exception as e:  # noqa: BLE001
                 log.warning("declare mcp %s failed: %s", cid, e)
 
+    def _shutdown_once(self):
+        # SIGTERM and Driver(SHUTDOWN) can arrive while the same hook is running.
+        with self._shutdown_lock:
+            if not self._shutdown_result.done():
+                try:
+                    self._shutdown_result.set_result(self._on_shutdown())
+                except Exception as exc:
+                    self._shutdown_result.set_exception(exc)
+            return self._shutdown_result.result()
+
     def _shutdown_after_driver_response(self) -> None:
         """Stop the provider only after Driver(SHUTDOWN) has replied."""
         try:
@@ -956,26 +1037,27 @@ class _ProviderBase:
             self._stopping.set()
 
     def _teardown(self) -> None:
-        retained = []
-        for ch in self._channels:
-            try:
-                ch.close()
-            except Exception:
-                log.exception("Channel %s could not close", ch.channel_id)
-                retained.append(ch)
-        self._channels = retained
-        self._spawn.shutdown_all()
-        if self._driver_server is not None:
-            try:
-                self._driver_server.stop(grace=2.0)
-            except Exception:  # noqa: BLE001
-                pass
+        with self._teardown_lock:
+            retained = []
+            for ch in self._channels:
+                try:
+                    ch.close()
+                except Exception:
+                    log.exception("Channel %s could not close", ch.channel_id)
+                    retained.append(ch)
+            self._channels = retained
+            self._spawn.shutdown_all()
+            if self._driver_server is not None:
+                try:
+                    self._driver_server.stop(grace=2.0)
+                except Exception:  # noqa: BLE001
+                    log.exception("Could not stop the gRPC provider")
 
     def _teardown_and_exit(self) -> None:
         self._stopping.set()
         if self._on_shutdown is not None:
             try:
-                self._on_shutdown()
+                self._shutdown_once()
             except Exception:  # noqa: BLE001
                 log.exception("[%s] on_shutdown raised", self.id)
         try:

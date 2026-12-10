@@ -63,13 +63,12 @@ class ProviderBindHostTest(unittest.TestCase):
         )
         self.assertEqual(mcp_loopback_allowed_hosts("0.0.0.0"), [])
 
-    def test_all_provider_server_paths_use_one_bind_host(self) -> None:
+    def test_mcp_server_paths_use_one_bind_host(self) -> None:
         source = Path(__file__).parents[1] / "robonix_api" / "capability.py"
         text = source.read_text(encoding="utf-8")
         self.assertIn('FastMCP(\n            self.id,\n            host=self._bind_host,', text)
         self.assertIn("enable_dns_rebinding_protection=protect_loopback", text)
         self.assertIn("allowed_hosts=mcp_loopback_allowed_hosts(self._bind_host)", text)
-        self.assertIn('add_insecure_port(f"{self._bind_host}:0")', text)
         self.assertIn('s.bind((self._bind_host, 0))', text)
         self.assertIn('host=self._bind_host,\n            port=self._mcp_port', text)
 

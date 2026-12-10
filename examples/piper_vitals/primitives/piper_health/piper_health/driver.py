@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 import json
 from pathlib import Path
@@ -215,11 +216,11 @@ def get_health_state(_request) -> "health_pb2.GetHealthState_Response":
 
 
 @piper_health.grpc("robonix/primitive/health/stream")
-def stream_health_state(_request, context):
+async def stream_health_state(_request):
     """Yield controlled frames until the consumer disconnects or shutdown begins."""
-    while context.is_active() and not _stop.is_set():
-        yield build_health_state(_settings, active_fault_targets(_settings))
-        _stop.wait(_settings.interval_s)
+    while not _stop.is_set():
+        yield (await asyncio.to_thread(get_health_state, _request)).state
+        await asyncio.sleep(_settings.interval_s)
 
 
 @piper_health.on_init
