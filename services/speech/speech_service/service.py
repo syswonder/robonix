@@ -67,6 +67,7 @@ import logging
 import threading
 import wave
 import importlib
+from contextlib import aclosing
 from concurrent import futures
 from pathlib import Path
 from typing import Iterable, Iterator, Optional, Protocol
@@ -528,7 +529,7 @@ class EdgeTTSBackend:
                     raise
                 log.warning("Edge TTS stream attempt %d failed: %s", attempt, exc)
                 await asyncio.sleep(0.5 * attempt)
-        pcm = _mp3_to_pcm_s16le_16k(b"".join(mp3_chunks))
+        pcm = await asyncio.to_thread(_mp3_to_pcm_s16le_16k, b"".join(mp3_chunks))
         if not pcm:
             raise RuntimeError(f"Edge TTS stream decoded to empty PCM audio: {last_error or 'no error'}")
         for i in range(0, len(pcm), 4096):
@@ -932,14 +933,12 @@ class SpeechTtsStreamServicer(SpeechTtsStreamBase):
     This is a server stream: unary request with text/voice/speed,
     streams back tts_pb2.SynthesizeAudioChunk messages.
 
-    TTS backends are asynchronous. A dedicated event loop is created per call
-    to avoid "cannot run from running loop" conflicts.
     """
 
     def __init__(self, tts_backend):
         self.tts_backend = tts_backend
 
-    def SynthesizeStream(self, request, context):
+    async def SynthesizeStream(self, request, context):
         """Handle streaming TTS: receive text, yield PCM audio chunks.
 
         Request fields (from tts.proto SynthesizeStream_Request):
@@ -963,35 +962,24 @@ class SpeechTtsStreamServicer(SpeechTtsStreamBase):
         voice = request.voice
         speed = request.speed or 1.0
 
-        loop = asyncio.new_event_loop()
-        async_gen = None
         try:
             encoding, sample_rate_hz = _tts_response_metadata()
-            async_gen = self.tts_backend.synthesize_stream(text, voice, speed)
             seq = 0
-            while True:
-                try:
-                    if not context.is_active():
+            async with aclosing(self.tts_backend.synthesize_stream(text, voice, speed)) as chunks:
+                while not context.cancelled():
+                    try:
+                        data = await anext(chunks)
+                    except StopAsyncIteration:
+                        yield tts_pb2.SynthesizeAudioChunk(
+                            encoding=encoding, sample_rate_hz=sample_rate_hz, is_final=True,
+                            chunk=audio_pb2.AudioChunk(data=b""),
+                        )
                         return
-                    chunk_data = loop.run_until_complete(async_gen.__anext__())
                     yield tts_pb2.SynthesizeAudioChunk(
-                        chunk=audio_pb2.AudioChunk(
-                            data=chunk_data,
-                            sequence=seq,
-                        ),
-                        encoding=encoding,
-                        sample_rate_hz=sample_rate_hz,
-                        is_final=False,
+                        chunk=audio_pb2.AudioChunk(data=data, sequence=seq),
+                        encoding=encoding, sample_rate_hz=sample_rate_hz, is_final=False,
                     )
                     seq += 1
-                except StopAsyncIteration:
-                    yield tts_pb2.SynthesizeAudioChunk(
-                        chunk=audio_pb2.AudioChunk(data=b""),
-                        encoding=encoding,
-                        sample_rate_hz=sample_rate_hz,
-                        is_final=True,
-                    )
-                    break
         except TTSInputError as e:
             log.warning("TTS stream rejected invalid input: %s", e)
             context.set_code(grpc.StatusCode.INVALID_ARGUMENT)
@@ -1000,15 +988,6 @@ class SpeechTtsStreamServicer(SpeechTtsStreamBase):
             log.exception("TTS stream synthesize failed")
             context.set_code(grpc.StatusCode.INTERNAL)
             context.set_details(str(e))
-        finally:
-            try:
-                close_generator = getattr(async_gen, "aclose", None)
-                if close_generator is not None:
-                    loop.run_until_complete(close_generator())
-            except Exception:
-                log.exception("TTS stream generator cleanup failed")
-            finally:
-                loop.close()
 
 
 class SpeechDialogServicer(SpeechDialogBase):
@@ -1025,7 +1004,7 @@ class SpeechDialogServicer(SpeechDialogBase):
     def __init__(self, dialog_manager):
         self.dialog_manager = dialog_manager
 
-    def StartDialog(self, request, context):
+    async def StartDialog(self, request, context):
         """Handle dialog session: create session, stream state updates.
 
         Request fields (from speech.proto StartDialog_Request):
@@ -1040,23 +1019,19 @@ class SpeechDialogServicer(SpeechDialogBase):
 
         session = self.dialog_manager.create_session(language, enable_vad)
 
-        yield speech_pb2.StartDialog_Response(
-            event=speech_pb2.DialogEvent(
-                session_id=session.session_id,
-                event_type=DialogSession.STATE_MAP["IDLE"],
-                text="",
-                confidence=0.0,
-                language=session.language,
-                is_final=False,
-                error="",
-            )
-        )
-
         try:
-            while context.is_active():
-                time.sleep(1.0)
-        except Exception:
-            pass
+            yield speech_pb2.StartDialog_Response(
+                event=speech_pb2.DialogEvent(
+                    session_id=session.session_id,
+                    event_type=DialogSession.STATE_MAP["IDLE"],
+                    text="",
+                    confidence=0.0,
+                    language=session.language,
+                    is_final=False,
+                    error="",
+                )
+            )
+            await asyncio.Event().wait()
         finally:
             self.dialog_manager.remove_session(session.session_id)
 

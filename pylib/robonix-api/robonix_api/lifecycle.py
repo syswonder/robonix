@@ -19,6 +19,7 @@ both via the same `contract_id_to_pascal()` mapping.
 
 from __future__ import annotations
 
+from contextlib import aclosing
 import inspect
 import logging
 from typing import Callable
@@ -237,17 +238,21 @@ def bind_user_handler(servicer_cls: type, method_name: str, fn: Callable) -> typ
         in (inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY)
     )
     if nparams >= 2:
-
-        def impl(self, request, context, _fn=fn):
-            return _fn(request, context)
-
+        impl = fn
+    elif inspect.isasyncgenfunction(fn):
+        async def impl(request, context):
+            async with aclosing(fn(request)) as stream:
+                async for message in stream:
+                    yield message
+    elif inspect.iscoroutinefunction(fn):
+        async def impl(request, context):
+            return await fn(request)
     else:
-
-        def impl(self, request, context, _fn=fn):
-            return _fn(request)
+        def impl(request, context):
+            return fn(request)
 
     return type(
-        f"Robonix{servicer_cls.__name__}Impl", (servicer_cls,), {method_name: impl}
+        f"Robonix{servicer_cls.__name__}Impl", (servicer_cls,), {method_name: staticmethod(impl)}
     )
 
 

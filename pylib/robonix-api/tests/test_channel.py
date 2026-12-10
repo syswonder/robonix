@@ -234,30 +234,49 @@ class ChannelTest(unittest.TestCase):
                 frame, = list(channel.call({}, timeout=5))
                 self.assertEqual(len(frame.data), 1920 * 1080 * 3)
 
-    def test_native_provider_input_stream_via_atlas(self):
-        from google.protobuf.empty_pb2 import Empty
-        from robonix_api import Primitive
-
+    def test_native_provider_topics_via_atlas(self):
+        import grpc
         self.start_grpc()
-        contract = "robonix/primitive/audio/speaker"
+        import lifecycle_pb2
+        import robonix_contracts_pb2_grpc as contracts
+        from robonix_api import Primitive
+        from robonix_api.lifecycle import CMD_SHUTDOWN
+
+        speaker = "robonix/primitive/audio/speaker"
+        mic = "robonix/primitive/audio/mic"
         received = []
         with mock.patch("robonix_api.capability.ATLAS", self.atlas), \
              mock.patch("robonix_api._lifecycle_internal.ATLAS", self.atlas), \
              mock.patch("robonix_api.scribe_logger.install_stdlib_bridge"), \
              mock.patch.dict(os.environ, {"ROBONIX_PROVIDER_BIND_HOST": "127.0.0.1",
                                           "ROBONIX_ADVERTISE_HOST": "127.0.0.1"}):
-            provider = Primitive(id="native-speaker", namespace="robonix/primitive/audio")
+            provider = Primitive(id="native-audio", namespace="robonix/primitive/audio")
+            publisher = provider.grpc_publisher(mic)
 
-            @provider.grpc(contract)
-            def speaker(requests):
-                received.extend(chunk.sequence for chunk in requests)
-                return Empty()
+            @provider.grpc_topic_in(speaker)
+            def play(chunk):
+                received.append(chunk.sequence)
+                publisher.publish(chunk)
 
             try:
                 provider.bootstrap()
-                with self.connect(contract, provider.id, Transport.GRPC) as channel:
-                    channel.call(iter([{"sequence": 1}, {"sequence": 2}]), timeout=3)
-                self.assertEqual(received, [1, 2])
+                with self.assertRaises(OSError):
+                    with socket.create_connection(("127.0.0.2", provider._driver_port), timeout=1):
+                        self.fail("gRPC was reachable outside the configured loopback address")
+                with self.connect(speaker, provider.id, Transport.GRPC) as send, \
+                     self.connect(mic, provider.id, Transport.GRPC) as listen, \
+                     grpc.insecure_channel(listen.endpoint) as wire:
+                    from google.protobuf.empty_pb2 import Empty
+                    stream = contracts.RobonixPrimitiveAudioMicStub(wire).Mic(Empty(), timeout=5)
+                    stream.initial_metadata()
+                    send.call(iter([{"sequence": 1}, {"sequence": 2}]), timeout=3)
+                    self.assertEqual(received, [1, 2])
+                    self.assertEqual([next(stream).sequence, next(stream).sequence], received)
+                    stream.cancel()
+                    reply = contracts.RobonixLifecycleDriverStub(wire).Driver(
+                        lifecycle_pb2.Driver_Request(command=CMD_SHUTDOWN), timeout=5)
+                    self.assertTrue(reply.ok)
+                    self.assertTrue(provider._stopping.wait(5))
             finally:
                 provider._stopping.set()
                 provider._teardown()
