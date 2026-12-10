@@ -157,7 +157,7 @@ STATE = """() => {
           omitted_events: s.omittedEvents};
 }"""
 EXPORT = """async () => {
-  const stream = window.__sceneUITest.viewer.save_recording();
+  const stream = window.__sceneUITest.viewer.saveRecording();
   const reader = stream.getReader();
   const chunks = [];
   let size = 0;
@@ -201,7 +201,7 @@ def validate_pixels(path: Path, object_color: tuple | None = None) -> dict:
 
 
 def validate_recording(path: Path, view: str, recording_id: str, objects: list) -> dict:
-    from rerun.experimental import RrdReader
+    from rerun.chunk import RrdReader
 
     recording = RrdReader(path)
     stores = recording.recordings()
@@ -253,7 +253,7 @@ def recovered(before: dict, after: dict) -> bool:
     if before["page_token"] != after["page_token"]:
         raise RuntimeError("Scene page document restarted during lifecycle")
     return bool(after["id"] and after["id"] != before["id"]
-                and any(e["recording_id"] == after["id"] for e in after["events"]))
+                and any(e["recordingId"] == after["id"] for e in after["events"]))
 
 
 def expected_outage_error(text: str, phase: str, source: str, location_url: str) -> bool:

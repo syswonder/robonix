@@ -293,9 +293,9 @@ class RerunUITests(unittest.TestCase):
 
     def test_same_browser_must_receive_new_recording_without_reload(self):
         before = {"token": "frame", "page_token": "same-page", "starts": 1, "id": "old", "range": None,
-                  "events": [{"recording_id": "old"}]}
+                  "events": [{"recordingId": "old"}]}
         self.assertFalse(recovered(before, before))
-        after = {**before, "id": "new", "events": [{"recording_id": "new"}]}
+        after = {**before, "id": "new", "events": [{"recordingId": "new"}]}
         self.assertTrue(recovered(before, after))
         with self.assertRaisesRegex(RuntimeError, "restarted"):
             recovered(before, {**after, "page_token": "fresh-page"})
