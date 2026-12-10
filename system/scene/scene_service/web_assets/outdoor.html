@@ -237,7 +237,13 @@ ${a?`<h3>${esc(a.name)}</h3><div class="od-fields"><span>${esc(t('dock.pos'))}</
   else if(command==='apply'){await request('/api/outdoor/apply_merge',{preview_id:merge.preview_id,decisions,choices});merge=null}
   else if(command==='save'){const id=$('#od-name').value.trim();await request('/api/maps/save',{map_id:id,map_type:'outdoor'});saved=id;mapName=null}
   else if(command==='load-saved'){await request('/api/maps/load',{map_id:saved,map_type:'outdoor'});mode='view';saved=null}
-  else if(command==='plan'){const m=snapshot();route=await request('/api/outdoor/plan_route',{map_id:m.map_id,version:m.version,goal,blocked_road_ids:blocked,...(start?{start}:{})});requestId=crypto.randomUUID().replaceAll('-','')}
+  else if(command==='plan'){
+   const bytes=crypto.getRandomValues(new Uint8Array(16));
+   const id=Array.from(bytes,byte=>byte.toString(16).padStart(2,'0')).join('');
+   const m=snapshot();
+   route=await request('/api/outdoor/plan_route',{map_id:m.map_id,version:m.version,goal,blocked_road_ids:blocked,...(start?{start}:{})});
+   requestId=id;
+  }
   else if(command==='execute'){if(!route)return;if(!confirm(tr('confirmExecute')))return;const result=await request('/api/outdoor/execute',{preview_id:route.preview_id,request_id:requestId});route=result.route}
   else if(command==='cancel-task'){await request('/api/outdoor/cancel',{run_id:state.navigation.task.task_id})}
   else if(command==='select-start'){selectStart=true;return}
