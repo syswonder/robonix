@@ -30,7 +30,6 @@ from urllib.parse import quote
 from typing import Any, Optional
 
 from starlette.applications import Starlette
-from starlette.exceptions import HTTPException
 from starlette.staticfiles import StaticFiles
 from starlette.responses import (HTMLResponse, JSONResponse,
                                  PlainTextResponse, RedirectResponse,
@@ -51,19 +50,6 @@ from .state import ObjectRegistry
 
 # Page markup, styles and scripts, read once at import.
 _ASSET_DIR = Path(__file__).resolve().parent / "web_assets"
-
-
-class _ExtensionlessJs(StaticFiles):
-    """StaticFiles that also answers `foo` with `foo.js`: the rerun viewer
-    bundle imports `./re_viewer` without an extension, as bundlers allow."""
-
-    async def get_response(self, path: str, scope):
-        try:
-            return await super().get_response(path, scope)
-        except HTTPException as missing:
-            if missing.status_code != 404 or Path(path).suffix:
-                raise
-            return await super().get_response(path + ".js", scope)
 
 
 def _asset(name: str) -> str:
@@ -1810,7 +1796,7 @@ def make_app(*, registry: ObjectRegistry,
 
     routes = [
         Mount("/assets/rerun",
-              app=_ExtensionlessJs(directory=RERUN_VIEWER_DIR, check_dir=False),
+              app=StaticFiles(directory=RERUN_VIEWER_DIR, check_dir=False),
               name="rerun-assets"),
         Route("/", index, methods=["GET"]),
         Route("/cost", cost_page, methods=["GET"]),
