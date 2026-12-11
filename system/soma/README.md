@@ -6,6 +6,17 @@ Soma preserves the self-description as raw YAML and URDF for consumers. It also 
 
 ## Config
 
+When the deployment selects `system.chronos.core.reference.kind: ros_time`, Soma subscribes to Chronos through Atlas. In this mode joint, gripper and odometry samples age from their reference time at receipt in Soma. A paused clock preserves freshness, and a new generation discards old observations. Linux deployments keep using Unix sample timestamps, including the gripper acquisition stamp when supplied. Snapshot publication uses wall time and health-primitive leases use steady time.
+
+Install `robonix-chronos-clock` in the Python environment that runs the ROS reader. The reader reports its interpreter if the import fails. To build, install and check the binding for a native reader:
+
+```bash
+uv venv --seed --python /usr/bin/python3 --system-site-packages /tmp/soma-reader-venv
+bash system/soma/scripts/build.sh /tmp/soma-reader-venv/bin/python
+```
+
+Source ROS and set `system.soma.runtime_reader_command` in the deployment manifest to `["/tmp/soma-reader-venv/bin/python", "-u", "{script}", "{config}"]`. Use the Python version supported by the ROS installation. A container reader needs the binding in its own image. Webots's `sim/start.sh` prepares the wheel before building the simulator image. When running Compose directly, first run `bash examples/webots/sim/build_chronos_wheel.sh` on a host with the image's architecture. Container commands using `docker exec` need `-i` so Soma can signal shutdown by closing the reader's stdin.
+
 Soma v2 uses a flat, four-key schema. Every field is required.
 
 ```yaml
@@ -267,7 +278,7 @@ Soma uses Atlas `connect_channel` for its startup Driver and primitive health st
 
 When a launched primitive builds a ROS 2 message overlay under `rbnx-build/codegen/ros2_idl/install` (for example `gripper/msg/GripperState`), Soma prepends that overlay to the runtime reader's environment automatically. This applies to the default reader command only. A `runtime_reader_command` that goes through `docker exec` starts the reader in another environment, so pass `-e PYTHONPATH -e LD_LIBRARY_PATH -e AMENT_PREFIX_PATH` yourself and mount the package directory at the same path inside the container.
 
-Gripper freshness is measured from `GripperState.stamp` when the provider sets it, and from the time Soma received the message when `stamp` is `(0, 0)`.
+With the Linux reference, Soma measures gripper freshness from `GripperState.stamp` when the provider sets it and from the reader's receipt time when the stamp is `(0, 0)`. With a ROS reference, Soma uses its reference time at receipt.
 
 The gripper projection belongs to the ROS runtime-state fallback. While a health primitive holds the snapshot lease, `GetHealth` returns that primitive's snapshot and does not include `grasp_state` or `motion_state`; the fallback resumes when the lease expires.
 
