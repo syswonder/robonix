@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib
+import os
 import threading
 import time
 
@@ -39,6 +40,19 @@ def raw_response(message):
                          always_print_fields_with_no_presence=True)
 
 
+def _max_receive_message_bytes():
+    raw = os.environ.get("ROBONIX_GRPC_MAX_RECEIVE_MESSAGE_BYTES")
+    if raw is None:
+        return None
+    try:
+        limit = int(raw.strip())
+    except ValueError:
+        limit = 0
+    if not 1 <= limit <= 2**31 - 1:
+        raise ValueError("ROBONIX_GRPC_MAX_RECEIVE_MESSAGE_BYTES must be an integer from 1 to 2147483647")
+    return limit
+
+
 class _Grpc:
     """Reuse the connection while each RPC owns its request and response state."""
 
@@ -55,6 +69,9 @@ class _Grpc:
         input_cls, output_cls, self.method, route = binding(ch.params, execution.descriptor.mode)
         execution.binding = (input_cls, output_cls)
         options = [("grpc.enable_http_proxy", 0)]
+        limit = _max_receive_message_bytes()
+        if limit is not None:
+            options.append(("grpc.max_receive_message_length", limit))
         if ch.endpoint.startswith("https://"):
             self.connection = grpc.secure_channel(ch.endpoint[8:], grpc.ssl_channel_credentials(), options=options)
         else:

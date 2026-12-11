@@ -82,6 +82,27 @@ class ChannelLimitTest(unittest.TestCase):
                 self.assertEqual(self.limit(value), 1024)
 
 
+class GrpcReceiveLimitTest(unittest.TestCase):
+    def limit(self, value):
+        from robonix_api.channel_grpc import _max_receive_message_bytes
+        env = {} if value is None else {"ROBONIX_GRPC_MAX_RECEIVE_MESSAGE_BYTES": value}
+        with mock.patch.dict(os.environ, env, clear=False):
+            if value is None:
+                os.environ.pop("ROBONIX_GRPC_MAX_RECEIVE_MESSAGE_BYTES", None)
+            return _max_receive_message_bytes()
+
+    def test_default_and_override(self):
+        self.assertIsNone(self.limit(None))
+        self.assertEqual(self.limit("1"), 1)
+        self.assertEqual(self.limit(" 8388608 "), 8388608)
+        self.assertEqual(self.limit(str(2**31 - 1)), 2**31 - 1)
+
+    def test_invalid_values_are_rejected(self):
+        for value in ("", "   ", "abc", "0", "-1", str(2**31)):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                self.limit(value)
+
+
 @unittest.skipUnless((ROOT / "target/debug/robonix-atlas").exists(), "build Atlas and codegen first")
 class ChannelTest(unittest.TestCase):
     @classmethod
@@ -181,7 +202,7 @@ class ChannelTest(unittest.TestCase):
         from robonix_api.atlas_types import GrpcParams
         import robonix_contracts_pb2 as contracts
         from robonix_api.lifecycle import contract_id_to_pascal
-        for cid in (ECHO, NAV, NAV + "/status", NAV + "/cancel",
+        for cid in (ECHO, NAV, NAV + "/status", NAV + "/cancel", "robonix/primitive/camera/rgb",
                     "robonix/service/speech/tts_stream", "robonix/service/speech/wake_word",
                     "robonix/service/speech/asr_stream", "robonix/primitive/audio/mic", "robonix/primitive/audio/speaker"):
             service = contracts.DESCRIPTOR.services_by_name[contract_id_to_pascal(cid)]
@@ -192,6 +213,24 @@ class ChannelTest(unittest.TestCase):
     def grpc_channel(self, cid=ECHO):
         self.start_grpc()
         return self.connect(cid, provider="grpc-test", transport=Transport.GRPC)
+
+    def test_grpc_camera_frame_receive_limit(self):
+        contract = "robonix/primitive/camera/rgb"
+        self.configure(stream_count=1)
+        with mock.patch.dict(os.environ):
+            os.environ.pop("ROBONIX_GRPC_MAX_RECEIVE_MESSAGE_BYTES", None)
+            with self.grpc_channel(contract) as channel:
+                with self.assertRaisesRegex(RuntimeError, "Received message larger than max"):
+                    list(channel.call({}, timeout=5))
+            before = set(self.atlas.inspect()["channels"])
+            os.environ["ROBONIX_GRPC_MAX_RECEIVE_MESSAGE_BYTES"] = "0"
+            with self.assertRaisesRegex(ValueError, "ROBONIX_GRPC_MAX_RECEIVE_MESSAGE_BYTES"):
+                self.grpc_channel(contract)
+            self.assertEqual(set(self.atlas.inspect()["channels"]), before)
+            os.environ["ROBONIX_GRPC_MAX_RECEIVE_MESSAGE_BYTES"] = str(8 * 1024 * 1024)
+            with self.grpc_channel(contract) as channel:
+                frame, = list(channel.call({}, timeout=5))
+                self.assertEqual(len(frame.data), 1920 * 1080 * 3)
 
     def test_native_provider_input_stream_via_atlas(self):
         from google.protobuf.empty_pb2 import Empty

@@ -159,6 +159,11 @@ response, subject to the streaming forms below. These methods are synchronous;
 asyncio callers should use a worker thread. MCP sessions share a client-owned
 event loop and connect directly to providers without shell proxy settings.
 
+Python gRPC channels accept up to 4 MiB per incoming message by default.
+For uncompressed 1080p `rgb8` camera frames, set
+`ROBONIX_GRPC_MAX_RECEIVE_MESSAGE_BYTES=8388608` in the consumer process
+before opening the channel. The value is a byte count from 1 to 2147483647.
+
 An async capability allows one active execution per Channel. Start another
 after `status()` confirms that the current one reached a terminal state.
 `status()` and `cancel()` resolve companion capabilities and

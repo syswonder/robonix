@@ -46,7 +46,10 @@ class LauncherTests(unittest.TestCase):
             "id": "local", "provider": "test", "model": "local",
             "base_url": "http://127.0.0.1:8000/v1", "api_key_env": "MODEL_AUTH",
         }
-        result = self._run({"models": [model, {**model, "id": "other"}]})
+        result = self._run(
+            {"models": [model, {**model, "id": "other"}]},
+            ROBONIX_GRPC_MAX_RECEIVE_MESSAGE_BYTES="8388608",
+        )
         self.assertEqual(result.returncode, 0, result.stderr)
         data = json.loads(result.stdout)
         env = data["env"]
@@ -54,6 +57,7 @@ class LauncherTests(unittest.TestCase):
         self.assertEqual(env["ROBONIX_LLM_KEY_ENVS"], "MODEL_AUTH")
         self.assertEqual(env["RBNX_BOOT_ID"], "test-boot")
         self.assertEqual(env["ROBONIX_LLM_METRICS_DIR"], "/tmp/llm-metrics")
+        self.assertEqual(env["ROBONIX_GRPC_MAX_RECEIVE_MESSAGE_BYTES"], "8388608")
         self.assertEqual(env["RBNX_INSTANCE_NAME"], "probe")
         self.assertEqual(env["ROS_DOMAIN_ID"], "31")
         self.assertEqual(env["SCENE_DUALMAP_SAM_WEIGHTS"], "/models/sam.pt")
