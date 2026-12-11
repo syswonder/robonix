@@ -327,40 +327,40 @@ components:
 | `urdf_joint` | string | no | URDF joint represented by this component. |
 | `exports` | array | yes | Provider-grouped capabilities attached to this component. Use `[]` when none are attached. |
 | `components` | array | no | Child components. |
-| `state` | object | no | Runtime-state calibration for this component, such as a gripper joint's open position. |
 
-### Runtime chassis and gripper state
+### Runtime chassis, arm, and gripper state
 
-Soma reads live state through standard primitive capabilities; it does not
-depend on a task skill. A mobile-base component should export
-`robonix/primitive/chassis/odom`. Soma reports linear speed, angular speed, and
-`moving` from that provider's odometry.
+Soma reads live state through standard ROS 2 primitive capabilities discovered
+in Atlas; it does not depend on a task skill:
 
-An arm component should export `robonix/primitive/arm/joint_states`. A gripper
-below that arm may define its open-position calibration:
+- `robonix/primitive/chassis/odom`: produces `body/chassis/<provider_id>` plus
+  `linear_speed`, `angular_speed`, and `moving` metrics.
+- `robonix/primitive/arm/joint_states`: produces `body/arm/<provider_id>` and
+  its joint actuator positions.
+- `robonix/primitive/gripper/state`: produces `body/gripper/<provider_id>`,
+  records `opening_width_m` in `ActuatorState.position` (`VALID` when
+  `opening_width_valid` is true and fresh, `UNAVAILABLE` when invalid), and
+  emits `grasp_state` and `motion_state` metrics (`UNAVAILABLE` when `UNKNOWN`).
 
-```yaml
-- id: arm
-  type: manipulator
-  exports:
-    - provider_id: arm_controller
-      capabilities:
-        - { path: robonix/primitive/arm/joint_states, description: "Read arm and gripper joints." }
-  components:
-    - id: gripper
-      type: parallel_jaw_gripper
-      state:
-        joint_name: gripper
-        open_position_m: 0.080
-        open_tolerance_m: 0.003
-      exports: []
-```
+When a launched primitive builds a ROS 2 message overlay under
+`rbnx-build/codegen/ros2_idl/install` (for example `gripper/msg/GripperState`),
+Soma prepends that overlay to the runtime reader's environment automatically.
+This applies to the default reader command only. A `runtime_reader_command` that
+goes through `docker exec` starts the reader in another environment, so pass
+`-e PYTHONPATH -e LD_LIBRARY_PATH -e AMENT_PREFIX_PATH` yourself and mount the
+package directory at the same path inside the container.
 
-`joint_name` must match the incoming JointState name. Measure
-`open_position_m` from an empty, fully open gripper; choose
-`open_tolerance_m` from its feedback noise. Soma reports an open gripper when
-the measured position is within that tolerance and otherwise reports it as
-partially closed or likely holding.
+Gripper freshness is measured from `GripperState.stamp` when the provider sets
+it, and from the time Soma received the message when `stamp` is `(0, 0)`.
+
+The gripper projection belongs to the ROS runtime-state fallback. While a health
+primitive holds the snapshot lease, `GetHealth` returns that primitive's snapshot
+and does not include `grasp_state` or `motion_state`; the fallback resumes when
+the lease expires.
+
+A `state:` block on a component (`joint_name`, `open_position_m`,
+`open_tolerance_m`) is no longer read. Soma logs a warning when it loads one;
+publish the gripper through `robonix/primitive/gripper/state` instead.
 
 ### Description
 

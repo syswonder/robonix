@@ -25,6 +25,10 @@ capabilities:
     transport: mcp
   - name: robonix/system/scene/list_regions
     transport: mcp
+  - name: robonix/system/scene/list_outdoor_targets
+    transport: mcp
+  - name: robonix/system/scene/resolve_outdoor_target
+    transport: mcp
   - name: robonix/system/scene/goal_near
     transport: mcp
   - name: robonix/system/scene/goal_region

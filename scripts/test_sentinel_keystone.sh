@@ -224,7 +224,6 @@ wait_for_port "$PILOT_ADDR" "$PILOT_PID"
 "$LIAISON_BIN" \
   --atlas "$ATLAS_ADDR" \
   --listen "$LIAISON_ADDR" \
-  --pilot-endpoint "$PILOT_ADDR" \
   --require-keystone true \
   --keystone-endpoint "$KEYSTONE_ADDR" \
   >"$LIAISON_LOG" 2>&1 &

@@ -22,15 +22,6 @@ activity, path blockage, the first blocked point, path update causes and counts,
 heading error, waypoint distance, route deviation, and time waiting for a path.
 Stale data and stairs sections with obstacle avoidance disabled are labelled.
 
-The `/cam` page controls preview frame rate, image width and JPEG quality.
-These settings are saved in the browser and affect browser traffic; camera
-capture and robot topic publishing keep their deployment settings. Width is
-capped at the source size and height follows its aspect ratio. The page shows
-observed new frames and received payload KB/s, including duplicate frames.
-Defaults are 2 fps, 640 px wide and JPEG quality 75. The existing `/api/camera`
-endpoint accepts `fps` (0.2–5), `width` (0 or 160–1920) and `quality` (40–95).
-Omitting quality keeps the original PNG response; depth previews stay PNG.
-
 ## What's inside
 
 ```
@@ -807,9 +798,9 @@ Hugging Face mirror endpoint (default `https://hf-mirror.com`); the canonical
 | `VLM_REASONING_EFFORT` | `` (unset) | opt-in, forwarded to all scene VLM/LLM calls (relation inference + VLM perception): `minimal`\|`low`\|`medium`\|`high`. **Unset → the field is omitted**, so non-reasoning models and strict endpoints are unaffected. Set `minimal` (= no thinking) to keep a reasoning `VLM_MODEL` (e.g. `doubao-seed-2-1-pro`) answering in ~2 s instead of timing out |
 | `SCENE_PROFILE` | `lite` | perception profile when the manifest does not set `perception.profile` (`lite` / `full` / `annotate`) |
 | `SCENE_PERCEPTION_BACKEND` | `concept_graphs` | perception backend when the manifest does not set `perception.backend` (`concept_graphs` / `dualmap`) |
-| `SCENE_DUALMAP_CLASSES` | (unset) | host file with one YOLO-World class name per line for the DualMap backend; `start.sh` mounts it read-only. The manifest's `perception.dualmap.classes` list takes precedence |
+| `SCENE_DUALMAP_CLASSES` | (unset) | host file with one YOLO-World class name per line for the DualMap backend; `start.sh` mounts it read-only. The manifest's `perception.dualmap.classes` list takes precedence. The AIBOX NPU bundle ships one as `classes.txt` next to the graphs, and the split deployment points this variable there |
 | `SCENE_DUALMAP_ROOT` | `/opt/dualmap` | DualMap checkout inside the container (`docker/Dockerfile.dualmap` puts it there) |
-| `SCENE_DUALMAP_NPU_DIR` | (unset) | enables the AIBOX RKNPU3 path; the directory must contain the YOLO-World, MobileSAM encoder and decoder, and CLIP image RKNN graphs listed in the `Scene NPU models` section of `examples/webots-aibox/README.md` |
+| `SCENE_DUALMAP_NPU_DIR` | (unset) | enables the AIBOX RKNPU3 path; the directory must contain the YOLO-World, MobileSAM encoder and decoder, and CLIP image RKNN graphs plus `npu_meta.json` and `classes.txt`, as listed in the `Scene NPU models` section of `examples/webots-aibox/README.md` |
 | `SCENE_DUALMAP_CLIP_WEIGHTS` | required for NPU mode | OpenAI ViT-B/32 checkpoint for the CPU text tower |
 | `ROBONIX_SCENE_IMAGE` | `robonix-scene` | image `start.sh` runs; use `robonix-scene-dualmap` for the DualMap backend |
 
@@ -991,10 +982,6 @@ For native ROS manual annotation without perception models, build with `bash scr
 
 Camera and Logs are shared by the Indoor and Outdoor tabs. Their links preserve `map_type` across navigation and editor frames; Outdoor hides the indoor 3D/2D viewer links. Switching pages never loads a map.
 
-Camera uses the existing Atlas/ROS RGB-D preview by default. To reuse a locally running four-camera viewer, set Scene `camera_viewer_port` to its loopback HTTP port (for example `8080`). Scene forwards its page, snapshots, camera status, battery and image settings through `/camera-viewer/` on the same Scene origin. This compatibility input starts no driver and provides no perception/model inference. Unset it or use `0` for the standard ROS camera preview.
-
-To keep the standard camera preview and show battery status from that local viewer, set `camera_battery_port: 8080` instead. Battery status refreshes every five seconds; unavailable or stale readings are labelled explicitly. The battery display is disabled by default.
-
 ### Outdoor reference execution
 
 `outdoor_navigation` optionally configures the deployed `outdoor_nav.scene.SceneNavigation`
@@ -1022,14 +1009,15 @@ under the deployment policy, then restore it on flat sections. Capture and resum
 are refused during active navigation. These integrations require field validation.
 
 
-### 室外定位状态与代价地图
+### Outdoor localization and costmaps
 
-室外页面顶部显示 IMU 采样/姿态龄期、串口状态、定位与航向来源及最近 20 条中断/恢复事件。
-采样恢复不表示姿态精度已恢复；这些信息不改变导航准入条件。事件在定位服务内存中记录，重启清空。
-「代价地图」沿用 outdoorNav `b3798b8` 的单图叠加：全局紫色、局部青色，转换到 map 坐标显示，支持图层开关、定位山猫、全图和鼠标浏览。
-顶部默认仅显示定位、IMU 和导航核心状态，其余数据与事件通过“详细信息”展开。
-数据超过 3 秒标注过期，过期坐标变换不用于绘制。仅打开标签页时每秒刷新，采集中也可查看。
-代价地图由导航服务通过 Atlas 能力 `robonix/service/navigation_outdoor/costmap` 提供，
-Scene 经 `outdoor_navigation` 直接读取，不需要额外配置地址。
+The outdoor page shows IMU sample and attitude ages, serial status, localization and heading sources,
+and up to 20 recent interruption or recovery events. The localization service holds these events in
+memory. A resumed input stream does not establish heading accuracy or change navigation readiness.
+
+The costmap tab overlays the global and local costmaps in `map` coordinates and refreshes once a second
+while open. Scene marks data older than three seconds as stale and omits overlays that need a stale
+transform. The navigation service exports `robonix/service/navigation_outdoor/costmap`. Scene reads
+the snapshots through the configured `outdoor_navigation` integration.
 
 Outdoor Details shows live IMU yaw, RTK solution and receiver accuracy, fused 2σ uncertainty, and X/Y in the loaded map frame. Stale or unavailable measurements appear as unknown. The map library can rename a map for display without changing its ID, version, or localization reference. Outdoor maps are saved from the capture/merge page.

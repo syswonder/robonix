@@ -1,8 +1,9 @@
 # robonix-executor
 
 Executes Pilot's RTDL plans: validates input, schedules `sequence` / `parallel`
-nodes, evaluates `if` / `repeat` / `while`, and runs each `do` capability call. External calls resolve through Atlas
-and use MCP; builtin capabilities run in-process.
+nodes, evaluates `if` / `repeat` / `while`, and runs each `do` capability call.
+External plan calls use MCP through Atlas `connect_channel`. Builtin
+capabilities run in-process.
 
 ## Build and run
 

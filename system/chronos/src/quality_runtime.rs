@@ -71,6 +71,13 @@ impl QualityRuntime {
         self.with_chronos(|chronos| chronos.models_snapshot())?
     }
 
+    /// Copy both publication views under the same owner lock without sampling.
+    pub(crate) fn publication_snapshots(
+        &self,
+    ) -> Result<(ClockQualitySnapshot, Option<ClockModelsSnapshot>), ChronosRuntimeError> {
+        self.with_chronos(|chronos| Ok((chronos.quality_snapshot(), chronos.models_snapshot()?)))?
+    }
+
     /// Return the validated configuration owned by the running Chronos.
     pub fn config(&self) -> Result<crate::config::CoreConfig, ChronosRuntimeError> {
         self.with_chronos(|chronos| chronos.config().clone())
@@ -89,6 +96,28 @@ impl QualityRuntime {
     /// Capture an opaque observation token at message ingress.
     pub fn snapshot(&self) -> Result<ObservationSnapshot, ChronosRuntimeError> {
         self.with_chronos(|chronos| chronos.snapshot())?
+    }
+
+    /// Sample ingress without waiting behind fitting; callers reject a busy owner.
+    pub(crate) fn try_observation_snapshot(
+        &self,
+    ) -> Result<Option<ObservationSnapshot>, ChronosRuntimeError> {
+        if self.worker_failed.load(Ordering::Acquire) {
+            return Err(ChronosRuntimeError::QualityStatePoisoned);
+        }
+        let mut chronos = match self.chronos.try_lock() {
+            Ok(chronos) => chronos,
+            Err(std::sync::TryLockError::WouldBlock) => return Ok(None),
+            Err(std::sync::TryLockError::Poisoned(_)) => {
+                return Err(ChronosRuntimeError::QualityStatePoisoned);
+            }
+        };
+        if self.worker_failed.load(Ordering::Acquire) {
+            return Err(ChronosRuntimeError::QualityStatePoisoned);
+        }
+        let result = chronos.snapshot();
+        *recover_write_lock(&self.latest_status) = chronos.latest_quality_status();
+        result.map(Some)
     }
 
     /// Pair a device timestamp with a clock read taken by this call.
@@ -379,6 +408,19 @@ fn recover_write_lock<T>(lock: &RwLock<T>) -> std::sync::RwLockWriteGuard<'_, T>
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    /// Busy core sampling refuses to pair an observation at a later reference time.
+    fn ingress_snapshot_does_not_wait_for_core() {
+        let config = crate::ChronosConfig::from_yaml(
+            "chronos:\n  core:\n    reference:\n      kind: linux_system\n",
+        )
+        .unwrap();
+        let runtime = super::QualityRuntime::start(crate::Chronos::new(config).unwrap()).unwrap();
+        let locked = runtime.chronos.lock().unwrap();
+        assert!(runtime.try_observation_snapshot().unwrap().is_none());
+        drop(locked);
+        assert!(runtime.try_observation_snapshot().unwrap().is_some());
+    }
 
     use std::thread;
 

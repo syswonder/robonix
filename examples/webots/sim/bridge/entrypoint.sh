@@ -124,6 +124,49 @@ start_zenoh_router() {
     return 1
   fi
   export ZENOH_ROUTER_CHECK_ATTEMPTS="${ZENOH_ROUTER_CHECK_ATTEMPTS:-20}"
+  # rmw_zenoh_cpp sessions advertise loopback-only locators by default
+  # (shipped template: listen tcp/localhost:0, connect localhost:7447) —
+  # remote peers can never reach those. A container-level ZENOH_SESSION_
+  # CONFIG_URI points every session — including `docker exec`'d drivers —
+  # at one config file written here BEFORE any ROS process starts: the
+  # ROS_DISTRO default template, with mode / listen endpoints / scouting
+  # multicast interface replaced and multicast scouting ENABLED when
+  # ROBONIX_ZENOH_MODE and ROBONIX_ZENOH_LISTEN are set (split deployment
+  # on a dedicated link, e.g. USB NCM; the shipped ROS default disables
+  # multicast scouting entirely). The rmw_zenohd router is an entrypoint
+  # child: it pins the same scouting interface/enabled so it HEARS scouts;
+  # its listen stays at the image default (all interfaces :7447).
+  CFG_DIR="/opt/ros/${ROS_DISTRO:-humble}/share/rmw_zenoh_cpp/config"
+  cp "$CFG_DIR/DEFAULT_RMW_ZENOH_SESSION_CONFIG.json5" /tmp/robonix_session_config.json5
+  SCOUT_IFACE=""
+  if [ -n "${ROBONIX_ZENOH_LISTEN:-}" ]; then
+    # `if !` guards the assignment: under set -e a bare failing command
+    # substitution would kill the entrypoint before the explicit abort below.
+    if ! SCOUT_IFACE="$(python3 /zenoh_scouting_iface.py "${ROBONIX_ZENOH_LISTEN}")"; then
+      SCOUT_IFACE=""
+    fi
+    if [ -z "$SCOUT_IFACE" ]; then
+      # The operator asked for split deployment; continuing on the loopback
+      # default would leave it unreachable with nothing but a WARN in the logs.
+      echo "[entrypoint] no interface owns ${ROBONIX_ZENOH_LISTEN}" >&2
+      return 1
+    fi
+  fi
+  if [ -n "$SCOUT_IFACE" ]; then
+    # This container owns rmw_zenohd, so its sessions are peers of the local
+    # router — unlike system/scene, whose configure_zenoh_session defaults the
+    # same ROBONIX_ZENOH_MODE knob to client because it connects to a router
+    # owned elsewhere (ROBONIX_ZENOH_ROUTER).
+    MODE="${ROBONIX_ZENOH_MODE:-peer}"
+    # Loud failure (set -e) is intended: a half-pinned config would break
+    # split-deploy connectivity silently, which is worse than not starting.
+    python3 /zenoh_pin_config.py session "$ROBONIX_ZENOH_LISTEN" "$MODE" "$SCOUT_IFACE"
+    cp "$CFG_DIR/DEFAULT_RMW_ZENOH_ROUTER_CONFIG.json5" /tmp/robonix_router_config.json5
+    python3 /zenoh_pin_config.py router "$SCOUT_IFACE"
+    export ZENOH_SESSION_CONFIG_URI=/tmp/robonix_session_config.json5
+    export ZENOH_ROUTER_CONFIG_URI=/tmp/robonix_router_config.json5
+    echo "[entrypoint] zenoh pinned: mode=$MODE listen=${ROBONIX_ZENOH_LISTEN} scouting_iface=$SCOUT_IFACE"
+  fi
   "$router_bin" >/tmp/rmw_zenohd.log 2>&1 &
   ZENOH_ROUTER_PID=$!
   echo "[entrypoint] rmw_zenohd pid=${ZENOH_ROUTER_PID}"
@@ -134,12 +177,7 @@ start_zenoh_router() {
       tail -80 /tmp/rmw_zenohd.log 2>&1 || true
       return 1
     fi
-    if python3 - <<PY >/dev/null 2>&1
-import socket
-with socket.create_connection(("127.0.0.1", 7447), timeout=0.2):
-    pass
-PY
-    then
+    if python3 /zenoh_router_ready.py; then
       echo "[entrypoint] rmw_zenohd listening on tcp/127.0.0.1:7447"
       return 0
     fi

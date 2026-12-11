@@ -2,8 +2,11 @@
 """Scene's outdoor map facade; geometry stays in its map service."""
 import asyncio
 from collections import OrderedDict
+import hashlib
 import json
 import logging
+from tempfile import NamedTemporaryFile
+import threading
 import time
 import uuid
 
@@ -11,6 +14,11 @@ from starlette.responses import HTMLResponse, JSONResponse
 from starlette.routing import Route
 
 from . import satellite as satellite_tiles
+from .geometry import point_in_polygon
+from .outdoor_semantics import representative, route_candidates, targets
+
+
+_SATELLITE_CACHE_LIMIT = 16
 
 
 class OutdoorScene:
@@ -19,13 +27,15 @@ class OutdoorScene:
         self.registry, self.lock, self.hold = registry, lock, hold
         self.navigation = navigation
         self.previews = OrderedDict()
+        self._satellite_lock = threading.Lock()
+        self._satellite_request = asyncio.Lock()
         self.startup_map_loaded = False
 
     async def load_latest_on_startup(self):
-        """启动时选最近保存的实采地图；成功后不再自动切图。"""
+        """Load the newest recorded map once at startup."""
         if self.startup_map_loaded:
             return
-        # 保留混合部署中用户选择的室内地图。
+        # Respect the selected indoor map in a mixed deployment.
         if self.binding.get("map_type") == "indoor":
             self.startup_map_loaded = True
             return
@@ -36,7 +46,7 @@ class OutdoorScene:
             maps = [m for m in listing.get("maps", [])
                     if m.get("map_type") == "outdoor" and m.get("spatial_ok", True)]
             if not maps:
-                self.hold["reason"] = "没有已保存的室外地图，请先采样并保存"
+                self.hold["reason"] = "No saved outdoor map. Record and save a map first."
                 return
             sampled = [m for m in maps if m.get("recordings")]
             candidates = sampled or [m for m in maps if m.get("map_id") != "example-campus"] or maps
@@ -45,7 +55,7 @@ class OutdoorScene:
             if result.status_code != 200:
                 raise ValueError(json.loads(result.body).get("detail", "Map loading failed"))
             self.startup_map_loaded = True
-            logging.getLogger(__name__).info("自动加载室外地图：%s", latest["map_id"])
+            logging.getLogger(__name__).info("Loaded outdoor map at startup: %s", latest["map_id"])
 
     async def idle(self):
         state = await asyncio.to_thread(self.clients.outdoor, "status")
@@ -60,7 +70,7 @@ class OutdoorScene:
         if self.navigation and self.navigation.execution_enabled:
             nav = await asyncio.to_thread(self.navigation.status)
             if nav.get('heading_calibration', {}).get('active'):
-                raise ValueError('请先停止航向校准')
+                raise ValueError('Stop heading calibration first')
             task = nav.get("task") or {}
             if task.get("state") in ("accepted","planning","navigating","replanning","canceling"):
                 raise ValueError("Cancel navigation and confirm stop before changing maps")
@@ -167,47 +177,89 @@ class OutdoorScene:
                     for a in (self.annotations.list_json() if matches and self.annotations else []) if a["kind"]=="poi"],
             annotations=self.annotations.list_json() if matches and self.annotations else []))
 
-    def _satellite_payload(self, snapshot):
-        """Stitched satellite image for a snapshot, cached per map version.
+    def _satellite_cache_dir(self):
+        base = self.meta.base_dir.resolve()
+        cache_dir = (base / "satellite").resolve()
+        if cache_dir.parent != base or cache_dir.name != "satellite":
+            raise OSError("Satellite cache directory is outside the map metadata directory")
+        return cache_dir
 
-        The cache lives next to the map sidecars in the persisted meta
-        directory, so it survives restarts and browser changes; a re-recorded
-        map (new version) fetches fresh tiles on the next click.
-        """
-        roads = (snapshot.get("network") or {}).get("roads") or []
-        points = [p for r in roads for p in r.get("points", []) if "x" in p and "y" in p]
-        if not points:
-            raise ValueError("The outdoor map has no route points yet")
-        map_id = snapshot.get("map_id") or "map"
-        version = snapshot.get("version") or 0
-        if self.meta is not None:
-            cache_dir = self.meta.base_dir / "satellite"
-            cache_dir.mkdir(parents=True, exist_ok=True)
-            path = cache_dir / f"{map_id}__{version}.json"
-            if path.exists():
+    @staticmethod
+    def _satellite_key(value):
+        return hashlib.sha256(json.dumps(value).encode("utf-8")).hexdigest()
+
+    def _satellite_payload(self, snapshot):
+        with self._satellite_lock:
+            roads = (snapshot.get("network") or {}).get("roads") or []
+            points = [p for road in roads for p in road.get("points", [])]
+            if not points:
+                raise ValueError("The outdoor map has no route points yet")
+            cache_path = None
+            if self.meta is not None:
+                map_key = self._satellite_key(snapshot.get("map_id"))
+                version_key = self._satellite_key(snapshot.get("version"))
+                cache_dir = self._satellite_cache_dir()
+                cache_path = cache_dir / f"{map_key}__{version_key}.json"
+                if cache_path.is_symlink() or cache_path.resolve().parent != cache_dir:
+                    raise OSError("Satellite cache path is outside the cache directory")
                 try:
-                    cached = json.loads(path.read_text())
+                    cached = json.loads(cache_path.read_text(encoding="utf-8"))
+                    if isinstance(cached, dict) and {"image", "x", "y_top", "width", "height"} <= cached.keys():
+                        cache_path.touch()
+                        return {**cached, "cached": True}
                 except (OSError, ValueError):
-                    cached = None
-                if cached and cached.get("map_id") == map_id and cached.get("version") == version:
-                    return {**cached, "cached": True}
-        payload = satellite_tiles.stitch(snapshot.get("origin_wgs84"), points)
-        if self.meta is not None:
-            with open(path, "w") as file:
-                json.dump({**payload, "map_id": map_id, "version": version}, file)
-        return {**payload, "cached": False}
+                    pass
+            payload = satellite_tiles.stitch(snapshot.get("origin_wgs84"), points)
+            if cache_path is not None:
+                cache_dir.mkdir(parents=True, exist_ok=True)
+                with NamedTemporaryFile(dir=cache_dir, delete=False) as file:
+                    temporary = cache_dir / file.name
+                try:
+                    temporary.write_text(json.dumps(payload), encoding="utf-8")
+                    temporary.replace(cache_path)
+                finally:
+                    temporary.unlink(missing_ok=True)
+                entries = sorted(
+                    (entry for entry in cache_dir.glob("*.json") if entry != cache_path and not entry.is_symlink()
+                     and entry.is_file()),
+                    key=lambda entry: entry.stat().st_mtime_ns,
+                    reverse=True,
+                )
+                for entry in entries[_SATELLITE_CACHE_LIMIT - 1:]:
+                    entry.unlink(missing_ok=True)
+            return {**payload, "cached": False}
+
+    def _delete_satellite_cache(self, map_id):
+        with self._satellite_lock:
+            cache_dir = self._satellite_cache_dir()
+            key = self._satellite_key(map_id)
+            for entry in cache_dir.glob(f"{key}__*.json"):
+                entry.unlink(missing_ok=True)
+            # Older cache filenames included the ID directly.
+            for entry in cache_dir.glob("*.json"):
+                if not entry.name.startswith(f"{map_id}__") or entry.is_symlink() or not entry.is_file():
+                    continue
+                try:
+                    payload = json.loads(entry.read_text(encoding="utf-8"))
+                    if isinstance(payload, dict) and payload.get("map_id") == map_id:
+                        entry.unlink(missing_ok=True)
+                except (OSError, ValueError):
+                    continue
 
     async def satellite(self, request):
-        snapshot = await asyncio.to_thread(self.clients.outdoor, "get_map")
-        if not snapshot.get("ok"):
-            return JSONResponse({"ok": False, "detail": snapshot.get("detail", "Outdoor map unavailable")}, status_code=503)
-        try:
-            result = await asyncio.to_thread(self._satellite_payload, snapshot)
-            return JSONResponse({"ok": True, "cached": result["cached"], "image": result["image"],
-                                 "x": result["x"], "y_top": result["y_top"],
-                                 "width": result["width"], "height": result["height"]})
-        except (ValueError, OSError) as error:
-            return JSONResponse({"ok": False, "detail": str(error)}, status_code=502)
+        if self._satellite_request.locked():
+            return JSONResponse({"ok": False, "detail": "Satellite imagery is already being prepared"}, status_code=503)
+        async with self._satellite_request:
+            snapshot = await asyncio.to_thread(self.clients.outdoor, "get_map")
+            if not snapshot.get("ok"):
+                return JSONResponse({"ok": False, "detail": snapshot.get("detail", "Outdoor map unavailable")}, status_code=503)
+            try:
+                result = await asyncio.to_thread(self._satellite_payload, snapshot)
+                return JSONResponse({"ok": True, "cached": result["cached"], "image": result["image"],
+                                     "x": result["x"], "y_top": result["y_top"],
+                                     "width": result["width"], "height": result["height"]})
+            except (ValueError, OSError) as error:
+                return JSONResponse({"ok": False, "detail": str(error)}, status_code=502)
 
     async def operation(self, request):
         op = request.path_params["op"]
@@ -220,11 +272,11 @@ class OutdoorScene:
             async with self.lock:
                 if op == 'heading-calibration':
                     if not self.navigation:
-                        raise ValueError('此部署未启用航向校准')
+                        raise ValueError('Heading calibration is disabled in this deployment')
                     if body.get('action') in ('prepare', 'start'):
                         mapping = await asyncio.to_thread(self.clients.outdoor, 'status')
                         if not mapping.get('ok') or (mapping.get('session') or {}).get('state') in ('recording', 'paused'):
-                            raise ValueError('请先结束地图采集')
+                            raise ValueError('Finish map capture first')
                     result = await asyncio.to_thread(self.navigation.calibrate_heading, body)
                 elif op == "chassis":
                     if not self.navigation:
@@ -291,6 +343,74 @@ class OutdoorScene:
         accepted = await asyncio.to_thread(self.navigation.submit_reference,route,body.get("request_id"),source)
         return {"ok":True,**accepted,"route":{**route,**accepted,"preview_id":token}}
 
+    async def _semantic_map(self):
+        if self.binding.get("map_type") != "outdoor" or self.hold.get("reason"):
+            raise ValueError("Load a saved outdoor route map in Scene")
+        snapshot = await asyncio.to_thread(self.clients.outdoor, "get_map")
+        if not snapshot.get("ok") or any(
+            snapshot.get(key) != self.binding.get(key) for key in ("map_id", "version")
+        ):
+            raise ValueError("The loaded outdoor map has changed")
+        annotations = (self.annotations.list_json()
+                       if self.annotations and self.annotations.map_id == snapshot["map_id"] else [])
+        return snapshot, targets(snapshot, annotations)
+
+    async def list_outdoor_targets(self):
+        await self.synchronize()
+        async with self.lock:
+            snapshot, available = await self._semantic_map()
+            result = []
+            for target_id, value in available.items():
+                point = representative(value)
+                x, y = point if point is not None else (0., 0.)
+                result.append(dict(target_id=target_id, name=value["name"], kind=value["kind"],
+                                   enabled=value["enabled"] and point is not None,
+                                   position_known=point is not None, x=x, y=y))
+            pose = None
+            if self.navigation:
+                try:
+                    nav = await asyncio.to_thread(self.navigation.status)
+                    if nav.get("coordinate_reference_matches_map"):
+                        sample = nav.get("pose") or {}
+                        if 0 <= sample.get("age_s", 99.) < 1.:
+                            pose = sample
+                except Exception as error:
+                    logging.getLogger(__name__).debug("Outdoor pose unavailable: %s", error)
+            return dict(map_id=snapshot["map_id"], map_version=snapshot["version"], targets=result,
+                        robot_pose_known=pose is not None, robot_x=pose["x"] if pose else 0.,
+                        robot_y=pose["y"] if pose else 0.)
+
+    async def resolve_outdoor_target(self, map_id, map_version, target_id):
+        if not self.navigation:
+            raise ValueError("Outdoor execution is not configured")
+        await self.synchronize()
+        async with self.lock:
+            snapshot, available = await self._semantic_map()
+            if (map_id, map_version) != (snapshot["map_id"], snapshot["version"]):
+                raise ValueError("The outdoor map has changed. Read its targets again.")
+            target = available.get(target_id)
+            if not target or not target["enabled"]:
+                raise ValueError("Select a current, enabled outdoor map target")
+            await self.idle()
+            nav = await asyncio.to_thread(self.navigation.status)
+            if not nav.get("ready") or not nav.get("pose"):
+                raise ValueError("Navigation is not ready: " + str(nav.get("not_ready_reasons", [])))
+            start = {key: nav["pose"][key] for key in ("x", "y")}
+            failure = "The target has no measured road inside it"
+            for x, y in route_candidates(target, snapshot)[:8]:
+                route = await asyncio.to_thread(self.clients.outdoor, "plan_route", {
+                    "map_id": map_id, "version": map_version, "start": start, "goal": {"x": x, "y": y},
+                })
+                if not route.get("ok"):
+                    failure = route.get("detail") or "Route planning failed"
+                    continue
+                goal = route["goal"]
+                if target["kind"] == "region" and not point_in_polygon(goal["x"], goal["y"], target["points"]):
+                    failure = "The planned goal falls outside the selected outdoor region"
+                    continue
+                return await asyncio.to_thread(self.navigation.reference_request, route, uuid.uuid4().hex)
+            raise ValueError(failure)
+
     async def save(self, map_id, body):
         await self.idle()
         snapshot = await asyncio.to_thread(self.clients.outdoor, "get_map", {"draft": True})
@@ -336,6 +456,7 @@ class OutdoorScene:
                 self.annotations.delete_map(map_id)
             if self.meta:
                 self.meta.delete(map_id)
+                await asyncio.to_thread(self._delete_satellite_cache, map_id)
         return JSONResponse(result, status_code=200 if result.get("ok") else 409)
 
     def routes(self, page):

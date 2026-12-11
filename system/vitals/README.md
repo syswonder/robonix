@@ -3,8 +3,13 @@
 Monitors robot onboard health (CPU/GPU/NVMe temperature, voltage) and body (joint motors), evaluates thresholds, and reports via gRPC.
 
 Vitals consumes the unified health stream (`SomaHealthSnapshot`) from Soma
-(real or mock). If Soma is not ready yet, Vitals keeps serving and retries the
-stream connection in the background.
+(real or mock). It keeps serving while it waits for Soma. By default, Vitals
+discovers Soma through Atlas and uses `connect_channel` for the stream. It
+closes the Channel when the stream ends or Vitals shuts down. Set
+`--soma-endpoint` to connect directly to a configured endpoint.
+
+Vitals uses `connect_channel` for the startup Driver handshake and each
+module health poll of Pilot and Executor.
 
 Time reads use the in-process `robonix-chronos-clock` library and need no Chronos
 daemon. Snapshot publication, module health, and mock Soma retain separate

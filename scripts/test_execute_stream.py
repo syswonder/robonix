@@ -309,9 +309,9 @@ async def check(pilot_address):
     ), observed
     print("PASS: delayed VLM opening retries the same request once and finishes")
 
-    for failed_mode, session, expected_attempts in [
-        ("silent", "silent-open", 2),
-        ("stalled", "stalled-stream", 1),
+    for failed_mode, session, expected_attempts, expected_error in [
+        ("silent", "silent-open", 2, "open VLM chat stream: no response within"),
+        ("stalled", "stalled-stream", 1, "VLM stream idle timeout"),
     ]:
         mode = failed_mode
         start = len(requests)
@@ -319,7 +319,7 @@ async def check(pilot_address):
             await consume(session, session, "timeout-test")
         except grpc.aio.AioRpcError as error:
             assert error.code() == grpc.StatusCode.INTERNAL, error
-            assert "timeout" in error.details() or "deadline" in error.details(), error
+            assert expected_error in error.details(), error
         else:
             raise AssertionError(f"{failed_mode} unexpectedly finished")
         assert len(requests) - start == expected_attempts, requests[start:]

@@ -16,7 +16,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         std::fs::remove_dir_all(&selected)?;
     }
     std::fs::create_dir_all(&selected)?;
-    for name in ["quality.v1.toml", "reference_time.v1.toml"] {
+    for name in [
+        "quality.v1.toml",
+        "reference_time.v1.toml",
+        "conversion_models.v1.toml",
+        "observe_device_timestamp.v1.toml",
+    ] {
         std::fs::copy(contracts.join(name), selected.join(name))?;
     }
     std::fs::copy(&driver, selected.join("driver.v1.toml"))?;
@@ -26,7 +31,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("cargo:rerun-if-changed=build.rs");
     let mut resolver = msg_parser::MsgResolver::new(std::slice::from_ref(&idl_root))?;
     // Resolving the selected messages recursively avoids requiring unrelated IDL.
-    resolver.resolve_named_type("chronos", "ClockQualitySnapshot", None)?;
+    for name in ["ClockQualitySnapshot", "ClockModelsSnapshot"] {
+        resolver.resolve_named_type("chronos", name, None)?;
+    }
     let srvs = contract_gen::collect_referenced_srvs(&selected)?;
     for (package, name) in &srvs {
         resolver.resolve_srv(package, name)?;

@@ -21,6 +21,7 @@ from typing import Any, Optional
 
 from .capabilities import DUALMAP_KEYS
 from .cg_export import export_map_objects
+from ..text_embedding_cache import get_text_embedding_cache
 from .perception_concept_graphs import (
     ConceptGraphsDetector,
     _depth_msg_to_metres,
@@ -818,12 +819,25 @@ class DualMapDetector(ConceptGraphsDetector):
         try:
             if self._engines is not None:
                 return self._engines.embed_text(texts).tolist()
+
+            clip_cfg = getattr(getattr(self._dm, "cfg", None), "clip", None)
+            weights_path = getattr(clip_cfg, "pretrained", None)
+            if not weights_path:
+                weights_path = os.environ.get("SCENE_DUALMAP_CLIP_WEIGHTS")
+            cache = get_text_embedding_cache(weights_path)
+
             import torch
-            tok = self._dm.clip_tokenizer(list(texts)).to(self._device)
-            with torch.no_grad():
-                feats = self._dm.clip_model.encode_text(tok)
-                feats = feats / feats.norm(dim=-1, keepdim=True).clamp_min(1e-6)
-            return feats.detach().cpu().tolist()
+
+            def encode_missing(prompts: list[str]):
+                tok = self._dm.clip_tokenizer(prompts).to(self._device)
+                with torch.no_grad():
+                    feats = self._dm.clip_model.encode_text(tok)
+                    feats = feats / feats.norm(dim=-1, keepdim=True).clamp_min(1e-6)
+                return feats.detach().cpu().numpy()
+
+            if cache is None:
+                return encode_missing(texts).tolist()
+            return cache.encode(texts, encode_missing).tolist()
         except Exception as e:  # noqa: BLE001
             if not self._embed_warned:
                 log.warning("[scene-dualmap] embed_text failed (text queries/persistence get no vectors): %s", e)

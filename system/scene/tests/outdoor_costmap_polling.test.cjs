@@ -24,13 +24,15 @@ function panel() {
       return new Promise((resolve, reject) => {
         pending.set(key, ok => {
           pending.delete(key);
-          if(ok) resolve({ok:true, json:async () => ({image:'frame'})});
+          if(ok) resolve({ok:true, json:async () => ({origin:{x:0,y:0,yaw:0},width:10,height:10,resolution:.1,age_s:0,image:'data:image/png;base64,AAAA'})});
           else reject(new Error('offline'));
         });
         signal.addEventListener('abort', () => pending.get(key)?.(false), {once:true});
       });
     }});
-  const ui = window.createOutdoorCostmaps(element(), key => key);
+  const svgNode = (tag, attrs) => ({tag, attrs, classList:{add() {}, toggle() {}}, setAttribute() {},
+    addEventListener() {}, append() {}, replaceChildren() {}, hidden:false, clientWidth:0, clientHeight:0});
+  const ui = window.createOutdoorCostmaps(element(), key => key, svgNode);
   ui.setActive(true);
   const flush = () => new Promise(resolve => setImmediate(resolve));
   return {ui, requests, pending,

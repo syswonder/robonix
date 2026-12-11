@@ -1848,6 +1848,21 @@ async def _run_active(config: dict) -> None:
         task.add_done_callback(_log_bg_task_exit)
         bg_tasks.append(task)
 
+    outdoor_scene = None
+    map_providers = config.get("map_providers") or {}
+    if map_providers.get("outdoor"):
+        from .map_clients import MapClients
+        from .outdoor import OutdoorScene
+
+        navigation = None
+        if config.get("outdoor_navigation"):
+            from outdoor_nav.scene import SceneNavigation
+            navigation = SceneNavigation(**config["outdoor_navigation"])
+        outdoor_scene = OutdoorScene(MapClients(map_providers), live_binding, anno_store, map_meta,
+                                     registry, map_ops_lock, semantic_hold, navigation)
+        spawn(outdoor_scene.watch(), "scene-outdoor-map")
+    mcp_tools.attach_outdoor_scene(outdoor_scene)
+
     if web_port > 0:
         if rerun_sink is not None:
             if not rerun_sink.available:  # the map pages say the same
@@ -1908,8 +1923,7 @@ async def _run_active(config: dict) -> None:
             object_views=object_views,
             map_providers=config.get("map_providers"),
             outdoor_navigation=config.get("outdoor_navigation"),
-            camera_viewer_port=config.get("camera_viewer_port", 0),
-            camera_battery_port=config.get("camera_battery_port", 0),
+            outdoor_scene=outdoor_scene,
         )
         web_uv = uvicorn.Config(
             app=web_app,
@@ -1942,6 +1956,7 @@ async def _run_active(config: dict) -> None:
 
     await _wait_for_lifecycle_event(_lifecycle.shutdown_requested)
     log.info("shutdown requested; tearing down")
+    mcp_tools.attach_outdoor_scene(None)
 
     # SHUTDOWN is acknowledged only once every task, socket and lock is gone.
     await close_scene_runtime_resources(

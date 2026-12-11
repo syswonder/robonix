@@ -78,7 +78,7 @@ where
     let (mut client, path) = client(&channel).await?;
     let response = client
         .unary(
-            tonic::Request::new(request),
+            channel.grpc_request(request),
             path,
             tonic_prost::ProstCodec::<Req, Res>::default(),
         )
@@ -86,7 +86,7 @@ where
         .into_inner();
     // A decoded synchronous response confirms completion before business interpretation.
     if !channel.is_async() {
-        channel.execution.progress.lock().unwrap().terminal = true;
+        channel.mark_terminal();
     }
     let (accepted, run_id) = C::execution(&response)?;
     channel.complete(accepted, run_id);
@@ -102,15 +102,22 @@ where
     Req: Message + Default + 'static,
     Res: Message + Default + 'static,
 {
-    let (mut client, path) = client(&channel).await?;
-    let response = client
-        .server_streaming(
-            tonic::Request::new(request),
-            path,
-            tonic_prost::ProstCodec::<Req, Res>::default(),
-        )
-        .await?;
-    Ok(responses(channel, response.into_inner()))
+    let response: Result<_> = async {
+        let (mut client, path) = client(&channel).await?;
+        Ok(client
+            .server_streaming(
+                channel.grpc_request(request),
+                path,
+                tonic_prost::ProstCodec::<Req, Res>::default(),
+            )
+            .await?
+            .into_inner())
+    }
+    .await;
+    if response.is_err() {
+        channel.mark_terminal();
+    }
+    Ok(responses(channel, response?, None))
 }
 
 pub async fn client_stream<C, Req, Res>(channel: Channel<C>, request: Messages<Req>) -> Result<Res>
@@ -120,10 +127,10 @@ where
     Res: Message + Default + 'static,
 {
     let (mut client, path) = client(&channel).await?;
-    let request = requests(&channel, request);
+    let (request, _stop_requests) = requests(&channel, request);
     let response = client
         .client_streaming(
-            tonic::Request::new(request),
+            channel.grpc_request(request),
             path,
             tonic_prost::ProstCodec::<Req, Res>::default(),
         )
@@ -143,67 +150,82 @@ where
     Res: Message + Default + 'static,
 {
     let (mut client, path) = client(&channel).await?;
-    let request = requests(&channel, request);
+    let (request, stop_requests) = requests(&channel, request);
     let response = client
         .streaming(
-            tonic::Request::new(request),
+            channel.grpc_request(request),
             path,
             tonic_prost::ProstCodec::<Req, Res>::default(),
         )
         .await?;
-    Ok(responses(channel, response.into_inner()))
+    Ok(responses(
+        channel,
+        response.into_inner(),
+        Some(stop_requests),
+    ))
 }
 
 fn requests<C: ChannelContract, T: Send + 'static>(
     channel: &Channel<C>,
     input: Messages<T>,
-) -> Messages<T> {
+) -> (Messages<T>, tokio::sync::watch::Sender<()>) {
     let stop = channel.execution.stop_stream.subscribe();
-    Box::pin(futures_util::stream::unfold(
-        (input, stop),
-        |(mut input, mut stop)| async move {
+    let (stop_requests, finished) = tokio::sync::watch::channel(());
+    let permit = channel.call_permit.clone();
+    let stream = futures_util::stream::unfold(
+        (input, stop, finished, permit),
+        |(mut input, mut stop, mut finished, permit)| async move {
             if *stop.borrow() {
                 return None;
             }
             let message = tokio::select! {
+                biased;
                 _ = stop.changed() => return None,
+                _ = finished.changed() => return None,
                 message = input.next() => message?,
             };
-            Some((message, (input, stop)))
+            Some((message, (input, stop, finished, permit)))
         },
-    ))
+    );
+    (Box::pin(stream), stop_requests)
 }
 
 fn responses<C: ChannelContract, T: Message + Default + 'static>(
     channel: Channel<C>,
     mut input: tonic::Streaming<T>,
+    stop_requests: Option<tokio::sync::watch::Sender<()>>,
 ) -> Messages<Result<T>> {
     let (sender, receiver) = tokio::sync::mpsc::channel(16);
+    // Keep the stop receiver registered as ownership moves to the worker.
+    let mut stop = channel.execution.stop_stream.subscribe();
     tokio::spawn(async move {
-        let mut stop = channel.execution.stop_stream.subscribe();
-        loop {
-            let message = match input.message().await {
-                Ok(Some(message)) => message,
-                Ok(None) => {
-                    channel.execution.progress.lock().unwrap().terminal = true;
-                    return;
-                }
-                Err(error) => {
-                    let error = channel.retained(&format!("gRPC stream failed: {error}"));
-                    tokio::select! {
-                        _ = stop.changed() => {},
-                        _ = sender.send(Err(error)) => {},
-                    }
-                    return;
-                }
-            };
-            if !*stop.borrow() && !sender.is_closed() {
-                tokio::select! {
-                    _ = stop.changed() => {},
-                    _ = sender.send(Ok(message)) => {},
+        let forward = async {
+            while let Some(message) = input.message().await? {
+                if sender.send(Ok(message)).await.is_err() {
+                    break;
                 }
             }
+            Ok(())
+        };
+        let result: Result<(), tonic::Status> = tokio::select! {
+            biased;
+            _ = stop.wait_for(|stopping| *stopping) => Ok(()),
+            _ = sender.closed() => Ok(()),
+            result = forward => result,
+        };
+        drop(input);
+        drop(stop_requests);
+        channel.mark_terminal();
+        // Release the response worker's permit before exposing a terminal error or EOF.
+        drop(channel);
+        if let Err(status) = result {
+            tokio::select! {
+                biased;
+                _ = stop.wait_for(|stopping| *stopping) => {},
+                _ = sender.send(Err(status.into())) => {},
+            }
         }
+        drop(stop);
     });
     Box::pin(tokio_stream::wrappers::ReceiverStream::new(receiver))
 }

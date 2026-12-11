@@ -193,6 +193,34 @@ class ChannelTest(unittest.TestCase):
         self.start_grpc()
         return self.connect(cid, provider="grpc-test", transport=Transport.GRPC)
 
+    def test_native_provider_input_stream_via_atlas(self):
+        from google.protobuf.empty_pb2 import Empty
+        from robonix_api import Primitive
+
+        self.start_grpc()
+        contract = "robonix/primitive/audio/speaker"
+        received = []
+        with mock.patch("robonix_api.capability.ATLAS", self.atlas), \
+             mock.patch("robonix_api._lifecycle_internal.ATLAS", self.atlas), \
+             mock.patch("robonix_api.scribe_logger.install_stdlib_bridge"), \
+             mock.patch.dict(os.environ, {"ROBONIX_PROVIDER_BIND_HOST": "127.0.0.1",
+                                          "ROBONIX_ADVERTISE_HOST": "127.0.0.1"}):
+            provider = Primitive(id="native-speaker", namespace="robonix/primitive/audio")
+
+            @provider.grpc(contract)
+            def speaker(requests):
+                received.extend(chunk.sequence for chunk in requests)
+                return Empty()
+
+            try:
+                provider.bootstrap()
+                with self.connect(contract, provider.id, Transport.GRPC) as channel:
+                    channel.call(iter([{"sequence": 1}, {"sequence": 2}]), timeout=3)
+                self.assertEqual(received, [1, 2])
+            finally:
+                provider._stopping.set()
+                provider._teardown()
+
     def test_grpc_calls_and_execution_lifetime(self):
         from google.protobuf.message import Message
         with self.grpc_channel() as channel:
@@ -201,14 +229,19 @@ class ChannelTest(unittest.TestCase):
                 channel.call(42)
             self.assertIsInstance(channel.call(GetMode_Request()), Message)
             self.assertEqual(channel.raw_response["mode"], "mapping")
-            with self.assertRaisesRegex(RuntimeError, "only one"):
-                channel.call({})
+            self.assertEqual(channel.call({}).mode, "mapping")
         with self.grpc_channel(NAV) as channel:
             self.assertTrue(channel.call({}).accepted)
             self.assertEqual(channel.run_id, "grpc-run")
             self.assertEqual(channel.status().state, "RUNNING")
+            with self.assertRaisesRegex(RuntimeError, "active execution"):
+                channel.call({})
             self.assertTrue(channel.cancel().accepted)
             self.assertEqual(channel.status().state, "CANCELED")
+            self.configure(run_id="grpc-next")
+            self.assertTrue(channel.call({}).accepted)
+            self.assertEqual(channel.run_id, "grpc-next")
+        self.configure()
         channel = self.grpc_channel(NAV)
         channel.call({})
         self.configure(status_error=True)
@@ -219,19 +252,26 @@ class ChannelTest(unittest.TestCase):
         channel.status()
         channel.close()
         channel = self.grpc_channel()
-        self.configure(delay=0.2)
-        with self.assertRaisesRegex(RuntimeError, "retained"):
+        self.configure(block_unary=True)
+        with self.assertRaisesRegex(RuntimeError, "timed out"):
             channel.call({}, timeout=0.01)
+        with self.assertRaisesRegex(RuntimeError, "active call"):
+            channel.call({}, timeout=0.2)
         self.assertIs(self.atlas.get_channel(channel.channel_id), channel)
+        pending = channel._execution.protocol.active_call
+        self.configure(block_unary=True, release_unary=True)
+        self.assertTrue(pending.done.wait(2))
+        self.assertEqual(channel.call({}, timeout=2).mode, "mapping")
         channel.close(timeout=2)
         self.assertFalse(self.channel_exists(channel))
         self.configure(grpc_error=True)
         channel = self.grpc_channel()
         with self.assertRaisesRegex(RuntimeError, "downstream chassis busy"):
             channel.call({})
-        with self.assertRaisesRegex(RuntimeError, "unconfirmed"):
-            channel.close(timeout=0)
-        self.assertTrue(self.channel_exists(channel))
+        self.configure()
+        self.assertEqual(channel.call({}).mode, "mapping")
+        channel.close()
+        self.assertFalse(self.channel_exists(channel))
 
     def test_grpc_setup_binding_failure_releases_allocation(self):
         from robonix_api.atlas_types import GrpcParams
@@ -246,10 +286,22 @@ class ChannelTest(unittest.TestCase):
         self.assertEqual(set(self.atlas.inspect()["channels"]), before)
 
     def test_grpc_stream_shapes_and_close(self):
-        with self.grpc_channel("robonix/service/speech/tts_stream") as channel:
-            rows = list(channel.call({"text": "hello"}))
+        self.configure(endless_stream="idle")
+        contract = "robonix/service/speech/tts_stream"
+        with self.grpc_channel(contract) as channel, self.grpc_channel(contract) as other:
+            first = channel.call({"text": "hello"})
+            self.assertEqual(next(first).chunk.sequence, 0)
+            with self.assertRaisesRegex(RuntimeError, "active call"):
+                channel.call({"text": "overlap"})
+            second = other.call({"text": "parallel"})
+            self.assertEqual(next(second).chunk.sequence, 0)
+            first.close()
+            second.close()
+            self.configure()
+            rows = list(channel.call({}))
             self.assertEqual([x.chunk.sequence for x in rows], [0, 1, 2])
             self.assertEqual(rows[0].chunk.data, b"\x01\x02")
+            self.assertEqual([x.chunk.sequence for x in channel.call({})], [0, 1, 2])
         with self.grpc_channel("robonix/service/speech/wake_word") as channel:
             from audio_pb2 import AudioChunk
             self.assertEqual(channel.call(iter([AudioChunk(sequence=4), {"sequence": 7}])).keyword, "[4, 7]")
@@ -264,8 +316,6 @@ class ChannelTest(unittest.TestCase):
         channel = self.grpc_channel("robonix/service/speech/tts_stream")
         rows = channel.call({})
         next(rows)
-        with self.assertRaisesRegex(RuntimeError, "unconfirmed"):
-            channel.close(timeout=0.01)
         channel.close(timeout=2)
         self.assertFalse(self.channel_exists(channel))
 
@@ -303,13 +353,15 @@ class ChannelTest(unittest.TestCase):
         try:
             self.assertEqual(channel.call(source()).keyword, "early")
             self.assertTrue(entered.is_set())
+            with self.assertRaisesRegex(RuntimeError, "active call"):
+                channel.call(iter([{"sequence": 3}]))
             with self.assertRaisesRegex(RuntimeError, "iterator is still blocked"):
                 channel.close(timeout=0.01)
             self.assertIs(self.atlas.get_channel(channel.channel_id), channel)
         finally:
             release.set()
         for _ in range(100):
-            if not channel._execution.protocol.source_active.is_set():
+            if channel._execution.protocol.active_call is None:
                 break
             time.sleep(0.01)
         channel.close()
@@ -387,6 +439,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     def test_rust_grpc_channels(self):
         self.start_grpc()
+        self.control.with_suffix(".grpc-trace").unlink(missing_ok=True)
         project = self.work / "rust-grpc"
         env = self.prepare_rust_bindings(project, ROOT / "capabilities")
         (project / "tests").mkdir()
@@ -508,8 +561,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 raw = channel.raw_response
                 raw["mode"] = "changed"
                 self.assertEqual(channel.raw_response["mode"], "mapping")
-                with self.assertRaisesRegex(RuntimeError, "only one"):
-                    channel.call({})
+                self.assertEqual(channel.call({}).mode, "mapping")
             self.assertFalse(self.channel_exists(channel))
             channel.close()
         with self.atlas.connect_capability(consumer_id="old", provider_id="channel-test",
@@ -604,7 +656,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         with concurrent.futures.ThreadPoolExecutor() as pool:
             call = pool.submit(channel.call, {})
             time.sleep(0.05)
-            with self.assertRaisesRegex(RuntimeError, "only one"):
+            with self.assertRaisesRegex(RuntimeError, "active execution"):
                 channel.call({})
             call.result(timeout=5)
         channel.close()
@@ -666,6 +718,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         f"--python_out={self.work / 'types'}", f"--grpc_python_out={self.work / 'types'}",
                         *map(str, proto.glob("*.proto"))], check=True, stderr=subprocess.DEVNULL)
         import executor_pb2
+        import module_health_pb2
         import pilot_pb2
         import robonix_contracts_pb2_grpc as contracts
         port = free_port()
@@ -676,6 +729,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         try:
             wait_port(process, port)
             with grpc.insecure_channel(f"127.0.0.1:{port}", options=[("grpc.enable_http_proxy", 0)]) as wire:
+                health = contracts.RobonixSystemExecutorGetHealthStub(wire)
+                deadline = time.monotonic() + 5
+                while True:
+                    report = health.GetModuleHealth(module_health_pb2.GetModuleHealth_Request(), timeout=1)
+                    if report.report.module.state == "active":
+                        break
+                    self.assertLess(time.monotonic(), deadline, "Executor did not become active")
+                    time.sleep(0.02)
                 execute = contracts.RobonixSystemExecutorExecuteStub(wire)
                 control = contracts.RobonixSystemExecutorControlPlanStub(wire)
 

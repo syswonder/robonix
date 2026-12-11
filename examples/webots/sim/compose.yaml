@@ -68,6 +68,14 @@ services:
       WEBOTS_WARMUP_SEC: "${WEBOTS_WARMUP_SEC:-25}"
       # This simulator owns rmw_zenohd; all Webots-side ROS nodes must use it.
       RMW_IMPLEMENTATION: "rmw_zenoh_cpp"
+      # Split-deploy: pin every rmw_zenoh_cpp session's advertised listen
+      # address via bridge/entrypoint.sh (loopback-only locators are
+      # unreachable for remote peers). Empty = image default behavior.
+      ROBONIX_ZENOH_LISTEN: "${ROBONIX_ZENOH_LISTEN:-}"
+      ROBONIX_ZENOH_MODE: "${ROBONIX_ZENOH_MODE:-}"
+      # Fixed path written by bridge/entrypoint.sh BEFORE any ROS process
+      # starts; docker exec'd drivers inherit it at container level.
+      ZENOH_SESSION_CONFIG_URI: /tmp/robonix_session_config.json5
       # Package sources and generated stubs are bind-mounted from the host.
       # Do not leave root-owned __pycache__ directories there when drivers run
       # through docker exec; those files otherwise make the next clean build

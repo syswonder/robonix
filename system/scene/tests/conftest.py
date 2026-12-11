@@ -17,7 +17,6 @@ import os
 import sys
 
 import pytest
-from starlette.testclient import TestClient
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SCENE_ROOT = os.path.dirname(HERE)
@@ -26,16 +25,17 @@ REPO_ROOT = os.path.dirname(os.path.dirname(SCENE_ROOT))
 sys.path.insert(0, SCENE_ROOT)
 sys.path.insert(0, os.path.join(REPO_ROOT, "pylib", "robonix-api"))
 
-from scene_service.annotations import AnnotationStore  # noqa: E402
-from scene_service.map_meta import MapMetaStore  # noqa: E402
-from scene_service.state.object_registry import ObjectRegistry  # noqa: E402
-from scene_service.web import make_app  # noqa: E402
-
-
 @pytest.fixture
 def scene(tmp_path, monkeypatch):
     """TestClient over the app with one indoor and one outdoor map provider."""
+    from starlette.testclient import TestClient
+
     from scene_service import map_clients
+    from scene_service.annotations import AnnotationStore
+    from scene_service.map_meta import MapMetaStore
+    from scene_service.state.object_registry import ObjectRegistry
+    from scene_service.web import make_app
+
     snapshot = dict(
         map_id="outside",
         version="v1",

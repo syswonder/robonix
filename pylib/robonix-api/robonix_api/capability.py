@@ -74,7 +74,7 @@ _MODE_TRANSPORT_OK = {
 }
 
 
-def _provider_bind_host(value: str | None = None) -> str:
+def provider_bind_host(value: str | None = None) -> str:
     """Return the validated IPv4 address used by provider gRPC servers."""
     raw = (
         os.environ.get("ROBONIX_PROVIDER_BIND_HOST", "0.0.0.0")
@@ -120,7 +120,7 @@ def _resolve_provider_id(default_id: str) -> str:
     return instance_id
 
 
-def _mcp_loopback_allowed_hosts(bind_host: str) -> list[str]:
+def mcp_loopback_allowed_hosts(bind_host: str) -> list[str]:
     """Return exact/wildcard Host values accepted by a loopback MCP server."""
 
     if not ipaddress.ip_address(bind_host).is_loopback:
@@ -166,7 +166,7 @@ class _ProviderBase:
         self.namespace = namespace.strip("/")
         if not self.namespace:
             raise ValueError("namespace must be non-empty")
-        self._bind_host = _provider_bind_host()
+        self._bind_host = provider_bind_host()
 
         # Locate pkg_root from the caller's frame if not given.
         if pkg_root is None:
@@ -602,14 +602,19 @@ class _ProviderBase:
 
     # -- Layer 2: provides_mcp decorator -----------------------------------
 
-    def provides_mcp(self, contract_id: str, *, description: str = ""):
+    def provides_mcp(self, contract_id: str, *, description: str = "", aliases: tuple[str, ...] = ()):
         """Register an MCP tool bound to `contract_id`. The MCP-server-
         side tool name is the contract_id's leaf segment — same value
         executor's dispatch derives — so there is no overridable
         `name=`. The natural-language description is taken from the
         wrapped function's docstring unless `description=` is passed
-        explicitly."""
+        explicitly. Aliases declare the same tool and input schema under other
+        contract IDs with the same MCP leaf."""
+        if any(alias.rsplit("/", 1)[-1] != contract_id.rsplit("/", 1)[-1] for alias in aliases):
+            raise ValueError("MCP aliases must have the same tool name")
         self._check_mode("mcp", contract_id)
+        for alias in aliases:
+            self._check_mode("mcp", alias)
         self._ensure_mcp_app()
 
         def decorator(fn):
@@ -623,6 +628,7 @@ class _ProviderBase:
             # else empty (consumer falls back to contract default).
             desc = description.strip() or (fn.__doc__ or "").strip()
             fn._robonix_description = desc  # type: ignore[attr-defined]
+            fn._robonix_mcp_aliases = aliases  # type: ignore[attr-defined]
             self._mcp_handlers.append(fn)
             return fn
 
@@ -651,7 +657,7 @@ class _ProviderBase:
             host=self._bind_host,
             transport_security=TransportSecuritySettings(
                 enable_dns_rebinding_protection=protect_loopback,
-                allowed_hosts=_mcp_loopback_allowed_hosts(self._bind_host),
+                allowed_hosts=mcp_loopback_allowed_hosts(self._bind_host),
             ),
         )
 
@@ -760,12 +766,11 @@ class _ProviderBase:
             self._set_state(LifecycleState.REGISTERED)
 
         # 2. gRPC server
-        import grpc
         import robonix_contracts_pb2_grpc as contracts_grpc  # type: ignore
         import lifecycle_pb2  # type: ignore
-        from concurrent import futures
+        from ._grpc_server import create_provider_server
 
-        server = grpc.server(futures.ThreadPoolExecutor(max_workers=8))
+        server = create_provider_server(stream_workers=8)
 
         # 2a. Driver lifecycle servicer. Omitted manifests are the canonical
         # shared selection: current rbnx exports the shared ID and a distinct
@@ -876,7 +881,8 @@ class _ProviderBase:
                 f"[{self.id}] failed to declare required lifecycle Driver "
                 f"'{driver_contract_id}' with Atlas; provider startup cannot continue"
             ) from e
-        for contract_id, service_name, method, desc in user_grpc_decls:
+        for contract_id, base, method, desc in user_grpc_decls:
+            service_name, route = generated_grpc_metadata(base, method)
             try:
                 self.declare_capability(
                     contract_id=contract_id,
@@ -885,7 +891,7 @@ class _ProviderBase:
                     params=GrpcParams(
                         proto_file="robonix_contracts.proto",
                         service_name=service_name,
-                        method=method,
+                        method=route,
                     ),
                     description=desc,
                 )
@@ -937,16 +943,11 @@ class _ProviderBase:
                 if input_cls is not None
                 else {"type": "object", "properties": {}, "required": []}
             )
-            try:
-                self.declare_capability(
-                    contract_id=cid,
-                    endpoint=endpoint,
-                    transport=Transport.MCP,
-                    params=McpParams(input_schema_json=schema_json),
-                    description=description,
-                )
-            except Exception as e:  # noqa: BLE001
-                log.warning("declare mcp %s failed: %s", cid, e)
+            for contract_id in (cid, *getattr(fn, "_robonix_mcp_aliases", ())):
+                try:
+                    self.declare_mcp(contract_id, endpoint, schema_json, description)
+                except Exception as e:  # noqa: BLE001
+                    log.warning("declare mcp %s failed: %s", contract_id, e)
 
     def _shutdown_after_driver_response(self) -> None:
         """Stop the provider only after Driver(SHUTDOWN) has replied."""

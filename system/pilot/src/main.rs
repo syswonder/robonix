@@ -19,6 +19,7 @@
 //   3. Serves RobonixSystemPilot on `listen`. Executor address is discovered
 //      through atlas at every Stream RPC, not configured statically.
 
+mod channel;
 mod discovery;
 // Pilot shares Executor's expression grammar for admission.
 #[allow(dead_code)]

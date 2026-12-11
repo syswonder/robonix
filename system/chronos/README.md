@@ -1,6 +1,6 @@
 # Chronos
 
-The Linux `robonix-chronos` daemon publishes cached reference-time and clock-quality snapshots over gRPC. It registers with Atlas and uses the shared Driver lifecycle. Clients discover the contracts, connect with generated stubs and send an empty request to start a server stream. Each stream starts with the latest cached snapshot; slow readers receive current values instead of an unbounded history.
+The `robonix-chronos` Linux daemon exposes `quality`, `conversion_models` and `reference_time` snapshot streams, the `observe_device_timestamp` RPC, and the shared Driver lifecycle. Discover contracts through Atlas and connect with generated stubs. Streams start from the latest cache; slow consumers receive current values instead of an unbounded backlog.
 
 Fitted rates outside the signed coefficient range are rejected, including a floating-point rate that rounds to the exclusive upper boundary.
 
@@ -14,10 +14,16 @@ Outlier checks include the configured drift allowance over steady time since the
 
 `QualityRuntime::start(chronos)` runs periodic quality evaluation on an owned worker. Read failures retain historical diagnostics and mark data unavailable; recovery clears the failure. Call `stop()` to join the worker. The library does not require Atlas, gRPC or ROS.
 
-Start Atlas, then run `cargo run -p robonix-chronos -- --atlas 127.0.0.1:50051 --listen 127.0.0.1:50094`. `--config` loads Chronos YAML and `--config-json` supplies inline configuration. `--provider-id`, `--log`, and `ROBONIX_ATLAS` select identity, logging and discovery. Linux reference is supported; ROS input and automatic collection are explicitly rejected at activation. Device models remain available through the independent in-process library.
+Start Atlas, then run `cargo run -p robonix-chronos -- --atlas 127.0.0.1:50051 --listen 127.0.0.1:50094`. `--config` loads Chronos YAML and `--config-json` supplies inline configuration. `--provider-id`, `--log`, and `ROBONIX_ATLAS` select identity, logging and discovery. Linux system time is the default reference. Submit device timestamps over gRPC to fit and stream conversion models. Chronos rejects `collect_observations: true` at activation.
+
+Select `core.reference.kind: ros_time` to follow ROS `/clock`. The reader needs an environment with `rclpy` and `rosgraph_msgs`. Chronos runs it with `python3` by default. To use another interpreter, set `reference_reader_command` in the process startup configuration and use `{script}` for Chronos's temporary script path. A container command must be able to read that same path or run a copy of `reference_ros.py` already installed inside the container. Keep stdin attached with `docker exec -i` so daemon exit stops the reader.
+
+The reference stream accepts zero and holds the last sample while the publisher is present and simulation pauses. The reader marks the clock unavailable when it detects publisher loss. Recovery after detected loss or a backward jump starts a new generation. Consumers use generated gRPC stubs to subscribe. The Python SDK subscriber retries failed Atlas channel cleanup before opening another channel. Wall time and process deadlines continue to use the local clocks.
 
 INIT constructs the runtime, ACTIVATE starts publication, DEACTIVATE ends existing streams, and SHUTDOWN joins workers and closes the server. Shutdown and communication budgets use real time. Snapshot quality retains read failures instead of inventing timestamps.
 
+Observation requests can read the active state concurrently. Chronos returns `RESOURCE_EXHAUSTED` when 64 observations are already outstanding, the queue is full, or sampling cannot acquire the clock lock. Chronos rejects observations from the 64 most recently retired sessions per domain. Older IDs fall out of the window, so producers must stop sending from a retired session.
+
 Pilot discovers `robonix/system/chronos/get_wall_time` through Atlas. Executor calls it over MCP at `/mcp` on the same listener as gRPC. The capability takes no arguments and returns `datetime` in RFC 3339. Chronos uses the host time zone unless `TZ` is set in its environment. The call returns an error if Chronos is inactive or cannot read the time or resolve its time zone.
 
-Run `cargo test -p robonix-chronos`; `grpc_process` launches a separate daemon and exercises discovery, repeated stream delivery and lifecycle shutdown. Rebuild stubs from the Chronos contracts and message IDL before connecting.
+Run `cargo test -p robonix-chronos`; `grpc_process` launches a separate daemon and exercises discovery, observation submission, repeated stream delivery and lifecycle shutdown. Rebuild stubs from the Chronos contracts and message IDL before connecting.

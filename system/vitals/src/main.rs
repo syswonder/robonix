@@ -28,24 +28,25 @@ use anyhow::{Context, Result};
 use clap::Parser;
 use config::{Args, VITALS_NAMESPACE, VitalsConfig};
 use log::info;
-use pb::contracts::robonix_lifecycle_driver_client::RobonixLifecycleDriverClient;
 use pb::contracts::robonix_lifecycle_driver_server::{
     RobonixLifecycleDriver, RobonixLifecycleDriverServer,
 };
 use pb::contracts::robonix_system_vitals_get_server::RobonixSystemVitalsGetServer;
 use pb::contracts::robonix_system_vitals_modules_get_server::RobonixSystemVitalsModulesGetServer;
 use pb::contracts::robonix_system_vitals_stream_server::RobonixSystemVitalsStreamServer;
-use pb::lifecycle::{DriverRequest, DriverResponse};
+use pb::lifecycle::{DriverRequest, DriverResponse, LifecycleDriver};
+use robonix_atlas::client::channel::{Channel, ChannelContract};
 use robonix_atlas::client::{self as atlas_client, AtlasClient};
 use robonix_atlas::pb as atlas_pb;
 use service::VitalsServiceImpl;
 use std::sync::OnceLock;
 use std::time::Duration;
+use tokio_stream::StreamExt;
 use tonic::{Request, Response, Status};
 
-pub(crate) const SHARED_DRIVER_CONTRACT: &str = "robonix/lifecycle/driver";
-pub(crate) const CMD_INIT: u32 = 0;
-pub(crate) const CMD_ACTIVATE: u32 = 1;
+pub(crate) const SHARED_DRIVER_CONTRACT: &str = LifecycleDriver::ID;
+const CMD_INIT: u32 = 0;
+const CMD_ACTIVATE: u32 = 1;
 const CMD_DEACTIVATE: u32 = 2;
 const CMD_SHUTDOWN: u32 = 3;
 
@@ -149,46 +150,88 @@ pub(crate) fn startup_driver_endpoint(listen_addr: std::net::SocketAddr) -> Stri
     std::net::SocketAddr::new(ip, listen_addr.port()).to_string()
 }
 
-/// Connect to this process's just-spawned Driver endpoint. Retries only the
-/// bounded bind/startup window; a connected endpoint is returned immediately.
-pub(crate) async fn connect_startup_driver(
+/// Retry while the startup Driver's listener is coming up.
+async fn connect_startup_driver(
+    atlas: &AtlasClient,
+    provider_id: &str,
     endpoint: &str,
-) -> Result<RobonixLifecycleDriverClient<tonic::transport::Channel>> {
-    let endpoint = if endpoint.starts_with("http") {
-        endpoint.to_string()
-    } else {
-        format!("http://{endpoint}")
-    };
+) -> Result<Channel<LifecycleDriver>> {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-    loop {
-        match RobonixLifecycleDriverClient::connect(endpoint.clone()).await {
-            Ok(client) => return Ok(client),
+    let channel = loop {
+        let result = tokio::time::timeout_at(
+            deadline,
+            atlas.connect_channel::<LifecycleDriver>(
+                provider_id,
+                provider_id,
+                SHARED_DRIVER_CONTRACT,
+                atlas_pb::Transport::Grpc,
+            ),
+        )
+        .await
+        .context("connect startup lifecycle Driver timed out")?;
+        match result {
+            Ok(channel) => break channel,
             Err(_) if tokio::time::Instant::now() < deadline => {
                 tokio::time::sleep(Duration::from_millis(25)).await;
             }
             Err(error) => return Err(error).context("connect startup lifecycle Driver"),
         }
+    };
+    if channel.endpoint != endpoint {
+        close_startup_driver(&channel).await;
+        anyhow::bail!("Atlas Driver endpoint differs from the advertised listener");
+    }
+    Ok(channel)
+}
+
+async fn initialize_and_activate(channel: Channel<LifecycleDriver>) -> Result<()> {
+    let result = async {
+        for (command, operation) in [(CMD_INIT, "initialize"), (CMD_ACTIVATE, "activate")] {
+            let response = channel
+                .call(DriverRequest {
+                    command,
+                    config_json: "{}".into(),
+                })
+                .await
+                .with_context(|| format!("{operation} startup lifecycle Driver"))?;
+            anyhow::ensure!(
+                response.ok,
+                "{operation} startup lifecycle Driver failed: {}",
+                response.error
+            );
+        }
+        Ok::<_, anyhow::Error>(())
+    }
+    .await;
+    close_startup_driver(&channel).await;
+    result
+}
+
+async fn close_startup_driver(channel: &Channel<LifecycleDriver>) {
+    if let Err(error) = channel.close().await {
+        log::warn!("close startup lifecycle Driver channel: {error:#}");
     }
 }
 
-/// Invoke one startup lifecycle command through the real generated Driver RPC
-/// and reject an `ok=false` response as a startup failure.
-pub(crate) async fn call_startup_driver(
-    client: &mut RobonixLifecycleDriverClient<tonic::transport::Channel>,
-    command: u32,
-) -> Result<String> {
-    let response = client
-        .driver(DriverRequest {
-            command,
-            config_json: "{}".to_string(),
-        })
-        .await
-        .context("call startup lifecycle Driver")?
-        .into_inner();
-    if !response.ok {
-        anyhow::bail!("startup lifecycle Driver failed: {}", response.error);
+async fn connect_discovered_channel<C: ChannelContract>(
+    atlas: &mut AtlasClient,
+    consumer_id: &str,
+) -> Result<Option<Channel<C>>> {
+    let capabilities = atlas.flatten_capabilities(C::ID, "", C::TRANSPORT).await?;
+    let Some(first) = capabilities.first() else {
+        return Ok(None);
+    };
+    if capabilities.len() > 1 {
+        log::warn!(
+            "[vitals] multiple providers for '{}'; using '{}'",
+            C::ID,
+            first.provider_id
+        );
     }
-    Ok(response.state)
+    atlas
+        .connect_channel::<C>(consumer_id, &first.provider_id, C::ID, C::TRANSPORT)
+        .await
+        .map(Some)
 }
 
 #[tokio::main]
@@ -315,22 +358,17 @@ async fn main() -> Result<()> {
             .serve_with_shutdown(listen_addr, wait_for_driver_shutdown(server_shutdown))
             .await
     });
-    let startup_endpoint = startup_driver_endpoint(listen_addr);
-    let mut startup_driver = tokio::select! {
-        client = connect_startup_driver(&startup_endpoint) => client?,
+    let startup_driver = tokio::select! {
+        result = connect_startup_driver(&atlas, &cfg.id, &advertised) => result?,
         result = &mut server_task => {
             result.context("join Vitals gRPC server")?
                 .context("Vitals gRPC server failed before readiness")?;
             anyhow::bail!("Vitals gRPC server stopped before readiness");
         }
     };
-    call_startup_driver(&mut startup_driver, CMD_INIT)
+    initialize_and_activate(startup_driver)
         .await
-        .context("initialize Vitals lifecycle")?;
-    call_startup_driver(&mut startup_driver, CMD_ACTIVATE)
-        .await
-        .context("activate Vitals lifecycle")?;
-    drop(startup_driver);
+        .context("start Vitals lifecycle")?;
 
     // Heartbeat every 20s to prevent Atlas eviction (90s timeout).
     {
@@ -384,93 +422,65 @@ async fn main() -> Result<()> {
             Err(_) => soma_ingest::default_thresholds(),
         };
 
-    // ── SOMA stream consumer (background, retries until SOMA appears) ──
-    // Start the gRPC server immediately so Vitals is ready before SOMA.
-    // The SOMA connection retries in the background.
-    {
-        let svc_for_stream = svc.clone();
-        let rules_for_stream = soma_rules.clone();
-        let mut reconnect_atlas = atlas.clone();
-        let reconnect_consumer_id = cfg.id.clone();
-        let reconnect_soma_endpoint = cfg.soma_endpoint.clone();
-        tokio::spawn(async move {
-            // Initial connect: retry until SOMA appears.
-            let mut stream = loop {
-                match soma_ingest::open_soma_stream(
-                    &mut reconnect_atlas,
-                    &reconnect_consumer_id,
-                    reconnect_soma_endpoint.as_deref(),
-                )
-                .await
-                {
-                    Ok(Some(s)) => break s,
-                    Ok(None) => {
-                        log::warn!("[vitals] waiting for Soma health stream...");
-                    }
-                    Err(e) => {
-                        log::warn!("[vitals] Soma connect failed: {e:#} — retrying in 2s...");
-                    }
-                }
-                tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    let soma_shutdown = lifecycle.subscribe_shutdown();
+    let soma_task = tokio::spawn(async move {
+        let shutdown = wait_for_driver_shutdown(soma_shutdown);
+        tokio::pin!(shutdown);
+        loop {
+            let connection = tokio::select! {
+                biased;
+                _ = &mut shutdown => return,
+                result = soma_ingest::connect_soma(&mut atlas, &cfg.id, cfg.soma_endpoint.as_deref()) => result,
             };
-            log::info!("[vitals] connected to Soma StreamHealth");
-
-            // Outer loop: reconnect on stream end or error.
-            loop {
-                // Inner loop: process stream messages.
-                loop {
-                    match stream.message().await {
-                        Ok(Some(snapshot)) => {
-                            let now = match monotonic_ns() {
-                                Ok(now) => now,
-                                Err(error) => {
-                                    log::error!("[vitals] time read failed: {error}");
-                                    continue;
-                                }
-                            };
-                            let vitals =
-                                soma_ingest::snapshot_to_vitals(&snapshot, &rules_for_stream, now);
-                            svc_for_stream.update_snapshot(vitals).await;
-                        }
-                        Ok(None) => {
+            match connection {
+                Ok(Some(connection)) => {
+                    let result = tokio::select! {
+                        biased;
+                        _ = &mut shutdown => None,
+                        result = async {
+                            let mut stream = connection.stream().await.context("open Soma StreamHealth")?;
+                            info!("[vitals] connected to Soma StreamHealth");
+                            while let Some(snapshot) = stream.next().await {
+                                let snapshot = snapshot?;
+                                let now = match monotonic_ns() {
+                                    Ok(now) => now,
+                                    Err(error) => {
+                                        log::error!("[vitals] time read failed: {error}");
+                                        continue;
+                                    }
+                                };
+                                let vitals = soma_ingest::snapshot_to_vitals(&snapshot, &soma_rules, now);
+                                svc.update_snapshot(vitals).await;
+                            }
+                            Ok::<_, anyhow::Error>(())
+                        } => Some(result),
+                    };
+                    if let Err(error) = connection.close().await {
+                        log::warn!("[vitals] close Soma health channel: {error:#}");
+                    }
+                    match result {
+                        None => return,
+                        Some(Ok(())) => {
                             log::error!("[vitals] Soma StreamHealth ended — reconnecting...");
-                            break;
                         }
-                        Err(e) => {
+                        Some(Err(error)) => {
                             log::error!(
-                                "[vitals] Soma StreamHealth error: {e:#} — reconnecting..."
+                                "[vitals] Soma StreamHealth error: {error:#} — reconnecting..."
                             );
-                            break;
                         }
                     }
                 }
-
-                // Reconnect with backoff.
-                loop {
-                    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
-                    match soma_ingest::open_soma_stream(
-                        &mut reconnect_atlas,
-                        &reconnect_consumer_id,
-                        reconnect_soma_endpoint.as_deref(),
-                    )
-                    .await
-                    {
-                        Ok(Some(new_stream)) => {
-                            log::info!("[vitals] reconnected to Soma StreamHealth");
-                            stream = new_stream;
-                            break;
-                        }
-                        Ok(None) => {
-                            log::warn!("[vitals] Soma still unavailable — retrying in 2s...");
-                        }
-                        Err(e) => {
-                            log::warn!("[vitals] reconnect failed: {e:#} — retrying in 2s...");
-                        }
-                    }
+                Ok(None) => log::warn!("[vitals] waiting for Soma health stream..."),
+                Err(error) => {
+                    log::warn!("[vitals] Soma connect failed: {error:#} — retrying in 2s...")
                 }
             }
-        });
-    }
+            tokio::select! {
+                _ = &mut shutdown => return,
+                _ = tokio::time::sleep(Duration::from_secs(2)) => {},
+            }
+        }
+    });
 
     info!("Vitals gRPC on {listen_addr} (Soma input)");
     eprintln!("robonix-vitals ready on {listen_addr} (Soma input)");
@@ -479,6 +489,9 @@ async fn main() -> Result<()> {
         .await
         .context("join Vitals gRPC server")?
         .context("vitals gRPC server failed")?;
+    soma_task
+        .await
+        .context("join Soma health stream consumer")?;
 
     Ok(())
 }

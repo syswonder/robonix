@@ -77,7 +77,11 @@ jobs:
           PYTHONPATH: system/scene
         run: |
           python3 -c 'import scene_service.web'
-          python3 -m pytest -q system/scene/tests/test_map_epoch.py system/scene/tests/test_map_binding.py system/scene/tests/test_map_operation_ui.py testing/test_capture_nav_diagnostics.py
+          python3 -m pytest -q \
+            system/scene/tests/test_map_epoch.py system/scene/tests/test_map_binding.py \
+            system/scene/tests/test_map_operation_ui.py system/scene/tests/test_outdoor.py \
+            system/scene/tests/test_satellite.py system/scene/tests/test_web_live_views.py \
+            testing/test_capture_nav_diagnostics.py
 
       # The goal planner and the message-shape rule are pure and import neither
       # robonix_api nor the generated MCP types, so they run under the same
@@ -130,6 +134,10 @@ jobs:
           python -m pip install "$RUNNER_TEMP"/chronos-wheels/*.whl
       - name: Test Python bindings
         run: python -m unittest discover -s system/chronos/clock/tests -p test_python.py
+      - name: Test ROS reference reader and subscriber
+        run: |
+          python -m pip install ./pylib/robonix-api
+          python -m unittest discover -s system/chronos/tests -p test_reference_ros.py
 
   atlas-python:
     name: Atlas Python metadata

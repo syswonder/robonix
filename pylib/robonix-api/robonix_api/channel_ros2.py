@@ -32,7 +32,6 @@ class _Ros2:
         self.condition = threading.Condition(threading.RLock())
         self.callbacks = set()
         self.stopped = False
-        self.result = self.error = None
         self.mode = execution.descriptor.mode
 
     def prepare(self, deadline):
@@ -61,29 +60,35 @@ class _Ros2:
             raise TypeError(f"Expected {cls.__name__} or dict")
         return value
 
-    def _finished(self, future):
-        try:
-            from rosidl_runtime_py.convert import message_to_ordereddict
-            self.result = future.result()
-            self.execution.complete(self.result, message_to_ordereddict(self.result))
-        except Exception as exc:
-            self.error = exc
-        finally:
-            self.done.set()
-
     def call(self, request, timeout):
         if self.mode != "rpc":
             raise ValueError("Use publish() or subscribe() for a ROS 2 topic")
         message = self._message(request, self.cls.Request)
-        self.execution.start()
+        execution = self.execution
+        done = threading.Event()
+        errors = []
+
+        def finished(future):
+            try:
+                from rosidl_runtime_py.convert import message_to_ordereddict
+                result = future.result()
+                execution.complete(result, message_to_ordereddict(result))
+            except Exception as exc:
+                errors.append(exc)
+            finally:
+                done.set()
+
         try:
-            future = self.entity.call_async(message)
-            future.add_done_callback(self._finished)
-            if not self.done.wait(timeout):
+            with execution.companion_lock, execution.lock:
+                execution.start()
+                self.done = done
+                future = self.entity.call_async(message)
+                future.add_done_callback(finished)
+            if not done.wait(timeout):
                 raise TimeoutError("ROS 2 response timed out")
-            if self.error is not None:
-                raise self.error
-            return self.result
+            if errors:
+                raise errors[0]
+            return future.result()
         except Exception as exc:
             raise self.execution._error(f"ROS 2 request failed: {exc}") from exc
 
@@ -102,8 +107,8 @@ class _Ros2:
             raise ValueError("subscribe() requires a ROS 2 topic_out contract")
         if not callable(callback):
             raise TypeError("Expected a subscription callback")
-        with self.condition:
-            self.execution.start()
+        with self.condition, self.execution.companion_lock, self.execution.lock:
+            self.execution.start(subscription=True)
             self.entity = self.backend.create_subscription(
                 self.cls, self.execution.channel.endpoint,
                 lambda message: self._receive(callback, message), self.qos,
@@ -125,8 +130,14 @@ class _Ros2:
                 self.condition.notify_all()
 
     def finish(self, timeout):
+        with self.execution.lock:
+            if not self.execution.started or self.execution.terminal:
+                return
         if self.mode == "rpc":
             self.done.wait(timeout)
+            with self.execution.lock:
+                if not self.execution.terminal:
+                    raise self.execution._error("Execution termination is unconfirmed")
             return
         deadline = time.monotonic() + timeout
         with self.condition:

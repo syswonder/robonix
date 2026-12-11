@@ -37,12 +37,7 @@ const MODULE_HEALTH_TTL_MS: u32 = 5000;
 pub struct ExecutorServiceImpl {
     /// Atlas connection used to resolve capabilities for execution and cancellation.
     pub(crate) atlas: AtlasClient,
-    /// Executor's own provider_id. Two roles:
-    ///   1. consumer_id passed to atlas on every ConnectCapability so the
-    ///      channel record reflects who is using each downstream provider.
-    ///   2. self-detection: when a CapabilityCall in the plan targets this
-    ///      provider_id, dispatch short-circuits to the in-process builtin
-    ///      handlers instead of going through MCP loopback.
+    /// Identifies Executor as the consumer of plan calls and the target for builtins.
     pub(crate) provider_id: String,
     /// Shared plan progress and cancellation state used by all RPC handlers.
     pub(crate) runtime: PlanRuntime,

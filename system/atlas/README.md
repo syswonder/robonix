@@ -58,7 +58,7 @@ reads with old response types.
 ## Client execution channels
 
 `AtlasClient::connect_channel::<C>(consumer_id, provider_id, contract_id, transport)`
-prepares one execution using a compile-time contract binding. `Mcp` uses JSON
+allocates a reusable channel using a compile-time contract binding. `Mcp` uses JSON
 requests and responses. gRPC bindings use generated protobuf messages; no
 reflection, descriptor files, or Cargo feature is needed. Business traffic goes
 directly to the provider. `AtlasClient::connect_capability(...)` is deprecated
@@ -70,9 +70,10 @@ client setup with `channel.call(...)`.
 |---|---|
 | `atlas.connect_channel::<C>(consumer_id, provider_id, contract_id, transport).await` | Prepare a `Channel<C>` using a contract binding. |
 | `channel.call(request).await` | Submit one execution with the binding's input and output types. |
+| `channel.call_with_metadata(request, metadata).await` | Submit a gRPC call with a Tonic `MetadataMap`. |
 | `channel.status().await` / `channel.cancel().await` | Query or cancel async work; resolve companions and pass `run_id` automatically. |
-| `channel.close().await` | Confirm termination and release resources, waiting up to five seconds for active work to end. |
-| `channel.close_with_timeout(duration).await` | Set the termination wait using `std::time::Duration`. |
+| `channel.close().await` | End local communication, confirm any async execution has ended, and release the allocation. |
+| `channel.close_with_timeout(duration).await` | Set the wait for local communication or async execution to end. |
 | `atlas.get_channel::<C>(channel_id)` | Return `Result<Option<Channel<C>>>` for a retained allocation; the binding must match. |
 | `channel.run_id()` / `channel.is_async()` | Inspect the execution ID or whether status/cancel companions are present. |
 | `channel.is_terminal()` / `channel.is_closed()` | Check confirmed execution completion or allocation release. |
@@ -104,24 +105,33 @@ Driver IDL, using their Atlas service routes.
 Async `status()` and `cancel()` return generated protobuf responses for gRPC and
 JSON for MCP.
 
-A channel starts one execution. For async `rpc` capabilities, both `/status` and
+A Channel can submit one call at a time and reuse its allocation and connection
+after that call ends. Use a separate Channel for each overlapping RPC. If a
+caller stops waiting before the RPC ends, the Channel stays occupied until the
+RPC finishes. After a gRPC connection drops, a later call can reconnect using the
+same Channel.
+For async `rpc` capabilities, both `/status` and
 `/cancel` companions must support the selected transport. Each companion gets its
-own allocation. An MCP tool error on the start call lets `close()` release the
-channel without canceling a run. `close()` waits up to five seconds for confirmed
-completion. `close_with_timeout(Duration)` changes the wait. Async close cancels
-and polls status every two seconds. Stream close stops sending and drains
-responses until the server ends the stream. A local timeout, lost connection, or
-cancellation acceptance does not confirm termination. If the server never ends a stream,
-close fails and retains its allocation rather than canceling it locally and
-claiming completion.
+own allocation. The channel allows one active async execution at a time and
+accepts another after `status()` confirms a terminal state. Closing an active async
+execution sends `/cancel` and polls
+`/status` every two seconds to confirm termination. Closing other channels
+stops local calls and streams and waits for them to exit. Provider work may
+continue after the client disconnects. Read a response stream through its end
+before closing if you need its final messages.
 
-Errors report retained channel IDs. `get_channel::<C>(id)?` recovers the typed handle from
-any clone of the same client. `is_terminal()` reports confirmed completion and
-`is_closed()` reports release. Dropping a waiter does not abandon the execution,
-and business requests are never automatically retried.
+The default wait is five seconds. `close_with_timeout(Duration)` changes that
+wait. A failed close retains the allocation and reports the channel ID.
+`get_channel::<C>(id)?` recovers the typed handle from any clone of the same
+client. `is_terminal()` reports confirmed completion or the end of a local gRPC
+response stream. `is_closed()` reports release. Dropping a call waiter leaves
+the invocation running. Business requests are never automatically retried.
+Call errors retain the underlying cause, including a gRPC `tonic::Status` when
+the provider returns one.
 
 Each client holds at most 1024 allocations (`ROBONIX_ATLAS_CHANNEL_LIMIT` overrides
-the limit), reserving two for companions.
+the limit), reserving two for companions and Executor plan control so an active
+execution can still be canceled when ordinary slots are full.
 Setup failures clean up allocations; failed cleanup remains recoverable by ID.
 Execution records are local to the consumer process and do not survive restart.
 

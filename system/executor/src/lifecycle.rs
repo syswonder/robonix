@@ -2,20 +2,19 @@
 //! Shared Driver lifecycle for the Executor service.
 
 use crate::active_plans::PlanRuntime;
-use crate::pb::contracts::robonix_lifecycle_driver_client::RobonixLifecycleDriverClient;
 use crate::pb::contracts::robonix_lifecycle_driver_server::RobonixLifecycleDriver;
-use crate::pb::lifecycle::{DriverRequest, DriverResponse};
+use crate::pb::lifecycle::{DriverRequest, DriverResponse, LifecycleDriver};
 use crate::sentinel_runtime::SENTINEL_PROVIDER_ID;
 use anyhow::{Context, Result};
 use robonix_atlas::client::AtlasClient;
-use robonix_atlas::pb::LifecycleState;
+use robonix_atlas::client::channel::ChannelContract;
+use robonix_atlas::pb::{LifecycleState, Transport};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{Mutex, watch};
 use tonic::{Request, Response, Status};
 
-pub const SHARED_DRIVER_CONTRACT: &str = "robonix/lifecycle/driver";
 const CMD_INIT: u32 = 0;
 const CMD_ACTIVATE: u32 = 1;
 const CMD_DEACTIVATE: u32 = 2;
@@ -125,36 +124,55 @@ pub fn advertised_endpoint(listen_addr: SocketAddr) -> String {
     SocketAddr::new(ip, listen_addr.port()).to_string()
 }
 
-/// The listener is already bound; self-dial proves the shared Driver is serving
-/// before publishing the legal REGISTERED → INACTIVE → ACTIVE transitions.
-pub async fn initialize_and_activate(endpoint: &str) -> Result<()> {
-    tokio::time::timeout(Duration::from_secs(5), async {
-        let mut client = RobonixLifecycleDriverClient::connect(format!("http://{endpoint}"))
-            .await
-            .context("connect startup lifecycle Driver")?;
+/// Confirm the local Driver is serving before opening admission to plans.
+pub async fn initialize_and_activate(
+    atlas: &AtlasClient,
+    provider_id: &str,
+    endpoint: &str,
+) -> Result<()> {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let channel = tokio::time::timeout_at(
+        deadline,
+        atlas.connect_channel::<LifecycleDriver>(
+            provider_id,
+            provider_id,
+            LifecycleDriver::ID,
+            Transport::Grpc,
+        ),
+    )
+    .await
+    .context("connect startup lifecycle Driver timed out")?
+    .context("connect startup lifecycle Driver")?;
+    let result = tokio::time::timeout_at(deadline, async {
+        anyhow::ensure!(
+            channel.endpoint == endpoint,
+            "Atlas Driver endpoint differs from the Executor listener"
+        );
         for command in [CMD_INIT, CMD_ACTIVATE] {
-            let response = client
-                .driver(DriverRequest {
+            let response = channel
+                .call(DriverRequest {
                     command,
                     config_json: "{}".into(),
                 })
                 .await
-                .context("call startup lifecycle Driver")?
-                .into_inner();
+                .context("call startup lifecycle Driver")?;
             if !response.ok {
                 anyhow::bail!("startup lifecycle Driver failed: {}", response.error);
             }
         }
         Ok(())
     })
-    .await
-    .context("startup lifecycle Driver timed out")?
+    .await;
+    let cleanup = channel.close().await;
+    result.context("startup lifecycle Driver timed out")??;
+    cleanup.context("close startup lifecycle Driver channel")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::grpc_server::ExecutorServiceImpl;
+    use crate::pb::contracts::robonix_lifecycle_driver_client::RobonixLifecycleDriverClient;
     use crate::pb::contracts::robonix_lifecycle_driver_server::RobonixLifecycleDriverServer;
     use crate::pb::contracts::robonix_system_executor_execute_client::RobonixSystemExecutorExecuteClient;
     use crate::pb::contracts::robonix_system_executor_execute_server::RobonixSystemExecutorExecuteServer;
@@ -247,7 +265,7 @@ mod tests {
             atlas
                 .declare_capability(
                     id,
-                    SHARED_DRIVER_CONTRACT,
+                    LifecycleDriver::ID,
                     Transport::Grpc,
                     address,
                     grpc_params(

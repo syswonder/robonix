@@ -23,8 +23,8 @@ use crate::pb::soma::{
 };
 use crate::subprocess::SubprocessHandle;
 use crate::{
-    CMD_ACTIVATE, CMD_INIT, SHARED_DRIVER_CONTRACT, SystemLifecycleDriver, call_startup_driver,
-    connect_startup_driver, startup_driver_endpoint, wait_for_driver_shutdown,
+    SHARED_DRIVER_CONTRACT, SystemLifecycleDriver, connect_startup_driver, initialize_and_activate,
+    wait_for_driver_shutdown,
 };
 use anyhow::{Context, Result};
 use robonix_atlas::client::{self as atlas_client, AtlasClient};
@@ -424,22 +424,17 @@ pub async fn run_mock_soma(
             .serve_with_shutdown(listen_addr, wait_for_driver_shutdown(server_shutdown))
             .await
     });
-    let startup_endpoint = startup_driver_endpoint(listen_addr);
-    let mut startup_driver = tokio::select! {
-        client = connect_startup_driver(&startup_endpoint) => client?,
+    let startup_driver = tokio::select! {
+        result = connect_startup_driver(&atlas, provider_id, &advertised) => result?,
         result = &mut server_task => {
             result.context("join mock Soma gRPC server")?
                 .context("mock Soma gRPC server failed before readiness")?;
             anyhow::bail!("mock Soma gRPC server stopped before readiness");
         }
     };
-    call_startup_driver(&mut startup_driver, CMD_INIT)
+    initialize_and_activate(startup_driver)
         .await
-        .context("initialize mock Soma lifecycle")?;
-    call_startup_driver(&mut startup_driver, CMD_ACTIVATE)
-        .await
-        .context("activate mock Soma lifecycle")?;
-    drop(startup_driver);
+        .context("start mock Soma lifecycle")?;
     spawn_heartbeat(
         atlas.clone(),
         provider_id.to_string(),
@@ -982,6 +977,7 @@ mod tests {
     use crate::CMD_SHUTDOWN;
     use crate::pb::contracts::robonix_lifecycle_driver_client::RobonixLifecycleDriverClient;
     use crate::pb::lifecycle::DriverRequest;
+    use robonix_atlas::contract_registry::ContractRegistry;
     use robonix_atlas::service::{AtlasRegistry, serve_atlas};
 
     fn reserve_address() -> SocketAddr {
@@ -994,7 +990,10 @@ mod tests {
     #[tokio::test]
     async fn mock_soma_driver_shutdown_stops_server() {
         let atlas_addr = reserve_address();
-        let registry = Arc::new(AtlasRegistry::default());
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../capabilities");
+        let registry = Arc::new(AtlasRegistry::with_contracts(
+            ContractRegistry::load_from_capabilities_dir(&root).unwrap(),
+        ));
         let atlas_server = tokio::spawn(serve_atlas(Arc::clone(&registry), atlas_addr));
         let atlas_endpoint = format!("http://{atlas_addr}");
         let mut atlas =

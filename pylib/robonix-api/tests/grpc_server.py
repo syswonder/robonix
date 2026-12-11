@@ -2,6 +2,7 @@
 """Controllable gRPC provider using the generated contract wire types."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+from itertools import count
 import json
 from pathlib import Path
 import sys
@@ -39,6 +40,13 @@ def handler(method):
     def unary(request, context):
         settings = config()
         trace(name)
+        if settings.get("block_unary"):
+            context.add_callback(lambda: trace(f"{name}Canceled"))
+            trace(f"{name}Waiting")
+            while context.is_active() and not config().get("release_unary"):
+                time.sleep(0.01)
+            if not context.is_active():
+                return output()
         time.sleep(settings.get("delay", 0))
         if settings.get("grpc_error"):
             context.abort(grpc.StatusCode.FAILED_PRECONDITION, "downstream chassis busy")
@@ -72,14 +80,33 @@ def handler(method):
 
     def server_stream(request, context):
         settings = config()
+
+        def message(index):
+            if name == "SynthesizeStream":
+                return ParseDict({"chunk": {"data": "AQI=", "sequence": index}}, output())
+            if name == "Mic":
+                return output(data=b"\x01\x02", sequence=index)
+            return output()
+
+        if mode := settings.get("endless_stream"):
+            barge_in = dict(context.invocation_metadata()).get("x-robonix-barge-in", "")
+            context.add_callback(lambda: trace(f"{name}Canceled:{mode}"))
+            trace(f"{name}Started:{mode}:{barge_in}")
+            if mode == "idle":
+                yield message(0)
+            if mode == "full":
+                for index in count():
+                    if not context.is_active():
+                        return
+                    yield message(index)
+                    if index == 32:
+                        trace(f"{name}SentPastBuffer")
+            while context.is_active():
+                time.sleep(0.01)
+            return
         for index in range(settings.get("stream_count", 3)):
             time.sleep(settings.get("stream_delay", 0))
-            if name == "SynthesizeStream":
-                yield ParseDict({"chunk": {"data": "AQI=", "sequence": index}}, output())
-            elif name == "Mic":
-                yield output(data=b"\x01\x02", sequence=index)
-            else:
-                yield output()
+            yield message(index)
 
     def client_stream(requests, context):
         if config().get("early_return"):
@@ -93,8 +120,16 @@ def handler(method):
         return output()
 
     def bidi(requests, context):
+        settings = config()
+        keep_open = settings.get("endless_stream")
+        if keep_open:
+            context.add_callback(lambda: trace(f"{name}Canceled"))
         for item in requests:
             yield output(text=str(item.chunk.sequence), is_final=True)
+            if settings.get("early_return"):
+                return
+        while keep_open and context.is_active():
+            time.sleep(0.01)
 
     shape = ("stream" if method.client_streaming else "unary") + "_" + (
         "stream" if method.server_streaming else "unary")

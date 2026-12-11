@@ -1,0 +1,4 @@
+---
+float32 altitude     # altitude relative to the takeoff point, in metres
+string  flight_mode  # current flight mode reported by the provider
+bool    in_air       # whether the drone is currently airborne

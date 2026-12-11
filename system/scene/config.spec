@@ -571,17 +571,6 @@ properties:
       other machines. Environment fallback: SCENE_WEB_HOST. Activation fails
       on a blank value, a URL, a path, whitespace, or a malformed IP address.
 
-  camera_viewer_port:
-    type: integer
-    default: 0
-    minimum: 0
-    maximum: 65535
-    x-group: Web interface
-    description: >-
-      Optional existing camera viewer on 127.0.0.1. Camera embeds it through
-      Scene's own port, including four-camera selection and image settings.
-      Zero uses the existing Atlas/ROS RGB-D preview. No camera driver is started.
-
   web_viewer:
     type: string
     enum: [rerun, "off"]
@@ -765,4 +754,3 @@ properties:
       navigation service Python package and consumed navigation/localization bindings.
       navigation_http_url is the local navigation HTTP origin used for read-only
       global/local costmap snapshots, including when execution is disabled.
-

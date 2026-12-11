@@ -454,12 +454,18 @@ async fn main() -> Result<()> {
         });
     }
     let runtime_dir = log_dir.join("soma-runtime");
+    let primitive_dirs: Vec<std::path::PathBuf> = deployment
+        .primitives
+        .iter()
+        .map(|target| target.package_dir.clone())
+        .collect();
     let runtime_monitor = match robonix_soma::runtime_monitor::start(
         &mut atlas,
         &config.provider_id,
         runtime_state,
         &runtime_dir,
         &config.runtime_reader_command,
+        &primitive_dirs,
     )
     .await
     {

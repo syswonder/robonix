@@ -2,11 +2,14 @@
 
 //! Linux Chronos executable with gRPC and MCP endpoints.
 
+mod collector;
 mod config;
 mod encoding;
 mod mcp;
+mod observation;
 mod pb;
 mod publication;
+mod reference_time;
 mod service;
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -26,6 +29,8 @@ use tokio_stream::wrappers::TcpListenerStream;
 use pb::contracts::{
     robonix_lifecycle_driver_client::RobonixLifecycleDriverClient,
     robonix_lifecycle_driver_server::RobonixLifecycleDriverServer,
+    robonix_system_chronos_conversion_models_server::RobonixSystemChronosConversionModelsServer,
+    robonix_system_chronos_observe_device_timestamp_server::RobonixSystemChronosObserveDeviceTimestampServer,
     robonix_system_chronos_quality_server::RobonixSystemChronosQualityServer,
     robonix_system_chronos_reference_time_server::RobonixSystemChronosReferenceTimeServer,
 };
@@ -58,6 +63,12 @@ pub async fn run() -> Result<()> {
             tonic::service::Routes::new(RobonixLifecycleDriverServer::new(server_svc.clone()))
                 .add_service(RobonixSystemChronosQualityServer::new(server_svc.clone()))
                 .add_service(RobonixSystemChronosReferenceTimeServer::new(
+                    server_svc.clone(),
+                ))
+                .add_service(RobonixSystemChronosObserveDeviceTimestampServer::new(
+                    server_svc.clone(),
+                ))
+                .add_service(RobonixSystemChronosConversionModelsServer::new(
                     server_svc.clone(),
                 ))
                 .into_axum_router()
@@ -103,11 +114,17 @@ pub async fn run() -> Result<()> {
     } else {
         robonix_scribe::info!("Chronos ready on {advertised} as '{}'", cfg.provider_id);
         let mut tick = tokio::time::interval(Duration::from_secs(20));
+        let mut health = tokio::time::interval(Duration::from_secs(1));
         tick.tick().await;
         let shutdown = wait_shutdown(svc.shutdown_receiver());
         tokio::pin!(shutdown);
         loop {
             tokio::select! {
+                _ = health.tick() => {
+                    if svc.reference_reader_failed().await {
+                        break Err(anyhow::anyhow!("Chronos /clock reader stopped unexpectedly"));
+                    }
+                }
                 _ = sigint.recv() => break Ok(()),
                 _ = sigterm.recv() => break Ok(()),
                 _ = &mut shutdown => break Ok(()),
@@ -178,6 +195,18 @@ async fn declare(atlas: &mut AtlasClient, id: &str, endpoint: &str) -> Result<()
             "RobonixSystemChronosReferenceTime",
             "ReferenceTime",
             "capabilities/system/chronos/reference_time.v1.toml",
+        ),
+        (
+            "robonix/system/chronos/conversion_models",
+            "RobonixSystemChronosConversionModels",
+            "ConversionModels",
+            "robonix_contracts.proto",
+        ),
+        (
+            "robonix/system/chronos/observe_device_timestamp",
+            "RobonixSystemChronosObserveDeviceTimestamp",
+            "ObserveDeviceTimestamp",
+            "robonix_contracts.proto",
         ),
     ] {
         atlas

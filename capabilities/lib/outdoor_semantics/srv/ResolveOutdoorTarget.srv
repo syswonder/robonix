@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: MulanPSL-2.0
+string map_id
+string map_version
+string target_id
+---
+bool ok
+string detail
+# Pass this object unchanged as request_json to navigation_outdoor/follow_reference.
+string execution_json
