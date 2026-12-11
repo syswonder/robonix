@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: MulanPSL-2.0
+[contract]
+id = "robonix/system/scene/list_outdoor_targets"
+version = "1"
+kind = "service"
+idl = "outdoor_semantics/srv/ListOutdoorTargets.srv"
+description = "List semantic targets on the active outdoor route map. Once the user identifies an enabled target, call resolve_outdoor_target with the returned map identity and target ID."
+
+[mode]
+type = "rpc"

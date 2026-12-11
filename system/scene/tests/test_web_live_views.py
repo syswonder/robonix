@@ -118,7 +118,7 @@ def test_camera_requests_are_offloaded_single_flight_and_rate_limited(monkeypatc
         return {"rgb": {"stamp_ms": 1, "png_b64": "frame"}, "depth": None}
 
     monkeypatch.setattr(web, "_camera_payload", slow_payload)
-    monkeypatch.setattr(web, "_CAMERA_PREVIEW_MIN_INTERVAL_S", 0.01)
+    monkeypatch.setattr(web, "_CAMERA_PREVIEW_MIN_INTERVAL_S", 0.2)
     app = web.make_app(registry=object(), hub=hub)
 
     async def scenario():
@@ -139,7 +139,7 @@ def test_camera_requests_are_offloaded_single_flight_and_rate_limited(monkeypatc
             release.set()
             responses = await asyncio.gather(first, second)
             responses.append(await client.get("/api/camera"))
-            await asyncio.sleep(0.02)
+            await asyncio.sleep(0.25)
             responses.append(await client.get("/api/camera"))
             return responses
 
@@ -215,20 +215,98 @@ def test_live_view_inline_javascript_is_valid(html_name):
     subprocess.run([node, "--check"], input=script, text=True, check=True)
 
 
-def test_every_navigation_target_is_a_page_with_the_sidebar():
-    """The sidebar links must all resolve, and each page must carry it back."""
+def test_outdoor_svg_paths_require_numeric_coordinates():
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node is not installed")
+    web = _web_module()
+    html = web._asset("outdoor.html")
+    script = html.rsplit("<script>", 1)[1].split("</script>", 1)[0]
+    subprocess.run([node, "--check"], input=script, text=True, encoding="utf-8", check=True)
+    geometry = script[script.index(" const isPoint="):script.index(" function error(")]
+    program = geometry + """
+const assert = require('node:assert/strict');
+const document = {
+  createElementNS(namespaceURI, tag) {
+    return {
+      namespaceURI, tag, attrs: {}, children: [],
+      setAttribute(key, value) { this.attrs[key] = String(value); },
+      append(child) { this.children.push(child); },
+    };
+  },
+};
+const road = [{x:1,y:2},{x:3,y:4}];
+assert.equal(pathNode(road, {stroke:'green'}, 'Road').attrs.d, 'M1 -2 L3 -4');
+assert.equal(pathNode(road, {}, 'Road').children[0].textContent, 'Road');
+for (const x of ['1', Infinity, NaN, null, {}, true]) {
+  assert.equal(pathNode([...road, {x,y:5}], {}), null);
+  assert.equal(circle({x,y:5}, {}), null);
+}
+"""
+    subprocess.run([node], input=program, text=True, encoding="utf-8", check=True)
+
+
+def test_outdoor_costmap_rejects_invalid_geometry_and_image_data():
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node is not installed")
+    asset = _web_module()._asset("outdoor_costmaps.js")
+    subprocess.run([node, "--check"], input=asset, text=True, encoding="utf-8", check=True)
+    validation = asset[asset.index("  const isPoint="):asset.index("  let active=")]
+    program = validation + """
+const assert = require('node:assert/strict');
+const origin = {x:1,y:2,yaw:0};
+const grid = {origin,width:2,height:2,resolution:0.1,age_s:0,image:'data:image/png;base64,AA=='};
+assert.ok(validCostmap(grid));
+assert.ok(!validCostmap({...grid,width:'2'}));
+assert.ok(!validCostmap({...grid,origin:{...origin,x:Infinity}}));
+assert.ok(!validCostmap({...grid,image:'data:image/svg+xml;base64,AA=='}));
+assert.ok(!validCostmap({...grid,image:'https://example.invalid/raster.png'}));
+"""
+    subprocess.run([node], input=program, text=True, encoding="utf-8", check=True)
+
+
+def test_every_navigation_target_preserves_its_map_type():
+    from html.parser import HTMLParser
     from starlette.testclient import TestClient
 
+    class Navigation(HTMLParser):
+        def __init__(self, page):
+            super().__init__()
+            self.inside = False
+            self.links = []
+            self.feed(page)
+
+        def handle_starttag(self, tag, attrs):
+            if tag == "nav":
+                self.inside = True
+            if tag == "a" and self.inside:
+                values = dict(attrs)
+                if "id" not in values:
+                    self.links.append(values["href"])
+
+        def handle_endtag(self, tag):
+            if tag == "nav":
+                self.inside = False
+
     web = _web_module()
-    app = web.make_app(registry=_registry_with_no_objects(), hub=None)
-    client = TestClient(app)
-    for href, label, _key in web._NAV_LINKS:
+    client = TestClient(web.make_app(registry=_registry_with_no_objects(), hub=None))
+    # The outdoor page keeps its live views out of the nav and links home plainly;
+    # every other target carries the outdoor map type.
+    expected_outdoor = {"/outdoor", "/maps?map_type=outdoor",
+                        "/cam?map_type=outdoor", "/logs?map_type=outdoor"}
+    for href, _label, _key in web._NAV_LINKS:
         response = client.get(href)
-        assert response.status_code == 200, href
-        assert label in response.text, href
-        # Every link is present on every page, so any page reaches any other.
-        for other_href, _label, _k in web._NAV_LINKS:
-            assert f'href="{other_href}"' in response.text, (href, other_href)
+        assert response.status_code == 200
+        links = set(Navigation(response.text).links)
+        if href == "/outdoor":
+            assert links == expected_outdoor
+        else:
+            assert links == {entry[0] for entry in web._NAV_LINKS}
+    for target in expected_outdoor:
+        response = client.get(target)
+        assert response.status_code == 200
+        assert set(Navigation(response.text).links) == expected_outdoor
 
 
 def test_the_viewer_endpoint_says_why_there_is_no_viewer():

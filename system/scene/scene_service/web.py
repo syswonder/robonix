@@ -309,43 +309,8 @@ _MAP_OPS = ("list_maps", "save_map", "load_map", "delete_map",
 
 
 def _map_rpc(op: str, payload: Optional[dict] = None, timeout_s: float = 20.0) -> dict:
-    """Call one robonix/service/map operation through Atlas and gRPC; the
-    response's set fields as a dict, or {ok: False, detail}."""
-    import grpc  # lazy: web debug imports should not fail without grpc
-    import map_pb2  # type: ignore
-    import robonix_contracts_pb2_grpc as contracts_grpc  # type: ignore
-
-    assert op in _MAP_OPS, op
-    method_name = "".join(part.title() for part in op.split("_"))
-    contract_id = f"robonix/service/map/{op}"
-    stub_name = f"RobonixServiceMap{method_name}Stub"
-    req_name = f"{method_name}_Request"
-    caps = ATLAS.find_capability(contract_id=contract_id, transport="grpc")
-    if not caps:
-        return {"ok": False, "detail": f"no provider for {contract_id}"}
-    cap = caps[0]
-    channel_ref = ATLAS.connect_capability(
-        consumer_id="scene",
-        provider_id=cap.provider_id,
-        contract_id=contract_id,
-        transport="grpc",
-    )
-    try:
-        endpoint = (channel_ref.endpoint or "").strip()
-        if not endpoint:
-            return {"ok": False, "detail": f"{contract_id} resolved to an empty endpoint"}
-        with grpc.insecure_channel(endpoint) as grpc_channel:
-            stub = getattr(contracts_grpc, stub_name)(grpc_channel)
-            req = getattr(map_pb2, req_name)(**(payload or {}))
-            resp = getattr(stub, method_name)(req, timeout=timeout_s)
-        return {field.name: value for field, value in resp.ListFields()}
-    except grpc.RpcError as e:
-        return {"ok": False, "detail": f"{contract_id} rpc failed: {e.code().name}: {e.details()}"}
-    except Exception as e:  # noqa: BLE001
-        log.exception("scene map rpc %s failed", contract_id)
-        return {"ok": False, "detail": str(e)}
-    finally:
-        channel_ref.close()
+    from .map_clients import call
+    return call("map", op, payload, timeout_s)
 
 
 def _maps_payload() -> dict:
@@ -390,6 +355,7 @@ _NAV_LINKS = (
     ("/maps", "maps", "nav.maps"),
     ("/", "3D", "nav.semantic"),
     ("/2d", "2D", "nav.2d"),
+    ("/outdoor", "outdoor routes", "nav.outdoorRoutes"),
     ("/cam", "camera", "nav.cam"),
     ("/regions", "regions", "nav.regions"),
     ("/logs", "logs", "nav.logs"),
@@ -506,7 +472,7 @@ def _read_log_slice(path: Path, offset: Optional[int]) -> tuple[list[dict], int]
     return out, consumed
 
 
-def _nav(active: str) -> str:
+def _nav(active: str, map_type: str = "indoor") -> str:
     """The sidebar every page shares."""
     by_href = {href: (label, key) for href, label, key in _NAV_LINKS}
 
@@ -514,15 +480,17 @@ def _nav(active: str) -> str:
         label, key = by_href[href]
         current = ' class="on"' if href == active else ""
         icon = _NAV_ICONS.get(href, "")
-        return (f'<a href="{href}"{current}>{icon}'
+        target = href + "?map_type=outdoor" if map_type == "outdoor" and href != "/outdoor" else href
+        return (f'<a href="{target}"{current}>{icon}'
                 f'<span data-i18n="{key}">{label}</span></a>')
 
     items = ['<div class="nav-group"><div class="nav-head" '
              'data-i18n="nav.group.live">current map</div>']
-    items += [link(href) for href in _NAV_LIVE_MAP]
+    live_links = ("/outdoor",) if map_type == "outdoor" else _NAV_LIVE_MAP
+    items += [link(href) for href in live_links]
     items.append("</div>")
     items += [link(href) for href, _, _ in _NAV_LINKS
-              if href not in _NAV_LIVE_MAP]
+              if href not in live_links and (map_type == "indoor" or href not in ("/", "/2d", "/regions"))]
     return "".join(items)
 
 
@@ -678,20 +646,22 @@ _STATUS_BAR = """
       }
       setTimeout(beat, 1000);
     }
-    beat();
+    document.addEventListener('DOMContentLoaded', beat, {once: true});
   })();
 </script>
 """
 
 
 def _shell_page(active: str, body: str, title: str,
-                info_panel: bool = False) -> str:
+                info_panel: bool = False, map_type: Optional[str] = None) -> str:
     """Wrap page content in the shared sidebar; `info_panel` docks the
     object panel beside it."""
+    map_type = map_type or ("outdoor" if active == "/outdoor" else "indoor")
     css = _CONTROLS_CSS + _SHELL_CSS + (_DOCK_CSS if info_panel else "")
     dock = _dock_html() if info_panel else ""
     script = "<script>" + _i18n_js() + """
     applyLang(langGet());
+    document.getElementById('__SCENE_TAB__').classList.add('on');
     document.getElementById('lang-switch').addEventListener('click', () => {
       langSet(langGet() === 'zh' ? 'en' : 'zh');
     });
@@ -701,11 +671,15 @@ def _shell_page(active: str, body: str, title: str,
         catch (_) {}
       }));
     </script>"""
+    script = script.replace("__SCENE_TAB__", "scene-" + map_type)
     script += f"<script>{_DOCK_JS}</script>" if info_panel else ""
     return (
         "<!doctype html><html lang=\"zh\"><head><meta charset=\"utf-8\">"
         f"<title>{title}</title><style>{css}</style></head><body>"
-        f'<div class="wrap"><nav><div class="brand">scene</div>{_nav(active)}'
+        f'<div class="wrap"><nav><div class="brand">scene</div>'
+        '<div class="scene-types"><a id="scene-indoor" href="/" data-i18n="nav.indoor">Indoor</a>'
+        '<a id="scene-outdoor" href="/outdoor" data-i18n="nav.outdoor">Outdoor</a></div>'
+        f'{_nav(active, map_type)}'
         '<div class="spacer"></div>'
         '<button class="lang" id="lang-switch"'
         ' data-i18n-other="nav.lang.self"'
@@ -714,10 +688,15 @@ def _shell_page(active: str, body: str, title: str,
     )
 
 
-def _framed(path: str, title: str) -> str:
-    """A standalone page embedded in the shell; `?bare=1` is the page itself."""
-    return _shell_page(
-        path, f'<iframe src="{path}?bare=1" title="{title}"></iframe>', title)
+def _framed(path: str, title: str, map_type: str = "indoor") -> str:
+    """Preserve the selected map type in both the shell and its editor frame."""
+    source = path + "?bare=1" + ("&amp;map_type=outdoor" if map_type == "outdoor" else "")
+    return _shell_page(path, f'<iframe src="{source}" title="{title}"></iframe>', title,
+                       map_type=map_type)
+
+
+def _page_map_type(request) -> str:
+    return "outdoor" if request.query_params.get("map_type") == "outdoor" else "indoor"
 
 
 def _bare(request) -> bool:
@@ -734,7 +713,9 @@ def make_app(*, registry: ObjectRegistry,
              robot_geometry: Any = None,
              object_mutations: Any = None,
              object_views: Any = None,
-             rerun_sink: Any = None) -> Starlette:
+             rerun_sink: Any = None,
+             map_providers: Optional[dict] = None,
+             outdoor_navigation: Optional[dict] = None, outdoor_scene: Any = None) -> Starlette:
     """The Scene web app: the pages, /api/state, region CRUD and the map
     library façade over robonix/service/map.
 
@@ -757,6 +738,31 @@ def make_app(*, registry: ObjectRegistry,
     # load in flight or failed, or a switch outside the façade); Save refuses.
     if semantic_hold is None:
         semantic_hold = {"reason": None}
+
+    from .map_clients import MapClients
+    from .outdoor import OutdoorScene
+    if outdoor_scene is None:
+        clients = MapClients(map_providers)
+        navigation = None
+        if outdoor_navigation:
+            from outdoor_nav.scene import SceneNavigation
+            navigation = SceneNavigation(**outdoor_navigation)
+        outdoor = OutdoorScene(clients, map_binding, anno_store, map_meta,
+                               registry, ops_lock, semantic_hold, navigation=navigation)
+    else:
+        outdoor = outdoor_scene
+        clients = outdoor.clients
+    # Retain the default facade for existing single-provider deployments/tests.
+    def _map_rpc(op, payload=None, timeout_s=20.0):
+        if map_providers:
+            return clients.standard("indoor", op, payload, timeout_s)
+        return globals()["_map_rpc"](op, payload, timeout_s)
+    def _maps_payload():
+        payload = clients.list() if map_providers else globals()["_maps_payload"]()
+        if map_meta:
+            payload["maps"] = [{**item, "name": map_meta.display_name(item["map_id"])}
+                               for item in payload.get("maps", [])]
+        return payload
 
     # /api/camera: one encode at a time, reused for a short interval.
     camera_preview_lock = asyncio.Lock()
@@ -832,6 +838,8 @@ def make_app(*, registry: ObjectRegistry,
         })
 
     def _map_page(path: str, view: str, title: str) -> HTMLResponse:
+        if map_binding.get("map_type") == "outdoor":
+            return HTMLResponse(_shell_page(path, '<div class="msg">Load an indoor map to use this viewer.</div>', title))
         # `available`, not `ready`: the frame is what starts the viewer.
         if rerun_sink is None or not rerun_sink.available:
             why = rerun_sink.detail if rerun_sink is not None else (
@@ -850,6 +858,8 @@ def make_app(*, registry: ObjectRegistry,
         return _map_page("/2d", "2d", "scene — 2D map")
 
     async def state(_request) -> JSONResponse:
+        if map_providers and map_binding.get("map_type") == "outdoor":
+            await outdoor.synchronize()
         payload = _state_payload(
             registry,
             hub,
@@ -865,6 +875,15 @@ def make_app(*, registry: ObjectRegistry,
             "detail": "" if live else (
                 rerun_sink.detail if rerun_sink is not None else ""),
         }
+        if map_binding.get("map_type") == "outdoor":
+            snapshot = await asyncio.to_thread(clients.outdoor, "get_map")
+            if snapshot.get("map_id") == map_binding.get("map_id") and snapshot.get("version") == map_binding.get("version"):
+                payload["route_map"] = snapshot
+            payload["occupancy"] = None
+            payload["robot"] = None
+            if semantic_hold.get("reason"):
+                payload["route_map"] = None
+                payload["annotations"] = []
         return JSONResponse(payload)
 
     # ── annotation CRUD ──────────────────────────────────────────────
@@ -877,12 +896,19 @@ def make_app(*, registry: ObjectRegistry,
             body = await request.json()
         except Exception:  # noqa: BLE001 — malformed body is a client error
             return None
-        return body if isinstance(body, dict) else None
+        if not isinstance(body, dict):
+            return None
+        if semantic_hold.get("reason") and request.url.path.startswith(("/api/regions", "/api/annotations")):
+            return None
+        if "version" in body and body.get("map_id") and (body["map_id"] != map_binding.get("map_id")
+                or body.get("version") != map_binding.get("version") or semantic_hold.get("reason")):
+            return None
+        return body
 
     async def annotations_list(_request) -> JSONResponse:
         if anno_store is None:
             return _anno_error(503, "annotation store unavailable")
-        return JSONResponse({"ok": True, "annotations": anno_store.list_json()})
+        return JSONResponse({"ok": True, "annotations": anno_store.list_json() if not semantic_hold.get("reason") else []})
 
     async def annotations_create(request) -> JSONResponse:
         """Create a region from {kind, name, points, theta?}."""
@@ -936,6 +962,10 @@ def make_app(*, registry: ObjectRegistry,
         """Delete a region; 404 when the id is unknown."""
         if anno_store is None:
             return _anno_error(503, "annotation store unavailable")
+        if semantic_hold.get("reason"):
+            return _anno_error(409, semantic_hold["reason"])
+        if map_binding.get("map_type") == "outdoor" and await _anno_body(request) is None:
+            return _anno_error(409, "Map identity changed; refresh the editor")
         ann_id = request.path_params["annotation_id"]
         if not anno_store.delete(ann_id):
             return _anno_error(404, f"unknown annotation id {ann_id!r}")
@@ -944,13 +974,33 @@ def make_app(*, registry: ObjectRegistry,
     async def maps_list(_request) -> JSONResponse:
         return JSONResponse(await asyncio.to_thread(_maps_payload))
 
+    async def maps_rename(request):
+        body = await _anno_body(request)
+        if body is None or not isinstance(body.get("map_id"), str):
+            return _anno_error(400, "map_id is required")
+        if map_meta is None:
+            return _anno_error(503, "Map metadata storage is unavailable")
+        async with ops_lock:
+            listing = await asyncio.to_thread(_maps_payload)
+            if not listing.get("ok"):
+                return _anno_error(503, listing.get("detail") or "Map list unavailable")
+            if not any(item["map_id"] == body["map_id"] for item in listing.get("maps", [])):
+                return _anno_error(404, "Map does not exist")
+            try:
+                await asyncio.to_thread(map_meta.rename, body["map_id"], body.get("name"))
+            except ValueError as error:
+                return _anno_error(400, str(error))
+            except OSError as error:
+                return _anno_error(503, str(error))
+        return JSONResponse({"ok": True, "name": body["name"].strip()})
+
     def _map_exists_in_payload(payload: dict, map_id: str) -> tuple[bool, dict]:
         for item in payload.get("maps", []):
             if item.get("map_id") == map_id and item.get("has_spatial_artifact"):
                 return True, item
         return False, {}
 
-    async def _map_request(request, locked_op, *, reserved_check=False):
+    async def _map_request(request, locked_op, *, reserved_check=False, outdoor_op=None):
         """Parse `{map_id, ...}` and run `locked_op(map_id, body)` under
         `ops_lock`, which serialises Save/Load/Delete with the lifecycle
         watcher."""
@@ -965,11 +1015,48 @@ def make_app(*, registry: ObjectRegistry,
             if reserved is not None:
                 return reserved
         async with ops_lock:
-            return await locked_op(map_id, body)
+            try:
+                kind = body.get("map_type")
+                if kind is None and map_providers:
+                    # Infer the map type from its actual registration: an
+                    # untyped load of an outdoor map must not default to
+                    # indoor, which misclassifies it as an ID collision.
+                    listing = await asyncio.to_thread(clients.list)
+                    owners = (
+                        {m.get("map_type") for m in listing.get("maps", [])
+                         if m.get("map_id") == map_id}
+                        if listing.get("ok") else set()
+                    )
+                    kind = next(iter(owners)) if len(owners) == 1 else "indoor"
+                if kind not in ("indoor", "outdoor"):
+                    return _anno_error(400, "Unknown map type")
+                if map_providers:
+                    await asyncio.to_thread(clients.check_identity, kind, map_id)
+                    if map_meta:
+                        stored_type = ("outdoor" if map_meta.read_routes(map_id) else
+                                       "indoor" if map_meta.read(map_id) else None)
+                        if stored_type and stored_type != kind:
+                            return _anno_error(409, "This map ID already owns Scene data of another map type")
+                if kind == "outdoor" and outdoor_op:
+                    return await getattr(outdoor, outdoor_op)(map_id, body)
+                if kind != "indoor":
+                    return _anno_error(400, "Unknown map type")
+                if map_providers and "outdoor" in map_providers:
+                    await outdoor.idle()
+                if outdoor_op == "save" and map_binding.get("map_type") == "outdoor":
+                    return _anno_error(409, "Load an indoor map before saving indoor annotations")
+                response = await locked_op(map_id, body)
+                if response.status_code == 200 and outdoor_op == "load":
+                    map_binding.update(map_type="indoor")
+                    map_binding.pop("version", None)
+                    map_binding.pop("origin_wgs84", None)
+                return response
+            except (ValueError, OSError) as error:
+                return _anno_error(409, str(error))
 
     async def maps_save(request) -> JSONResponse:
         return await _map_request(request, _maps_save_locked,
-                                  reserved_check=True)
+                                  reserved_check=True, outdoor_op="save")
 
     async def _maps_save_locked(map_id: str, body: dict) -> JSONResponse:
         if semantic_hold["reason"]:
@@ -1146,7 +1233,7 @@ def make_app(*, registry: ObjectRegistry,
         return JSONResponse(out, status_code=200 if out.get("ok") else 502)
 
     async def maps_load(request) -> JSONResponse:
-        return await _map_request(request, _maps_load_locked)
+        return await _map_request(request, _maps_load_locked, outdoor_op="load")
 
     async def _maps_load_locked(map_id: str, body: dict) -> JSONResponse:
         mode = str(body.get("mode") or "localization")
@@ -1283,7 +1370,7 @@ def make_app(*, registry: ObjectRegistry,
         return JSONResponse(out, status_code=200 if out.get("ok") else 502)
 
     async def maps_delete(request) -> JSONResponse:
-        return await _map_request(request, _maps_delete_locked)
+        return await _map_request(request, _maps_delete_locked, outdoor_op="delete")
 
     async def _maps_delete_locked(map_id: str, _body: dict) -> JSONResponse:
         if (map_binding.get("source") != "default"
@@ -1468,12 +1555,15 @@ def make_app(*, registry: ObjectRegistry,
     async def cam(request) -> HTMLResponse:
         if _bare(request):
             return HTMLResponse(_INDEX_CAM_HTML)
-        return HTMLResponse(_framed("/cam", "scene — camera"))
+        return HTMLResponse(_framed("/cam", "scene — camera", _page_map_type(request)))
 
     async def regions_page(request) -> HTMLResponse:
+        requested_type = _page_map_type(request)
+        if requested_type != map_binding.get("map_type", "indoor"):
+            return HTMLResponse(_shell_page("/regions", '<div class="msg">Load a map of the selected type before editing regions.</div>', "scene — regions", map_type=requested_type))
         if _bare(request):
             return HTMLResponse(_regions_html())
-        return HTMLResponse(_framed("/regions", "scene — regions"))
+        return HTMLResponse(_framed("/regions", "scene — regions", requested_type))
 
     async def _correct(request, apply, reply):
         """One correction through the mutation coordinator.
@@ -1586,6 +1676,7 @@ def make_app(*, registry: ObjectRegistry,
             return {
                 "ok": True, "map_id": map_id, "grid": grid,
                 "regions": regions, "objects": objects,
+                "route_map": map_meta.read_routes(map_id) if map_meta is not None else None,
             }
 
         return JSONResponse(await asyncio.to_thread(collect))
@@ -1720,10 +1811,10 @@ def make_app(*, registry: ObjectRegistry,
         return JSONResponse(await asyncio.to_thread(collect))
 
     async def logs_page(request) -> HTMLResponse:
-        return HTMLResponse(_shell_page("/logs", _LOGS_BODY, "scene — logs"))
+        return HTMLResponse(_shell_page("/logs", _LOGS_BODY, "scene — logs", map_type=_page_map_type(request)))
 
     async def maps_page(request) -> HTMLResponse:
-        return HTMLResponse(_shell_page("/maps", _MAPS_BODY, "scene — maps"))
+        return HTMLResponse(_shell_page("/maps", _MAPS_BODY, "scene — maps", map_type=_page_map_type(request)))
 
     async def camera_state(_request) -> JSONResponse:
         """Return a rate-limited, single-flight preview off the event loop."""
@@ -1795,6 +1886,9 @@ def make_app(*, registry: ObjectRegistry,
         return JSONResponse(_cost_sample(detector))
 
     routes = [
+        Mount("/web_assets",
+              app=StaticFiles(directory=_ASSET_DIR, check_dir=False),
+              name="web-assets"),
         Mount("/assets/rerun",
               app=StaticFiles(directory=RERUN_VIEWER_DIR, check_dir=False),
               name="rerun-assets"),
@@ -1805,6 +1899,7 @@ def make_app(*, registry: ObjectRegistry,
         Route("/rerun", rerun_host, methods=["GET"]),
         Route("/cam", cam, methods=["GET"]),
         Route("/maps", maps_page, methods=["GET"]),
+        Route("/api/maps/rename", maps_rename, methods=["POST"]),
         Route("/logs", logs_page, methods=["GET"]),
         Route("/api/logs", logs_api, methods=["GET"]),
         Route("/api/maps/{map_id}/preview", map_preview, methods=["GET"]),
@@ -1853,7 +1948,35 @@ def make_app(*, registry: ObjectRegistry,
         # Last: as a two-segment catch-all it would shadow POST /api/regions.
         Route("/{service}/{method}", rerun_grpc, methods=["POST", "OPTIONS"]),
     ]
-    return Starlette(routes=routes, middleware=[Middleware(_JsonPostsOnly)])
+    async def outdoor_costmap(request):
+        payload = await asyncio.to_thread(occupancy_payload,hub)
+        if hub is not None and hub.has("occupancy_grid"):
+            message,_,_ = hub.latest("occupancy_grid")
+            if message is not None and message.header.frame_id != "map":
+                payload = None
+        return JSONResponse({"ok":True,"occupancy":payload})
+
+    routes.insert(0,Route("/api/outdoor/costmap",outdoor_costmap,methods=["GET"]))
+
+    def outdoor_page():
+        body = _asset("outdoor.html").replace('__OUTDOOR_COSTMAPS_JS__', _asset('outdoor_costmaps.js'))
+        return _shell_page("/outdoor", body, "scene — outdoor map")
+    routes = outdoor.routes(outdoor_page) + routes
+    from contextlib import asynccontextmanager, suppress
+
+    @asynccontextmanager
+    async def lifespan(app):
+        task = (asyncio.create_task(outdoor.watch())
+                if outdoor_scene is None and map_providers and "outdoor" in map_providers else None)
+        try:
+            yield
+        finally:
+            if task:
+                task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await task
+
+    return Starlette(routes=routes, middleware=[Middleware(_JsonPostsOnly)], lifespan=lifespan)
 
 
 class _JsonPostsOnly:
@@ -1972,7 +2095,7 @@ def _cost_sample(detector):
 
 
 _COST_HTML = _asset("cost.html")
-_INDEX_CAM_HTML = _asset("camera.html")
+_INDEX_CAM_HTML = _asset("camera.html").replace("__I18N_RUNTIME__", _i18n_js())
 
 
 def _regions_html() -> str:

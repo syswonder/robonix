@@ -49,6 +49,9 @@ class MapMetaStore:
         self._lock = threading.Lock()
         self._base = Path(base_dir).expanduser()
         self._base.mkdir(parents=True, exist_ok=True)
+        # Public so sibling caches (e.g. outdoor satellite imagery) live in
+        # the same persisted directory without duplicating the path logic.
+        self.base_dir = self._base
 
     def _path(self, map_id: str) -> Path:
         return self._base / f"{sanitize_map_id(map_id)}.json"
@@ -96,6 +99,22 @@ class MapMetaStore:
                 )
                 return None
 
+    def display_name(self, map_id: str) -> str:
+        path = self._base / f"{sanitize_map_id(map_id)}.name.json"
+        with self._lock:
+            return json.loads(path.read_text(encoding="utf-8"))["name"] if path.exists() else map_id
+
+    def rename(self, map_id: str, name: str) -> None:
+        if not isinstance(name, str) or not name.strip() or len(name.strip()) > 120:
+            raise ValueError("Map name must contain 1–120 characters")
+        if any(ord(c) < 32 for c in name):
+            raise ValueError("Map name cannot contain control characters")
+        path = self._base / f"{sanitize_map_id(map_id)}.name.json"
+        with self._lock:
+            tmp = path.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps({"name": name.strip()}, ensure_ascii=False), encoding="utf-8")
+            os.replace(tmp, path)
+
     def next_partition(self, map_id: str) -> tuple[str, int]:
         """The next Save's token. The sequence only advances on `write`, so a
         failed Save's token is handed out again; callers clear it first."""
@@ -122,9 +141,35 @@ class MapMetaStore:
         path = self._path(map_id)
         with self._lock:
             existed = path.exists()
-            for p in (path, *self._preview_paths(map_id)):
+            for p in (path, self._base / f"{sanitize_map_id(map_id)}.name.json", *self._preview_paths(map_id), self._base / f"{sanitize_map_id(map_id)}.routes.json"):
                 p.unlink(missing_ok=True)
             return existed
+
+    def write_routes(self, map_id: str, snapshot: dict) -> None:
+        """A display preview, never an occupancy grid or a navigation prior."""
+        from PIL import Image, ImageDraw
+        pts = [p for road in snapshot["network"]["roads"] for p in road["points"]]
+        if not pts:
+            raise ValueError("Route map has no roads")
+        lo_x, lo_y = min(p["x"] for p in pts)-2, min(p["y"] for p in pts)-2
+        hi_x, hi_y = max(p["x"] for p in pts)+2, max(p["y"] for p in pts)+2
+        resolution = max(hi_x-lo_x, hi_y-lo_y)/600
+        width, height = max(1, round((hi_x-lo_x)/resolution)), max(1, round((hi_y-lo_y)/resolution))
+        image = Image.new("RGB", (width,height), "#151b24")
+        draw = ImageDraw.Draw(image)
+        for road in snapshot["network"]["roads"]:
+            pixels = [((p["x"]-lo_x)/resolution, height-(p["y"]-lo_y)/resolution) for p in road["points"]]
+            draw.line(pixels, fill={"stairs":"#ff6666","flat":"#75a0c3"}.get(road["gait"],"#8b95a4"), width=4)
+        png, geometry = self._preview_paths(map_id)
+        with self._lock:
+            image.save(png)
+            geometry.write_text(json.dumps(dict(width=width,height=height,resolution=resolution,
+                origin_x=lo_x,origin_y=lo_y,map_type="outdoor")))
+            (self._base / f"{sanitize_map_id(map_id)}.routes.json").write_text(json.dumps(snapshot))
+
+    def read_routes(self, map_id: str):
+        path = self._base / f"{sanitize_map_id(map_id)}.routes.json"
+        return json.loads(path.read_text()) if path.exists() else None
 
     def _preview_paths(self, map_id: str) -> tuple[Path, Path]:
         clean = sanitize_map_id(map_id)

@@ -4,6 +4,24 @@ Robonix system service that maintains the **current best estimate** of what's in
 
 Scene maintains current environment state from observations. Memory services handle long-term recall; hardware services control the robot. Scene does not send robot commands.
 
+The native annotation profile uses `OUTDOOR_SERVICE_PYTHON` for build and runtime
+when supplied by an outdoor deployment; otherwise it creates its own annotation venv.
+
+For outdoor deployments, Scene loads the most recently saved sampled map at startup,
+using each map’s `updated` timestamp. Saved maps without recordings are fallbacks.
+It retries while providers start and stops selecting automatically after a successful
+load or a manual map selection; an active indoor selection is preserved.
+
+Outdoor details show raw IMU yaw, the fused map heading, and the bearing from
+the current position to the executor's next tracking waypoint. Map angles use
+east 0° and north 90°; raw yaw uses the IMU frame. Waypoint bearings appear only
+during an active task with a fresh pose in the loaded map.
+
+Outdoor tabs share the top status bar. A collapsible map overlay shows navigation
+activity, path blockage, the first blocked point, path update causes and counts,
+heading error, waypoint distance, route deviation, and time waiting for a path.
+Stale data and stairs sections with obstacle avoidance disabled are labelled.
+
 ## What's inside
 
 ```
@@ -945,3 +963,61 @@ The cam panel shows the same RGB + depth frames the perception pipeline consumes
 - **No episodic memory.** Long-term memory belongs to memory services, not scene.
 - **No direct motion control.** `goal_near` returns an approach pose; navigation is performed by `robonix/service/navigation/navigate`.
 - **No browser-side URDF renderer.** The 3D view uses Soma's navigation footprint rather than loading deployment mesh assets into the generic Scene container.
+
+
+## Outdoor route maps
+
+`/outdoor` shares the Scene host and port with the indoor viewer. The upper-left Indoor/Outdoor tabs change pages and library filters; loading a map remains explicit. Configure `map_providers.indoor` and `map_providers.outdoor` with the exact Atlas provider IDs of running services. Maps must have unique IDs across those providers; ambiguous ownership is rejected before modifying annotations.
+
+Outdoor geometry, raw recordings and planning belong to `service-map-outdoor-rbnx`. Scene stores regions and POIs and waits for matching route map ID/version, without requiring an occupancy grid. The page supports capture/pause/resume/finish, explicit junction and overlap review, immutable revisions, gait/quality layers and bidirectional route preview. Occupancy-based semantic goal tools reject outdoor maps.
+
+The map toolbar's satellite button fetches Esri World Imagery tiles for the route's bounding box (aligned via the map snapshot's WGS84 origin) and stitches them into a north-up JPEG. The first click downloads and caches the image beside the map sidecars (`<meta_dir>/satellite/<map_id>__<version>.json`); later clicks reuse the cache, and a re-recorded map (new version) fetches fresh tiles. Requires outbound internet access; free tiles are for demo use, not redistribution.
+
+Choose **Mark place**, click the map, and enter a name beside the point. Saved places display their names and persist with that map. In **View**, click a place to inspect its coordinates, rename or reposition it, delete it, or choose **Plan**. Editing uses the same name field; click the map to change the position before saving. In **Plan**, select a place on the map or under **Existing destinations**, then preview the route before confirming execution. Place destinations must be within 2 m of a surveyed road.
+
+Temporary start and goal markers and route previews appear only in **Plan**. Switching tabs preserves the selection so planning can continue when returning.
+
+For native ROS manual annotation without perception models, build with `bash scripts/build_annotate.sh` and select `package_manifest.annotate-native.yaml` in the deployment. Set `ROS_SETUP` for a nonstandard ROS installation. Keep `rbnx-build/data` persistent. The default web host is loopback; use SSH forwarding for access from a laptop. This profile uses `web_viewer: off` and the outdoor SVG page; the existing indoor Rerun deployment remains available.
+
+
+Camera and Logs are shared by the Indoor and Outdoor tabs. Their links preserve `map_type` across navigation and editor frames; Outdoor hides the indoor 3D/2D viewer links. Switching pages never loads a map.
+
+### Outdoor reference execution
+
+`outdoor_navigation` optionally configures the deployed `outdoor_nav.scene.SceneNavigation`
+consumer (run_dir, policy, execution_enabled and
+localization_config_path). The deployment supplies
+that Python module and includes the consumed navigation contracts in Scene's generated
+bindings. The default has no execution consumer. Read-only profiles set
+`execution_enabled: false`; browser requests cannot enable it.
+
+New recorded maps follow confirmed road edges with ordered gait intervals; start and
+goal snap within 2 m of a measured road. Loading a map rebinds localization
+through its existing Driver using the saved origin, map ID and content version.
+Execution is blocked until the live reference matches. Execution
+replans from the fresh localized robot position, forwards the complete reference and
+its same-route gait intervals, and displays readiness, task and gait feedback. A map
+identity change invalidates previews. Cancellation remains pending until the navigation
+service reports a terminal state.
+
+Deployments may set `outdoor_navigation.chassis_script_path` to their local chassis control script. The outdoor Details panel exposes usage-mode and gait selectors and a separate stand button. Changing a selector invokes the script immediately; posture buttons stand or crouch. Page loads and service startup send no posture or gait commands. The script must accept `--mode 0|1`, `--gait flat|stairs`, `--stand`, or `--crouch`, plus `--timeout 8`, and return zero only after chassis feedback confirms the requested state. Active navigation tasks block these manual controls.
+
+
+The navigation service stops before gait changes and waits for fresh confirmation;
+timeouts appear as failed tasks in Scene. Stairs segments pause local avoidance
+under the deployment policy, then restore it on flat sections. Capture and resume
+are refused during active navigation. These integrations require field validation.
+
+
+### Outdoor localization and costmaps
+
+The outdoor page shows IMU sample and attitude ages, serial status, localization and heading sources,
+and up to 20 recent interruption or recovery events. The localization service holds these events in
+memory. A resumed input stream does not establish heading accuracy or change navigation readiness.
+
+The costmap tab overlays the global and local costmaps in `map` coordinates and refreshes once a second
+while open. Scene marks data older than three seconds as stale and omits overlays that need a stale
+transform. The navigation service exports `robonix/service/navigation_outdoor/costmap`. Scene reads
+the snapshots through the configured `outdoor_navigation` integration.
+
+Outdoor Details shows live IMU yaw, RTK solution and receiver accuracy, fused 2σ uncertainty, and X/Y in the loaded map frame. Stale or unavailable measurements appear as unknown. The map library can rename a map for display without changing its ID, version, or localization reference. Outdoor maps are saved from the capture/merge page.

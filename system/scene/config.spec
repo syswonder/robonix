@@ -544,6 +544,16 @@ properties:
 
   # ═══ 2. Occasionally, continued ═══════════════════════════════════════════
 
+  map_providers:
+    type: object
+    x-group: Map binding
+    description: Explicit indoor and outdoor map provider instance IDs, used consistently for map operations and lifecycle discovery.
+    properties:
+      indoor:
+        type: string
+      outdoor:
+        type: string
+
   web_port:
     type: integer
     default: 50107
@@ -730,3 +740,17 @@ properties:
       the operator names when saving it, and a static value makes a first run
       look like a loaded map. Unless SCENE_RESTORE_ON_START is true, objects
       are kept in a live partition and nothing is restored at boot.
+
+
+  outdoor_navigation:
+    type: [object, "null"]
+    default: null
+    x-group: Outdoor navigation
+    description: >-
+      Optional outdoor_nav.scene.SceneNavigation consumer config. run_dir is a
+      deployment-owned absolute path. localization_config_path
+      selects the localization runtime configuration for loaded-map Driver binding. execution_enabled defaults false; only a
+      motion-authorized deployment profile enables it. The deployment supplies the
+      navigation service Python package and consumed navigation/localization bindings.
+      navigation_http_url is the local navigation HTTP origin used for read-only
+      global/local costmap snapshots, including when execution is disabled.

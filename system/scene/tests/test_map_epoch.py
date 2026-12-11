@@ -159,6 +159,10 @@ def _make_env(tmp, *, binding, objs=(), anno_map_id=".live",
 
 def _call(app, method, path, body=None):
     """One JSON request straight into the ASGI app on a private loop."""
+    if path.startswith("/api/maps/") and isinstance(body, dict) and "map_type" not in body:
+        # The facade no longer guesses an untyped request; these tests cover the
+        # indoor library, so the helper states what the indoor page sends.
+        body = {**body, "map_type": "indoor"}
     raw = json.dumps(body).encode() if body is not None else b""
     scope = {
         "type": "http", "http_version": "1.1", "method": method,

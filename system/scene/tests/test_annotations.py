@@ -300,6 +300,10 @@ def _make_web_app(anno_store, **overrides):
 
 def _call(app, method: str, path: str, body=None):
     """Drive the ASGI app directly with one JSON request; return (status, parsed-body)."""
+    if path.startswith("/api/maps/") and isinstance(body, dict) and "map_type" not in body:
+        # The facade no longer guesses an untyped request; this file covers the
+        # indoor library, so the helper states what the indoor page sends.
+        body = {**body, "map_type": "indoor"}
     raw = json.dumps(body).encode() if body is not None else b""
     # Split the query off: ASGI carries it separately, and a path with "?" in
     # it matches no route -- which reads as a 404 from the app rather than as

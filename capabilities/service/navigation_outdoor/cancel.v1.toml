@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 OutdoorNav contributors
+
+[contract]
+id = "robonix/service/navigation_outdoor/cancel"
+version = "1"
+kind = "service"
+idl = "outdoor_execution/srv/Cancel.srv"
+description = "Cancel an outdoor route run."
+
+[mode]
+type = "rpc"

@@ -98,6 +98,23 @@ float32 correction_age_s
 bool corrections_fresh
 
 # Age of the latest velocity sample on the provider clock; NaN when no sample
-# has been published. The velocity contract carries the sample itself, with
-# its stamp, frame and covariance.
+# has been published. The velocity contract carries the sample with its
+# stamp and frame.
 float64 velocity_age_s
+
+# Stamp of the published TwistStamped sample. The stamp is usable while that
+# velocity is current and valid. A valid stamp can refer to a different
+# receiver epoch than fix_stamp, for example during asynchronous updates.
+builtin_interfaces/Time velocity_stamp
+bool velocity_stamp_valid
+bool velocity_matches_fix
+
+# Receiver-reported horizontal speed accuracy in m/s for velocity_stamp.
+# NaN if unavailable or if velocity_stamp_valid is false.
+float64 speed_accuracy_mps
+
+# Receiver measurement time in milliseconds for fix_stamp. Providers may use
+# an arbitrary origin and unwrap receiver clock rollovers. Repeated receiver
+# measurements keep the same value. Do not substitute ROS receipt time.
+uint64 solution_epoch_ms
+bool solution_epoch_valid

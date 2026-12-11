@@ -42,6 +42,7 @@
 
   .mg-acts { display: flex; gap: 6px; margin-top: auto; padding-top: 4px; }
   .mg-acts .btn { flex: 1; }
+  .mg-bar [hidden] { display: none !important; }
   .mg-bar .field { width: 220px; }
 
   .mg-empty { padding: 40px 4px; color: #555; font-size: 13px; }
@@ -106,6 +107,10 @@
   const emptyNote = document.getElementById('mg-empty');
   const msg = document.getElementById('mg-msg');
   const nameBox = document.getElementById('mg-name');
+  const outdoorLibrary = new URLSearchParams(location.search).get("map_type") === "outdoor";
+  if (outdoorLibrary) emptyNote.dataset.i18n = "maps.outdoorEmpty";
+  nameBox.parentElement.hidden = outdoorLibrary;
+  document.getElementById("mg-save").hidden = outdoorLibrary;
   let boundId = '';
   let busy = false;
 
@@ -131,22 +136,24 @@
     const id = m.map_id;
     const bound = id === boundId;
     const broken = m.has_spatial_artifact === false || m.spatial_ok === false;
-    const tags = [];
+    const tags = [`<span class="tag">${esc(m.map_type || 'indoor')}</span>`];
     if (bound) tags.push(`<span class="tag good" data-i18n="maps.inUse"></span>`);
     if (broken) tags.push(`<span class="tag bad" data-i18n="maps.broken"></span>`);
     return `
       <div class="mg-card ${bound ? 'bound' : ''}" data-id="${esc(id)}">
         <div class="mg-shot"><canvas class="shot" width="300" height="150"></canvas></div>
         <div class="mg-body">
-          <div class="mg-name">${esc(id)}</div>
+          <div class="mg-name">${esc(m.name || id)}</div>
           ${tags.length ? `<div class="mg-tags">${tags.join('')}</div>` : ''}
           <dl class="mg-facts">
             <dt data-i18n="maps.saved"></dt><dd>${when(m.updated)}</dd>
+            ${m.version ? `<dt data-i18n="maps.version"></dt><dd>${esc(m.version)}</dd>` : ''}
             ${m.artifact_size ? `<dt data-i18n="maps.size"></dt>
               <dd>${(m.artifact_size / 1048576).toFixed(1)} MB</dd>` : ''}
           </dl>
           <div class="mg-more" hidden></div>
           <div class="mg-acts">
+            <button class="btn rename" data-i18n="maps.rename"></button>
             <button class="btn more" data-i18n="maps.details"></button>
             <button class="btn load" data-i18n="maps.load" ${broken ? 'disabled' : ''}></button>
             <button class="btn danger del" data-i18n="maps.delete"
@@ -166,6 +173,10 @@
         ? `${(m.artifact_size / 1048576).toFixed(2)} MB` : '—', false],
       ['maps.saved', when(m.updated), false],
       ['maps.id', m.map_id, false],
+      ['maps.version', m.version || '—', false],
+      ['maps.provider', m.provider_id || '—', false],
+      ['maps.parent', m.parent_map_id || '—', false],
+      ['maps.recordings', (m.recordings || []).join(', ') || '—', false],
     ];
     return rows.map(([key, value, bad]) =>
       `<dt data-i18n="${key}"></dt>`
@@ -245,7 +256,7 @@
 
     const host = document.createElement('div');
     host.className = 'mg-lists';
-    host.innerHTML = listBlock('maps.regions', regions)
+    host.innerHTML = outdoorLibrary ? '' : listBlock('maps.regions', regions)
                    + listBlock('maps.objects', objects);
     more.appendChild(host);
     applyLang(langGet(), document);
@@ -254,6 +265,12 @@
   function wire(el, m) {
     const id = m.map_id;
     const more = el.querySelector('.mg-more');
+    el.querySelector('.rename').onclick = async () => {
+      if (busy) return;
+      const name = prompt(t('maps.renamePrompt'), m.name || id);
+      if (name === null) return;
+      await call('rename', id, t('maps.working'), {name});
+    };
 
     const moreBtn = el.querySelector('.mg-acts .more');
     // onclick, not addEventListener: `wire` runs again on a rebuilt card.
@@ -308,7 +325,7 @@
   document.addEventListener('keydown', e => { if (e.key === 'Escape') closeDetails(); });
 
   // Save, load or delete one map; one operation at a time.
-  async function call(op, id, working = t('maps.working')) {
+  async function call(op, id, working = t('maps.working'), extra = {}) {
     if (busy) return null;
     busy = true;
     const lock = document.getElementById('mg-lock');
@@ -320,7 +337,7 @@
       const r = await fetch(`/api/maps/${op}`, {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({map_id: id}),
+        body: JSON.stringify({...extra, map_id: id, map_type: new URLSearchParams(location.search).get('map_type') || 'indoor'}),
       });
       d = await r.json();
       say(d.ok ? '' : (d.detail || t('maps.failed')), d.ok ? 'ok' : 'err');
@@ -352,7 +369,8 @@
       const mb = state.map_binding || {};
       // An unnamed live session has no card.
       boundId = (mb.source === 'default' && !mb.mode) ? '' : (mb.map_id || '');
-      const list = maps.maps || [];
+      const viewType = new URLSearchParams(location.search).get('map_type') || 'indoor';
+      const list = (maps.maps || []).filter(m => (m.map_type || 'indoor') === viewType);
       emptyNote.hidden = list.length > 0;
       backdrop.hidden = true;  // the open card is being rebuilt
       grid.innerHTML = list.map(card).join('');

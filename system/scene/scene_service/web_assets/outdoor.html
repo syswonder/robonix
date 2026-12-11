@@ -1,0 +1,396 @@
+<style>
+#outdoor-app{display:flex;flex-direction:column;height:calc(100vh - 40px);min-height:600px;padding:16px 20px;box-sizing:border-box;gap:12px;color:#e7ebf1;font:13px/1.6 system-ui}
+#outdoor-app a{color:#aac7f8}#outdoor-app h1{font-size:21px;margin:0}#outdoor-app h2{font-size:16px;margin:0 0 12px}#outdoor-app h3{font-size:13px;margin:16px 0 8px}
+#outdoor-app button,#outdoor-app input{font:inherit}#outdoor-app button{cursor:pointer;border:1px solid #364253;background:#202733;color:inherit;border-radius:6px;padding:7px 11px}#outdoor-app button:hover{border-color:#86aef6}#outdoor-app button:disabled{opacity:.4;cursor:default}#outdoor-app button.primary{background:#739fe9;color:#101827;font-weight:650}
+#outdoor-tabs{display:flex;gap:4px;flex-wrap:wrap;margin-left:auto}#outdoor-tabs button{font:inherit;cursor:pointer;color:#dde8f7;background:#202733;border:1px solid #364253;border-radius:6px;padding:5px 10px}#outdoor-tabs button.active{background:#34425b}#outdoor-tabs button:disabled{opacity:.4;cursor:default}.sbar.outdoor-sbar{height:auto;min-height:38px;flex-wrap:wrap;padding-top:5px;padding-bottom:5px}#outdoor-app .od-note{font-size:12px;color:#a4b2c7}
+#outdoor-app .od-content{flex:1;min-height:0;display:grid;grid-template-columns:minmax(0,1fr) 330px;gap:16px}#outdoor-app .od-map{position:relative;overflow:hidden;border:1px solid #2d3645;background:#151b24;border-radius:8px;min-height:360px}#outdoor-app svg{display:block;width:100%;height:100%;touch-action:none;cursor:grab}
+#outdoor-app .od-panel{background:#191f29;border:1px solid #2d3645;border-radius:8px;padding:16px;overflow:auto}#outdoor-app .od-panel p{color:#aebacd;margin:8px 0 12px}#outdoor-app .od-panel small{color:#aebacd;font-size:12px}
+#outdoor-app .od-row{display:flex;gap:8px;margin:8px 0;flex-wrap:wrap}#outdoor-app .od-row button{flex:1}#outdoor-app .od-wide{width:100%;margin:6px 0}#outdoor-app .od-fields{display:grid;grid-template-columns:repeat(2,max-content minmax(0,1fr));column-gap:14px;row-gap:5px;font-size:12px;align-items:start}#outdoor-app .od-fields span:nth-child(odd){color:#9caac0;white-space:nowrap}#outdoor-app .od-fields span:nth-child(even){min-width:0;overflow-wrap:anywhere}
+#outdoor-app .od-box{overflow-wrap:anywhere;background:#252c38;border:1px solid #3b4657;padding:10px;border-radius:6px;margin:10px 0;font-size:12px}#outdoor-app .od-warning{border-color:#785f34;color:#e1bc77}#outdoor-app .od-panel input[type=text]{width:100%;box-sizing:border-box;background:#141b25;border:1px solid #44536a;border-radius:5px;color:#dde8f7;padding:8px}
+#outdoor-app .od-panel label{display:block;margin:7px 0}#outdoor-app .od-panel input[type=checkbox]{accent-color:#83aef2}#outdoor-app .od-rule{border-top:1px solid #303a49;margin:15px 0}#outdoor-app .od-road{fill:none;stroke:#75a0c3;stroke-linejoin:round;stroke-linecap:round}#outdoor-app .od-hit{fill:none;stroke:transparent;cursor:pointer}
+#outdoor-app .od-legend{position:absolute;left:12px;bottom:12px;background:#17202dea;border:1px solid #334052;border-radius:5px;padding:9px 12px;font-size:14px;line-height:1.5;max-width:calc(100% - 24px);box-sizing:border-box;display:flex;gap:8px 14px;flex-wrap:wrap}#outdoor-app .od-legend span{white-space:nowrap}#outdoor-app .od-legend i{display:inline-block;width:18px;border-top:3px solid #75a0c3;vertical-align:middle;margin-right:5px}
+#outdoor-app .od-controls{position:absolute;right:12px;top:12px;display:flex;flex-direction:column;align-items:flex-end;gap:4px}#outdoor-app .od-controls button{width:32px;padding:3px}#outdoor-app .od-controls #od-satellite-btn{width:auto;padding:3px 8px;font-size:12px;white-space:nowrap}#outdoor-app .od-controls #od-satellite-btn[aria-pressed="true"]{background:#2b3a4a;color:#dbe7ff}#outdoor-app .od-alert{padding:8px 12px;border:1px solid #7d6638;color:#e5c98f;background:#30291e;border-radius:5px;font-size:12px;white-space:pre-wrap}#outdoor-app .od-alert[hidden]{display:none}
+#outdoor-app .od-poi-editor{position:absolute;z-index:2;width:230px;max-width:calc(100% - 16px);box-sizing:border-box;padding:12px;background:#191f29;border:1px solid #d9c290;border-radius:8px;box-shadow:0 4px 16px #0006}#outdoor-app .od-poi-editor label{display:block;margin-bottom:6px}#outdoor-app .od-poi-editor input{width:100%;box-sizing:border-box;background:#141b25;border:1px solid #44536a;border-radius:5px;color:#dde8f7;padding:8px}
+@media(max-width:900px){#outdoor-app{padding:10px}#outdoor-app .od-content{grid-template-columns:minmax(0,1fr) 270px;gap:8px}#outdoor-app .od-fields{grid-template-columns:max-content minmax(0,1fr)}}@media(max-width:650px){#outdoor-app{height:auto}#outdoor-app .od-content{display:flex;flex-direction:column}#outdoor-app .od-map{height:420px}}
+#outdoor-app [hidden]{display:none!important}
+#outdoor-app .od-costmaps{flex:1;min-height:350px;display:flex;flex-direction:column;border:1px solid #364253;border-radius:8px;overflow:hidden;background:#191f29}
+#outdoor-app .od-cost-controls{display:flex;gap:12px;align-items:center;flex-wrap:wrap;padding:8px 12px;border-bottom:1px solid #364253;font-size:12px}
+#outdoor-app .od-cost-controls label{display:flex;align-items:center;gap:5px}#outdoor-app .od-cost-controls input{accent-color:#9dc789}
+#outdoor-app .od-cost-controls button{padding:4px 8px}#outdoor-app .od-cost-controls>span{margin-left:auto;color:#a4b2c7}
+#outdoor-app .od-cost-global{color:#bd79ff}#outdoor-app .od-cost-local{color:#22d3ee}
+#outdoor-app .od-cost-status,#outdoor-app .od-cost-footer{font-size:11px;color:#a4b2c7;padding:5px 12px}
+#outdoor-app .od-cost-canvas{flex:1;height:0;min-height:260px;width:100%;touch-action:none;cursor:grab;background:#202b30}#outdoor-app .od-cost-canvas:active{cursor:grabbing}
+@media(max-width:650px){#outdoor-app .od-cost-canvas{height:420px;flex:none}}
+#outdoor-app .od-cost-3d{flex:1;height:0;min-height:260px;width:100%}#outdoor-app .od-cost-3d canvas{display:block;width:100%;height:100%}
+@media(max-width:650px){#outdoor-app .od-cost-3d{height:420px;flex:none}}
+#outdoor-app .od-details .od-fields{grid-template-columns:max-content minmax(0,1fr);column-gap:10px;row-gap:3px}
+#outdoor-app .od-details .od-section{margin:10px 0 4px}
+#outdoor-app .od-details select{display:block;width:100%;margin:4px 0;background:#141b25;color:#dde8f7;border:1px solid #44536a;border-radius:5px;padding:6px}
+#outdoor-app .od-details h2{margin:0 0 4px;font-size:15px}
+#outdoor-app .od-section{font-size:12px;margin:12px 0 6px;color:#b9cbe6;font-weight:600}
+#outdoor-app .od-reasons{display:flex;flex-wrap:wrap;gap:6px;margin:4px 0 2px}
+#outdoor-app .od-reasons span{background:#3a2c2c;border:1px solid #7b5252;color:#f0c4c4;border-radius:4px;padding:2px 7px;font-size:11px}
+#outdoor-app .od-reasons span.ok{background:#24382c;border-color:#4b7a5f;color:#b9e6c8}
+#outdoor-app #od-imu-events{font-size:12px;margin-top:8px}#outdoor-app #od-imu-events li{margin:3px 0}
+#outdoor-app #od-navigation{position:absolute;left:12px;top:12px;max-width:min(380px,calc(100% - 95px));max-height:65%;overflow:auto;background:#111b2aeb;border:1px solid #4b607b;border-radius:7px;padding:8px 10px;font-size:13px;line-height:1.5}
+#outdoor-app #od-navigation summary{cursor:pointer;font-weight:650}#outdoor-app #od-navigation .od-fields{grid-template-columns:minmax(0,1fr) minmax(0,1.2fr);gap:3px 10px;margin-top:7px}#outdoor-app #od-navigation .od-fields span{overflow-wrap:anywhere}#outdoor-app #od-navigation .blocked{color:#ff9992}
+
+</style>
+<section id="outdoor-app">
+  <div class="od-alert" id="od-error" hidden role="status"></div>
+  <div id="outdoor-tabs" role="tablist"><button data-mode="view" data-i18n="outdoor.view">View</button><button data-mode="capture" data-i18n="outdoor.capture">Capture</button><button data-mode="merge" data-i18n="outdoor.merge">Merge</button><button data-mode="plan" data-i18n="outdoor.plan">Plan</button><button data-mode="heading" data-i18n="outdoor.headingCalibration">Heading calibration</button><button data-mode="costmaps" data-i18n="outdoor.costmaps">Costmaps</button></div>
+  <div class="od-content"><div class="od-map"><svg id="od-svg" viewBox="-10 -10 20 20" aria-label="Outdoor route map"><g id="od-satellite"></g><g id="od-sensors"></g><g id="od-quality"></g><g id="od-roads"></g><g id="od-draft"></g><g id="od-regions"></g><g id="od-route"></g><g id="od-markers"></g><g id="od-conflicts"></g><g id="od-hits"></g><g id="od-joins"></g><g id="od-places"></g><g id="od-navigation-markers" pointer-events="none"></g></svg><div id="od-navigation"></div><form id="od-poi-editor" class="od-poi-editor" hidden><label for="od-poi-name" data-i18n="outdoor.annotationName">Name this annotation</label><input id="od-poi-name" type="text" maxlength="128" required autocomplete="off"><small data-i18n="outdoor.poiHint">Click the place position.</small><div class="od-row"><button type="submit" class="primary" data-i18n="regions.save">Save</button><button type="button" data-command="cancel-draw" data-i18n="regions.cancel">Cancel</button></div></form><div class="od-controls"><button id="od-satellite-btn" data-command="satellite" aria-pressed="false"><span aria-hidden="true">🛰</span> <span id="od-satellite-label">Show satellite imagery</span></button><button data-command="zoom-in">+</button><button data-command="zoom-out">-</button><button data-command="fit">⛶</button></div><div class="od-legend"><span><i style="border-color:#6fbf8f"></i><b data-i18n="outdoor.flat">Flat</b></span><span><i style="border-color:#ff6666"></i><b data-i18n="outdoor.stairs">Stairs</b></span><span><i style="border-color:#e5b45e;border-top-style:dashed"></i><b data-i18n="outdoor.low">Lower accuracy</b></span><span><i style="border-color:#8b95a4"></i><b data-i18n="outdoor.unknown">Unknown</b></span></div></div><aside class="od-panel" id="od-panel"></aside></div>
+  <div id="od-heading-running" class="od-alert" hidden><span data-i18n="outdoor.headingRunning">Calibrating heading</span> <button data-command="heading-stop" data-i18n="outdoor.headingStop">Stop calibration</button></div>
+  <dialog id="od-heading-confirm" style="max-width:420px;background:#191f29;color:#e7ebf1;border:1px solid #739fe9;border-radius:8px;padding:20px"><h2 data-i18n="outdoor.headingConfirmTitle">Confirm heading calibration</h2><p data-i18n="outdoor.headingConfirmText">The robot will switch to its flat navigation gait and drive straight for the selected distance.</p><div class="od-row"><button data-command="heading-confirm" class="primary" data-i18n="outdoor.headingConfirm">Confirm and start</button><button data-command="heading-dismiss" data-i18n="outdoor.cancel">Cancel</button></div></dialog>
+  <div id="od-costmaps" class="od-costmaps" hidden></div>
+  <div id="od-reference" class="od-note" data-i18n="outdoor.reference">Position marks the GNSS antenna; heading is unavailable.</div>
+</section>
+<script src="/web_assets/three.min.js" defer></script>
+<script src="/web_assets/orbit_controls.js" defer></script>
+<script>
+__OUTDOOR_COSTMAPS_JS__
+</script>
+<script>
+document.addEventListener('DOMContentLoaded',()=>{
+ const root=document.getElementById('outdoor-app'), $=s=>root.querySelector(s), svg=$('#od-svg'), panel=$('#od-panel');
+ const tr=k=>t('outdoor.'+k), esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+ const tabs=document.getElementById('outdoor-tabs'),bar=document.getElementById('sbar');
+ if(bar){bar.classList.add('outdoor-sbar');bar.append(tabs)}
+ const costmaps=window.createOutdoorCostmaps($('#od-costmaps'),tr,svgNode);
+ const poiEditor=$('#od-poi-editor'), poiName=$('#od-poi-name');
+  let blocked=[],requestId=null,sensorLayer=null,mapName=null,drawingMap=null,annotationSaving=false,selectedPlace=null,editingPlace=null,satellite=null,satelliteBusy=false,satelliteAuto=false;
+ let chassisMode="",chassisGait="",chassisBusy=false,chassisMessage="";
+ let state=null,mode='view',selected=null,merge=null,decisions={},choices={},goal=null,start=null,selectStart=false,route=null,saved=null,view=[-10,-10,20,20],fitted=false,showGait=true,showQuality=true,busy=false,drawKind=null,vertices=[];
+ const button=(cmd,label,disabled=false)=>`<button data-command="${cmd}" ${disabled?'disabled':''}>${esc(tr(label))}</button>`;
+ const field=(key,value)=>`<span>${esc(tr(key))}</span><span>${esc(value)}</span>`;
+ const isPoint=p=>Number.isFinite(p?.x)&&Number.isFinite(p?.y);
+ const isPath=points=>Array.isArray(points)&&points.length>0&&points.every(isPoint);
+ const line=points=>'M'+points.map(p=>`${p.x} ${-p.y}`).join(' L');
+ function svgNode(tag,attrs,title){
+  const node=document.createElementNS('http://www.w3.org/2000/svg',tag);
+  for(const [name,value] of Object.entries(attrs))node.setAttribute(name,value);
+  if(title!==undefined){
+   const label=document.createElementNS(node.namespaceURI,'title');
+   label.textContent=title;
+   node.append(label);
+  }
+  return node;
+ }
+ function setLayer(layer,nodes){
+  const fragment=document.createDocumentFragment();
+  for(const node of nodes)if(node)fragment.append(node);
+  $(layer).replaceChildren(fragment);
+ }
+ const pathNode=(points,attrs,title)=>isPath(points)?svgNode('path',{...attrs,d:line(points)},title):null;
+ const circle=(point,attrs,title)=>isPoint(point)?svgNode('circle',{...attrs,cx:point.x,cy:-point.y},title):null;
+ function svgText(point,attrs,text){
+  if(!isPoint(point))return null;
+  const node=svgNode('text',{...attrs,x:point.x,y:-point.y});
+  node.textContent=text;
+  return node;
+ }
+ const gaitColor=gait=>gait==='stairs'?'#ff6666':gait==='flat'?'#6fbf8f':'#8b95a4';
+ function error(message){$('#od-error').textContent=message||'';$('#od-error').hidden=!message}
+ async function request(path,body,method='POST'){const response=await fetch(path,body===undefined?{cache:'no-store'}:{method,headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}),result=await response.json();if(!response.ok||result.ok===false)throw Error(result.detail||result.error||response.statusText);return result}
+ const snapshot=()=>state?.map?.ok?state.map:null;
+ const roads=()=>snapshot()?.network?.roads?.filter(road=>isPath(road?.points))||[];
+ const selectedPoi=()=>state?.annotations?.find(a=>a.kind==='poi'&&a.annotation_id===selectedPlace);
+ function fit(){
+  const tracks=roads().map(road=>road.points);
+  for(const road of state?.draft?.network?.roads||[])if(isPath(road?.points))tracks.push(road.points);
+  if(Array.isArray(state?.status?.live_track))tracks.push(state.status.live_track);
+  let left=Infinity,right=-Infinity,top=Infinity,bottom=-Infinity;
+  for(const points of tracks)for(const p of points){
+   if(!isPoint(p))continue;
+   left=Math.min(left,p.x);right=Math.max(right,p.x);top=Math.min(top,-p.y);bottom=Math.max(bottom,-p.y);
+  }
+  if(!Number.isFinite(left))return;
+  const ratio=Math.max(1,svg.clientWidth)/Math.max(1,svg.clientHeight);
+  const width=Math.max(10,right-left,Math.max(10,bottom-top)*ratio)*1.3;
+  view=[(left+right)/2-width/2,(top+bottom)/2-width/ratio/2,width,width/ratio];
+  fitted=true;
+  draw();
+ }
+ function section(points,start,end){
+  const result=[];let offset=0;
+  for(let i=1;i<points.length;i++){
+   const a=points[i-1],b=points[i],length=Math.hypot(b.x-a.x,b.y-a.y),lo=Math.max(start,offset),hi=Math.min(end,offset+length);
+   if(length&&lo<=hi){for(const at of [lo,hi]){const t=(at-offset)/length;result.push({x:a.x+t*(b.x-a.x),y:a.y+t*(b.y-a.y)})}}
+   offset+=length;
+  }
+  return result;
+ }
+ function draw(){svg.setAttribute('viewBox',view.join(' '));const stroke=view[2]/300, dot=stroke*2, pixel=Math.max(view[2]/Math.max(1,svg.clientWidth),view[3]/Math.max(1,svg.clientHeight));
+  drawNavigation(pixel);
+  const image=satellite?.image;
+  const satelliteReady=typeof image==='string'&&/^data:image\/jpeg;base64,[A-Za-z0-9+/]+={0,2}$/.test(image)
+   &&[satellite.x,satellite.y_top,satellite.width,satellite.height].every(Number.isFinite);
+  setLayer('#od-satellite',satelliteReady?[svgNode('image',{href:image,x:satellite.x,y:-satellite.y_top,width:satellite.width,height:satellite.height})]:[]);
+  const satBtn=$('#od-satellite-btn'),satLabel=$('#od-satellite-label');satBtn.setAttribute('aria-pressed',satellite||satelliteBusy?'true':'false');satBtn.disabled=satelliteBusy;satLabel.textContent=tr(satelliteBusy?'satelliteFetching':satellite?'satelliteHide':'satelliteView');
+  const sensorReady=typeof sensorLayer?.png_b64==='string'&&/^[A-Za-z0-9+/]+={0,2}$/.test(sensorLayer.png_b64)
+   &&[sensorLayer.origin_x,sensorLayer.origin_y,sensorLayer.width,sensorLayer.height,sensorLayer.resolution].every(Number.isFinite);
+  setLayer('#od-sensors',sensorReady?[svgNode('image',{href:'data:image/png;base64,'+sensorLayer.png_b64,x:sensorLayer.origin_x,
+   y:-(sensorLayer.origin_y+sensorLayer.height*sensorLayer.resolution),width:sensorLayer.width*sensorLayer.resolution,
+   height:sensorLayer.height*sensorLayer.resolution,opacity:.45})]:[]);
+  setLayer('#od-roads',roads().map(r=>pathNode(r.points,{class:'od-road','stroke-width':stroke,
+   style:'stroke:'+(blocked.includes(r.id)?'#e58e88':showGait?gaitColor(r.gait):'#75a0c3')})));
+  setLayer('#od-quality',showQuality?roads().filter(r=>r.low_accuracy).map(r=>pathNode(r.points,{
+   fill:'none',stroke:'#e5b45e','stroke-width':stroke*2,'stroke-dasharray':`${stroke} ${stroke*2}`})) : []);
+  const tracks=[];
+  if(mode==='capture'||mode==='merge'){
+   for(const road of state?.draft?.network?.roads||[])tracks.push(pathNode(road?.points,{
+    fill:'none',stroke:showGait?gaitColor(road?.gait):'#75a0c3','stroke-width':stroke,'stroke-dasharray':`${stroke*2} ${stroke*2}`},tr(road?.gait)));
+   let livePath=[];
+   const addLivePath=()=>tracks.push(pathNode(livePath,{fill:'none',stroke:'#72dec7','stroke-width':stroke,'stroke-dasharray':`${stroke*2} ${stroke*2}`}));
+   for(const point of state?.status?.live_track||[]){
+    if(!isPoint(point)||livePath.length&&livePath.at(-1).segment!==point.segment){
+     addLivePath();
+     livePath=[];
+    }
+    if(isPoint(point))livePath.push(point);
+   }
+   addLivePath();
+  }
+  setLayer('#od-draft',tracks);
+  setLayer('#od-hits',roads().map((r,i)=>pathNode(r.points,{class:'od-hit','data-road':i,'stroke-width':stroke*6})));
+  setLayer('#od-joins',mode==='merge'&&merge?merge.candidates.map((c,i)=>circle(c.point_a,{'data-join':c.id,r:dot*1.5,
+   fill:decisions[c.id]==='connect'?'#628f78':'#9b7941',stroke:'#e9c37c','stroke-width':stroke/3},tr('connection')+' '+(i+1))) : []);
+  setLayer('#od-conflicts',mode==='merge'&&merge?merge.conflicts.map(c=>{
+   const road=merge.network.roads.find(r=>r.id===c.old_road);
+   if(!isPath(road?.points)||!Number.isFinite(c.start_m)||!Number.isFinite(c.end_m))return null;
+   return pathNode(section(road.points,c.start_m,c.end_m),{fill:'none',stroke:c.gait_conflict?'#ed947f':'#e5b45e',
+    'stroke-width':stroke*2,'stroke-dasharray':`${stroke} ${stroke}`,'pointer-events':'none'});
+  }):[]);
+  const routeNodes=[];
+  if(mode==='plan'&&isPath(route?.reference_path)){
+   const points=route.reference_path,labelStep=Math.max(1,Math.ceil(points.length/30));
+   routeNodes.push(pathNode(points,{fill:'none',stroke:'#e8f2ff','stroke-width':stroke/2,'stroke-dasharray':`${stroke*2} ${stroke}`}));
+   points.forEach((p,i)=>{
+    routeNodes.push(circle(p,{r:3.5*pixel,fill:'#e8f2ff',stroke:'#182231','stroke-width':pixel},i+1));
+    if(i%labelStep===0)routeNodes.push(svgText({x:p.x+7*pixel,y:p.y+7*pixel},{
+     fill:'#ffffff','font-size':18*pixel,'font-weight':700,stroke:'#101827','stroke-width':3*pixel,
+     'stroke-linejoin':'round','paint-order':'stroke','pointer-events':'none'},i+1));
+   });
+  }
+  setLayer('#od-route',routeNodes);
+  const pose=mode==='capture'?state?.capture_pose:(state?.is_active?state.status.pose:null),markers=[];
+  if(isPoint(pose)){
+   markers.push(circle(pose,{r:dot,fill:'#87aff5',stroke:'#d4e3ff','stroke-width':stroke/2}));
+   if(Number.isFinite(pose.yaw))markers.push(pathNode([pose,{x:pose.x+Math.cos(pose.yaw)*dot*3,y:pose.y+Math.sin(pose.yaw)*dot*3}],
+    {stroke:'#87aff5','stroke-width':stroke}));
+  }
+  if(mode==='plan')for(const [p,color] of [[goal,'#c2ead8'],[start,'#84a9ee']])markers.push(circle(p,{r:dot,fill:color}));
+  markers.push(pathNode(vertices,{fill:'none',stroke:'#eed18e','stroke-width':stroke/2}));
+  setLayer('#od-markers',markers);
+  const annotations=state?.annotations||[],regions=[],places=[];
+  for(const a of annotations){
+   const points=Array.isArray(a.points)?a.points.map(p=>({x:p?.[0],y:p?.[1]})):[];
+   if(!isPath(points))continue;
+   if(a.kind==='region'){
+    regions.push(svgNode('polygon',{points:points.map(p=>`${p.x},${-p.y}`).join(' '),
+     fill:'#7ba5e426',stroke:a.stale?'#dfba69':'#769bce','stroke-width':stroke/3},a.name));
+   }else if(a.kind==='poi'){
+    const p=points[0],group=svgNode('g',{'data-place':a.annotation_id,style:'cursor:pointer'},a.name);
+    group.append(circle(p,{r:dot,fill:a.stale?'#8b95a4':'#d9c290',stroke:a.annotation_id===selectedPlace?'#f2dfb5':'none','stroke-width':stroke/2}));
+    const label=svgText({x:p.x+dot*1.5,y:p.y+dot},{'font-size':16*pixel,'font-weight':600,fill:'#f2dfb5',
+     stroke:'#151b24','stroke-width':3*pixel,'paint-order':'stroke'},a.name);
+    if(label)group.append(label);
+    places.push(group);
+   }
+  }
+  if(drawKind==='poi')places.push(circle(vertices[0],{r:dot,fill:'#eed18e'}));
+  setLayer('#od-regions',regions);
+  setLayer('#od-places',places);
+  if(!poiEditor.hidden&&vertices.length){const point=svg.createSVGPoint();point.x=vertices[0].x;point.y=-vertices[0].y;const screen=point.matrixTransform(svg.getScreenCTM()),bounds=svg.parentElement.getBoundingClientRect();poiEditor.style.left=Math.max(8,Math.min(bounds.width-poiEditor.offsetWidth-8,screen.x-bounds.left+12))+'px';poiEditor.style.top=Math.max(8,Math.min(bounds.height-poiEditor.offsetHeight-8,screen.y-bounds.top+12))+'px'}
+ }
+ function navigationData(){
+  const nav=state?.navigation||{},p=nav.navigation_progress||{action:'idle',obstacle_state:'idle'};
+  if(nav.available===false||nav.localization_data_fresh===false||nav.coordinate_reference_matches_map===false)return {...p,action:'unavailable',obstacle_state:'stale',obstruction:null,next_waypoint:null,heading_error_rad:null,waypoint_distance_m:null,reference_deviation_m:null};
+  return p;
+ }
+ function drawNavigation(pixel){
+  const p=navigationData(),meters=v=>Number.isFinite(v)?v.toFixed(2)+' m':'—',seconds=v=>Number.isFinite(v)?v.toFixed(1)+' '+tr('seconds'):'—';
+  const error=Number.isFinite(p.heading_error_rad)?Math.abs(p.heading_error_rad*180/Math.PI).toFixed(1):null;
+  const angle=error===null?'—':error+'°'+(error==='0.0'?'':' '+tr(p.heading_error_rad>0?'turnLeft':'turnRight'));
+  const open=$('#od-navigation details')?.open??true;
+  $('#od-navigation').innerHTML='<details '+(open?'open':'')+'><summary>'+esc(tr('navigationLive'))+' · '+esc(tr('action_'+p.action))+'</summary><div class="od-fields">'
+   +field('pathObstacle',tr('obstacle_'+p.obstacle_state))+field('blockedDistance',meters(p.obstruction?.ahead_m))
+   +field('lastPathReason',p.update_reason?tr('update_'+p.update_reason):'—')+field('pathUpdateCount',p.update_count??0)+field('pathUpdateAge',seconds(p.update_age_s))
+   +field('headingError',angle)+field('waypointDistance',meters(p.waypoint_distance_m))+field('referenceDeviation',meters(p.reference_deviation_m))+field('pathWait',seconds(p.waiting_s))+'</div></details>';
+  $('#od-navigation').classList.toggle('blocked',p.obstacle_state==='blocked'||p.action==='waiting_path');
+  const hit=p.obstruction,target=p.next_waypoint,markers=[];
+  const calibration=state?.navigation?.heading_calibration;
+  if(mode==='heading'&&isPoint(calibration?.start)&&isPoint(calibration?.end)){
+   const endpoints=[calibration.start,calibration.end];
+   markers.push(pathNode(endpoints,{fill:'none',stroke:'#72dec7','stroke-width':2*pixel,'stroke-dasharray':`${5*pixel} ${3*pixel}`}));
+   for(const point of endpoints)markers.push(circle(point,{r:5*pixel,fill:'#72dec7'}));
+  }
+  if(isPoint(hit)){
+   markers.push(circle(hit,{r:7*pixel,fill:'#e75d5599',stroke:'#ffb4ae','stroke-width':2*pixel}));
+   markers.push(svgText({x:hit.x+10*pixel,y:hit.y+10*pixel},{'font-size':14*pixel,fill:'#ffb4ae',
+    stroke:'#111b2a','stroke-width':3*pixel,'paint-order':'stroke'},tr('blockedPoint')));
+  }
+  markers.push(circle(target,{r:5*pixel,fill:'#ffe098',stroke:'#141b25','stroke-width':2*pixel},tr('nextWaypoint')));
+  setLayer('#od-navigation-markers',markers);
+ }
+ function renderView(s,session,recording,map){const r=roads().find(r=>r.id===selected),a=selectedPoi();return `<h2>${esc(tr('view'))}</h2><p>${esc(state.is_active?tr('chooseRoad'):map?tr('different'):tr('noMap'))}</p>${r?`<div class="od-fields">${field('length',r.length_m.toFixed(1)+' '+tr('meters'))}${field('gait',tr(r.gait))}${field('grade',tr(r.grade))}</div>`:''}
+${a?`<h3>${esc(a.name)}</h3><div class="od-fields"><span>${esc(t('dock.pos'))}</span><span>X ${a.points[0][0].toFixed(2)}, Y ${a.points[0][1].toFixed(2)} ${esc(tr('meters'))}</span></div>${a.stale?`<p>${esc(t('regions.stale'))}</p>`:''}<div class="od-row"><button data-command="edit-place" ${!state.is_active||annotationSaving?'disabled':''}>${esc(t('regions.rename'))}</button><button data-command="delete-place" ${!state.is_active||annotationSaving?'disabled':''}>${esc(t('regions.delete'))}</button>${button('plan-place','plan',!state.is_active||a.stale||annotationSaving)}</div>`:''}<div class="od-rule"></div><h3>${esc(tr('annotations'))}</h3><div class="od-row">${button('mark-poi','markPoi',!state.is_active)}</div>${drawKind?`<p>${esc(tr(drawKind==='region'?'regionHint':'poiHint'))}</p>${button('cancel-draw','cancel')}`:''}`;}
+ function renderCapture(s,session,recording,map){return `<h2>${esc(tr('capture'))}</h2><div class="od-fields">${field('session',tr(session.state||'idle'))}${field('points',s.point_count||0)}${field('grade',tr(s.position_grade||'unknown'))}${field('receiverQuality',s.receiver_quality??'—')}${field('gait',tr(s.gait||'unknown')+(s.gait_code==null?'':' · 0x'+Number(s.gait_code).toString(16)))}</div>${!s.position_valid?`<div class="od-box od-warning">${esc(tr('invalidPosition'))}</div>`:''}${session.error?`<div class="od-box od-warning">${esc(session.error)}</div>`:''}
+<h3>${esc(tr('ready'))}</h3>${['fix','rtk_status','gait'].map(k=>`<div class="od-fields"><span>${esc(k)}</span><span>${esc(tr(s.inputs?.[k]?.fresh?'fresh':'stale'))}</span></div>`).join('')}
+<div class="od-rule"></div>${recording?`<div class="od-row">${button(session.state==='paused'?'resume':'pause',session.state==='paused'?'resume':'pause')}${button('stop','stop')}</div><button class="od-wide" data-command="cancel-recording">${esc(tr('cancelRecording'))}</button>`:`<div class="od-row">${button('new','new',!s.ready)}</div>`}${s.draft_ready?`<div class="od-row">${button('review','generate')}${button('discard','discard')}</div>`:''}<p>${esc(tr('raw'))}</p>`;}
+ function renderMerge(s,session,recording,map){return `<h2>${esc(tr('merge'))}</h2><p>${esc(tr('review'))}</p>${button('preview-merge','generate',!s.draft_ready)}${merge?merge.candidates.map((c,i)=>`<div class="od-box"><b>${esc(tr('connection'))} ${i+1}</b><small> ${c.distance_m.toFixed(2)} m</small><div class="od-row"><button data-decision="${esc(c.id)}" data-value="connect" class="${decisions[c.id]==='connect'?'primary':''}">${esc(tr('connect'))}</button><button data-decision="${esc(c.id)}" data-value="separate" class="${decisions[c.id]==='separate'?'primary':''}">${esc(tr('separate'))}</button></div></div>`).join('')+merge.conflicts.map((c,i)=>`<div class="od-box"><b>${esc(tr('overlap'))} ${i+1}</b><p>${esc(tr(merge.network.roads.find(r=>r.id===c.old_road).gait))} → ${esc(tr(merge.network.roads.find(r=>r.id===c.new_road).gait))}</p><small>${esc(c.old_road)} / ${esc(c.new_road)}</small><div class="od-row"><button data-choice="${esc(c.id)}" data-value="old" class="${choices[c.id]==='old'?'primary':''}">${esc(tr('old'))}</button><button data-choice="${esc(c.id)}" data-value="new" class="${choices[c.id]==='new'?'primary':''}">${esc(tr('newGait'))}</button></div></div>`).join('')+button('apply','apply',merge.candidates.some(c=>!decisions[c.id])||merge.conflicts.some(c=>!choices[c.id])):''}${state.draft?.merge_reviewed?`<div class="od-box">${esc(tr('reviewed'))}</div><label>${esc(tr('name'))}<input type="text" id="od-name" value="${esc(mapName??(mapName='outdoor-'+Date.now().toString(36)))}"></label>${button('save','save')}`:''}${saved?`<p>${esc(tr('saved'))}</p>${button('load-saved','load')}`:''}`;}
+ function renderDetails(){
+  const nav=state?.navigation||{},fresh=nav.available!==false&&nav.localization_data_fresh!==false,f=fresh?(nav.fusion||{}):{},stream=fresh?nav.imu_stream:null;
+  const seconds=v=>Number.isFinite(v)?v.toFixed(1)+' '+tr('seconds'):'—';
+  const grade=!fresh?'unknown':nav.localization_grade||f.stage||'unknown';
+  const serial=stream?.serial_connected===true?'online':stream?.serial_connected===false?'disconnected':'unknown';
+  const source=f.imu_degraded?(['fixed','float'].includes(f.rtk_grade)?'rtkFallback':'noFreshRtk'):'rtkImu';
+  const yes=v=>v==null?'—':tr(v?'yes':'no');
+  const reasons=nav.not_ready_reasons||[];
+  const measured=Array.isArray(nav.measured_twist)?nav.measured_twist:(Array.isArray(nav.measured_velocity)?nav.measured_velocity:[]);
+  const linear=Number.isFinite(measured[0])?measured[0].toFixed(2)+' m/s':'—';
+  const angular=Number.isFinite(measured[1])?measured[1].toFixed(2)+' rad/s':'—';
+  const rtk=fresh?(nav.rtk||{}):{},pose=fresh&&nav.coordinate_reference_matches_map&&nav.health?.tf?nav.pose:null;
+  const meters=v=>Number.isFinite(v)?v.toFixed(3)+' m':'—';
+  const angle=Number.isFinite(stream?.yaw_deg)?stream.yaw_deg.toFixed(1)+'°':'—';
+  const degrees=v=>Number.isFinite(v)?(v*180/Math.PI).toFixed(1)+'°':'—';
+  const waypoint=pose?nav.next_waypoint:null;
+  const opened=$('#od-imu-events')?.open;
+  const taskActive=nav.task&&['accepted','planning','navigating','replanning','canceling'].includes(nav.task.state);
+  const disabled=chassisBusy||taskActive?'disabled':'';
+  const selector=(id,options,value)=>'<select id="'+id+'" '+disabled+'>'+options.map(([v,label])=>'<option value="'+v+'" '+(value===v?'selected':'')+'>'+esc(tr(label))+'</option>').join('')+'</select>';
+  const chassis='<h3 class="od-section">'+esc(tr('chassisControl'))+'</h3><p>'+esc(tr('chassisManualHint'))+'</p>'
+   +'<label>'+esc(tr('chassisMode'))+selector('od-chassis-mode',[['','unknown'],['0','regularMode'],['1','navigationMode']],chassisMode)+'</label>'
+   +'<label>'+esc(tr('gaitStatus'))+selector('od-chassis-gait',[['','unknown'],['flat','flat'],['stairs','stairs']],chassisGait)+'</label>'
+   +'<div class="od-row"><button data-command="chassis-crouch" '+disabled+'>'+esc(tr('crouchControl'))+'</button><button data-command="chassis-stand" '+disabled+'>'+esc(tr('standControl'))+'</button></div>'
+   +'<p role="status">'+esc(chassisBusy?tr('chassisApplying'):chassisMessage)+'</p>';
+
+  return '<div class="od-box od-details"><h2>'+esc(tr('details'))+'</h2>'+chassis
+   +'<h3 class="od-section">'+esc(tr('localizationGrade'))+'</h3><div class="od-fields">'
+   +field('rtkGrade',tr(rtk.state?'rtk_'+rtk.state:(f.rtk_grade||(['fixed','float'].includes(grade)?grade:'unknown'))))+field('rtkAccuracy',meters(rtk.horizontal_accuracy_m))+field('positionUncertainty',meters(f.uncertainty?.horizontal_2sigma_m))+field('rtkSatellites',rtk.satellites??'—')+field('rtkHdop',Number.isFinite(rtk.hdop)?rtk.hdop.toFixed(2):'—')+field('correctionAge',seconds(rtk.correction_age_s))+field('positionFrame',nav.coordinate_reference?.frame_id||'—')+field('positionX',meters(pose?.x))+field('positionY',meters(pose?.y))+field('inertialMode',tr(f.estimate_valid?(f.inertial?'yes':'no'):'unknown'))+field('inertialElapsed',seconds(f.inertial_elapsed_s))+field('fusionElapsed',seconds(f.fusion_elapsed_s))
+   +field('imuState',tr(stream?'imu_'+stream.state:'statusUnavailable'))+field('rawAge',seconds(stream?.raw_age_s))+field('attitudeAge',seconds(stream?.attitude_age_s))+field('serialState',tr(serial))+field('positionMode',tr(!stream?'statusUnavailable':source))+'</div>'
+   +'<h3 class="od-section">'+esc(tr('headingAngles'))+'</h3><div class="od-fields">'
+   +field('imuYaw',angle)+field('correctedHeading',degrees(nav.heading?.ready?pose?.yaw:null))+field('waypointHeading',degrees(waypoint?.yaw_rad))+field('nextWaypoint',waypoint?'X '+meters(waypoint.x)+', Y '+meters(waypoint.y):'—')+'</div><p>'+esc(tr('headingAnglesHint'))+'</p>'
+   +'<h3 class="od-section">'+esc(tr('healthChecks'))+'</h3><div class="od-fields">'
+   +field('navigationState',tr(nav.ready?'navigationReady':'navigationWaiting'))+field('taskState',nav.task?tr(nav.task.state):tr('idle'))+field('linearVelocity',linear)+field('angularVelocity',angular)+field('gaitSwitching',yes(nav.gait_switching_enabled))+field('localAvoidance',yes(nav.local_avoidance_enabled))+'</div>'
+   +'<h3 class="od-section">'+esc(tr('notReadyReasons'))+'</h3><div class="od-reasons">'+(reasons.length?reasons.map(reason=>'<span>'+esc(tr('reason_'+reason))+'</span>').join(''):'<span class="ok">'+esc(tr('allChecksPassed'))+'</span>')+'</div>'
+   +'<details id="od-imu-events" '+(opened?'open':'')+'><summary>'+esc(tr('recentImuEvents'))+' ('+(stream?.events?.length||0)+')</summary><ul>'+(stream?.events||[]).slice().reverse().map(event=>'<li>'+esc(new Date(event.at_unix_s*1000).toLocaleTimeString())+' · '+esc(tr('event_'+event.kind))+(Number.isFinite(event.duration_s)?' · '+esc(seconds(event.duration_s)):'')+'</li>').join('')+'</ul></details></div>';
+  }
+
+ function renderPlan(s,session,recording,map){
+  const nav=state.navigation||{},task=nav.task,gait=nav.gait_status||task?.gait_status,active=task&&!['succeeded','failed','canceled'].includes(task.state);
+  return `<h2>${esc(tr('plan'))}</h2><p>${esc(state.is_active?tr('chooseGoal'):tr('different'))}</p>
+   <div class="od-fields">${field('start',start?tr('manual'):tr('current'))}${field('goal',goal?goal.x.toFixed(2)+', '+goal.y.toFixed(2):tr('notSelected'))}${route?field('length',route.length_m.toFixed(1)+' '+tr('meters')):''}</div>
+   <label>${esc(tr('destination'))}<select id="od-place"><option value="">—</option>${(state.places||[]).map((p,i)=>`<option value="${i}" ${p.enabled?'':'disabled'} ${goal&&goal.x===p.x&&goal.y===p.y?'selected':''}>${esc(p.name)}</option>`).join('')}</select></label>
+   <p>${esc(tr('measuredPlanning'))}</p>${route?.approach?`<div class="od-box od-warning">${esc(tr('approachHint'))}${route.approach.length_m.toFixed(1)}</div>`:''}
+   <div class="od-row">${button('select-start','chooseStart',!state.is_active)}${button('current','usePosition',!state.is_active)}</div>
+   ${button('plan','preview',!goal||!state.is_active)}<div class="od-row">${button('execute','execute',!route||!nav.ready||nav.new_task_ready===false)}${button('cancel-task','cancelTask',!active)}</div>
+   <div id="od-route-note">${route&&!route.gait_annotations_available?esc(tr('unmarkedGait')):''}</div>
+   ${route&&(route.low_accuracy||route.intervals.some(i=>i.gait==='unknown'))?`<div class="od-box od-warning">${esc(tr('routeWarning'))}</div>`:''}
+   <div class="od-box">${esc(tr(nav.ready?'navigationReady':'navigationWaiting'))}${task?'<br>'+esc(tr('taskState'))+': '+esc(tr(task.state)):''}${nav.not_ready_reasons?.length?'<br>'+esc(nav.not_ready_reasons.join(', ')):''}${nav.detail?'<br>'+esc(nav.detail):''}</div>
+   ${gait&&!gait.confirmed?`<div class="od-box od-warning" role="status">${esc(tr(gait.failed?'gaitFailed':'gaitRetry'))} · ${gait.attempts||0}<br>${esc(tr(gait.reason||'unknown'))}</div>`:''}
+   ${active&&nav.local_avoidance_enabled===false?`<div class="od-box od-warning">${esc(tr('stairsAvoidancePaused'))}</div>`:''}
+   ${task?.reason?`<div class="od-box od-warning" role="status">${esc(task.reason)}</div>`:''}
+   ${route?`<div class="od-box">${route.intervals.map(i=>esc(tr(i.gait))+' · '+esc(tr(i.grade))).filter((v,i,a)=>i===0||v!==a[i-1]).join('<br>')}</div>`:''}<p>${esc(tr('navigation'))}</p>`;
+ }
+
+ let headingToken=null,headingDistance=10;
+ function renderHeading(){
+  const nav=state.navigation||{},c=nav.heading_calibration||{},r=c.result||{},saved=nav.saved_heading_calibration||{};
+  const number=v=>Number.isFinite(v)?v.toFixed(2):'—',angle=v=>Number.isFinite(v)?number(v*180/Math.PI)+'°':'—';
+  return '<h2>'+esc(tr('headingCalibration'))+'</h2><p>'+esc(tr('headingInstructions'))+'</p>'
+   +'<label>'+esc(tr('headingTargetDistance'))+' <input id="od-heading-distance" type="number" min="1" max="100" step="0.1" value="'+esc(headingDistance)+'" '+(c.active?'disabled':'')+'></label>'
+   +'<div class="od-fields">'+field('headingPhase',tr('headingPhase_'+(c.phase||'idle')))+field('headingDistance',number(c.distance_m)+' / '+number(c.target_m||Number(headingDistance))+' m')
+   +field('headingSamples',c.samples||0)+field('headingStartPoint',c.start?'X '+number(c.start.x)+', Y '+number(c.start.y):'—')+field('headingEndPoint',c.end?'X '+number(c.end.x)+', Y '+number(c.end.y):'—')+field('correctedHeading',angle(nav.heading?.body_yaw_enu_rad))+field('headingSavedOffset',angle(saved.offset_rad))
+   +field('headingMeasuredCourse',Number.isFinite(r.course_deg)?number(r.course_deg)+'°':'—')+field('headingCorrection',Number.isFinite(r.correction_deg)?number(r.correction_deg)+'°':'—')+'</div>'
+   +(c.reason?'<div class="od-box od-warning">'+esc(c.reason)+'</div>':'')
+   +(c.phase==='succeeded'?'<div class="od-box">'+esc(tr('headingSaved'))+'</div>':'')
+   +(!nav.ready&&!c.active?'<p>'+esc((nav.not_ready_reasons||[]).map(k=>tr('reason_'+k)).join(', '))+'</p>':'')
+   +'<div class="od-row">'+(c.active?button('heading-stop','headingStop'):button('heading-prepare','headingStart',!nav.ready||nav.localization_grade!=='fixed'))+'</div>'
+   +'<p>'+esc(tr('headingProtection'))+'</p>';
+ }
+ function render(){if(!state)return;if(['od-chassis-mode','od-chassis-gait','od-heading-distance'].includes(document.activeElement?.id))return;const s=state.status,session=s.session||{},recording=['recording','paused'].includes(session.state),map=snapshot();if(recording&&mode!=='costmaps')mode='capture';tabs.querySelectorAll('[data-mode]').forEach(b=>{b.classList.toggle('active',b.dataset.mode===mode);b.disabled=recording&&!['capture','costmaps'].includes(b.dataset.mode)});
+  const calibration=state.navigation?.heading_calibration||{};
+  $('#od-heading-running').hidden=!calibration.active&&!calibration.reason;
+  $('#od-heading-running span').textContent=calibration.reason||tr('headingPhase_'+calibration.phase);
+  $('#od-heading-running button').hidden=!calibration.active;
+  const showingCostmaps=mode==='costmaps';
+  $('.od-content').hidden=showingCostmaps;$('#od-reference').hidden=showingCostmaps;costmaps.setActive(showingCostmaps);if(showingCostmaps)return;
+  const input=$('#od-name'),editing=input===document.activeElement?[input.selectionStart,input.selectionEnd]:null;
+  const scroll=panel.scrollTop;
+  panel.innerHTML=({view:renderView,capture:renderCapture,merge:renderMerge,plan:renderPlan,heading:renderHeading})[mode](s,session,recording,map)+renderDetails();
+  panel.scrollTop=scroll;
+  if(editing&&$('#od-name')){$('#od-name').focus({preventScroll:true});$('#od-name').setSelectionRange(...editing)}
+  draw();
+ }
+ async function ensureSatellite(){if(satellite||satelliteBusy||satelliteAuto||mode==='costmaps'||!snapshot())return;satelliteAuto=true;satelliteBusy=true;draw();try{satellite=await request('/api/outdoor/satellite',undefined,'GET')}catch(e){}satelliteBusy=false;draw()}
+ async function refresh(){try{const next=await request('/api/outdoor/state'),previous=state;state=next;if(!chassisBusy){const c=next.navigation?.chassis;chassisMode=c?.fresh&&[0,1].includes(c.usage_mode)?String(c.usage_mode):'';chassisGait=c?.fresh?({12290:'flat',12291:'stairs'}[c.gait]||''):'';}if(previous?.map?.version!==next.map?.version||previous?.map?.map_id!==next.map?.map_id){goal=start=route=null;requestId=null;blocked=[];fitted=false;selected=selectedPlace=null;cancelDrawing();satellite=null;satelliteAuto=false}if(!previous||previous.is_active!==next.is_active||previous.map?.version!==next.map?.version||previous.map?.map_id!==next.map?.map_id||previous.status.receiver_quality!==next.status.receiver_quality||previous.status.gait_code!==next.status.gait_code||previous.status.position_valid!==next.status.position_valid||previous.status.ready!==next.status.ready||previous.status.session?.state!==next.status.session?.state||previous.status.draft_ready!==next.status.draft_ready||JSON.stringify(previous.annotations)!==JSON.stringify(next.annotations)||JSON.stringify(previous.navigation)!==JSON.stringify(next.navigation))render();else if(mode!=='costmaps')draw();if(!fitted&&mode!=='costmaps')fit();void ensureSatellite();return next}catch(e){if(state){state.status.pose=null;state.is_active=false;state.navigation={available:false};render()}error(e.message)}}
+ async function controlChassis(action){
+  if(chassisBusy||busy)return;
+  chassisBusy=true;chassisMessage='';error('');render();
+  try{const result=await request('/api/outdoor/chassis',{action,...(action==='mode'?{value:Number(chassisMode)}:action==='gait'?{value:chassisGait}:{})});chassisMessage=result.detail}
+  catch(e){chassisMessage=e.message}
+  finally{chassisBusy=false;await refresh();render()}
+ }
+ async function act(command){if(busy)return;busy=true;error('');try{
+  if(command==='heading-prepare'){const result=await request('/api/outdoor/heading-calibration',{action:'prepare',distance_m:Number(headingDistance)});headingToken=result.token;$('#od-heading-confirm p').textContent=tr('headingConfirmText').replaceAll('{distance}',result.distance_m).replaceAll('{speed}',result.speed_mps);$('#od-heading-confirm').showModal()}
+  else if(command==='heading-confirm'){if(!headingToken)return;const token=headingToken;headingToken=null;$('#od-heading-confirm').close();await request('/api/outdoor/heading-calibration',{action:'start',token})}
+  else if(command==='heading-dismiss'){$('#od-heading-confirm').close();headingToken=null;await request('/api/outdoor/heading-calibration',{action:'cancel'})}
+  else if(command==='heading-stop'){await request('/api/outdoor/heading-calibration',{action:'cancel'})}
+  else if(['new','append'].includes(command)){if(command==='new'&&(snapshot()||state.status.draft_ready)&&!confirm(tr('confirmNew')))return;await request('/api/outdoor/capture',{action:'start',new_map:command==='new',discard_draft:command==='new'});mode='capture';merge=null;}
+  else if(['pause','resume','stop'].includes(command)){await request('/api/outdoor/capture',{action:command});if(command==='stop')mode='merge'}
+  else if(command==='cancel-recording'){if(!confirm(tr('confirmCancelRecording')))return;await request('/api/outdoor/capture',{action:'cancel'});merge=null;mode='capture'}
+  else if(command==='discard'){if(!confirm(tr('confirmDiscard')))return;await request('/api/outdoor/capture',{action:'discard'});merge=null}
+  else if(command==='preview-merge'||command==='review'){merge=await request('/api/outdoor/preview_merge',{});decisions={};choices={};mode='merge'}
+  else if(command==='apply'){await request('/api/outdoor/apply_merge',{preview_id:merge.preview_id,decisions,choices});merge=null}
+  else if(command==='save'){const id=$('#od-name').value.trim();await request('/api/maps/save',{map_id:id,map_type:'outdoor'});saved=id;mapName=null}
+  else if(command==='load-saved'){await request('/api/maps/load',{map_id:saved,map_type:'outdoor'});mode='view';saved=null}
+  else if(command==='plan'){
+   const bytes=crypto.getRandomValues(new Uint8Array(16));
+   const id=Array.from(bytes,byte=>byte.toString(16).padStart(2,'0')).join('');
+   const m=snapshot();
+   const preview=await request('/api/outdoor/plan_route',{map_id:m.map_id,version:m.version,goal,blocked_road_ids:blocked,...(start?{start}:{})});
+   if(!isPath(preview.reference_path))throw Error(tr('invalidRouteGeometry'));
+   route=preview;
+   requestId=id;
+  }
+  else if(command==='execute'){if(!route)return;if(!confirm(tr('confirmExecute')))return;const result=await request('/api/outdoor/execute',{preview_id:route.preview_id,request_id:requestId});route=result.route}
+  else if(command==='cancel-task'){await request('/api/outdoor/cancel',{run_id:state.navigation.task.task_id})}
+  else if(command==='select-start'){selectStart=true;return}
+  else if(command==='current'){start=null;selectStart=false;route=null;requestId=null}
+  else if(['edit-place','delete-place','plan-place'].includes(command)){
+   const a=selectedPoi(),m=snapshot();if(!a||!state.is_active||annotationSaving)return;
+   if(command==='edit-place'){cancelDrawing();editingPlace=a.annotation_id;drawKind='poi';drawingMap={map_id:m.map_id,version:m.version};vertices=a.points.map(p=>({x:p[0],y:p[1]}));poiName.value=a.name;poiEditor.hidden=false;draw();poiName.focus()}
+   else if(command==='delete-place'){if(!confirm(t('regions.delete')+' “'+a.name+'”?'))return;await request('/api/regions/'+encodeURIComponent(a.annotation_id),{map_id:m.map_id,version:m.version},'DELETE');cancelDrawing();selectedPlace=null;if(goal&&goal.x===a.points[0][0]&&goal.y===a.points[0][1])goal=null;route=null;requestId=null}
+   else if(!a.stale){cancelDrawing();goal={x:a.points[0][0],y:a.points[0][1]};mode='plan';selectStart=false;route=null;requestId=null}
+   if(command!=='delete-place'){render();return}
+  }
+  else if(command==='mark-region'||command==='mark-poi'){cancelDrawing();drawKind=command==='mark-region'?'region':'poi';drawingMap={map_id:snapshot().map_id,version:snapshot().version}}
+  else if(command==='cancel-draw'){cancelDrawing()}
+  else if(command==='fit'){fit();return}
+  else if(command==='satellite'){
+   if(satellite){satellite=null;draw();return}
+   satelliteBusy=true;draw();
+   try{satellite=await request('/api/outdoor/satellite',undefined,'GET')}catch(e){error(e.message)}
+   satelliteBusy=false;draw();return
+  }
+  else if(command.startsWith('zoom-')){zoom(command==='zoom-in'?.8:1.25);return}
+  await refresh();render();
+ }catch(e){error(e.message)}finally{busy=false}}
+ tabs.addEventListener('click',e=>{const b=e.target.closest('[data-mode]');if(!b||b.disabled)return;e.stopPropagation();mode=b.dataset.mode;cancelDrawing();render()});
+ root.addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;if(b.dataset.mode){mode=b.dataset.mode;cancelDrawing();render()}else if(b.dataset.command?.startsWith('chassis-'))controlChassis(b.dataset.command.slice(8));else if(b.dataset.command)act(b.dataset.command);else if(b.dataset.decision){decisions[b.dataset.decision]=b.dataset.value;render()}else if(b.dataset.choice){choices[b.dataset.choice]=b.dataset.value;render()}});
+ root.addEventListener('input',e=>{if(e.target.id==='od-heading-distance')headingDistance=e.target.value;if(e.target.id==='od-name')mapName=e.target.value});
+ root.addEventListener('change',e=>{if(e.target.id==='od-chassis-mode'){chassisMode=e.target.value;e.target.blur();if(chassisMode!=='')void controlChassis('mode');return}if(e.target.id==='od-chassis-gait'){chassisGait=e.target.value;e.target.blur();if(chassisGait!=='')void controlChassis('gait');return}if(e.target.id==='od-place'&&e.target.value!==''){const place=state.places[Number(e.target.value)];if(place?.enabled){goal={x:place.x,y:place.y};selectStart=false;route=null;requestId=null;render()}return}if(e.target.id==='od-gait'){showGait=e.target.checked;draw()}if(e.target.id==='od-quality-toggle'){showQuality=e.target.checked;draw()}});
+ const world=e=>{const p=svg.createSVGPoint();p.x=e.clientX;p.y=e.clientY;const q=p.matrixTransform(svg.getScreenCTM().inverse());return{x:q.x,y:-q.y}};
+
+ let drag=null,moved=false;
+ svg.addEventListener('pointerdown',e=>{if(e.button!==0)return;drag={x:e.clientX,y:e.clientY,view:[...view]};moved=false});window.addEventListener('pointermove',e=>{if(!drag||drawKind)return;const dx=e.clientX-drag.x,dy=e.clientY-drag.y;if(Math.hypot(dx,dy)>5)moved=true;if(moved){const k=drag.view[2]/svg.clientWidth;view=[drag.view[0]-dx*k,drag.view[1]-dy*k,...drag.view.slice(2)];draw()}});window.addEventListener('pointerup',()=>drag=null);
+ svg.addEventListener('click',e=>{if(moved)return;const p=world(e);if(drawKind){if(annotationSaving)return;if(drawKind==='poi'){vertices=[p];poiEditor.hidden=false;draw();poiName.focus()}else{vertices.push(p);draw()}return}const place=e.target.closest('[data-place]');if(place&&state.is_active&&!(mode==='plan'&&selectStart)){const annotation=state.annotations.find(a=>a.annotation_id===place.dataset.place);if(annotation){if(mode==='view'){selectedPlace=annotation.annotation_id;selected=null;render()}else if(mode==='plan'&&!annotation.stale){goal={x:annotation.points[0][0],y:annotation.points[0][1]};selectStart=false;route=null;requestId=null;render()}}return}if(e.target.dataset.join){decisions[e.target.dataset.join]='connect';render();return}if(mode==='plan'&&state.is_active){if(selectStart){start=p;selectStart=false}else goal=p;route=null;requestId=null;render();return}if(e.target.dataset.road===undefined)return;const r=roads()[Number(e.target.dataset.road)];if(mode==='view'){selected=r.id;selectedPlace=null;render()}});
+ function cancelDrawing(){drawKind=null;vertices=[];drawingMap=null;editingPlace=null;poiEditor.hidden=true;poiName.value=''}
+ async function finishDrawing(){if(!drawKind||!state.is_active||annotationSaving)return;if(drawKind==='region'&&vertices.length<3)return;if(!vertices.length)return;const name=(drawKind==='poi'?poiName.value:prompt(tr('annotationName')))?.trim();if(!name)return;annotationSaving=true;poiEditor.querySelectorAll('button').forEach(b=>b.disabled=true);try{const previous=state.annotations?.find(a=>a.annotation_id===editingPlace),result=await request('/api/regions'+(editingPlace?'/'+encodeURIComponent(editingPlace):''),{kind:drawKind,name,points:vertices.map(p=>[p.x,p.y]),...drawingMap},editingPlace?'PUT':'POST');if(previous&&goal&&goal.x===previous.points[0][0]&&goal.y===previous.points[0][1])goal={x:result.annotation.points[0][0],y:result.annotation.points[0][1]};if(result.annotation.kind==='poi')selectedPlace=result.annotation.annotation_id;route=null;requestId=null;cancelDrawing();error('');await refresh()}catch(e){error(e.message)}finally{annotationSaving=false;poiEditor.querySelectorAll('button').forEach(b=>b.disabled=false);render()}}
+ poiEditor.addEventListener('submit',e=>{e.preventDefault();finishDrawing()});
+ svg.addEventListener('dblclick',e=>{if(drawKind==='region'){e.preventDefault();finishDrawing()}});document.addEventListener('keydown',e=>{if(e.isComposing)return;if(e.key==='Escape'){cancelDrawing();render()}if(e.key==='Enter'&&drawKind==='region'){e.preventDefault();finishDrawing()}});
+ function zoom(f){const cx=view[0]+view[2]/2,cy=view[1]+view[3]/2,w=Math.max(2,Math.min(50000,view[2]*f)),h=w*view[3]/view[2];view=[cx-w/2,cy-h/2,w,h];draw()}svg.addEventListener('wheel',e=>{e.preventDefault();zoom(e.deltaY>0?1.1:1/1.1)},{passive:false});
+ async function poll(){await refresh();try{const scene=await request('/api/state');sensorLayer=scene.occupancy||scene.occupancy_grid||null}catch(e){sensorLayer=null}setTimeout(poll,1000)}new ResizeObserver(()=>draw()).observe(svg);poll();
+});
+</script>
