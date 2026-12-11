@@ -623,9 +623,8 @@ properties:
         msg_type:
           type: string
           description: >-
-            Defaults to the message type Scene knows for the contract. An
-            entry with neither is skipped with a warning. Channel subscriptions
-            get their message type from the contract.
+            Accepted for compatibility with older manifests. Channel
+            subscriptions get their message type from the contract.
         provider_id:
           type: string
           x-provider: true

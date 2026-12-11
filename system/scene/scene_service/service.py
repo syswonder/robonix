@@ -118,23 +118,23 @@ async def _wait_for_lifecycle_event(event) -> bool:
     return True
 
 
-# The contracts Scene consumes and their default observation config.
-_SCENE_CONTRACTS: list[tuple[str, str, str]] = [
-    ("rgb", "robonix/primitive/camera/rgb", "Image"),
-    ("depth", "robonix/primitive/camera/depth", "Image"),
-    ("lidar2d", "robonix/primitive/lidar/lidar", "LaserScan"),
-    ("lidar3d", "robonix/primitive/lidar/lidar3d", "PointCloud2"),
-    ("camera_extrinsics", "robonix/primitive/camera/extrinsics", "TransformStamped"),
-    ("intrinsics", "robonix/primitive/camera/intrinsics", "CameraInfo"),
-    ("pose", "robonix/service/map/pose", "PoseWithCovarianceStamped"),
-    ("odom", "robonix/primitive/chassis/odom", "Odometry"),
-    ("occupancy_grid", "robonix/service/map/occupancy_grid", "OccupancyGrid"),
+# The contracts Scene discovers when observations are omitted.
+_SCENE_CONTRACTS: list[tuple[str, str]] = [
+    ("rgb", "robonix/primitive/camera/rgb"),
+    ("depth", "robonix/primitive/camera/depth"),
+    ("lidar2d", "robonix/primitive/lidar/lidar"),
+    ("lidar3d", "robonix/primitive/lidar/lidar3d"),
+    ("camera_extrinsics", "robonix/primitive/camera/extrinsics"),
+    ("intrinsics", "robonix/primitive/camera/intrinsics"),
+    ("pose", "robonix/service/map/pose"),
+    ("odom", "robonix/primitive/chassis/odom"),
+    ("occupancy_grid", "robonix/service/map/occupancy_grid"),
     # Navigation's costmap, which also marks what its depth camera sees, so
     # goal_near does not pick a pose Navigation cannot stand on.
-    ("nav_costmap", "robonix/service/navigation/costmap", "OccupancyGrid"),
+    ("nav_costmap", "robonix/service/navigation/costmap"),
     # Mapping's latched {map_id, mode, generation}, for _lifecycle_watch; the
     # hub skips it when the generated `map` package is missing.
-    ("map_lifecycle", "robonix/service/map/lifecycle", "MapLifecycle"),
+    ("map_lifecycle", "robonix/service/map/lifecycle"),
 ]
 
 # Kinds dropped even when Atlas advertises them.
@@ -186,7 +186,7 @@ def _resolve_auto(
     transport = Transport(pb_transport)
     known = known_kinds or set()
     out: list[TopicSpec] = []
-    for kind, contract_id, _ in _SCENE_CONTRACTS:
+    for kind, contract_id in _SCENE_CONTRACTS:
         if kind in _DEFAULT_DISABLED_KINDS or kind in known:
             continue
         spec = _resolve_one_contract(
@@ -263,11 +263,7 @@ def _resolve_explicit(
     pb_transport: int,
     camera_provider_id: str = "",
 ) -> list[TopicSpec]:
-    """Resolve the manifest's `{kind, contract[, msg_type, provider_id]}`
-    entries; msg_type defaults to the `_SCENE_CONTRACTS` row."""
-    by_contract: dict[str, tuple[str, str]] = {
-        cid: (k, mt) for (k, cid, mt) in _SCENE_CONTRACTS
-    }
+    """Resolve the manifest's observations using their declared contracts."""
     out: list[TopicSpec] = []
     for entry in observations:
         kind = str(entry.get("kind", "")).lower()
@@ -275,16 +271,6 @@ def _resolve_explicit(
         if not kind or not contract:
             log.warning(
                 "[scene] observation %r: missing kind/contract; skipping", entry
-            )
-            continue
-        msg_type = (
-            str(entry.get("msg_type", "")) or by_contract.get(contract, (kind, ""))[1]
-        )
-        if not msg_type:
-            log.warning(
-                "[scene] observation %r: no msg_type — add it to the entry "
-                "or to _SCENE_CONTRACTS in service.py",
-                entry,
             )
             continue
         provider_id = str(entry.get("provider_id") or "")

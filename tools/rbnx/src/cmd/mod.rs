@@ -3,7 +3,7 @@
 //
 // Command definitions and execution for robonix-cli
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use clap::Subcommand;
 use robonix_atlas::client::AtlasClient;
 use robonix_atlas::client::channel::{Channel, ChannelContract};
@@ -51,10 +51,18 @@ async fn with_channel<C: ChannelContract, T, F: Future<Output = Result<T>>>(
         .connect_channel::<C>(consumer_id, provider_id, C::ID, C::TRANSPORT)
         .await?;
     let result = call(channel.clone()).await;
-    if let Err(error) = channel.close().await {
-        robonix_scribe::warn!("close {} channel on {provider_id}: {error:#}", C::ID);
+    let cleanup = channel
+        .close()
+        .await
+        .with_context(|| format!("close {} channel on {provider_id}", C::ID));
+    if result.is_err()
+        && let Err(error) = &cleanup
+    {
+        robonix_scribe::warn!("{error:#}");
     }
-    result
+    let response = result?;
+    cleanup?;
+    Ok(response)
 }
 
 // gRPC listeners bind IPv4, while localhost may resolve to ::1 first.

@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import stat
 import tempfile
+import threading
 import unittest
 from contextlib import ExitStack
 from types import SimpleNamespace
@@ -207,6 +208,41 @@ class ParsingTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 camera.resolve_camera(atlas, "verifier", "wrist")
             atlas.connect_channel.assert_not_called()
+
+    def test_capture_closes_connection_that_returns_after_timeout(self):
+        release = threading.Event()
+        channel = Mock()
+        atlas = Mock()
+        atlas.find_capability.return_value = [
+            SimpleNamespace(provider_id="wrist", contract_id=camera.RGB_CONTRACT),
+        ]
+
+        def connect(**kwargs):
+            if not release.wait(timeout=10):
+                raise RuntimeError("capture did not time out")
+            return channel
+
+        atlas.connect_channel.side_effect = connect
+        pool = camera.CameraPool(lambda: atlas, "verifier")
+
+        async def capture():
+            try:
+                with self.assertRaises(asyncio.TimeoutError):
+                    await pool.capture("wrist")
+                atlas.connect_channel.assert_called_once()
+            finally:
+                release.set()
+
+        qos = SimpleNamespace(
+            QoSProfile=Mock(), ReliabilityPolicy=SimpleNamespace(BEST_EFFORT=1),
+            DurabilityPolicy=SimpleNamespace(VOLATILE=1),
+        )
+        with patch.dict("sys.modules", {"rclpy.qos": qos}):
+            asyncio.run(capture())
+        channel.subscribe.assert_not_called()
+        channel.close.assert_called_once()
+        pool.close()
+        channel.close.assert_called_once()
 
     def test_color_conversion(self):
         """Check color conversion."""
