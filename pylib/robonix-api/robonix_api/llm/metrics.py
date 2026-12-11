@@ -29,20 +29,31 @@ _announced = False
 
 
 def usage_from_response(body: Any) -> dict[str, Any]:
-    """Token counts from a Chat Completions body or stream chunk; absent ones are None."""
+    """Token counts from a Chat Completions or Decisions body; absent ones are None."""
     usage = body.get("usage") if isinstance(body, dict) else None
     if not isinstance(usage, dict):
         usage = {}
     prompt = usage.get("prompt_tokens_details")
+    input_details = usage.get("input_tokens_details")
     completion = usage.get("completion_tokens_details")
     cached = prompt.get("cached_tokens") if isinstance(prompt, dict) else None
     if cached is None:
         # DeepSeek reports cache hits outside prompt_tokens_details.
         cached = usage.get("prompt_cache_hit_tokens")
+    if cached is None:
+        # OpenRouter Decisions reports cache hits under input_tokens_details.
+        cached = input_details.get("cached_tokens") if isinstance(input_details, dict) else None
     model = body.get("model") if isinstance(body, dict) else None
+    input_tokens = _count(usage.get("prompt_tokens"))
+    if input_tokens is None:
+        # OpenRouter Decisions uses the provider-neutral names.
+        input_tokens = _count(usage.get("input_tokens"))
+    output_tokens = _count(usage.get("completion_tokens"))
+    if output_tokens is None:
+        output_tokens = _count(usage.get("output_tokens"))
     return {
-        "input_tokens": _count(usage.get("prompt_tokens")),
-        "output_tokens": _count(usage.get("completion_tokens")),
+        "input_tokens": input_tokens,
+        "output_tokens": output_tokens,
         "cached_input_tokens": _count(cached),
         "reasoning_tokens": _count(
             completion.get("reasoning_tokens") if isinstance(completion, dict) else None

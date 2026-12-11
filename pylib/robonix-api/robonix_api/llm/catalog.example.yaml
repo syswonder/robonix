@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: MulanPSL-2.0
 # Example feature catalog.  Copy it into a deployment and edit the model
 # list; never put a key here.  `api_key_env` names the environment variable a
-# consumer reads before connecting directly.
+# consumer reads before connecting directly.  `protocol` names the wire API;
+# it defaults to openai-chat.  The VLM Verifier's jev mode uses
+# openrouter-decisions, whose base_url is the OpenRouter Decisions prefix.
 
 models:
   - id: deepseek/flash
@@ -54,3 +56,16 @@ models:
     latency_p95_ms: 500
     price_input_per_mtok: 0.4
     price_output_per_mtok: 1.6
+
+  - id: openrouter/jev-1.14
+    provider: openrouter
+    base_url: https://openrouter.ai/api/alpha
+    model: typesafe/jev-1.14
+    api_key_env: OPENROUTER_API_KEY
+    protocol: openrouter-decisions
+    features:
+      vision: true
+    context: 262144
+    latency_p95_ms: 1500
+    price_input_per_mtok: 0.042
+    price_output_per_mtok: 0.0

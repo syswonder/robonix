@@ -86,7 +86,18 @@ class ModelHandler(BaseHTTPRequestHandler):
                 choice = "uncertain"
             else:
                 choice = "success" if verdict["passed"] else "failure"
-            body = {"answers": {"result": {"type": "choice", "choice": choice}}}
+            body = {
+                "id": "gen-dec-test",
+                "model": "typesafe/jev-1.14-test",
+                "provider": "TypeSafe",
+                "answers": {"result": {"type": "choice", "choice": choice}},
+                "usage": {
+                    "input_tokens": 64,
+                    "output_tokens": 8,
+                    "cost": 0.0,
+                    "input_tokens_details": {"cached_tokens": 0},
+                },
+            }
         else:
             content = self.verdict if isinstance(self.verdict, str) else json.dumps(self.verdict)
             body = {"choices": [{"message": {"content": content}}]}

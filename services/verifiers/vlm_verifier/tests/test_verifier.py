@@ -36,10 +36,14 @@ class ParsingTests(unittest.TestCase):
         model = {
             "id": "test/vision", "provider": "vllm", "model": "test-vl",
             "base_url": "http://127.0.0.1:9999/v1", "features": {"vision": True},
-            "api_key_env": "TEST_KEY", "latency_p95_ms": 100, **fields,
+            "protocol": "openai-chat", "api_key_env": "TEST_KEY",
+            "latency_p95_ms": 100, **fields,
         }
         path.write_text(json.dumps({"models": [model]}), encoding="utf-8")
-        return patch.dict(os.environ, {"ROBONIX_LLM_CATALOG": str(path), "TEST_KEY": "secret"})
+        return patch.dict(os.environ, {
+            "ROBONIX_LLM_CATALOG": str(path), "TEST_KEY": "secret",
+            "OPENROUTER_API_KEY": "or-secret",
+        })
     def test_wrist_camera_prompt_recognizes_partial_opposing_jaws(self):
         """Accept valid wrist-camera evidence without requiring the full gripper."""
         prompt = vlm.SYSTEM_PROMPT
@@ -131,6 +135,7 @@ class ParsingTests(unittest.TestCase):
         self.assertEqual(config.base_url, "http://127.0.0.1:9999/v1")
         self.assertEqual(config.model, "test-vl")
         self.assertEqual(config.api_key, "secret")
+        self.assertEqual(config.mode, "vlm")
 
     def test_keyless_catalog_target_is_allowed(self):
         with self._catalog(id="local/keyless", model="local", api_key_env=None):
@@ -178,6 +183,39 @@ class ParsingTests(unittest.TestCase):
         with patch.dict(os.environ, {"ROBONIX_LLM_CATALOG": ""}, clear=False):
             with self.assertRaises(ValueError):
                 vlm.VlmConfig.parse({"model": "test/vision"})
+
+    def test_jev_configuration_from_catalog(self):
+        jev = {
+            "id": "jev/vision", "model": "typesafe/jev-1.14",
+            "base_url": "https://openrouter.ai/api/alpha/",
+            "protocol": "openrouter-decisions",
+            "api_key_env": "OPENROUTER_API_KEY",
+        }
+        with self._catalog(**jev):
+            config = vlm.VlmConfig.parse({"mode": "jev"})
+        self.assertEqual(config.base_url, "https://openrouter.ai/api/alpha")
+        self.assertEqual(config.model, "typesafe/jev-1.14")
+        self.assertEqual(config.api_key, "or-secret")
+        self.assertEqual(config.mode, "jev")
+        with self._catalog(**jev):
+            config = vlm.VlmConfig.parse({"mode": "jev", "model": "jev/vision"})
+        self.assertEqual(config.mode, "jev")
+
+    def test_catalog_protocol_must_match_mode(self):
+        with self._catalog():
+            with self.assertRaisesRegex(ValueError, "requires catalog protocol"):
+                vlm.VlmConfig.parse({"mode": "jev", "model": "test/vision"})
+            with self.assertRaisesRegex(ValueError, "openrouter-decisions"):
+                vlm.VlmConfig.parse({"mode": "jev"})
+        with self._catalog(
+            id="jev/vision", model="typesafe/jev-1.14",
+            base_url="https://openrouter.ai/api/alpha",
+            protocol="openrouter-decisions",
+        ):
+            with self.assertRaisesRegex(ValueError, "openai-chat"):
+                vlm.VlmConfig.parse(None)
+            with self.assertRaisesRegex(ValueError, "requires catalog protocol"):
+                vlm.VlmConfig.parse({"model": "jev/vision"})
 
     @unittest.skipIf(yaml is None, "PyYAML is not installed")
     def test_vlm_block_is_optional_in_config_spec(self):
@@ -253,6 +291,7 @@ class JevTests(unittest.IsolatedAsyncioTestCase):
             "model": "typesafe/jev-1.14",
             "api_key": "test-key",
         })
+        self.assertEqual(config.mode, "jev")
 
         async def judge(choice, answer_type="choice"):
             response = httpx.Response(200, json={
@@ -282,9 +321,76 @@ class JevTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(RuntimeError, "Jev request or response unavailable"):
             await judge("unrecognized")
 
-    def test_decisions_requires_an_explicit_endpoint(self):
-        with self.assertRaisesRegex(ValueError, "requires an explicit"):
-            vlm.VlmConfig.parse({"model": "typesafe/jev-1.14", "mode": "jev"})
+    async def test_decision_call_records_openrouter_usage(self):
+        config = vlm.VlmConfig.parse({
+            "mode": "jev",
+            "base_url": "https://openrouter.example/api/alpha",
+            "model": "typesafe/jev-1.14",
+            "api_key": "test-key",
+        })
+        response = httpx.Response(200, json={
+            "model": "typesafe/jev-1.14-20261014",
+            "provider": "TypeSafe",
+            "answers": {"result": {"type": "choice", "choice": "success"}},
+            "usage": {
+                "input_tokens": 475, "output_tokens": 74, "cost": 0.00002,
+                "input_tokens_details": {"cached_tokens": 32},
+            },
+        }, request=httpx.Request("POST", config.base_url + "/decisions"))
+        client = AsyncMock()
+        client.__aenter__.return_value.post.return_value = response
+        with tempfile.TemporaryDirectory() as directory:
+            with patch.dict(os.environ, {"ROBONIX_LLM_METRICS_DIR": directory}):
+                with patch.object(vlm.httpx, "AsyncClient", return_value=client):
+                    result = await vlm.judge(
+                        config, envelope(), {"wrist": b"before"}, {"wrist": b"after"})
+            [path] = list(Path(directory).glob("vlm_verifier-*.jsonl"))
+            text = path.read_text(encoding="utf-8")
+        record = json.loads(text)
+        self.assertTrue(result["passed"])
+        self.assertEqual((record["consumer"], record["operation"]),
+                         ("vlm_verifier", "judge"))
+        self.assertEqual((record["host"], record["model"]),
+                         ("openrouter.example", "typesafe/jev-1.14"))
+        self.assertEqual(record["provider_model"], "typesafe/jev-1.14-20261014")
+        self.assertEqual((record["status"], record["http_status"], record["attempts"]),
+                         ("ok", 200, 1))
+        self.assertEqual(
+            (record["input_tokens"], record["output_tokens"],
+             record["cached_input_tokens"]),
+            (475, 74, 32),
+        )
+        self.assertNotIn("test-key", text)
+
+    async def test_decision_http_error_is_recorded(self):
+        config = vlm.VlmConfig.parse({
+            "mode": "jev",
+            "base_url": "https://openrouter.example/api/alpha",
+            "model": "typesafe/jev-1.14",
+            "api_key": "test-key",
+        })
+        response = httpx.Response(
+            429, json={"error": {"message": "rate limited"}},
+            request=httpx.Request("POST", config.base_url + "/decisions"))
+        client = AsyncMock()
+        client.__aenter__.return_value.post.return_value = response
+        with tempfile.TemporaryDirectory() as directory:
+            with patch.dict(os.environ, {"ROBONIX_LLM_METRICS_DIR": directory}):
+                with patch.object(vlm.httpx, "AsyncClient", return_value=client):
+                    with self.assertRaisesRegex(RuntimeError, "Jev HTTP status 429"):
+                        await vlm.judge(
+                            config, envelope(), {"wrist": b"before"}, {"wrist": b"after"})
+            [path] = list(Path(directory).glob("vlm_verifier-*.jsonl"))
+            record = json.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual((record["status"], record["http_status"]), ("http_error", 429))
+        self.assertIsNone(record["input_tokens"])
+
+    def test_decisions_without_endpoint_or_catalog_is_an_error(self):
+        with patch.dict(os.environ, {"ROBONIX_LLM_CATALOG": ""}, clear=False):
+            with self.assertRaisesRegex(ValueError, "ROBONIX_LLM_CATALOG is unset"):
+                vlm.VlmConfig.parse({
+                    "model": "typesafe/jev-1.14", "mode": "jev",
+                })
 
 
 class RequestTests(unittest.IsolatedAsyncioTestCase):

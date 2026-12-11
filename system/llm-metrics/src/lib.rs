@@ -42,7 +42,7 @@ pub struct Usage {
 }
 
 impl Usage {
-    /// Read usage from a Chat Completions body or stream chunk.
+    /// Read usage from a Chat Completions or Decisions body or stream chunk.
     #[must_use]
     pub fn from_response(body: &Value) -> Self {
         let usage = body.get("usage").filter(|usage| usage.is_object());
@@ -50,11 +50,14 @@ impl Usage {
         let field = |name: &str| usage.and_then(|usage| usage.get(name));
         let detail = |group: &str, name: &str| count(field(group).and_then(|g| g.get(name)));
         Self {
-            input_tokens: count(field("prompt_tokens")),
-            output_tokens: count(field("completion_tokens")),
+            // OpenRouter Decisions uses the provider-neutral names.
+            input_tokens: count(field("prompt_tokens")).or_else(|| count(field("input_tokens"))),
+            output_tokens: count(field("completion_tokens"))
+                .or_else(|| count(field("output_tokens"))),
             // DeepSeek reports cache hits outside prompt_tokens_details.
             cached_input_tokens: detail("prompt_tokens_details", "cached_tokens")
-                .or_else(|| count(field("prompt_cache_hit_tokens"))),
+                .or_else(|| count(field("prompt_cache_hit_tokens")))
+                .or_else(|| detail("input_tokens_details", "cached_tokens")),
             reasoning_tokens: detail("completion_tokens_details", "reasoning_tokens"),
             provider_model: body
                 .get("model")
