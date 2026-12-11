@@ -121,6 +121,9 @@ pub async fn run() -> Result<()> {
         loop {
             tokio::select! {
                 _ = health.tick() => {
+                    if svc.collector_failed().await {
+                        break Err(anyhow::anyhow!("Chronos observation collector stopped unexpectedly"));
+                    }
                     if svc.reference_reader_failed().await {
                         break Err(anyhow::anyhow!("Chronos /clock reader stopped unexpectedly"));
                     }

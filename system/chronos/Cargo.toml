@@ -35,6 +35,7 @@ tonic-prost.workspace = true
 prost.workspace = true
 robonix-atlas = { path = "../atlas" }
 tower-http = { version = "0.6", features = ["limit"] }
+uuid.workspace = true
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 rmcp = { workspace = true, features = ["transport-streamable-http-client-reqwest"] }
