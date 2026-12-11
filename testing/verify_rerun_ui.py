@@ -468,8 +468,7 @@ async def run(args) -> int:
         if not after and not any(".wasm" in r["url"] for r in entries):
             raise RuntimeError(f"No successful real WASM load for {view}")
         if not after:
-            for paths in (("/assets/rerun/index.js",),
-                          ("/assets/rerun/re_viewer.js", "/assets/rerun/re_viewer")):
+            for paths in (("/assets/rerun/index.js",), ("/assets/rerun/re_viewer.js",)):
                 if not any(urlsplit(r["url"]).path in paths for r in entries):
                     raise RuntimeError(f"No successful real JavaScript load for {view}: {paths}")
 
