@@ -1251,10 +1251,11 @@ actions:
             explicit,
             r#"{"goal":{"var":"room_goal"}}"#
         ));
+        let unrelated_request = "去厨房"; // i18n-ok
         assert!(
-            set.evaluate_coordinates("去厨房", true, &mut CorrectionState::default())
+            set.evaluate_coordinates(unrelated_request, true, &mut CorrectionState::default())
                 .is_none()
-        ); // i18n-ok
+        );
     }
 
     #[test]
