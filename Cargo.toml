@@ -41,6 +41,7 @@ rand = "0.9"
 rusqlite = { version = "0.37", features = ["bundled"] }
 sha2 = "0.10"
 serde_yaml = "0.9"
+regex = "1"
 toml = "1.1"
 walkdir = "2"
 

@@ -23,7 +23,7 @@ use uuid::Uuid;
 use crate::pb::contracts::robonix_system_liaison_submit_client::RobonixSystemLiaisonSubmitClient;
 use crate::pb::contracts::robonix_system_pilot_client::RobonixSystemPilotClient;
 use crate::pb::pilot::rtdl_node_state::RtdlNodeStateEnum;
-use crate::pb::pilot::{CapabilityCall, Plan};
+use crate::pb::pilot::{CapabilityCall, PilotEvent, Plan};
 
 // PilotEvent.event_kind discriminants — must mirror service.rs / .msg.
 const EVT_TEXT_CHUNK: u32 = 0;
@@ -51,7 +51,7 @@ pub async fn execute(
         super::chat::build_text_task(&session_id, &login.user_id, &login.session_token, prompt);
     let liaison =
         super::chat::liaison_provider(&mut atlas, !login.session_token.is_empty()).await?;
-    let (channel_id, mut stream) = if let Some(liaison) = liaison {
+    let (channel_id, channel, via_liaison, mut stream) = if let Some(liaison) = liaison {
         let (id, channel) = atlas_client::connect_to_provider(
             &mut atlas,
             CONSUMER_ID,
@@ -59,11 +59,11 @@ pub async fn execute(
             super::chat::LIAISON_CONTRACT_ID,
         )
         .await?;
-        let stream = RobonixSystemLiaisonSubmitClient::new(channel)
+        let stream = RobonixSystemLiaisonSubmitClient::new(channel.clone())
             .submit_task(Request::new(task))
             .await
             .context("Liaison SubmitTask RPC failed")?;
-        (id, stream.into_inner())
+        (id, channel, true, stream.into_inner())
     } else {
         anyhow::ensure!(
             login.session_token.is_empty(),
@@ -73,19 +73,57 @@ pub async fn execute(
             atlas_client::connect_to_capability(&mut atlas, CONSUMER_ID, "robonix/system/pilot")
                 .await
                 .context("locate Pilot via Atlas")?;
-        let stream = RobonixSystemPilotClient::new(channel)
+        let stream = RobonixSystemPilotClient::new(channel.clone())
             .submit_task(Request::new(task))
             .await
             .context("Pilot SubmitTask RPC failed")?;
-        (id, stream.into_inner())
+        (id, channel, false, stream.into_inner())
     };
     if !json {
         eprintln!("[ask] submitted task on channel {channel_id}");
     }
 
-    let stdout = io::stdout();
-    let mut out = stdout.lock();
+    let mut notice_ids = Vec::new();
+    let result = write_events(&mut stream, &mut io::stdout().lock(), json, &mut notice_ids).await;
+    if !notice_ids.is_empty() {
+        let task = super::chat::build_control_task(
+            &session_id,
+            &login.user_id,
+            &login.session_token,
+            &serde_json::json!({"correction_notice_ack": notice_ids}).to_string(),
+        );
+        let ack = async {
+            let mut stream = if via_liaison {
+                RobonixSystemLiaisonSubmitClient::new(channel)
+                    .submit_task(Request::new(task))
+                    .await?
+            } else {
+                RobonixSystemPilotClient::new(channel)
+                    .submit_task(Request::new(task))
+                    .await?
+            }
+            .into_inner();
+            while stream.message().await?.is_some() {}
+            Ok::<_, tonic::Status>(())
+        };
+        match tokio::time::timeout(std::time::Duration::from_secs(5), ack).await {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => eprintln!("[ask] could not acknowledge correction notices: {error}"),
+            Err(_) => eprintln!("[ask] correction notice acknowledgement timed out"),
+        }
+    }
+    let _ = atlas.disconnect_capability(&channel_id).await;
+    result
+}
+
+async fn write_events(
+    stream: &mut (impl tokio_stream::Stream<Item = Result<PilotEvent, tonic::Status>> + Unpin),
+    out: &mut impl Write,
+    json: bool,
+    notice_ids: &mut Vec<String>,
+) -> Result<()> {
     let mut last_was_chunk = false;
+    let mut last_streamed_text = String::new();
     let mut had_failure = false;
 
     while let Some(event) = stream.next().await {
@@ -136,6 +174,9 @@ pub async fn execute(
             });
             writeln!(out, "{v}")?;
             out.flush()?;
+            if event.event_kind == EVT_FINAL_TEXT {
+                notice_ids.extend(event.correction_notice_ids);
+            }
             continue;
         }
 
@@ -149,8 +190,10 @@ pub async fn execute(
                     continue;
                 }
                 if !last_was_chunk {
+                    last_streamed_text.clear();
                     write!(out, "\n[agent] ")?;
                 }
+                last_streamed_text.push_str(&chunk);
                 write!(out, "{chunk}")?;
                 out.flush()?;
                 last_was_chunk = true;
@@ -224,7 +267,28 @@ pub async fn execute(
                 }
             }
             EVT_FINAL_TEXT => {
-                // text_chunk events already streamed the full text.
+                let previous = last_streamed_text.trim_end();
+                let text = event.final_text.trim_end();
+                let remaining = if text == previous {
+                    ""
+                } else if !previous.is_empty()
+                    && let Some(suffix) = text.strip_prefix(previous)
+                    && suffix.starts_with("\n\n")
+                {
+                    suffix
+                } else {
+                    text
+                };
+                if last_was_chunk {
+                    writeln!(out)?;
+                    last_was_chunk = false;
+                }
+                if !remaining.is_empty() {
+                    writeln!(out, "[agent] {}", remaining.trim_start_matches('\n'))?;
+                }
+                out.flush()?;
+                notice_ids.extend(event.correction_notice_ids);
+                last_streamed_text.clear();
             }
             _ => {}
         }
@@ -233,7 +297,6 @@ pub async fn execute(
     if last_was_chunk {
         writeln!(out)?;
     }
-    let _ = atlas.disconnect_capability(&channel_id).await;
     if had_failure {
         anyhow::bail!("pilot reported FAILED status");
     }
@@ -259,4 +322,78 @@ fn plan_calls(plan: &Plan) -> Vec<&CapabilityCall> {
         .iter()
         .filter_map(|node| node.call.as_ref())
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn ask_displays_candidate_notices_without_repeating_narration() {
+        const NOTICE: &str = "Correction candidate living_room: /rules/living_room.yaml";
+        for (chunks, answer, notice, expected) in [
+            (&[][..], "Final answer", true, vec!["Final answer", NOTICE]),
+            (
+                &["Reading ", "the notes."][..],
+                "Reading the notes.",
+                true,
+                vec!["Reading the notes.", NOTICE],
+            ),
+            (
+                &["Reading the notes."][..],
+                "Final answer",
+                true,
+                vec!["Reading the notes.", "Final answer", NOTICE],
+            ),
+            (
+                &["Reading the notes."][..],
+                "Reading the notes.",
+                false,
+                vec!["Reading the notes."],
+            ),
+        ] {
+            let mut events: Vec<_> = chunks
+                .iter()
+                .map(|chunk| {
+                    Ok(PilotEvent {
+                        event_kind: EVT_TEXT_CHUNK,
+                        text_chunk: (*chunk).into(),
+                        ..Default::default()
+                    })
+                })
+                .collect();
+            if !chunks.is_empty() {
+                events.push(Ok(PilotEvent {
+                    event_kind: EVT_PLAN,
+                    plan: Some(Plan::default()),
+                    ..Default::default()
+                }));
+            }
+            events.push(Ok(PilotEvent {
+                event_kind: EVT_FINAL_TEXT,
+                final_text: if notice {
+                    format!("{answer}\n\n{NOTICE}")
+                } else {
+                    answer.into()
+                },
+                ..Default::default()
+            }));
+            let mut output = Vec::new();
+            write_events(
+                &mut tokio_stream::iter(events),
+                &mut output,
+                false,
+                &mut Vec::new(),
+            )
+            .await
+            .unwrap();
+            let output = String::from_utf8(output).unwrap();
+            let lines: Vec<_> = output
+                .lines()
+                .filter(|line| !line.is_empty() && !line.starts_with("[plan "))
+                .map(|line| line.strip_prefix("[agent] ").unwrap_or(line))
+                .collect();
+            assert_eq!(lines, expected);
+        }
+    }
 }

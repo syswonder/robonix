@@ -184,6 +184,11 @@ pub struct PilotServiceImpl {
     require_keystone: bool,
     vlm: VlmClient,
     history_budget: HistoryBudget,
+    /// Operator-written hints added to a request when their condition holds.
+    corrections: Arc<crate::corrections::CorrectionSet>,
+    /// User-feedback correction learning; `None` keeps every turn exactly as
+    /// it was before the feature existed.
+    learning: Option<Arc<crate::correction_learning::LearningRuntime>>,
     histories: Histories,
     /// The tasks of each session (see `tasks`). They survive a transport turn
     /// that pauses for user input.
@@ -214,6 +219,8 @@ impl PilotServiceImpl {
         require_keystone: bool,
         vlm: VlmClient,
         history_budget: HistoryBudget,
+        corrections: Arc<crate::corrections::CorrectionSet>,
+        learning: Option<Arc<crate::correction_learning::LearningRuntime>>,
     ) -> Self {
         Self {
             atlas,
@@ -221,6 +228,8 @@ impl PilotServiceImpl {
             require_keystone,
             vlm,
             history_budget,
+            corrections,
+            learning,
             histories: Arc::new(Mutex::new(HashMap::new())),
             task_states: Arc::new(Mutex::new(HashMap::new())),
             forests: Arc::new(Mutex::new(HashMap::new())),
@@ -440,6 +449,31 @@ impl RobonixSystemPilot for PilotServiceImpl {
                 "Pilot session belongs to another account",
             ));
         }
+        if let Some(ack) =
+            task_context(&task).and_then(|context| context.get("correction_notice_ack").cloned())
+        {
+            if !task.text.is_empty()
+                || !task.audio_data.is_empty()
+                || ack.as_array().is_none_or(|ids| ids.len() > 128)
+            {
+                return Err(Status::invalid_argument(
+                    "invalid correction notice acknowledgement",
+                ));
+            }
+            let ids: Vec<String> = serde_json::from_value(ack)
+                .map_err(|_| Status::invalid_argument("correction notice IDs must be strings"))?;
+            if let Some(runtime) = &self.learning {
+                runtime
+                    .acknowledge_notices(&task.session_id, &ids)
+                    .await
+                    .map_err(|error| {
+                        error!("[pilot/learning] cannot save notice acknowledgement: {error:#}");
+                        Status::internal("cannot save correction notice acknowledgement")
+                    })?;
+            }
+            let (_tx, rx) = mpsc::channel(1);
+            return Ok(Response::new(ReceiverStream::new(rx)));
+        }
         if task.task_id.is_empty() {
             task.task_id = Uuid::new_v4().to_string();
         }
@@ -587,6 +621,8 @@ impl RobonixSystemPilot for PilotServiceImpl {
         let provider_id = self.provider_id.clone();
         let vlm = self.vlm.clone();
         let history_budget = self.history_budget.clone();
+        let corrections = Arc::clone(&self.corrections);
+        let learning = self.learning.clone();
         let session_id = task.session_id.clone();
         let term_signals = Arc::clone(&self.term_signals);
         let steers = Arc::clone(&self.steers);
@@ -646,6 +682,8 @@ impl RobonixSystemPilot for PilotServiceImpl {
                 steer_rx,
                 plan_seq,
                 &history_budget,
+                &corrections,
+                learning.as_ref(),
                 &mut transcript,
             )
             .await;

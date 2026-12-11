@@ -17,6 +17,7 @@ use tokio_stream::wrappers::ReceiverStream;
 pub(crate) enum SubmissionInterrupt {
     Stale,
     Failed,
+    Blocked,
 }
 
 /// Admission context checked before each streamed node is submitted.
@@ -29,6 +30,8 @@ pub(crate) struct SubmissionGuard<'a> {
     pub revision: &'a AtomicU64,
     /// Execution revision observed when this planning request began.
     pub expected_revision: u64,
+    /// None means unrestricted; Some(None) means the owning task supplied no coordinates.
+    pub navigation_coordinates: Option<Option<(f64, f64)>>,
 }
 
 /// One submitted tree's input, observed output, and exact accepted node arena.
@@ -59,6 +62,16 @@ impl StreamExecution {
         guard: SubmissionGuard<'_>,
     ) -> Result<Option<SubmissionInterrupt>> {
         for message in messages {
+            if let Some(coordinates) = guard.navigation_coordinates
+                && let Some(call) = message.node.as_ref().and_then(|node| node.call.as_ref())
+                && call.contract_id == "robonix/service/navigation/navigate"
+                && !crate::corrections::navigation_uses_user_coordinates(
+                    coordinates,
+                    &call.args_json,
+                )
+            {
+                return Ok(Some(SubmissionInterrupt::Blocked));
+            }
             if self.plan.nodes.is_empty()
                 && guard.revision.load(Ordering::Acquire) != guard.expected_revision
             {
@@ -276,6 +289,76 @@ mod tests {
     };
     use std::sync::Arc;
     use tokio::sync::Mutex;
+
+    #[tokio::test]
+    async fn navigation_without_explicit_coordinates_is_not_submitted() {
+        let (input, mut rx) = mpsc::channel(8);
+        let mut live = StreamExecution {
+            input: Some(input),
+            ..Default::default()
+        };
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(
+            tonic::transport::Server::builder()
+                .add_service(AtlasServer::new(AtlasService::new(
+                    executor_registry().await,
+                )))
+                .serve_with_incoming(tokio_stream::wrappers::TcpListenerStream::new(listener)),
+        );
+        let atlas = AtlasClient::connect(address.to_string()).await.unwrap();
+        let executor = executor_conn(atlas, "executor", "").await;
+        let message = ExecuteStreamInput {
+            message_kind: EXECUTE_STREAM_NODE,
+            node: Some(crate::pb::pilot::RtdlNode {
+                node_kind: 2,
+                call: Some(crate::pb::pilot::CapabilityCall {
+                    contract_id: "robonix/service/navigation/navigate".into(),
+                    args_json: r#"{"goal":{"pose":{"position":{"x":1.0,"y":2.0}}}}"#.into(),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let revision = AtomicU64::new(0);
+        let forbidden = HashSet::new();
+        let result = live
+            .submit(
+                vec![message.clone()],
+                SubmissionGuard {
+                    executor: &executor,
+                    forbidden: &forbidden,
+                    revision: &revision,
+                    expected_revision: 0,
+                    navigation_coordinates: Some(None),
+                },
+            )
+            .await
+            .unwrap();
+        assert!(matches!(result, Some(SubmissionInterrupt::Blocked)));
+        assert!(matches!(
+            rx.try_recv(),
+            Err(mpsc::error::TryRecvError::Empty)
+        ));
+
+        let result = live
+            .submit(
+                vec![message],
+                SubmissionGuard {
+                    executor: &executor,
+                    forbidden: &forbidden,
+                    revision: &revision,
+                    expected_revision: 0,
+                    navigation_coordinates: Some(Some((1.0, 2.0))),
+                },
+            )
+            .await
+            .unwrap();
+        assert!(result.is_none());
+        assert_eq!(rx.try_recv().unwrap().message_kind, EXECUTE_STREAM_NODE);
+        server.abort();
+    }
 
     #[tokio::test]
     async fn identical_active_call_is_rejected_before_dispatch() {

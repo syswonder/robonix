@@ -611,6 +611,124 @@ impl VlmClient {
         &self.prompt_cache_key
     }
 
+    /// One non-streaming chat completion, for side channels that must not
+    /// touch the planning stream: a plain `system` + `user` exchange with no
+    /// tools, no RTDL admission and no history. Used by the correction
+    /// learning workflow, whose output is parsed as JSON by its caller and
+    /// never dispatched to the Executor.
+    ///
+    /// `model_override` selects a reflection model different from the
+    /// planning model; `None` reuses this client's model.
+    pub async fn chat_once(
+        &self,
+        model_override: Option<&str>,
+        system: &str,
+        user: &str,
+    ) -> Result<String> {
+        self.chat_once_bounded(model_override, system, user, 4096, None)
+            .await
+    }
+
+    pub(crate) async fn chat_once_bounded(
+        &self,
+        model_override: Option<&str>,
+        system: &str,
+        user: &str,
+        max_tokens: u32,
+        timeout: Option<Duration>,
+    ) -> Result<String> {
+        #[derive(serde::Serialize)]
+        struct OnceMessage<'a> {
+            role: &'a str,
+            content: &'a str,
+        }
+        let body = serde_json::json!({
+            "model": model_override.unwrap_or(&self.model),
+            "messages": [
+                OnceMessage { role: "system", content: system },
+                OnceMessage { role: "user", content: user },
+            ],
+            "stream": false,
+            "max_tokens": max_tokens,
+        });
+        let url = format!("{}/chat/completions", self.api_base);
+        let model = model_override.unwrap_or(&self.model);
+        let mut call = Call::start(
+            self.metrics_dir.as_deref(),
+            "pilot",
+            "correction",
+            &self.api_base,
+            model,
+            false,
+        );
+        let mut request = self.inner.post(&url).bearer_auth(&self.api_key).json(&body);
+        if let Some(timeout) = timeout {
+            request = request.timeout(timeout);
+        }
+        let response = request
+            .send()
+            .await
+            .inspect_err(|error| {
+                call.finish(
+                    if error.is_timeout() {
+                        Status::Timeout
+                    } else {
+                        Status::TransportError
+                    },
+                    None,
+                );
+            })
+            .context("open VLM chat completion")?;
+        let status = response.status();
+        let http_error = response.error_for_status_ref().err();
+        let text = response
+            .text()
+            .await
+            .inspect_err(|error| {
+                call.finish(
+                    if error.is_timeout() {
+                        Status::Timeout
+                    } else {
+                        Status::TransportError
+                    },
+                    Some(status.as_u16()),
+                );
+            })
+            .context("read VLM chat completion body")?;
+        if !status.is_success() {
+            call.finish(Status::HttpError, Some(status.as_u16()));
+            if let Some(error) = http_error {
+                return Err(error)
+                    .with_context(|| format!("VLM chat completion: HTTP {status}: {text}"));
+            }
+            bail!("VLM chat completion: HTTP {status}: {text}");
+        }
+        let value: Value = serde_json::from_str(&text)
+            .inspect_err(|_| {
+                call.finish(Status::TransportError, Some(status.as_u16()));
+            })
+            .context("parse VLM chat completion JSON")?;
+        call.observe(&value);
+        let content = value
+            .get("choices")
+            .and_then(|c| c.get(0))
+            .and_then(|c| c.get("message"))
+            .and_then(|m| m.get("content"))
+            .and_then(Value::as_str)
+            .filter(|text| !text.trim().is_empty());
+        call.finish(
+            if content.is_some() {
+                Status::Ok
+            } else {
+                Status::TransportError
+            },
+            Some(status.as_u16()),
+        );
+        content
+            .map(str::to_string)
+            .context("VLM chat completion reply has no message content")
+    }
+
     /// Resolve the usable context-window limit at process start.
     ///
     /// A deployment setting is authoritative. Then prefer provider metadata,
@@ -1524,6 +1642,34 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         Vec::new()
+    }
+
+    #[tokio::test]
+    async fn chat_once_records_missing_or_empty_content_as_transport_error() {
+        for body in [
+            json!({"choices": []}),
+            json!({"choices": [{"message": {"content": null}}]}),
+            json!({"choices": [{"message": {"content": "  "}}]}),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let body = body.to_string();
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let (base, server) = canned(response.into_bytes(), false).await;
+            let result = test_client(&base, dir.path())
+                .chat_once(None, "system", "user")
+                .await;
+            assert!(result.is_err());
+            server.await.unwrap();
+            let [record] = records(dir.path(), "correction", true)
+                .await
+                .try_into()
+                .unwrap();
+            assert_eq!(record["status"], "transport_error");
+            assert_eq!(record["http_status"], 200);
+        }
     }
 
     /// Every exit path writes one record with the outcome it really had.

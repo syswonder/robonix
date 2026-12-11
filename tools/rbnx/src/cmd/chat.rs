@@ -1794,7 +1794,7 @@ pub(super) fn build_text_task(
     }
 }
 
-fn build_control_task(
+pub(super) fn build_control_task(
     session_id: &str,
     user_id: &str,
     session_token: &str,
@@ -1927,6 +1927,7 @@ async fn run_text_intent_with_esc_abort(
     input: &str,
     scroll: &mut u16,
 ) -> Result<()> {
+    use crate::pb::contracts::robonix_system_liaison_submit_client::RobonixSystemLiaisonSubmitClient;
     use crate::pb::pilot::PilotEvent;
     use tonic::Status;
 
@@ -1955,6 +1956,19 @@ async fn run_text_intent_with_esc_abort(
                     Some(Ok(event)) => {
                         apply_pilot_event(&messages, forest, &event)?;
                         draw(terminal, &messages.borrow(), &forest.borrow(), &steer_input, 0, true)?;
+                        if event.event_kind == 4 && !event.correction_notice_ids.is_empty() {
+                            let task = build_control_task(&event.session_id, user_id, session_token,
+                                &serde_json::json!({"correction_notice_ack": event.correction_notice_ids}).to_string());
+                            let endpoint = liaison_ep.clone();
+                            tokio::spawn(async move {
+                                let _ = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                                    let mut client = RobonixSystemLiaisonSubmitClient::connect(endpoint).await?;
+                                    let mut stream = client.submit_task(tonic::Request::new(task)).await?.into_inner();
+                                    while stream.message().await?.is_some() {}
+                                    Ok::<_, anyhow::Error>(())
+                                }).await;
+                            });
+                        }
                     }
                     // A failed stream ends by itself; the others keep the turn going.
                     Some(Err(e)) => {

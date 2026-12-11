@@ -99,6 +99,7 @@ impl RobonixSystemPilot for MockPilot {
                 final_text: String::new(),
                 node_state: None,
                 task_state: None,
+                correction_notice_ids: Vec::new(),
             };
             let _ = tx.send(Ok(chunk)).await;
             tokio::time::sleep(Duration::from_millis(80)).await;
@@ -112,6 +113,7 @@ impl RobonixSystemPilot for MockPilot {
                 final_text: format!("you said \"{}\"", task.text),
                 node_state: None,
                 task_state: None,
+                correction_notice_ids: Vec::new(),
             };
             let _ = tx.send(Ok(final_ev)).await;
         });
