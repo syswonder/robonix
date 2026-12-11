@@ -73,25 +73,38 @@ window.createOutdoorCostmaps = function(container, tr) {
     const width=Math.max(2,Math.min(500,view.width*Math.exp(e.deltaY*.001)));
     view={width,x:view.x+dx*(view.width-width)/box.width,y:view.y+dy*(view.width-width)/box.width};draw();
   },{passive:false});
+  const showing2d=()=>active&&!document.hidden&&mode==='2d';
   keys.forEach(key=>{
-    const layer=layers[key]={data:null,received:0,error:'',busy:false,timer:null,controller:null};
+    // The global and local Nav2 grids publish at 2 Hz and 5 Hz respectively.
+    const period=key==='global'?500:200;
+    const layer=layers[key]={data:null,received:0,error:'',busy:false,timer:null,controller:null,retryMs:0};
     layer.poll=async()=>{
-      if(!active||document.hidden||layer.busy)return;
-      layer.busy=true;layer.controller=new AbortController();const timeout=setTimeout(()=>layer.controller.abort(),2500);
+      if(!showing2d()||layer.busy)return;
+      const started=performance.now(),controller=new AbortController();
+      layer.busy=true;layer.controller=controller;
+      const timeout=setTimeout(()=>controller.abort(),2500);
       try{
-        const response=await fetch('/api/outdoor/costmaps/'+key,{cache:'no-store',signal:layer.controller.signal});
+        const response=await fetch('/api/outdoor/costmaps/'+key,{cache:'no-store',signal:controller.signal});
         const data=await response.json();if(!response.ok)throw Error(data.detail||data.error||response.statusText);
         const bitmap=new Image();bitmap.src=data.image;await bitmap.decode();
-        layer.data=data;layer.received=performance.now();layer.error='';draw();
-      }catch(e){if(active&&!document.hidden){layer.error=tr('costmapUnavailable')+(e.name==='AbortError'?'':': '+e.message);draw();}}
-      finally{clearTimeout(timeout);layer.busy=false;layer.controller=null;if(active&&!document.hidden)layer.timer=setTimeout(layer.poll,1000);}
+        if(layer.controller!==controller)return;
+        layer.data=data;layer.received=performance.now();layer.retryMs=0;layer.error='';draw();
+      }catch(e){
+        if(layer.controller===controller){
+          layer.retryMs=Math.min(4000,2*layer.retryMs||1000);
+          layer.error=tr('costmapUnavailable')+(e.name==='AbortError'?'':': '+e.message);draw();
+        }
+      }finally{
+        clearTimeout(timeout);layer.busy=false;layer.controller=null;
+        if(showing2d())layer.timer=setTimeout(layer.poll,layer.retryMs||Math.max(0,period-(performance.now()-started)));
+      }
     };
   });
 
   // --- 3D lidar cloud view (three.js, deferred scripts from outdoor.html) ---
   let mode='2d', holder=null, canvas3d=null, renderer=null, scene3d=null, camera3d=null,
       controls3d=null, points3d=null, cloudGeo=null, cloudTimer=null, raf=null, cloudError='';
-  const view3d=button(tr('view3dCloud'),()=>{mode=(mode==='2d')?'3d':'2d';sync3d();});
+  const view3d=button(tr('view3dCloud'),()=>{mode=(mode==='2d')?'3d':'2d';update();});
   function ensure3d(){
     if(holder)return true;
     if(!window.THREE)return false;
@@ -178,8 +191,12 @@ window.createOutdoorCostmaps = function(container, tr) {
 
   function update(){
     clearInterval(clock);
-    keys.forEach(key=>{const l=layers[key];clearTimeout(l.timer);if(active&&!document.hidden)l.poll();else l.controller?.abort();});
-    if(active&&!document.hidden){clock=setInterval(draw,250);draw();}
+    keys.forEach(key=>{
+      const l=layers[key];clearTimeout(l.timer);
+      if(showing2d())l.poll();
+      else{l.controller?.abort();l.controller=null;l.retryMs=0;}
+    });
+    if(showing2d()){clock=setInterval(draw,250);draw();}
     sync3d();
   }
   document.addEventListener('visibilitychange',update);
