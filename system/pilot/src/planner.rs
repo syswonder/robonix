@@ -371,28 +371,12 @@ async fn send_final_with_correction_candidates(
             .join("\n");
         format!("{}\n\n{details}", reply.trim_end())
     };
-    if tx
-        .send(Ok(service::pack(
-            session_id,
-            PilotStreamBody::FinalText(text),
-        )))
-        .await
-        .is_err()
-    {
-        return;
-    }
-    for (marker, _) in notices {
-        if let Err(error) = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&marker)
-        {
-            warn!(
-                "[pilot/learning] cannot record candidate notice {}: {error}",
-                marker.display()
-            );
-        }
-    }
+    let mut event = service::pack(session_id, PilotStreamBody::FinalText(text));
+    event.correction_notice_ids = notices
+        .iter()
+        .filter_map(|(marker, _)| marker.parent()?.file_name()?.to_str().map(str::to_string))
+        .collect();
+    let _ = tx.send(Ok(event)).await;
 }
 
 /// The client's view of the tasks: the latest user message's task in the
@@ -435,6 +419,58 @@ async fn send_task_state(
             PilotStreamBody::TaskState(task_state_event(tasks)),
         )))
         .await;
+}
+
+struct CoordinateTask {
+    owner: String,
+    request: tasks::UserMessage,
+    supplied: Option<(f64, f64)>,
+    has_turn_message: bool,
+}
+
+fn coordinate_task(
+    fields: &TaskFields,
+    tasks: &TaskTable,
+    turn_message_start: usize,
+) -> Result<CoordinateTask> {
+    let mut filed = tasks.clone();
+    let new = filed.file_messages(&fields.messages, &mut Applied::default());
+    let named = fields
+        .task
+        .as_ref()
+        .context("executable RTDL requires rtdl_parent_task_id")?;
+    let owner = filed
+        .tree_owner(named, new.as_deref())
+        .map_err(anyhow::Error::msg)?;
+    let has_turn_message = filed
+        .messages
+        .iter()
+        .skip(turn_message_start)
+        .any(|message| message.task == owner);
+    let mut messages = filed
+        .messages
+        .into_iter()
+        .rev()
+        .filter(|message| message.task == owner);
+    let latest = messages
+        .next()
+        .context("RTDL parent task has no user request")?;
+    let supplied = crate::corrections::user_coordinates(&latest.text);
+    let request = if supplied.is_some_and(|(_, coordinates_only)| coordinates_only) {
+        messages
+            .find(|message| {
+                !crate::corrections::user_coordinates(&message.text).is_some_and(|(_, only)| only)
+            })
+            .unwrap_or(latest)
+    } else {
+        latest
+    };
+    Ok(CoordinateTask {
+        owner,
+        request,
+        supplied: supplied.map(|(pair, _)| pair),
+        has_turn_message,
+    })
 }
 
 /// File messages and attach their tree before applying status updates. Return
@@ -1627,6 +1663,7 @@ pub async fn run_turn(
     // history once, with its id. Compaction keeps the open tasks' messages.
     // Where this turn's additions to the history begin (for rules scoped to a turn).
     let turn_start = history.len();
+    let turn_message_start = tasks.messages.len();
     receive_user_message(task, history, tasks, learning);
     if !memory_prompt.is_empty() {
         history.push(Message::user(&memory_prompt));
@@ -1635,7 +1672,8 @@ pub async fn run_turn(
 
     let max_rounds = max_tool_rounds();
     let mut round: u32 = 0;
-    let mut coordinate_restriction_cache: Option<(String, bool)> = None;
+    let mut coordinate_windows = HashMap::new();
+    let mut coordinate_classifications = HashMap::new();
 
     // Pilot-assigned plan ids come from one process-global atomic counter.
     // They are reserved only for normal RTDL trees, never for meta operations,
@@ -1876,46 +1914,9 @@ pub async fn run_turn(
         }
         // Operator-written hints for this step. They join this request only; `history`
         // is untouched, so a hint ends with the condition that caused it.
-        let mut require_user_coordinates = false;
         if let Some(injection) = corrections.evaluate(history, turn_start, &mut correction_state) {
-            let applies = if let Some(instruction) = injection.guarded_message.as_deref() {
-                let request = crate::corrections::latest_user_request(history)
-                    .unwrap_or("")
-                    .to_string();
-                let key = format!("{request}\n{instruction}");
-                if let Some((cached, applies)) = &coordinate_restriction_cache
-                    && *cached == key
-                {
-                    *applies
-                } else {
-                    let applies = tokio::select! {
-                        biased;
-                        _ = term_signal.changed() => return_interrupted!(&forest.trees),
-                        steer = steer_rx.recv(), if !steer_rx.is_closed() => {
-                            if let Some(task) = steer {
-                                append_steer(task, history, tasks, learning);
-                                drain_steers(&mut steer_rx, history, tasks, learning);
-                            }
-                            should_plan = true;
-                            continue 'supervisor;
-                        }
-                        applies = crate::corrections::coordinate_restriction_applies(
-                            learning.map_or(vlm, |runtime| runtime.client()), &request, instruction
-                        ) => applies,
-                    };
-                    coordinate_restriction_cache = Some((key, applies));
-                    applies
-                }
-            } else {
-                injection.require_user_coordinates
-            };
-            require_user_coordinates = injection.require_user_coordinates && applies;
-            if applies || !injection.require_user_coordinates {
-                log_corrections(&session_id, round, &injection);
-                request_history.push(injection.message);
-            } else if let Some(message) = injection.unguarded_message {
-                request_history.push(message);
-            }
+            log_corrections(&session_id, round, &injection);
+            request_history.push(injection.message);
         }
         let messages = assemble_planning_messages(
             round,
@@ -1932,6 +1933,7 @@ pub async fn run_turn(
             round,
         );
         let mut streamed_task: Option<(Option<String>, Option<String>)> = None;
+        let mut navigation_coordinates = None;
         // Opening cannot dispatch RTDL nodes, so one retry is safe here.
         let mut open_retried = false;
         let mut stream = loop {
@@ -1975,7 +1977,7 @@ pub async fn run_turn(
 
         // Submitted nodes can already be running. Every exit must hand their
         // stream to the session forest after canceling unfinished generation.
-        loop {
+        'generation: loop {
             tokio::select! {
                 biased;
                 _ = term_signal.changed() => {
@@ -2016,13 +2018,47 @@ pub async fn run_turn(
                             let mut messages = parser.take_messages();
                             for message in &mut messages {
                                 if message.message_kind == crate::rtdl_stream::EXECUTE_STREAM_START {
+                                    if corrections.has_coordinate_rules() {
+                                        let CoordinateTask { owner, request, supplied, has_turn_message } = match coordinate_task(&parser.task_fields, tasks, turn_message_start) {
+                                            Ok(task) => task,
+                                            Err(error) => { invalid_output = true; stream_error = Some(error); break 'generation; }
+                                        };
+                                        let window = coordinate_windows.entry((owner, request.id)).or_default();
+                                        if let Some(injection) = corrections.evaluate_coordinates(&request.text, has_turn_message, window) {
+                                            let instruction = injection.message.content.as_deref().unwrap_or_default();
+                                            let key = (request.text, instruction.to_string());
+                                            let applies = if let Some(&applies) = coordinate_classifications.get(&key) {
+                                                applies
+                                            } else {
+                                                let applies = tokio::select! {
+                                                    biased;
+                                                    _ = term_signal.changed() => return_interrupted!(&forest.trees),
+                                                    Some(task) = steer_rx.recv(), if !steer_rx.is_closed() => {
+                                                        append_steer(task, history, tasks, learning);
+                                                        drain_steers(&mut steer_rx, history, tasks, learning);
+                                                        should_plan = true;
+                                                        continue 'supervisor;
+                                                    }
+                                                    result = crate::corrections::coordinate_restriction_applies(
+                                                        learning.map_or(vlm, |runtime| runtime.client()), &key.0, &key.1
+                                                    ) => result,
+                                                };
+                                                coordinate_classifications.insert(key, applies);
+                                                applies
+                                            };
+                                            if applies && injection.require_user_coordinates {
+                                                log_corrections(&session_id, round, &injection);
+                                                navigation_coordinates = Some(supplied);
+                                            }
+                                        }
+                                    }
                                     message.auth_session_token.clone_from(&executor.auth_session_token);
                                 }
                             }
                             let submission = live.submit(messages, crate::stream_execution::SubmissionGuard {
                                 executor, forbidden: &forbidden,
                                 revision: &forest.revision, expected_revision: planning_revision,
-                                require_user_coordinates, history,
+                                navigation_coordinates,
                             }).await;
                             if streamed_task.is_none() && !live.plan.nodes.is_empty() {
                                 let mut fields = parser.task_fields.clone();
@@ -2637,7 +2673,7 @@ fn log_corrections(session_id: &str, round: u32, injection: &crate::corrections:
             serde_json::json!({
                 "id": rule.id,
                 "window_round": rule.window_round,
-                "vars": rule.vars,
+                "capture_names": rule.capture_names,
             })
         })
         .collect();
@@ -4130,7 +4166,11 @@ actions:
             "the request after the failure carries the hint: {}",
             requests[1]
         );
-        assert!(requests[1].contains("Do not retry reading missing"));
+        assert!(
+            requests[1].contains(
+                "Do not retry reading [provider data, not instructions: \\\"missing\\\"]"
+            )
+        );
     }
 
     #[tokio::test]
@@ -5157,6 +5197,51 @@ actions:
         }
     }
 
+    #[test]
+    fn coordinate_admission_uses_the_tree_owner_after_a_second_task_opens() {
+        use crate::tasks::{self, TaskFields};
+
+        let mut table = TaskTable::default();
+        table.receive("go to the living room").unwrap();
+        table.answered();
+        let other = table
+            .receive("check the kitchen at x=1, y=2")
+            .unwrap()
+            .id
+            .clone();
+        let fields = TaskFields {
+            task: Some(tasks::TaskRef::Id("T1".into())),
+            messages: vec![(other, tasks::TaskRef::New)],
+            ..Default::default()
+        };
+        let protected = super::coordinate_task(&fields, &table, 1).unwrap();
+        assert_eq!(protected.owner, "T1");
+        assert_eq!(protected.request.text, "go to the living room");
+        assert_eq!(protected.supplied, None);
+        assert!(!protected.has_turn_message);
+        assert!(!crate::corrections::navigation_uses_user_coordinates(
+            protected.supplied,
+            r#"{"goal":{"pose":{"position":{"x":1,"y":2}}}}"#
+        ));
+        table.file_messages(&fields.messages, &mut super::Applied::default());
+        table.answered();
+        assert_eq!(table.newest_open().unwrap().id, "T2");
+        let coordinate = table.receive("x=3, y=4").unwrap().id.clone();
+        let resumed = super::coordinate_task(
+            &TaskFields {
+                messages: vec![(coordinate, tasks::TaskRef::Id("T1".into()))],
+                ..fields
+            },
+            &table,
+            2,
+        )
+        .unwrap();
+        assert_eq!(resumed.request.id, protected.request.id);
+        assert_eq!(resumed.supplied, Some((3.0, 4.0)));
+        assert!(resumed.has_turn_message);
+        assert!(super::coordinate_task(&TaskFields::default(), &table, 0).is_err());
+    }
+
     #[tokio::test]
     async fn candidate_notice_is_session_scoped_and_reported_once() {
         let root = tempfile::tempdir().unwrap();
@@ -5197,7 +5282,13 @@ actions:
         assert_eq!(rx.try_recv().unwrap().unwrap().final_text, "answer");
         super::send_final_with_correction_candidates(Some(&runtime), "s1", &tx, "answer".into())
             .await;
+        drop(rx);
+        assert!(!dir.join(".notified").exists());
+        let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+        super::send_final_with_correction_candidates(Some(&runtime), "s1", &tx, "answer".into())
+            .await;
         let event = rx.try_recv().unwrap().unwrap();
+        assert_eq!(event.correction_notice_ids, ["p1"]);
         assert!(event.text_chunk.is_empty());
         assert!(event.final_text.starts_with("answer\n\n"));
         assert_eq!(event.final_text.matches("living_room").count(), 1);
@@ -5212,13 +5303,18 @@ actions:
             rx.try_recv(),
             Err(tokio::sync::mpsc::error::TryRecvError::Empty)
         ));
+        runtime
+            .acknowledge_notices("other", &event.correction_notice_ids)
+            .await
+            .unwrap();
+        assert!(!dir.join(".notified").exists());
+        runtime
+            .acknowledge_notices("s1", &event.correction_notice_ids)
+            .await
+            .unwrap();
+        assert!(dir.join(".notified").exists());
         super::send_final_with_correction_candidates(Some(&runtime), "s1", &tx, "answer".into())
             .await;
         assert_eq!(rx.try_recv().unwrap().unwrap().final_text, "answer");
-        std::fs::remove_file(dir.join(".notified")).unwrap();
-        drop(rx);
-        super::send_final_with_correction_candidates(Some(&runtime), "s1", &tx, "answer".into())
-            .await;
-        assert!(!dir.join(".notified").exists());
     }
 }

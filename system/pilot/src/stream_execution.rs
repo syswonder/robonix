@@ -30,10 +30,8 @@ pub(crate) struct SubmissionGuard<'a> {
     pub revision: &'a AtomicU64,
     /// Execution revision observed when this planning request began.
     pub expected_revision: u64,
-    /// Require navigation targets to match coordinates supplied by the user.
-    pub require_user_coordinates: bool,
-    /// Current conversation, used to verify navigation targets.
-    pub history: &'a [crate::vlm::Message],
+    /// None means unrestricted; Some(None) means the owning task supplied no coordinates.
+    pub navigation_coordinates: Option<Option<(f64, f64)>>,
 }
 
 /// One submitted tree's input, observed output, and exact accepted node arena.
@@ -64,11 +62,11 @@ impl StreamExecution {
         guard: SubmissionGuard<'_>,
     ) -> Result<Option<SubmissionInterrupt>> {
         for message in messages {
-            if guard.require_user_coordinates
+            if let Some(coordinates) = guard.navigation_coordinates
                 && let Some(call) = message.node.as_ref().and_then(|node| node.call.as_ref())
                 && call.contract_id == "robonix/service/navigation/navigate"
                 && !crate::corrections::navigation_uses_user_coordinates(
-                    guard.history,
+                    coordinates,
                     &call.args_json,
                 )
             {
@@ -325,9 +323,6 @@ mod tests {
         };
         let revision = AtomicU64::new(0);
         let forbidden = HashSet::new();
-        let no_coordinates = [crate::vlm::Message::user(
-            "User message m1 (filed under T1): 去客厅", // i18n-ok
-        )];
         let result = live
             .submit(
                 vec![message.clone()],
@@ -336,8 +331,7 @@ mod tests {
                     forbidden: &forbidden,
                     revision: &revision,
                     expected_revision: 0,
-                    require_user_coordinates: true,
-                    history: &no_coordinates,
+                    navigation_coordinates: Some(None),
                 },
             )
             .await
@@ -348,9 +342,6 @@ mod tests {
             Err(mpsc::error::TryRecvError::Empty)
         ));
 
-        let coordinates = [crate::vlm::Message::user(
-            "User message m2 (filed under T1): 去客厅 x=1, y=2", // i18n-ok
-        )];
         let result = live
             .submit(
                 vec![message],
@@ -359,8 +350,7 @@ mod tests {
                     forbidden: &forbidden,
                     revision: &revision,
                     expected_revision: 0,
-                    require_user_coordinates: true,
-                    history: &coordinates,
+                    navigation_coordinates: Some(Some((1.0, 2.0))),
                 },
             )
             .await

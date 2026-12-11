@@ -190,6 +190,35 @@ impl LearningRuntime {
         notices.sort_by(|a, b| a.0.cmp(&b.0));
         notices
     }
+
+    pub(crate) async fn acknowledge_notices(&self, session_id: &str, ids: &[String]) -> Result<()> {
+        let _lock = self.persist_lock.lock().await;
+        for (marker, _) in self.pending_notices(session_id) {
+            let id = marker
+                .parent()
+                .and_then(Path::file_name)
+                .and_then(|name| name.to_str());
+            if !id.is_some_and(|id| ids.iter().any(|received| received == id)) {
+                continue;
+            }
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&marker)
+            {
+                Ok(_) => {}
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        std::io::ErrorKind::AlreadyExists | std::io::ErrorKind::NotFound
+                    ) => {}
+                Err(error) => {
+                    return Err(error).context("persist correction notice acknowledgement");
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 // ── Evidence collection ──────────────────────────────────────────────────────

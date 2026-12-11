@@ -709,13 +709,22 @@ impl VlmClient {
             })
             .context("parse VLM chat completion JSON")?;
         call.observe(&value);
-        call.finish(Status::Ok, Some(status.as_u16()));
-        value
+        let content = value
             .get("choices")
             .and_then(|c| c.get(0))
             .and_then(|c| c.get("message"))
             .and_then(|m| m.get("content"))
             .and_then(Value::as_str)
+            .filter(|text| !text.trim().is_empty());
+        call.finish(
+            if content.is_some() {
+                Status::Ok
+            } else {
+                Status::TransportError
+            },
+            Some(status.as_u16()),
+        );
+        content
             .map(str::to_string)
             .context("VLM chat completion reply has no message content")
     }
@@ -1633,6 +1642,34 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         Vec::new()
+    }
+
+    #[tokio::test]
+    async fn chat_once_records_missing_or_empty_content_as_transport_error() {
+        for body in [
+            json!({"choices": []}),
+            json!({"choices": [{"message": {"content": null}}]}),
+            json!({"choices": [{"message": {"content": "  "}}]}),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let body = body.to_string();
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let (base, server) = canned(response.into_bytes(), false).await;
+            let result = test_client(&base, dir.path())
+                .chat_once(None, "system", "user")
+                .await;
+            assert!(result.is_err());
+            server.await.unwrap();
+            let [record] = records(dir.path(), "correction", true)
+                .await
+                .try_into()
+                .unwrap();
+            assert_eq!(record["status"], "transport_error");
+            assert_eq!(record["http_status"], 200);
+        }
     }
 
     /// Every exit path writes one record with the outcome it really had.

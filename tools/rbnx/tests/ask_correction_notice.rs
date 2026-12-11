@@ -17,7 +17,7 @@ const ANSWER: &str = "Here is the answer.";
 const NARRATION: &str = "Reading the notes.";
 const NOTICE: &str = "Correction candidate living_room: /rules/living_room.yaml";
 
-struct StubPilot;
+struct StubPilot(tokio::sync::mpsc::UnboundedSender<String>);
 
 #[tonic::async_trait]
 impl RobonixSystemPilot for StubPilot {
@@ -28,6 +28,12 @@ impl RobonixSystemPilot for StubPilot {
         request: Request<Task>,
     ) -> Result<Response<Self::SubmitTaskStream>, Status> {
         let task = request.into_inner();
+        if task.text.is_empty() {
+            let context: serde_json::Value = serde_json::from_str(&task.context_json).unwrap();
+            assert_eq!(context["correction_notice_ack"], serde_json::json!(["p1"]));
+            self.0.send(task.session_id).unwrap();
+            return Ok(Response::new(tokio_stream::iter(vec![])));
+        }
         let mut events = Vec::new();
         if matches!(task.text.as_str(), "narrate" | "repeated") {
             events.push(Ok(PilotEvent {
@@ -45,6 +51,7 @@ impl RobonixSystemPilot for StubPilot {
             event_kind: 4,
             session_id: task.session_id,
             final_text: format!("{answer}\n\n{NOTICE}"),
+            correction_notice_ids: vec!["p1".into()],
             ..Default::default()
         }));
         Ok(Response::new(tokio_stream::iter(events)))
@@ -68,9 +75,10 @@ async fn ask_prints_the_final_answer_and_candidate_notice_once() {
     );
     let pilot_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let pilot_addr = pilot_listener.local_addr().unwrap();
+    let (ack, mut received) = tokio::sync::mpsc::unbounded_channel();
     tokio::spawn(
         tonic::transport::Server::builder()
-            .add_service(RobonixSystemPilotServer::new(StubPilot))
+            .add_service(RobonixSystemPilotServer::new(StubPilot(ack)))
             .serve_with_incoming(TcpListenerStream::new(pilot_listener)),
     );
 
@@ -101,9 +109,16 @@ async fn ask_prints_the_final_answer_and_candidate_notice_once() {
         ("repeated", vec![NARRATION, NOTICE]),
     ] {
         let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_rbnx"));
-        cmd.args(["ask", "--server", &atlas_addr.to_string(), prompt])
-            .env("ROBONIX_HOME", home.path())
-            .kill_on_drop(true);
+        cmd.args([
+            "ask",
+            "--server",
+            &atlas_addr.to_string(),
+            "--session",
+            prompt,
+            prompt,
+        ])
+        .env("ROBONIX_HOME", home.path())
+        .kill_on_drop(true);
         let result = tokio::time::timeout(Duration::from_secs(15), cmd.output())
             .await
             .unwrap()
@@ -120,5 +135,6 @@ async fn ask_prints_the_final_answer_and_candidate_notice_once() {
             .map(|line| line.strip_prefix("[agent] ").unwrap_or(line))
             .collect();
         assert_eq!(lines, expected);
+        assert_eq!(received.try_recv().unwrap(), prompt);
     }
 }

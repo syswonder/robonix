@@ -126,8 +126,11 @@ def set_world(world: Path, case: str, fail: dict[str, str]) -> None:
 
 
 def ask(rbnx: str, server: str, task: str, session: str, timeout: float) -> None:
-    subprocess.run([rbnx, "ask", task, "--json", "--server", server, "--session", session],
-                   capture_output=True, text=True, timeout=timeout)
+    result = subprocess.run([rbnx, "ask", task, "--json", "--server", server, "--session", session],
+                            capture_output=True, text=True, timeout=timeout)
+    if result.returncode:
+        raise SystemExit(f"rbnx ask failed for {task!r} (exit {result.returncode}): "
+                         f"{result.stderr.strip() or '(no stderr)'}")
 
 
 def goal_near_call(object_id: str) -> dict:

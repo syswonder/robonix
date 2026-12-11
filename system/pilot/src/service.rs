@@ -449,6 +449,31 @@ impl RobonixSystemPilot for PilotServiceImpl {
                 "Pilot session belongs to another account",
             ));
         }
+        if let Some(ack) =
+            task_context(&task).and_then(|context| context.get("correction_notice_ack").cloned())
+        {
+            if !task.text.is_empty()
+                || !task.audio_data.is_empty()
+                || ack.as_array().is_none_or(|ids| ids.len() > 128)
+            {
+                return Err(Status::invalid_argument(
+                    "invalid correction notice acknowledgement",
+                ));
+            }
+            let ids: Vec<String> = serde_json::from_value(ack)
+                .map_err(|_| Status::invalid_argument("correction notice IDs must be strings"))?;
+            if let Some(runtime) = &self.learning {
+                runtime
+                    .acknowledge_notices(&task.session_id, &ids)
+                    .await
+                    .map_err(|error| {
+                        error!("[pilot/learning] cannot save notice acknowledgement: {error:#}");
+                        Status::internal("cannot save correction notice acknowledgement")
+                    })?;
+            }
+            let (_tx, rx) = mpsc::channel(1);
+            return Ok(Response::new(ReceiverStream::new(rx)));
+        }
         if task.task_id.is_empty() {
             task.task_id = Uuid::new_v4().to_string();
         }
