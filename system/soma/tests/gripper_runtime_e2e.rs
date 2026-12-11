@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MulanPSL-2.0
 
+#![cfg(target_os = "linux")]
+
 use robonix_atlas::client::{self as atlas_client, AtlasClient};
 use robonix_atlas::pb as atlas_pb;
 use robonix_soma::pb::contracts::{
@@ -16,13 +18,11 @@ use tokio::net::TcpListener;
 use tokio::time::{Duration, sleep};
 use tokio_stream::wrappers::TcpListenerStream;
 
-#[cfg(target_os = "linux")]
 fn reserve_address() -> std::net::SocketAddr {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("reserve port");
     listener.local_addr().expect("reserved address")
 }
 
-#[cfg(target_os = "linux")]
 async fn spawn_test_atlas() -> AtlasClient {
     use robonix_atlas::service::{AtlasRegistry, serve_atlas};
 
@@ -84,146 +84,17 @@ async fn spawn_test_atlas() -> AtlasClient {
     atlas
 }
 
-/// Non-Linux hosts cannot read Chronos Linux clocks inside `AtlasRegistry`, so
-/// serve the three Atlas RPCs `runtime_monitor` calls over tonic directly.
-#[cfg(not(target_os = "linux"))]
-async fn spawn_test_atlas() -> AtlasClient {
-    use tonic::{Request, Response, Status};
-
-    /// Minimal in-process Atlas server answering discovery and channel RPCs without Linux clocks.
-    struct StubAtlas;
-
-    #[tonic::async_trait]
-    impl atlas_pb::atlas_server::Atlas for StubAtlas {
-        async fn register_primitive(
-            &self,
-            _: Request<atlas_pb::RegisterRequest>,
-        ) -> Result<Response<atlas_pb::RegisterResponse>, Status> {
-            Err(Status::unimplemented("unused"))
-        }
-        async fn register_service(
-            &self,
-            _: Request<atlas_pb::RegisterRequest>,
-        ) -> Result<Response<atlas_pb::RegisterResponse>, Status> {
-            Err(Status::unimplemented("unused"))
-        }
-        async fn register_skill(
-            &self,
-            _: Request<atlas_pb::RegisterRequest>,
-        ) -> Result<Response<atlas_pb::RegisterResponse>, Status> {
-            Err(Status::unimplemented("unused"))
-        }
-        async fn unregister(
-            &self,
-            _: Request<atlas_pb::UnregisterRequest>,
-        ) -> Result<Response<atlas_pb::UnregisterResponse>, Status> {
-            Err(Status::unimplemented("unused"))
-        }
-        async fn heartbeat(
-            &self,
-            _: Request<atlas_pb::HeartbeatRequest>,
-        ) -> Result<Response<atlas_pb::HeartbeatResponse>, Status> {
-            Err(Status::unimplemented("unused"))
-        }
-        async fn set_lifecycle_state(
-            &self,
-            _: Request<atlas_pb::SetLifecycleStateRequest>,
-        ) -> Result<Response<atlas_pb::SetLifecycleStateResponse>, Status> {
-            Err(Status::unimplemented("unused"))
-        }
-        async fn declare_capability(
-            &self,
-            _: Request<atlas_pb::DeclareCapabilityRequest>,
-        ) -> Result<Response<atlas_pb::DeclareCapabilityResponse>, Status> {
-            Err(Status::unimplemented("unused"))
-        }
-        async fn query(
-            &self,
-            req: Request<atlas_pb::QueryRequest>,
-        ) -> Result<Response<atlas_pb::QueryResponse>, Status> {
-            let r = req.into_inner();
-            let providers = if r.contract_id == "robonix/primitive/gripper/state" {
-                vec![atlas_pb::CapabilityProvider {
-                    id: "jodell_gripper".into(),
-                    kind: atlas_pb::Kind::Primitive as i32,
-                    namespace: "robonix/primitive/gripper".into(),
-                    state: atlas_pb::LifecycleState::StateActive as i32,
-                    ..Default::default()
-                }]
-            } else {
-                Vec::new()
-            };
-            Ok(Response::new(atlas_pb::QueryResponse { providers }))
-        }
-        async fn connect_capability(
-            &self,
-            req: Request<atlas_pb::ConnectCapabilityRequest>,
-        ) -> Result<Response<atlas_pb::ConnectCapabilityResponse>, Status> {
-            let r = req.into_inner();
-            assert_eq!(r.consumer_id, "soma");
-            assert_eq!(r.provider_id, "jodell_gripper");
-            assert_eq!(r.contract_id, "robonix/primitive/gripper/state");
-            Ok(Response::new(atlas_pb::ConnectCapabilityResponse {
-                channel_id: "ch-gripper-1".into(),
-                endpoint: "/jodell_gripper/state".into(),
-                params: Some(atlas_client::ros2_params("reliable")),
-                time_descriptor: None,
-            }))
-        }
-        async fn disconnect_capability(
-            &self,
-            req: Request<atlas_pb::DisconnectCapabilityRequest>,
-        ) -> Result<Response<atlas_pb::DisconnectCapabilityResponse>, Status> {
-            assert_eq!(req.into_inner().channel_id, "ch-gripper-1");
-            Ok(Response::new(atlas_pb::DisconnectCapabilityResponse {
-                was_open: true,
-            }))
-        }
-        async fn inspect_atlas(
-            &self,
-            _: Request<atlas_pb::InspectAtlasRequest>,
-        ) -> Result<Response<atlas_pb::InspectAtlasResponse>, Status> {
-            Err(Status::unimplemented("unused"))
-        }
-        async fn query_contract(
-            &self,
-            _: Request<atlas_pb::QueryContractRequest>,
-        ) -> Result<Response<atlas_pb::QueryContractResponse>, Status> {
-            Err(Status::unimplemented("unused"))
-        }
-        async fn list_contracts(
-            &self,
-            _: Request<atlas_pb::ListContractsRequest>,
-        ) -> Result<Response<atlas_pb::ListContractsResponse>, Status> {
-            Err(Status::unimplemented("unused"))
-        }
-    }
-
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind atlas");
-    let atlas_addr = listener.local_addr().expect("atlas addr");
-    tokio::spawn(async move {
-        tonic::transport::Server::builder()
-            .add_service(atlas_pb::atlas_server::AtlasServer::new(StubAtlas))
-            .serve_with_incoming(TcpListenerStream::new(listener))
-            .await
-            .expect("serve stub atlas");
-    });
-
-    AtlasClient::connect_with_retry(
-        format!("http://{atlas_addr}"),
-        50,
-        Duration::from_millis(10),
-    )
-    .await
-    .expect("connect stub Atlas")
-}
-
 fn write_fake_ros2_overlay(site_dir: &Path) {
     std::fs::create_dir_all(site_dir.join("rclpy")).expect("rclpy dir");
     std::fs::create_dir_all(site_dir.join("nav_msgs")).expect("nav_msgs dir");
     std::fs::create_dir_all(site_dir.join("sensor_msgs")).expect("sensor_msgs dir");
     std::fs::create_dir_all(site_dir.join("gripper")).expect("gripper dir");
 
+    std::fs::write(
+        site_dir.join("robonix_chronos_clock.py"),
+        "from time import time_ns as wall_timestamp_ns\n",
+    )
+    .expect("clock binding fixture");
     std::fs::write(
         site_dir.join("nav_msgs/msg.py"),
         "class Odometry:\n    pass\n",
@@ -270,7 +141,7 @@ fn write_fake_ros2_overlay(site_dir: &Path) {
          \x20   pass\n\
          def create_node(name):\n\
          \x20   return _Node()\n\
-         def spin(node):\n\
+         def spin_once(node, timeout_sec):\n\
          \x20   for msg_cls, topic, cb in node.subs:\n\
          \x20       if topic == '/jodell_gripper/state':\n\
          \x20           uninit = msg_cls()\n\
@@ -278,7 +149,7 @@ fn write_fake_ros2_overlay(site_dir: &Path) {
          \x20           uninit.opening_width_m = float('nan')\n\
          \x20           cb(uninit)\n\
          \x20           cb(msg_cls())\n\
-         \x20   time.sleep(30)\n\
+         \x20   time.sleep(timeout_sec)\n\
          def shutdown():\n\
          \x20   pass\n",
     )
@@ -327,7 +198,7 @@ async fn gripper_state_streams_across_atlas_reader_process_and_soma_grpc() {
     .expect("monitor started");
 
     for _ in 0..50 {
-        let snap = service.runtime().snapshot().await;
+        let snap = service.runtime().snapshot().await.unwrap();
         if snap.grippers.first().is_some_and(|g| {
             g.opening_width_m == robonix_soma::runtime_state::FieldReading::Valid(0.024)
         }) {
@@ -335,7 +206,7 @@ async fn gripper_state_streams_across_atlas_reader_process_and_soma_grpc() {
         }
         sleep(Duration::from_millis(20)).await;
     }
-    service.publish_runtime_snapshot().await;
+    service.publish_runtime_snapshot().await.unwrap();
 
     let mut client = RobonixSystemSomaGetHealthClient::connect(format!("http://{soma_addr}"))
         .await

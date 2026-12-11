@@ -5,8 +5,9 @@ from __future__ import annotations
 
 import json
 import math
+import os
+import select
 import sys
-import time
 
 
 def emit(payload: dict) -> None:
@@ -19,7 +20,13 @@ def finite_or_zero(value: float) -> float:
 
 
 def main() -> int:
-    config = json.loads(open(sys.argv[1], encoding="utf-8").read())
+    with open(sys.argv[1], encoding="utf-8") as config_file:
+        config = json.load(config_file)
+    try:
+        from robonix_chronos_clock import wall_timestamp_ns
+    except ImportError as exc:
+        emit({"kind": "warning", "message": f"Chronos runtime reader unavailable in {sys.executable}: {exc}; install robonix-chronos-clock with this interpreter before starting the reader"})
+        return 2
     try:
         import rclpy
         from nav_msgs.msg import Odometry
@@ -28,6 +35,13 @@ def main() -> int:
     except Exception as exc:
         emit({"kind": "warning", "message": f"ROS 2 runtime reader unavailable: {exc}"})
         return 2
+
+    def received_at_unix() -> float | None:
+        try:
+            return wall_timestamp_ns() / 1_000_000_000.0
+        except OSError as exc:
+            emit({"kind": "warning", "message": f"Chronos runtime sample timestamp failed: {exc}"})
+            return None
 
     sources = config.get("sources", [])
     gripper_msg_cls = None
@@ -55,10 +69,13 @@ def main() -> int:
             kind = str(source["kind"])
             if kind == "joint_state":
                 def on_joint(msg, provider_id=provider):
+                    received = received_at_unix()
+                    if received is None:
+                        return
                     emit({
                         "kind": "joint_state",
                         "provider_id": provider_id,
-                        "received_at_unix": time.time(),
+                        "received_at_unix": received,
                         "names": list(msg.name),
                         "positions": [finite_or_zero(p) for p in msg.position],
                     })
@@ -67,6 +84,9 @@ def main() -> int:
                 )
             elif kind == "gripper_state" and gripper_msg_cls is not None:
                 def on_gripper(msg, provider_id=provider):
+                    received = received_at_unix()
+                    if received is None:
+                        return
                     valid = bool(msg.opening_width_valid)
                     raw_width = float(msg.opening_width_m) if valid else 0.0
                     # (0, 0) means the provider does not know the acquisition time.
@@ -79,7 +99,7 @@ def main() -> int:
                     emit({
                         "kind": "gripper_state",
                         "provider_id": provider_id,
-                        "received_at_unix": time.time(),
+                        "received_at_unix": received,
                         "stamp_unix": stamp_unix,
                         "opening_width_valid": valid,
                         "opening_width_m": (
@@ -93,12 +113,15 @@ def main() -> int:
                 )
             elif kind == "odom":
                 def on_odom(msg, provider_id=provider):
+                    received = received_at_unix()
+                    if received is None:
+                        return
                     linear = msg.twist.twist.linear
                     angular = msg.twist.twist.angular
                     emit({
                         "kind": "odom",
                         "provider_id": provider_id,
-                        "received_at_unix": time.time(),
+                        "received_at_unix": received,
                         "linear": [
                             finite_or_zero(linear.x),
                             finite_or_zero(linear.y),
@@ -125,8 +148,10 @@ def main() -> int:
         emit({"kind": "ready", "subscriptions": len(subscriptions)})
         for warning in deferred_warnings:
             emit({"kind": "warning", "message": warning})
-        rclpy.spin(node)
-        return 0
+        while True:
+            if select.select([sys.stdin], [], [], 0)[0] and not os.read(sys.stdin.fileno(), 1):
+                return 0
+            rclpy.spin_once(node, timeout_sec=0.2)
     finally:
         node.destroy_node()
         rclpy.shutdown()

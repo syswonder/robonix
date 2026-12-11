@@ -911,6 +911,7 @@ jobs:
           # and every provider that writes <name>.log into it dies with an empty
           # log and no diagnostic.
           mkdir -p ../rbnx-boot/logs/soma-runtime
+          bash build_chronos_wheel.sh
           docker compose -p "$ROBONIX_SIM_PROJECT" \
             -f compose.yaml \
             -f compose.gpu.yaml \
