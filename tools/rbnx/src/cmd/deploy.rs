@@ -470,7 +470,26 @@ visualization:
 "#,
         )
         .unwrap();
-        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let source = root.join("source");
+        let scene = source.join("system/scene");
+        std::fs::create_dir_all(&scene).unwrap();
+        std::fs::write(
+            scene.join("package_manifest.jetson-native.yaml"),
+            r#"
+manifestVersion: 1
+package:
+  name: com.robonix.system.scene
+visualization:
+  links:
+    - name: scene
+      title: Scene
+      type: http
+      port: 50107
+      host_config: web_host
+      port_config: web_port
+"#,
+        )
+        .unwrap();
         let mut deploy: DeployManifest = serde_yaml::from_str(
             r#"
 system:
