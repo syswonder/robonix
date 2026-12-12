@@ -18,6 +18,175 @@ from robonix_api.atlas_types import Capability, CapabilityProvider, ContractDesc
 from test_capabilities import FakeAtlas, FakeChannel, provider
 
 
+@pytest.mark.parametrize("fmt", ["rgb8; jpeg compressed bgr8", "jpeg", "jpg"])
+def test_compressed_jpeg_preserves_ros_camera_frames(fmt):
+    from client_gateway.rendering import compressed_image
+    assert compressed_image(SimpleNamespace(format=fmt, data=b"jpeg frame")) == b"jpeg frame"
+
+
+def test_compressed_png_ros_format_is_converted_to_jpeg():
+    import io
+    from PIL import Image
+    from client_gateway.rendering import compressed_image
+    image = io.BytesIO()
+    Image.new("RGB", (2, 2), (1, 2, 3)).save(image, format="PNG")
+    encoded = compressed_image(SimpleNamespace(format="rgb8; png compressed rgb8", data=image.getvalue()))
+    assert Image.open(io.BytesIO(encoded)).format == "JPEG"
+
+
+def test_failed_channel_closes_stop_new_queries_until_retry_succeeds():
+    atlas = FakeAtlas()
+    contract = "test/read"
+    atlas.extra_contracts = [ContractDescriptor(contract, "1", mode="rpc")]
+    atlas.providers = [provider("sensor", contract)]
+    recover = Event()
+    channels = []
+
+    class Channel(FakeChannel):
+        def call(self, request, *, timeout):
+            return {"ok": True}
+
+        def close(self, *, timeout):
+            if not recover.is_set():
+                raise TimeoutError("Atlas disconnect failed")
+            super().close(timeout=timeout)
+
+    def connect(**kwargs):
+        channel = Channel()
+        channels.append(channel)
+        return channel
+
+    atlas.connect_channel = connect
+    caps = Capabilities(atlas, "test", GatewayConfig(read_only_contracts={contract}))
+    with patch("client_gateway.capabilities.MAX_CHANNELS", 3):
+        caps.refresh()
+        ident = instance_id("sensor", contract)
+        for _ in range(3):
+            assert caps.invoke(ident, {}) == {"ok": True}
+        for _ in range(10):
+            with pytest.raises(CommandError) as error:
+                caps.invoke(ident, {})
+            assert error.value.status == 503
+        assert len(channels) == len(caps.retired) == 3
+        recover.set()
+        caps.refresh()
+        assert not caps.retired
+        assert all(channel.closed for channel in channels)
+        assert caps.invoke(ident, {}) == {"ok": True}
+    caps.close()
+
+
+def test_retry_keeps_slot_reserved_without_holding_connect_lock():
+    atlas = FakeAtlas()
+    entered, release = Event(), Event()
+
+    class Channel(FakeChannel):
+        attempts = 0
+
+        def close(self, *, timeout):
+            self.attempts += 1
+            if self.attempts == 1:
+                raise TimeoutError("retry")
+            entered.set()
+            assert release.wait(3)
+            super().close(timeout=timeout)
+
+    atlas.connect_channel = lambda **kwargs: Channel()
+    caps = Capabilities(atlas, "test", GatewayConfig())
+    binding = SimpleNamespace(provider_id="sensor", contract_id="test/read", transport=Transport.GRPC)
+    with patch("client_gateway.capabilities.MAX_CHANNELS", 1):
+        channel = caps._connect_channel(binding)
+        caps.close_channel(channel)
+        worker = Thread(target=caps.refresh)
+        worker.start()
+        try:
+            assert entered.wait(1)
+            assert caps.connect_lock.acquire(timeout=0.2)
+            caps.connect_lock.release()
+            with pytest.raises(CommandError) as error:
+                caps._connect_channel(binding)
+            assert error.value.status == 503
+        finally:
+            release.set()
+            worker.join(3)
+        assert not worker.is_alive()
+        assert channel.closed and not caps.retired
+        replacement = caps._connect_channel(binding)
+        replacement.attempts = 1
+        caps.close_channel(replacement)
+
+
+def test_failed_setup_with_failed_cleanup_retains_capacity_and_retries_on_discovery_failure():
+    atlas = FakeAtlas()
+    channels = []
+    recovered = Event()
+
+    class Channel(FakeChannel):
+        def close(self, *, timeout):
+            if not recovered.is_set():
+                raise TimeoutError("Atlas disconnect failed")
+            super().close(timeout=timeout)
+
+    def connect(**kwargs):
+        channel = Channel()
+        channels.append(channel)
+        error = RuntimeError("setup and cleanup failed")
+        error.channel = channel
+        raise error
+
+    atlas.connect_channel = connect
+    caps = Capabilities(atlas, "test", GatewayConfig())
+    binding = SimpleNamespace(provider_id="sensor", contract_id="test/read", transport=Transport.GRPC)
+    with patch("client_gateway.capabilities.MAX_CHANNELS", 2):
+        for _ in range(2):
+            with pytest.raises(RuntimeError, match="setup and cleanup"):
+                caps._connect_channel(binding)
+        with pytest.raises(CommandError) as error:
+            caps._connect_channel(binding)
+        assert error.value.status == 503
+        assert len(caps.retired) == len(channels) == 2
+        atlas.failed = True
+        recovered.set()
+        caps.refresh()
+        assert all(channel.closed for channel in channels)
+        assert not caps.retired
+
+
+def test_channel_limit_reserves_slots_during_concurrent_connects():
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Lock
+
+    atlas = FakeAtlas()
+    entered, release = Event(), Event()
+    lock, count = Lock(), [0]
+
+    def connect(**kwargs):
+        with lock:
+            count[0] += 1
+            if count[0] == 2:
+                entered.set()
+        assert release.wait(3)
+        return FakeChannel()
+
+    atlas.connect_channel = connect
+    caps = Capabilities(atlas, "test", GatewayConfig())
+    binding = SimpleNamespace(provider_id="sensor", contract_id="test/read", transport=Transport.GRPC)
+    with patch("client_gateway.capabilities.MAX_CHANNELS", 2), ThreadPoolExecutor(max_workers=2) as pool:
+        futures = [pool.submit(caps._connect_channel, binding) for _ in range(2)]
+        try:
+            assert entered.wait(1)
+            with pytest.raises(CommandError) as error:
+                caps._connect_channel(binding)
+            assert error.value.status == 503
+        finally:
+            release.set()
+        channels = [future.result(timeout=3) for future in futures]
+        assert count[0] == 2
+        for channel in channels:
+            caps.close_channel(channel)
+        caps.close_channel(caps._connect_channel(binding))
+
+
 def test_idle_release_discards_inflight_decode_and_source_reopens():
     atlas = FakeAtlas()
     contract = "robonix/primitive/camera/depth"

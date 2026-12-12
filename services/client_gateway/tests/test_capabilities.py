@@ -319,7 +319,7 @@ class TestCapabilities(unittest.IsolatedAsyncioTestCase):
         Image.new("RGB", (2, 2), (255, 0, 0)).save(output, format="JPEG")
         jpeg_bytes = output.getvalue()
         atlas.channels["demo", compressed][0].callback(
-            SimpleNamespace(format="jpeg", data=jpeg_bytes))
+            SimpleNamespace(format="rgb8; jpeg compressed bgr8", data=jpeg_bytes))
         atlas.channels["demo", scan][0].callback(SimpleNamespace(
             angle_min=-1.0, angle_max=1.0, angle_increment=0.5,
             range_min=0.1, range_max=10.0, ranges=[1.0, 2.0, 3.0], intensities=[]))

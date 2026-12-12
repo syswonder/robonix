@@ -179,7 +179,9 @@ def jpeg(message, quality: int = 80) -> bytes:
 
 
 def compressed_image(message, quality: int = 80) -> bytes:
-    fmt = str(getattr(message, "format", "")).split(";", 1)[0].strip().lower()
+    parts = str(getattr(message, "format", "")).lower().split(";", 1)
+    codec = parts[-1].split()
+    fmt = codec[0] if codec else ""
     data = bytes(message.data)
     if fmt in {"jpeg", "jpg"}:
         # Already JPEG: pass it through instead of re-encoding at another quality.

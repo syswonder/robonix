@@ -396,10 +396,11 @@ def link_routes(registry: LinkRegistry, media) -> APIRouter:
             raise HTTPException(403, "Method is not enabled for this target")
         origin = root_origin
         prefix = "" if root_origin else entry.proxy_prefix
-        if origin and request.method not in {"GET", "HEAD", "OPTIONS"}:
+        if request.method not in {"GET", "HEAD", "OPTIONS"}:
+            expected_origin = root_origin or str(request.base_url).rstrip("/")
             caller = request.headers.get("origin")
             referer = request.headers.get("referer", "")
-            if caller != origin and (caller is not None or not referer.startswith(origin + "/")):
+            if caller != expected_origin and (caller is not None or not referer.startswith(expected_origin + "/")):
                 raise HTTPException(403, "Expected a same-origin panel request")
         revoked = connections.revoked(entry.key)
         target = panel_target(entry, path, request.scope, root_origin)

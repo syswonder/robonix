@@ -114,7 +114,7 @@ class TestLinks(unittest.TestCase):
         )
         media = MediaSupervisor(config, config.fixed_links)
         self.assertEqual(media.webrtc_url(config.fixed_links[0]),
-                         "http://127.0.0.1:8889/rbnx_camera_package_front/whep")
+                         f"http://127.0.0.1:8889/{media.stream_path(config.fixed_links[0])}/whep")
         self.assertEqual(media.status()["state"], "unavailable")
 
     def test_media_supervisor_reaps_converter_and_server_processes(self):
@@ -353,7 +353,7 @@ class TestLinks(unittest.TestCase):
             self.assertEqual(client.get(panel + "a?q=1&q=2").content, b"resource")
             self.assertEqual(upstream_requests[-1].url.query, b"q=1&q=2")
             self.assertEqual(client.head(panel + "a").content, b"")
-            self.assertEqual(client.post(panel).status_code, 200)
+            self.assertEqual(client.post(panel, headers={"origin": "http://testserver"}).status_code, 200)
             self.assertEqual(upstream_requests[-1].method, "POST")
             framed = client.get(panel + "framed")
             self.assertEqual(framed.headers.get("content-security-policy"), "default-src 'self'")
@@ -494,6 +494,34 @@ def test_oversized_rewritten_resource_closes_upstream():
         assert error.value.status_code == 502
         assert closed == [True]
     asyncio.run(run())
+
+
+def test_panel_unsafe_methods_require_same_origin_on_both_routes():
+    requests = []
+    config = GatewayConfig(fixed_links=[{
+        "owner_id": "map", "name": "one", "title": "Map", "upstream_url": "http://map:50107/",
+    }])
+    def upstream(request):
+        requests.append(request)
+        return httpx.Response(204)
+
+    app = create_app(config, Capabilities(None, "test", config), panel_transport=httpx.MockTransport(upstream))
+    routes = [
+        ("/panels/map/one/rpc", {}, "http://gateway.test:7870"),
+        ("/api/v1/panel-root/map/one/rpc", {"x-robonix-panel-origin": "http://client.test:46369"},
+         "http://client.test:46369"),
+    ]
+    with TestClient(app, base_url="http://gateway.test:7870") as client:
+        for path, headers, origin in routes:
+            assert client.get(path, headers=headers).status_code == 204
+            for method in ("POST", "PUT", "PATCH", "DELETE"):
+                count = len(requests)
+                assert client.request(method, path, headers={**headers, "origin": "https://hostile.example"}).status_code == 403
+                assert client.request(method, path, headers={**headers, "origin": "null", "referer": origin + "/panel"}).status_code == 403
+                assert client.request(method, path, headers=headers).status_code == 403
+                assert len(requests) == count
+                assert client.request(method, path, headers={**headers, "origin": origin}).status_code == 204
+                assert client.request(method, path, headers={**headers, "referer": origin + "/panel"}).status_code == 204
 
 
 def test_whep_delete_accepts_an_already_closed_session_but_keeps_path_validation():

@@ -31,6 +31,7 @@ from .rendering import (
 log = logging.getLogger(__name__)
 # Public SDK connect_channel() uses a shared 30-second preparation deadline.
 SDK_CONNECT_TIMEOUT_S = 30
+MAX_CHANNELS = 128
 RGB = "robonix/primitive/camera/rgb"
 ODOM = "robonix/primitive/chassis/odom"
 TWIST = "robonix/primitive/chassis/twist_in"
@@ -361,6 +362,10 @@ class Capabilities:
         self.instances: dict[str, Instance] = {}
         self.lock = Lock()
         self.connect_lock = RLock()
+        self.channel_lock = Lock()
+        self.channels: dict[int, Channel] = {}
+        self.connecting = 0
+        self.closing: set[int] = set()
         self.joint_limits_lock = Lock()
         self.joint_limits_cache = None
         self.retired: list[Channel] = []
@@ -411,20 +416,55 @@ class Capabilities:
         return bindings, registrations
 
     def close_channel(self, channel):
+        if channel is None:
+            return
+        key = id(channel)
+        with self.channel_lock:
+            if key not in self.channels or key in self.closing:
+                return
+            self.closing.add(key)
+            self.retired = [item for item in self.retired if item is not channel]
         try:
             channel.close(timeout=self.config.discovery_timeout_s)
         except Exception:
             log.warning("Could not close channel %s", channel.channel_id, exc_info=True)
-            with self.connect_lock:
+            with self.channel_lock:
                 self.retired.append(channel)
+                self.closing.remove(key)
+        else:
+            with self.channel_lock:
+                self.channels.pop(key)
+                self.closing.remove(key)
 
     def _connect_channel(self, binding: Binding):
-        return self.atlas.connect_channel(
-            consumer_id=self.consumer_id, provider_id=binding.provider_id,
-            contract_id=binding.contract_id, transport=binding.transport,
-        )
+        with self.channel_lock:
+            if len(self.channels) + self.connecting >= MAX_CHANNELS:
+                raise CommandError(503, "Too many open or unclosed channels")
+            self.connecting += 1
+        try:
+            channel = self.atlas.connect_channel(
+                consumer_id=self.consumer_id, provider_id=binding.provider_id,
+                contract_id=binding.contract_id, transport=binding.transport,
+            )
+        except BaseException as exc:
+            channel = getattr(exc, "channel", None)
+            with self.channel_lock:
+                self.connecting -= 1
+                if channel is not None:
+                    self.channels[id(channel)] = channel
+                    self.retired.append(channel)
+            raise
+        with self.channel_lock:
+            self.connecting -= 1
+            self.channels[id(channel)] = channel
+        return channel
 
     def refresh(self):
+        with self.channel_lock:
+            retired, self.retired = self.retired, []
+        for channel in retired:
+            self.close_channel(channel)
+
         try:
             desired, registrations = self._discover()
             active_provider_ids = set(registrations)
@@ -436,10 +476,6 @@ class Capabilities:
             return
 
         with self.connect_lock:
-            retired, self.retired = self.retired, []
-            for channel in retired:
-                self.close_channel(channel)
-
             with self.lock:
                 keep = {key: entry for key, entry in self.instances.items()
                         if self.discovery_ok and desired.get(key) == entry.binding}
@@ -624,7 +660,7 @@ class Capabilities:
             for entry in entries.values():
                 self.controls.stop(entry)
 
-        with self.connect_lock:
+        with self.channel_lock:
             retired, self.retired = self.retired, []
         for entry in entries.values():
             channel = entry.release_channel()

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import logging
 import socket
 import tempfile
@@ -160,7 +161,8 @@ class MediaSupervisor:
 
     @staticmethod
     def stream_path(link) -> str:
-        return f"rbnx_{link.owner_id}_{link.name}".replace(".", "_").replace("-", "_")
+        key = f"{link.owner_id}\0{link.name}".encode()
+        return f"rbnx_{hashlib.sha256(key).hexdigest()}"
 
     def status(self) -> dict:
         return {

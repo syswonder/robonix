@@ -85,6 +85,10 @@ binaries on the Gateway host and a reachable WebRTC UDP port (default 8200).
 A Link with `webrtc_url` uses existing signaling instead of a local publisher.
 `/api/v1/health` reports media process and publisher status.
 
+Gateway permits up to 128 active, connecting, or unclosed channels at once.
+If an Atlas disconnect fails, Gateway retries the close and rejects new
+channels when that limit is reached.
+
 ## Perception and Control
 
 The catalog includes subscribable ROS 2/gRPC outputs, read-only queries and
