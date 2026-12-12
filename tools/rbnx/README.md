@@ -66,6 +66,18 @@ invalid or duplicate transports, repeated contracts, and transports incompatible
 with an available contract TOML's mode. An omitted transport warns and remains
 accepted while existing packages migrate; `manifestVersion` stays `1`.
 
+When a deployment enables `client_gateway`, `rbnx boot` collects
+`visualization.links` from its enabled packages, including package-backed
+`system:` entries. Each Link uses the package name and its declared Link name
+as its identity, and follows the deployment provider's Atlas lifecycle.
+An HTTP Link declares `name`, `title`, `type: http`, and `port`. The upstream
+defaults to `127.0.0.1` and `/`. A package can use `host_config` and `port_config`
+to name keys in its deployment configuration. `host_env` and `port_env` name
+fallback environment variables. A resolved port of zero omits the Link.
+Gateway's deployment `config` must be a mapping when set, and `fixed_links`
+must be a list when present. `rbnx boot` rejects an invalid type even when there
+are no package Links to add. `rbnx validate` checks the package manifest.
+
 `rbnx install [--github REPO \| --path DIR]`, `rbnx list`, and `rbnx info NAME`
 manage system-installed packages. They are legacy commands, hidden from
 `rbnx --help`; deployment manifests with `rbnx build` and `rbnx boot` replace

@@ -62,6 +62,10 @@ class McpDecodeTest(unittest.TestCase):
                 self.assertEqual(value["ranges"][:2], [0.5, float("inf")])
                 self.assertNotEqual(value["ranges"][2], value["ranges"][2])
 
+    def test_non_object_response_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, "JSON object"):
+            self.decode("[1, 2, 3]")
+
 
 class ChannelLimitTest(unittest.TestCase):
     def limit(self, value):

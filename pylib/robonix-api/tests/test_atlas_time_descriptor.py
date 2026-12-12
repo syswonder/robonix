@@ -148,7 +148,7 @@ def test_query_with_old_response_types_exposes_unavailable_metadata():
     assert cap.contract_id == old_capability.contract_id
     assert cap.transport == Transport.ROS2
     assert cap.time_descriptor is None
-    atlas._stub.Query.assert_called_once_with(atlas_pb2.QueryRequest(kind=1, id=provider.id))
+    atlas._stub.Query.assert_called_once_with(atlas_pb2.QueryRequest(kind=1, id=provider.id), timeout=None)
 
 
 def test_connect_with_old_response_types_exposes_unavailable_metadata():
