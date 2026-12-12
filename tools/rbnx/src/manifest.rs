@@ -333,10 +333,56 @@ pub struct Manifest {
     pub start: String,
     pub stop: String,
     pub capabilities: Vec<CapabilityRef>,
+    /// Links exported by the package for Client Gateway.
+    pub visualization: Visualization,
     pub depends: Vec<DependsRef>,
     /// True iff the manifest was parsed from legacy fields (id/nodes/build.script).
     /// `rbnx` prints a deprecation warning in this case.
     pub is_legacy: bool,
+}
+
+/// User-facing panels and media exported by a package.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct Visualization {
+    /// Links collected when the package is enabled in a deployment.
+    #[serde(default)]
+    pub links: Vec<VisualizationLink>,
+}
+
+/// A package-owned upstream for the Studio Link directory.
+#[derive(Debug, Clone, Deserialize)]
+pub struct VisualizationLink {
+    /// Stable name within the package.
+    pub name: String,
+    /// Title shown in Studio.
+    pub title: String,
+    /// Link type, also used as the protocol when protocol is omitted.
+    #[serde(rename = "type", alias = "kind")]
+    pub kind: String,
+    /// Upstream protocol: HTTP, RTSP or VNC (lowercase in the manifest).
+    #[serde(default)]
+    pub protocol: String,
+    /// Upstream host, defaulting to IPv4 loopback.
+    pub host: Option<String>,
+    /// Default upstream port.
+    pub port: Option<u16>,
+    /// Deployment configuration key overriding the default host.
+    pub host_config: Option<String>,
+    /// Deployment configuration key overriding the default port; zero disables the Link.
+    pub port_config: Option<String>,
+    /// Environment fallback for the host, below deployment configuration.
+    pub host_env: Option<String>,
+    /// Environment fallback for the port, below deployment configuration.
+    pub port_env: Option<String>,
+    /// HTTP or RTSP upstream path, defaulting to the root.
+    pub path: Option<String>,
+    /// Existing WebRTC signaling endpoint for an RTSP Link.
+    pub webrtc_url: Option<String>,
+    /// Additional browser-reachable host advertised for WebRTC.
+    pub advertise_host: Option<String>,
+    /// Labels associated with the Link in Studio.
+    #[serde(default)]
+    pub tags: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -455,6 +501,8 @@ struct RawManifest {
     nodes: Vec<LegacyNode>,
     #[serde(default)]
     capabilities: Vec<CapabilityRef>,
+    #[serde(default)]
+    visualization: Visualization,
     #[serde(default)]
     depends: Vec<DependsRef>,
     /// Legacy `provider_id:` field. Removed from spec — accepted by serde but
@@ -602,6 +650,7 @@ fn normalize(raw: RawManifest, manifest_path: &Path) -> Manifest {
         start,
         stop,
         capabilities: raw.capabilities,
+        visualization: raw.visualization,
         depends: raw.depends,
         is_legacy,
     }

@@ -143,6 +143,41 @@ struct PackageEntry {
     manifest: Option<String>,
 }
 
+impl PackageEntry {
+    fn instance_name(&self, root: &Path) -> String {
+        if self.name.is_empty() {
+            root.file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("package")
+                .to_string()
+        } else {
+            self.name.clone()
+        }
+    }
+}
+
+fn system_package_entry(
+    root: &Path,
+    name: &str,
+    config: &serde_yaml::Value,
+) -> Result<PackageEntry> {
+    let (manifest, config) = robonix_cli::manifest::split_system_package_config(config)
+        .with_context(|| format!("parse system/{name} package selector"))?;
+    Ok(PackageEntry {
+        name: name.to_string(),
+        path: Some(
+            root.join("system")
+                .join(name)
+                .to_string_lossy()
+                .into_owned(),
+        ),
+        url: None,
+        branch: None,
+        config,
+        manifest,
+    })
+}
+
 /// Compute a `PackageEntry`'s expected on-disk path. PURE — no I/O,
 /// no logging, no cloning. `path:` entries land at `manifest_dir/path`;
 /// `url:` entries land at `cache_root/<name>` (whether or not it's
@@ -180,11 +215,342 @@ fn resolve_entry_path(
     }
 }
 
+fn inject_visualization_links(
+    deploy: &mut DeployManifest,
+    cache_root: &Path,
+    manifest_dir: &Path,
+    source_root: Option<&Path>,
+) -> Result<usize> {
+    use serde_yaml::{Mapping, Value};
+
+    let Some(gateway_index) = deploy
+        .service
+        .iter()
+        .position(|entry| entry.name == "client_gateway")
+    else {
+        return Ok(0);
+    };
+    let mut config = match &deploy.service[gateway_index].config {
+        Value::Null => Mapping::new(),
+        Value::Mapping(config) => config.clone(),
+        _ => anyhow::bail!("client_gateway.config must be a mapping or null"),
+    };
+    let fixed_key = Value::String("fixed_links".into());
+    let mut merged = match config.remove(&fixed_key) {
+        None => Vec::new(),
+        Some(Value::Sequence(links)) => links,
+        Some(_) => anyhow::bail!("client_gateway.config.fixed_links must be a list"),
+    };
+    let system_packages = deploy
+        .system
+        .iter()
+        .filter_map(|(name, config)| {
+            let root = source_root?;
+            (!is_builtin_system(name)).then(|| system_package_entry(root, name, config))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let packages = deploy
+        .primitive
+        .iter()
+        .chain(deploy.service.iter())
+        .chain(deploy.skill.iter())
+        .chain(system_packages.iter());
+    let mut declarations = Vec::new();
+    let mut advertise_hosts = Vec::new();
+    let mut seen = HashSet::new();
+    for entry in packages {
+        let root = resolve_entry_path(entry, cache_root, manifest_dir)?;
+        if !root.is_dir() {
+            continue;
+        }
+        let manifest = robonix_cli::manifest::detect_and_load(&root, entry.manifest.as_deref())?;
+        let provider_id = entry.instance_name(&root);
+        for link in &manifest.manifest.visualization.links {
+            let configured_port = link
+                .port_config
+                .as_ref()
+                .and_then(|key| entry.config.get(key))
+                .filter(|port| !port.is_null());
+            let port_env = link
+                .port_env
+                .as_deref()
+                .and_then(|name| std::env::var(name).ok());
+            let port_override = match configured_port {
+                Some(Value::String(value))
+                    if value.trim().is_empty() && link.port_env.is_some() =>
+                {
+                    port_env
+                }
+                Some(Value::String(value)) => Some(value.clone()),
+                Some(Value::Number(value)) => Some(value.to_string()),
+                Some(_) => anyhow::bail!("invalid port for Link {provider_id}/{}", link.name),
+                None => port_env,
+            };
+            let port = match port_override.as_deref().map(str::trim) {
+                Some("") => 0,
+                Some(value) => value.parse::<u16>().with_context(|| {
+                    format!("invalid port for Link {provider_id}/{}", link.name)
+                })?,
+                None => link.port.context("visualization Link requires port")?,
+            };
+            if port == 0 {
+                continue;
+            }
+            if let Some(host) = link.advertise_host.as_deref()
+                && !advertise_hosts.iter().any(|existing| existing == host)
+            {
+                advertise_hosts.push(host.to_string());
+            }
+            let identity = (manifest.manifest.package.name.clone(), link.name.clone());
+            if !seen.insert(identity) {
+                anyhow::bail!(
+                    "duplicate visualization Link {}/{}",
+                    manifest.manifest.package.name,
+                    link.name
+                );
+            }
+            let protocol = if link.protocol.is_empty() {
+                link.kind.as_str()
+            } else {
+                link.protocol.as_str()
+            };
+            let path = link.path.as_deref().unwrap_or("/");
+            if protocol != "vnc"
+                && (!path.starts_with('/') || path.split('/').any(|part| part == ".."))
+            {
+                anyhow::bail!(
+                    "visualization Link {}/{} has invalid path",
+                    manifest.manifest.package.name,
+                    link.name
+                );
+            }
+            let configured_host = link
+                .host_config
+                .as_ref()
+                .and_then(|key| entry.config.get(key))
+                .and_then(Value::as_str);
+            let host_env = link
+                .host_env
+                .as_deref()
+                .and_then(|name| std::env::var(name).ok());
+            let host = configured_host
+                .or(host_env.as_deref())
+                .map(str::trim)
+                .filter(|host| !host.is_empty())
+                .or(link.host.as_deref())
+                .unwrap_or("127.0.0.1");
+            let host = match host {
+                "0.0.0.0" => "127.0.0.1".to_string(),
+                "::" | "[::]" => "[::1]".to_string(),
+                host if host.parse::<std::net::Ipv6Addr>().is_ok() => format!("[{host}]"),
+                host => host.to_string(),
+            };
+            let upstream = match protocol {
+                "http" | "rtsp" => format!("{protocol}://{host}:{port}{path}"),
+                "vnc" => format!("tcp://{host}:{port}"),
+                other => anyhow::bail!("unsupported visualization protocol '{other}'"),
+            };
+            let mut item = Mapping::new();
+            for (key, value) in [
+                ("owner_id", manifest.manifest.package.name.as_str()),
+                ("name", link.name.as_str()),
+                ("title", link.title.as_str()),
+                ("source", "package"),
+                (
+                    "kind",
+                    match protocol {
+                        "rtsp" => "video",
+                        "vnc" => "desktop",
+                        _ => "http",
+                    },
+                ),
+                ("upstream_url", upstream.as_str()),
+            ] {
+                item.insert(Value::String(key.into()), Value::String(value.into()));
+            }
+            item.insert(
+                Value::String("provider_id".into()),
+                Value::String(provider_id.clone()),
+            );
+            if let Some(url) = link.webrtc_url.as_deref() {
+                item.insert(
+                    Value::String("webrtc_url".into()),
+                    Value::String(url.into()),
+                );
+            }
+            item.insert(
+                Value::String("tags".into()),
+                Value::Sequence(link.tags.iter().cloned().map(Value::String).collect()),
+            );
+            declarations.push(Value::Mapping(item));
+        }
+    }
+    if declarations.is_empty() {
+        return Ok(0);
+    }
+    let gateway = &mut deploy.service[gateway_index];
+    if declarations.iter().any(|item| item["kind"] == "video") {
+        config.insert(Value::String("media_enabled".into()), Value::Bool(true));
+    }
+    if !advertise_hosts.is_empty() {
+        let key = Value::String("media_advertise_hosts".into());
+        let mut hosts = config
+            .get(&key)
+            .and_then(Value::as_sequence)
+            .cloned()
+            .unwrap_or_default();
+        for host in advertise_hosts {
+            let value = Value::String(host);
+            if !hosts.contains(&value) {
+                hosts.push(value);
+            }
+        }
+        config.insert(key, Value::Sequence(hosts));
+    }
+    for existing in &merged {
+        if let (Some(owner), Some(name)) =
+            (existing["owner_id"].as_str(), existing["name"].as_str())
+            && seen.contains(&(owner.to_string(), name.to_string()))
+        {
+            anyhow::bail!("duplicate visualization Link {owner}/{name}");
+        }
+    }
+    let link_count = declarations.len();
+    merged.extend(declarations);
+    config.insert(fixed_key, Value::Sequence(merged));
+    gateway.config = Value::Mapping(config);
+    Ok(link_count)
+}
+
 #[cfg(test)]
 mod tests {
 
     use super::*;
     use std::sync::{Mutex, MutexGuard};
+
+    #[test]
+    fn gateway_config_rejects_invalid_shapes_without_visualization_links() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        for (config, field) in [
+            ("[]", "client_gateway.config"),
+            ("{fixed_links: {}}", "client_gateway.config.fixed_links"),
+            ("{fixed_links: null}", "client_gateway.config.fixed_links"),
+        ] {
+            let mut deploy: DeployManifest = serde_yaml::from_str(&format!(
+                "service:\n  - name: client_gateway\n    path: gateway\n    config: {config}\n"
+            ))
+            .unwrap();
+            let error = inject_visualization_links(&mut deploy, root, root, None).unwrap_err();
+            assert!(error.to_string().contains(field), "{error:#}");
+        }
+    }
+
+    #[test]
+    fn visualization_links_collect_system_and_remote_packages_using_runtime_config() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let cache = root.join("cache");
+        let map = cache.join("service-map-rbnx");
+        std::fs::create_dir_all(&map).unwrap();
+        std::fs::write(
+            map.join("package_manifest.yaml"),
+            r#"
+manifestVersion: 1
+package:
+  name: robonix.service.mapping
+visualization:
+  links:
+    - name: map
+      title: Map
+      type: http
+      port: 8091
+      port_config: webui_port
+"#,
+        )
+        .unwrap();
+        let source = root.join("source");
+        let scene = source.join("system/scene");
+        std::fs::create_dir_all(&scene).unwrap();
+        std::fs::write(
+            scene.join("package_manifest.jetson-native.yaml"),
+            r#"
+manifestVersion: 1
+package:
+  name: com.robonix.system.scene
+visualization:
+  links:
+    - name: scene
+      title: Scene
+      type: http
+      port: 50107
+      host_config: web_host
+      port_config: web_port
+"#,
+        )
+        .unwrap();
+        let mut deploy: DeployManifest = serde_yaml::from_str(
+            r#"
+system:
+  scene:
+    manifest: package_manifest.jetson-native.yaml
+    config:
+      web_host: 0.0.0.0
+      web_port: "15107"
+service:
+  - name: floor_map
+    url: https://example.invalid/service-map-rbnx
+  - name: client_gateway
+    path: gateway
+    config:
+      port: 17870
+      fixed_links:
+        - owner_id: operator
+          name: manual
+"#,
+        )
+        .unwrap();
+
+        let mut disabled = deploy.clone();
+        disabled.service[0].config = serde_yaml::from_str("webui_port: 0").unwrap();
+        assert_eq!(
+            inject_visualization_links(&mut disabled, &cache, root, Some(&source)).unwrap(),
+            1
+        );
+        assert_eq!(
+            disabled.service[1].config["fixed_links"]
+                .as_sequence()
+                .unwrap()
+                .len(),
+            2
+        );
+
+        assert_eq!(
+            inject_visualization_links(&mut deploy, &cache, root, Some(&source)).unwrap(),
+            2
+        );
+        let config = &deploy.service[1].config;
+        assert_eq!(config["port"].as_u64(), Some(17870));
+        let links = config["fixed_links"].as_sequence().unwrap();
+        assert_eq!(links.len(), 3);
+        assert_eq!(links[0]["owner_id"].as_str(), Some("operator"));
+        assert_eq!(links[1]["name"].as_str(), Some("map"));
+        assert_eq!(links[1]["provider_id"].as_str(), Some("floor_map"));
+        assert_eq!(
+            links[1]["upstream_url"].as_str(),
+            Some("http://127.0.0.1:8091/")
+        );
+        assert_eq!(
+            links[2]["owner_id"].as_str(),
+            Some("com.robonix.system.scene")
+        );
+        assert_eq!(links[2]["name"].as_str(), Some("scene"));
+        assert_eq!(links[2]["provider_id"].as_str(), Some("scene"));
+        assert_eq!(
+            links[2]["upstream_url"].as_str(),
+            Some("http://127.0.0.1:15107/")
+        );
+    }
 
     fn git(dir: &Path, args: &[&str]) {
         let ok = std::process::Command::new("git")
@@ -1868,15 +2234,7 @@ async fn spawn_package(
         .canonicalize()
         .with_context(|| format!("package path not found: {}", pkg_path.display()))?;
 
-    let name = if entry.name.is_empty() {
-        pkg_path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("package")
-            .to_string()
-    } else {
-        entry.name.clone()
-    };
+    let name = entry.instance_name(&pkg_path);
     let package_manifest =
         robonix_cli::manifest::detect_and_load(&pkg_path, entry.manifest.as_deref())
             .with_context(|| format!("load package manifest for {}", pkg_path.display()))?;
@@ -2250,6 +2608,23 @@ pub async fn execute(
         config.robonix_source_path.as_deref(),
     )?;
 
+    let link_count = inject_visualization_links(
+        &mut deploy,
+        &cache_root,
+        &manifest_dir,
+        if skip_system {
+            None
+        } else {
+            config.robonix_source_path.as_deref()
+        },
+    )
+    .context("collect visualization Links")?;
+    if link_count > 0 {
+        scribe::info!(
+            "aggregated {link_count} visualization Link declaration(s) for Client Gateway"
+        );
+    }
+
     // Record what this run is about to use, after the caches are settled and
     // before anything is spawned.
     write_lockfile(&deploy, &cache_root, &manifest_dir);
@@ -2529,8 +2904,8 @@ pub async fn execute(
                 if is_builtin_system(key) {
                     continue;
                 }
-                let pkg_dir = match config.robonix_source_path.as_ref() {
-                    Some(root) => root.join("system").join(key),
+                let source_root = match config.robonix_source_path.as_deref() {
+                    Some(root) => root,
                     None => {
                         output::boot_skip(
                             key,
@@ -2539,21 +2914,11 @@ pub async fn execute(
                         continue;
                     }
                 };
-                if !pkg_dir.exists() {
+                if !source_root.join("system").join(key).is_dir() {
                     output::boot_skip(key, "not on disk");
                     continue;
                 }
-                let (manifest_override, runtime_config) =
-                    robonix_cli::manifest::split_system_package_config(value)
-                        .with_context(|| format!("parse system/{key} package selector"))?;
-                let entry = PackageEntry {
-                    name: key.clone(),
-                    path: Some(pkg_dir.to_string_lossy().into_owned()),
-                    url: None,
-                    branch: None,
-                    config: runtime_config,
-                    manifest: manifest_override,
-                };
+                let entry = system_package_entry(source_root, key, value)?;
                 match spawn_and_init("system", &entry, &spawn_env, &mut atlas, &mut children).await
                 {
                     Ok(()) => {
