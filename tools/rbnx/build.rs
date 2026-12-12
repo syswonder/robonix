@@ -59,10 +59,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .filter(|p| p.extension().map(|x| x == "proto").unwrap_or(false))
         .collect();
 
+    let mut schema = tonic_prost_build::Config::new()
+        .load_fds(&proto_files, std::slice::from_ref(&proto_out))?;
     tonic_prost_build::configure()
-        .build_server(false) // CLI is client-only
+        .build_server(false)
         .build_client(true)
-        .compile_protos(&proto_files, std::slice::from_ref(&proto_out))?;
+        .compile_fds(schema.clone())?;
+
+    // Only register-skills needs a server. Keep it out of the public client modules.
+    schema.file.retain_mut(|file| {
+        file.service
+            .retain(|s| s.name() == "RobonixLifecycleDriver");
+        !file.service.is_empty()
+    });
+    let driver = proto_out.join("driver");
+    std::fs::create_dir_all(&driver)?;
+    tonic_prost_build::configure()
+        .build_client(false)
+        .extern_path(".robonix.lifecycle", "::robonix_cli::pb::lifecycle")
+        .out_dir(driver)
+        .compile_fds(schema)?;
 
     emit_build_metadata(&repo_root)
 }

@@ -26,7 +26,8 @@ cargo build -p robonix-executor
 | `--config` | `ROBONIX_CONFIG_PATH` | Optional YAML file for connection, Sentinel, Keystone, and verification settings |
 | `--config-json` | — | `system.executor` manifest block passed by `rbnx` |
 | — | `ROBONIX_WORKSPACE` | Root for file operations and working directory for `run_command`. Defaults to Executor's current directory. |
-| — | `ROBONIX_EXECUTOR_COMMAND_TIMEOUT_SECS` | Timeout per `run_command` in positive whole seconds, read once at startup. Unset, zero or invalid values use 120 seconds. |
+| — | `ROBONIX_EXECUTOR_PYTHON` | Absolute path to the interpreter for `run_python`. Unset or empty disables this builtin. |
+| — | `ROBONIX_EXECUTOR_COMMAND_TIMEOUT_SECS` | Timeout per `run_command` or `run_python` in positive whole seconds, read once at startup. Unset, zero or invalid values use 120 seconds. |
 | — | `ROBONIX_OUTPUT_INLINE_BYTES` | Inline text limit in bytes, default 32768. See [Large capability outputs](#large-capability-outputs). |
 
 Connection settings use CLI > flag environment variable > YAML > default.
@@ -252,8 +253,7 @@ is not installed. Verification and logs use the original result. Images are neve
 saved.
 
 `run_command` copies the command's stdout and stderr to files in that directory,
-so Executor holds almost none of it in memory. Output that fits the inline limit
-is read back and the files are deleted. `read_file` returns a reference for
+retaining only a bounded tail in memory. Files are deleted when the total fits the inline limit and each stream fits 8 KiB. `read_file` returns a reference for
 text files over the inline limit. Images use the separate 2 MiB limit above.
 
 Executor sets no size limit and never deletes saved files: available space is
@@ -268,3 +268,19 @@ history room. Keep the inline limit at or below that cut (32 KiB is about 8,192
 estimated tokens, so a room of at least 40,960 tokens) or compaction will drop
 the tail of results that were never saved. Without a declared context window
 Pilot does not compact at all.
+
+## Persistent Python steps
+
+A camera step can leave a depth array in memory for the next step to segment and annotate. Like [MAESTRO](https://github.com/penn-pal-lab/maestro/blob/e60d326233a238ddc496bf7a08acb7a278e9e66d/maestro/runner.py#L370-L414), `run_python` uses one globals dictionary. Imports, loaded models, open Atlas channels and arrays survive across steps. Use `display(image)` to send an observation to Pilot. While a model loads, Pilot can read new output with `get_plan_status`. Canceling a step interrupts its synchronous capability calls.
+
+Use `run_python` with `{"code":"x = 41"}` for a short step. For a longer script, use `write_file` and then `run_python` with `{"path":"step.py"}` in the same namespace. Use `run_command` for process isolation, installs, downloads and CLI tools. Each command starts a fresh shell in the workspace.
+
+For the optional code skills, run `bash scripts/build.sh` in the skill package and export `ROBONIX_EXECUTOR_PYTHON="$PWD/.venv/bin/python"` there before boot. Supply the robot deployment's existing primitive client modules on `PYTHONPATH`. The worker preloads `code_tools`, `robot` and `image_editor` when installed. Pilot can read each stage with `read_capability_doc`. Shell commands inherit `PATH` separately.
+
+**Public deployments must disable both execution modes.** Both run arbitrary code as the Executor account. Unsetting `ROBONIX_EXECUTOR_PYTHON` disables only Python. Keep the shell builtin inaccessible to public callers. A workspace or a separate namespace provides no security boundary.
+
+A worker serializes Python leaves for one caller and Pilot session across plans. Other leaves and sessions can run concurrently. Up to 16 workers are retained, with inactive sessions checked every 30 minutes. Executor shutdown discards them. Each step accepts up to 256 KiB of source and returns up to 8 KiB of unread text per stream, the last displayed PIL image (PNG up to 2 MiB) and a short traceback on failure. Call `print(value)` or `display(image)` explicitly.
+
+Cancellation and the command timeout interrupt the worker process group. A cooperative interrupt unwinds SDK calls and preserves earlier assignments. Executor reports the stop reason for the expected `KeyboardInterrupt` and the traceback if cleanup raises another exception. After five seconds without a reply Executor kills the group and reports a reset. Confirm device state before continuing. Arbitrary background work started by user code is outside the synchronous call lifetime.
+
+Both `run_command` and `run_python` accept `wait_seconds` (1–120, default 15). After that window, Executor can send one running node event with stdout and stderr. Work, cancellation and the command timeout continue while the event queue is full. If the receiver disconnects or the step finishes before the event can be queued, the terminal result carries the unread output. After a yield, `get_plan_status` returns unread output under each running op's `output` for the same user and Pilot session. Each read and the terminal result consume only new text, keeping the last 8 KiB per stream and collapsing carriage-return updates. Large shell outputs also retain searchable files.

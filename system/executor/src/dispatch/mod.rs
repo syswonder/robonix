@@ -26,17 +26,6 @@ type ActivationSlot = Arc<tokio::sync::Mutex<Option<(String, Channel<LifecycleDr
 static ACTIVATIONS: LazyLock<Mutex<HashMap<String, ActivationSlot>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
-/// Dispatch a capability call and return its result.
-pub async fn dispatch(
-    call: &CapabilityCall,
-    self_provider_id: &str,
-    atlas: &mut AtlasClient,
-    runtime: &PlanRuntime,
-    plan_id: &str,
-) -> CapabilityCallResult {
-    dispatch_with_timeout(call, self_provider_id, atlas, runtime, plan_id, None).await
-}
-
 /// Bound verifier waiting without releasing an execution that may still be active.
 pub async fn dispatch_with_timeout(
     call: &CapabilityCall,
@@ -47,7 +36,7 @@ pub async fn dispatch_with_timeout(
     timeout: Option<Duration>,
 ) -> CapabilityCallResult {
     if call.provider_id == self_provider_id {
-        return builtin::execute(call, runtime, atlas, plan_id).await;
+        return builtin::execute(call, runtime, atlas, plan_id, None).await;
     }
 
     let channel = match connect_channel(call, self_provider_id, atlas).await {

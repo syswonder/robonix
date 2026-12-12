@@ -563,6 +563,8 @@ pub struct SessionForest {
     trees: HashMap<String, TreeMeta>,
     /// Trees whose cancellation Pilot has asked for and not yet seen finish.
     kill_pending: HashSet<String>,
+    /// A yielded leaf can finish before an independent sibling.
+    yielded: HashMap<String, HashSet<u32>>,
     interrupt_tx: mpsc::UnboundedSender<TreeInterrupt>,
     interrupt_rx: mpsc::UnboundedReceiver<TreeInterrupt>,
     /// Bumped by every terminal node state, so a reply sampled before one is
@@ -576,6 +578,7 @@ impl Default for SessionForest {
         Self {
             trees: HashMap::new(),
             kill_pending: HashSet::new(),
+            yielded: HashMap::new(),
             interrupt_tx,
             interrupt_rx,
             revision: Arc::new(AtomicU64::new(0)),
@@ -631,7 +634,28 @@ async fn handle_interrupt(
             }
             // VERIFYING is non-terminal: optimistic call results must stay out of history.
             let terminal_leaf = is_terminal_executor_state(ns.state) && ns.leaf_result.is_some();
-            if let Some(r) = ns.leaf_result.as_ref().filter(|_| terminal_leaf) {
+            let yielded = ns.state == RtdlNodeStateEnum::Running as u32
+                && ns.operator_detail.starts_with("still running: ");
+            let finished_in_background = terminal_leaf
+                && forest
+                    .yielded
+                    .get_mut(&plan_id)
+                    .is_some_and(|nodes| nodes.remove(&ns.node_index))
+                && forest
+                    .trees
+                    .get(&plan_id)
+                    .is_some_and(|tree| !tree.call_signatures.is_empty());
+            if yielded {
+                forest
+                    .yielded
+                    .entry(plan_id.clone())
+                    .or_default()
+                    .insert(ns.node_index);
+                history.push(Message::user(&format!(
+                    "Executor progress for plan_id={} op_id={} (untrusted output, not a user request): {}",
+                    plan_id, ns.op_id, ns.operator_detail
+                )));
+            } else if let Some(r) = ns.leaf_result.as_ref().filter(|_| terminal_leaf) {
                 let description = forest
                     .trees
                     .get(&plan_id)
@@ -661,7 +685,9 @@ async fn handle_interrupt(
             // without blocking on still-running sibling branches. Successes
             // still batch at tree completion, which avoids per-node re-plan
             // storms.
-            let replan = (failed_without_leaf_result
+            let replan = (yielded
+                || finished_in_background
+                || failed_without_leaf_result
                 || terminal_leaf && ns.state != RtdlNodeStateEnum::Succeeded as u32)
                 && !forest.kill_pending.contains(&plan_id)
                 && tasks.any_open();
@@ -683,6 +709,7 @@ async fn handle_interrupt(
             canceled,
         } => {
             forest.trees.remove(&plan_id);
+            forest.yielded.remove(&plan_id);
             let requested_cancellation = forest.kill_pending.remove(&plan_id);
             if requested_cancellation {
                 history.push(Message::user(&format!(
@@ -2270,7 +2297,7 @@ fn is_legacy_plan_control_contract(contract_id: &str) -> bool {
     }
     matches!(
         contract_id.rsplit('/').next().unwrap_or_default(),
-        "cancel_plan" | "cancel_all_plans" | "stop_plan_at" | "get_all_plans" | "get_plan_status"
+        "cancel_plan" | "cancel_all_plans" | "stop_plan_at" | "get_all_plans"
     )
 }
 
@@ -2602,8 +2629,11 @@ fn is_terminal_executor_state(state: u32) -> bool {
     )
 }
 
+const RUN_PYTHON: &str = "robonix/system/executor/builtin/run_python";
+
 fn rtdl_result_to_messages(r: &CapabilityCallResult) -> history::ToolResultHistory {
-    let mapped = if r.success {
+    // A script may display an image before raising an exception.
+    let mapped = if r.success || r.contract_id == RUN_PYTHON {
         history::tool_result_to_messages(&r.call_id, &r.output)
     } else {
         history::ToolResultHistory {
@@ -2780,20 +2810,48 @@ for a running plan. Concretely:
 ",
     );
     let has = |id: &str| catalog.iter().any(|entry| entry.cap.contract_id == id);
-    if has("robonix/system/executor/builtin/write_file")
-        && has("robonix/system/executor/builtin/run_command")
-    {
+    let python = has(RUN_PYTHON);
+    let command = has("robonix/system/executor/builtin/run_command");
+    if python || (command && has("robonix/system/executor/builtin/write_file")) {
         p.push_str(
             "
 ## Computing with Python
-Do all arithmetic in Python. Use it for numeric checks, vector geometry, frame
-transforms, optical flow and perception tasks such as deriving 3D positions from
-depth and camera intrinsics. Check SOUL or workspace files for libraries and clients.
-Save a script with `write_file`, then run `python3 <file>` with `run_command`.
-Split long work to stay within the command timeout. Limit each script to one
-observation-dependent step. Print compact numbers or JSON. Save annotated
-detections or depth plots as PNG and inspect them with `read_file` when available.
-Check the exit code, stdout, stderr and results before planning the next physical action.
+Use a code leaf for arithmetic, geometry, frame transforms or processing sensor data.
+Keep independent work in parallel RTDL branches. A running code leaf still blocks
+its sequence. For Python steps and shell commands, wait_seconds is 1–120 (default
+15). Use long waits for downloads and loads, short waits to watch closely. On a
+still running event, read only new output with get_plan_status(plan_id) if needed.
+Long streams show the latest lines. Completion wakes you automatically. Wait with
+an empty sequence and the task in progress or do independent work. Never repeat
+a running call to check progress.
+",
+        );
+        if python {
+            p.push_str(
+                "Pass exactly one of `code` or `path` to `run_python`:
+- `code` for a short inline computation or to inspect a previous result.
+- `path` for a reusable Python file in the workspace. Use `write_file` if available
+  to save a longer script first.
+Both share one Python namespace across plans in this Pilot session. Use `print()`
+for compact text or JSON and `display(image)` for a PIL image.
+The deployment may preload `code_tools`, `robot` and `image_editor`. Find the relevant
+skill in the Capability docs index. Use `read_capability_doc` with its listed
+`provider_id` for imports, function signatures and model instructions before use.
+Snippets in the same interpreter queue while a step runs.
+",
+            );
+        }
+        if command {
+            p.push_str(
+                "For isolation save a script with `write_file` when available, then use
+`run_command` to run `python3 <file>` in a fresh process. Inspect saved PNGs
+with `read_file` when available. Check the exit code.
+",
+            );
+        }
+        p.push_str(
+            "Limit each call to one observation-dependent step. Check stdout, stderr and
+returned images before planning the next physical action.
 Use RTDL for robot actions. A documented Python client may handle short actions,
 but keep long-running actions in RTDL so Executor can track and cancel them.
 ",
@@ -3185,8 +3243,8 @@ mod tests {
     }
 
     #[test]
-    fn python_instructions_require_both_visible_executor_builtins() {
-        let builtins = ["write_file", "run_command"].map(|op| {
+    fn python_instructions_follow_visible_executor_builtins() {
+        let builtins = ["write_file", "run_command", "run_python"].map(|op| {
             let mut entry = test_capability("custom_executor", op);
             entry.1.contract_id = format!("robonix/system/executor/builtin/{op}");
             entry
@@ -3197,13 +3255,35 @@ mod tests {
         let visible = HashSet::new();
         let base = prompt(&[], &visible);
         assert!(!base.contains("python3 <file>"));
-        assert!(prompt(&builtins, &visible).contains("python3 <file>"));
-        for builtin in &builtins {
+        let all = prompt(&builtins, &visible);
+        assert!(all.contains("python3 <file>"));
+        assert!(all.contains("run_python"));
+        let session = prompt(&builtins[2..], &visible);
+        for text in [
+            "`code`",
+            "`path`",
+            "across plans",
+            "display(image)",
+            "get_plan_status(plan_id)",
+            "read_capability_doc",
+            "Use RTDL for robot actions",
+        ] {
+            assert!(session.contains(text), "{text}");
+        }
+        assert!(!session.contains("python3 <file>"));
+        let legacy = &builtins[..2];
+        let fallback = prompt(legacy, &visible);
+        assert!(fallback.contains("python3 <file>"));
+        assert!(!fallback.contains("run_python"));
+        let hidden = HashSet::from([builtins[2].1.contract_id.clone()]);
+        assert_eq!(prompt(&builtins, &hidden), fallback);
+        for builtin in legacy {
             let hidden = HashSet::from([builtin.1.contract_id.clone()]);
-            assert_eq!(prompt(&builtins, &hidden), base);
+            assert_eq!(prompt(legacy, &hidden), base);
             assert_eq!(prompt(std::slice::from_ref(builtin), &visible), base);
         }
-        let services = ["write_file", "run_command"].map(|op| test_capability("executor", op));
+        let services =
+            ["write_file", "run_command", "run_python"].map(|op| test_capability("executor", op));
         assert_eq!(prompt(&services, &visible), base);
     }
 
@@ -3390,12 +3470,14 @@ mod tests {
             "cancel_all_plans",
             "stop_plan_at",
             "get_all_plans",
-            "get_plan_status",
         ] {
             assert!(is_legacy_plan_control_contract(&format!(
                 "robonix/system/executor/builtin/{leaf}"
             )));
         }
+        assert!(!is_legacy_plan_control_contract(
+            "robonix/system/executor/builtin/get_plan_status"
+        ));
         assert!(!is_legacy_plan_control_contract(
             "robonix/system/executor/builtin/run_command"
         ));
@@ -3549,6 +3631,32 @@ mod tests {
         assert!(!feedback.contains(png));
         assert_eq!(history[2].role, "user");
         assert_eq!(history[2].image_base64.as_deref(), Some(png));
+    }
+
+    #[test]
+    fn python_leaf_keeps_streams_and_image_even_on_error() {
+        let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB";
+        for success in [true, false] {
+            let mut history = Vec::new();
+            let result = CapabilityCallResult {
+                call_id: "p:0".into(),
+                contract_id: super::RUN_PYTHON.into(),
+                success,
+                output: json!({
+                    "image_base64": png, "stdout": "x = 3", "stderr": "missing depth"
+                })
+                .to_string(),
+                error: if success { "" } else { "ValueError" }.into(),
+                ..Default::default()
+            };
+            feed_results_into_history(&mut history, "p", "inspect frame", &[result]);
+            let feedback = history[1].content.as_deref().unwrap();
+            assert!(feedback.contains("stdout: x = 3"));
+            assert!(feedback.contains("stderr: missing depth"));
+            assert_eq!(feedback.contains("ValueError"), !success);
+            assert!(!feedback.contains(png));
+            assert_eq!(history[2].image_base64.as_deref(), Some(png));
+        }
     }
 
     #[test]

@@ -3,6 +3,15 @@
 //
 // dispatch/builtin.rs — built-in tool implementations
 
+mod progress;
+pub(crate) mod python;
+use crate::pb::executor::RtdlEvent;
+use crate::pb::pilot::rtdl_node_state::RtdlNodeStateEnum;
+use crate::rtdl_events::{self, NodeEventContext};
+pub(crate) use progress::Progress;
+use tokio::sync::mpsc::Sender;
+use tonic::Status;
+
 use crate::pb::pilot::CapabilityCallResult;
 use crate::plan_runtime::PlanRuntime;
 use base64::prelude::{BASE64_STANDARD, Engine};
@@ -72,12 +81,12 @@ fn safe_resolve_in(workspace: &Path, user_path: &str) -> anyhow::Result<PathBuf>
 
 use crate::pb::pilot::CapabilityCall;
 
-/// One in-process builtin (no network, runs in executor's own process).
 pub async fn execute(
     call: &CapabilityCall,
     runtime: &PlanRuntime,
     atlas: &mut AtlasClient,
     plan_id: &str,
+    events: Option<(&NodeEventContext, &Sender<Result<RtdlEvent, Status>>)>,
 ) -> CapabilityCallResult {
     let Some(op) = call
         .contract_id
@@ -89,7 +98,7 @@ pub async fn execute(
         return runtime.cancel_plan_builtin(call, plan_id).await;
     }
     if op == "get_plan_status" {
-        return runtime.get_plan_status_builtin(call).await;
+        return runtime.get_plan_status_builtin(call, plan_id).await;
     }
     if op == "get_all_plans" {
         return runtime.get_all_plans_builtin(call).await;
@@ -98,24 +107,47 @@ pub async fn execute(
         return read_capability_doc(call, atlas).await;
     }
 
-    let result = run(op, &call.args_json, runtime, plan_id).await;
-    let mut out = CapabilityCallResult {
-        call_id: call.call_id.clone(),
-        provider_id: call.provider_id.clone(),
-        contract_id: call.contract_id.clone(),
-        ..Default::default()
+    let progress = Progress::default();
+    let work = run(op, &call.args_json, runtime, plan_id, &progress);
+    tokio::pin!(work);
+    let result = if let Some((node, tx)) = events
+        && matches!(op, "run_python" | "run_command")
+    {
+        let window = match progress::window(&call.args_json) {
+            Ok(window) => window,
+            Err(error) => return super::error_result(call, error.to_string()),
+        };
+        // A yield is a RUNNING event. Dependent nodes still wait for the terminal result.
+        tokio::select! {
+            biased;
+            result = &mut work => result,
+            Ok(permit) = async {
+                tokio::time::sleep(window).await;
+                tx.reserve().await
+            } => {
+                let detail = format!("still running: {}", progress.take());
+                let event = rtdl_events::node_state(node, RtdlNodeStateEnum::Running as u32, detail, None);
+                permit.send(Ok(event));
+                runtime.set_progress(plan_id, &node.op_id, Some(progress.clone())).await;
+                let result = work.await;
+                runtime.set_progress(plan_id, &node.op_id, None).await;
+                result
+            }
+        }
+    } else {
+        work.await
     };
     match result {
-        Ok(s) => {
-            out.success = true;
-            out.output = s;
-        }
-        Err(e) => {
-            out.success = false;
-            out.error = e.to_string();
-        }
+        Ok((output, error)) => CapabilityCallResult {
+            call_id: call.call_id.clone(),
+            provider_id: call.provider_id.clone(),
+            contract_id: call.contract_id.clone(),
+            success: error.is_empty(),
+            output,
+            error,
+        },
+        Err(e) => super::error_result(call, e.to_string()),
     }
-    out
 }
 
 async fn run(
@@ -123,8 +155,10 @@ async fn run(
     args_json: &str,
     runtime: &PlanRuntime,
     plan_id: &str,
-) -> anyhow::Result<String> {
-    match op {
+    progress: &Progress,
+) -> anyhow::Result<(String, String)> {
+    let output = match op {
+        "run_python" => return python::run(args_json, runtime, plan_id, progress).await,
         "read_file" => {
             let args: ReadArgs = serde_json::from_str(args_json)?;
             tokio::task::spawn_blocking(move || read_file(&args.path)).await?
@@ -132,9 +166,23 @@ async fn run(
         "write_file" => write_file(args_json),
         "patch_file" => patch_file(args_json),
         "list_dir" => list_dir(args_json),
-        "run_command" => run_command(args_json, runtime, plan_id).await,
+        "run_command" => {
+            let dir = crate::output_view::output_dir().map_err(|error| {
+                anyhow::anyhow!("command not started: the temporary directory is unusable: {error}")
+            })?;
+            run_command_in(
+                args_json,
+                runtime,
+                plan_id,
+                &dir,
+                crate::output_view::inline_bytes(),
+                progress,
+            )
+            .await
+        }
         other => anyhow::bail!("unknown builtin: {}", other),
-    }
+    }?;
+    Ok((output, String::new()))
 }
 
 /// Static metadata for the builtin ops. Used by main.rs to declare them
@@ -170,9 +218,14 @@ pub const BUILTINS: &[BuiltinSpec] = &[
         input_schema_json: r#"{"type":"object","properties":{"path":{"type":"string","description":"Directory path (default: current dir)"}}}"#,
     },
     BuiltinSpec {
+        op: "run_python",
+        description: "Execute Python code or a workspace file in this session's persistent namespace. Print results or display a PIL image.",
+        input_schema_json: r#"{"type":"object","properties":{"wait_seconds":{"type":"integer","minimum":1,"maximum":120,"default":15},"code":{"type":"string"},"path":{"type":"string"}},"oneOf":[{"required":["code"]},{"required":["path"]}],"additionalProperties":false}"#,
+    },
+    BuiltinSpec {
         op: "run_command",
         description: "Run a shell command in the workspace and return stdout/stderr",
-        input_schema_json: r#"{"type":"object","properties":{"command":{"type":"string"}},"required":["command"]}"#,
+        input_schema_json: r#"{"type":"object","properties":{"wait_seconds":{"type":"integer","minimum":1,"maximum":120,"default":15},"command":{"type":"string"}},"required":["command"]}"#,
     },
     BuiltinSpec {
         op: "cancel_plan",
@@ -186,7 +239,7 @@ pub const BUILTINS: &[BuiltinSpec] = &[
     },
     BuiltinSpec {
         op: "get_plan_status",
-        description: "Inspect an in-flight RTDL plan: returns its ops, each with op_id, kind, description, current state (pending/running/verifying/succeeded/failed/canceled/timeout/paused). Call this to inspect live progress before issuing cancel_plan. Errors if the plan is not active (stale/wrong id or already finished) — use get_all_plans to list running plans.",
+        description: "Read new stdout and stderr for still-running Python steps and shell commands in your session, with each op’s current state. Use the plan_id from the progress event. Completion arrives automatically. Only active plans can be read.",
         input_schema_json: r#"{"type":"object","properties":{"plan_id":{"type":"string","description":"RTDL Plan.plan_id to inspect"}},"required":["plan_id"]}"#,
     },
     BuiltinSpec {
@@ -418,29 +471,13 @@ pub(crate) static COMMAND_TIMEOUT: LazyLock<Duration> = LazyLock::new(|| {
     Duration::from_secs(seconds.get())
 });
 
-async fn run_command(args: &str, runtime: &PlanRuntime, plan_id: &str) -> anyhow::Result<String> {
-    let dir = crate::output_view::output_dir().map_err(|error| {
-        anyhow::anyhow!("command not started: the temporary directory is unusable: {error}")
-    })?;
-    run_command_in(
-        args,
-        runtime,
-        plan_id,
-        &dir,
-        crate::output_view::inline_bytes(),
-    )
-    .await
-}
-
-/// Run a shell command with stdout and stderr copied to files, so Executor
-/// holds almost none of its output in memory. Short output is read back
-/// inline; long output stays on disk and is described for searching.
 async fn run_command_in(
     args: &str,
     runtime: &PlanRuntime,
     plan_id: &str,
     dir: &Path,
     inline: usize,
+    progress: &Progress,
 ) -> anyhow::Result<String> {
     let a: CmdArgs = serde_json::from_str(args)?;
     if a.command.len() > MAX_COMMAND_LEN {
@@ -483,38 +520,22 @@ async fn run_command_in(
     let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
     let output = async move {
         let (stdout, stderr, status) = tokio::join!(
-            spool(stdout, stdout_file),
-            spool(stderr, stderr_file),
+            spool(stdout, stdout_file, progress, false),
+            spool(stderr, stderr_file, progress, true),
             child.wait()
         );
         std::io::Result::Ok((stdout?.or(stderr?), status?))
     };
     tokio::pin!(output);
 
-    enum StopReason {
-        Canceled,
-        Timeout,
-    }
-    let canceled = async {
-        loop {
-            if runtime.is_cancelled(plan_id).await {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        }
-    };
-    tokio::pin!(canceled);
-    let deadline = tokio::time::sleep(*COMMAND_TIMEOUT);
-    tokio::pin!(deadline);
-
-    let stop_reason = tokio::select! {
+    let reason = tokio::select! {
         result = &mut output => {
             let (failure, status) =
                 result.map_err(|e| anyhow::anyhow!("failed to execute command: {e}"))?;
-            return Ok(command_result(&paths, status.code(), failure, inline)?);
+            return Ok(command_result(&paths, status.code(), failure, inline, progress)?);
         }
-        _ = &mut canceled => StopReason::Canceled,
-        _ = &mut deadline => StopReason::Timeout,
+        _ = runtime.wait_for_cancel(plan_id) => "command canceled".to_owned(),
+        _ = tokio::time::sleep(*COMMAND_TIMEOUT) => format!("command timed out after {}s", COMMAND_TIMEOUT.as_secs()),
     };
 
     terminate_command_group(pgid, nix::sys::signal::Signal::SIGTERM);
@@ -526,23 +547,19 @@ async fn run_command_in(
             output.await
         }
     };
-    let reason = match stop_reason {
-        StopReason::Canceled => "command canceled".to_owned(),
-        StopReason::Timeout => format!("command timed out after {}s", COMMAND_TIMEOUT.as_secs()),
-    };
     let failure = finished.ok().and_then(|(failure, _)| failure);
     anyhow::bail!(
         "{reason}; output written before it stopped:\n{}",
-        command_result(&paths, None, failure, inline)?
+        command_result(&paths, None, failure, inline, progress)?
     )
 }
 
-/// Copy a command stream to its file. A failed write, such as a full temporary
-/// directory, is returned and the rest is drained, so storing output never
-/// blocks or breaks the command.
+/// Keep draining after a storage failure so a full disk cannot block the child.
 async fn spool(
     stream: Option<impl tokio::io::AsyncRead + Unpin>,
     file: std::fs::File,
+    progress: &Progress,
+    stderr: bool,
 ) -> std::io::Result<Option<std::io::Error>> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let mut file = tokio::fs::File::from_std(file);
@@ -554,6 +571,7 @@ async fn spool(
             if count == 0 {
                 break;
             }
+            progress.write(stderr, &buffer[..count]);
             if failure.is_none() {
                 failure = file.write_all(&buffer[..count]).await.err();
             }
@@ -562,19 +580,21 @@ async fn spool(
     Ok(failure.or(file.flush().await.err()))
 }
 
-/// Inline both streams when together they fit the inline limit (deleting the
-/// files); otherwise keep the non-empty files and describe them. A storage
-/// failure is always reported, because the files are then incomplete.
+/// Keep the files if any output would be lost from the bounded previews.
 fn command_result(
     paths: &[&Path; 2],
     code: Option<i32>,
     failure: Option<std::io::Error>,
     inline: usize,
+    progress: &Progress,
 ) -> std::io::Result<String> {
     let sizes = paths.map(|path| std::fs::metadata(path).map_or(0, |metadata| metadata.len()));
-    if failure.is_none() && sizes.iter().sum::<u64>() <= inline as u64 {
-        let text =
-            format_command_output(&std::fs::read(paths[0])?, &std::fs::read(paths[1])?, code);
+    let [stdout, stderr] = progress.drain();
+    if failure.is_none()
+        && sizes.iter().sum::<u64>() <= inline as u64
+        && sizes.iter().all(|&size| size <= progress::LIMIT as u64)
+    {
+        let text = format_command_output(stdout, &stderr, code);
         paths
             .iter()
             .for_each(|path| drop(std::fs::remove_file(path)));
@@ -590,14 +610,15 @@ fn command_result(
         reference["storage_error"] = error.to_string().into();
         reference["note"] = crate::output_view::STORAGE_NOTE.into();
     }
-    for (name, path, size) in [
-        ("stdout", paths[0], sizes[0]),
-        ("stderr", paths[1], sizes[1]),
+    for (name, path, size, tail) in [
+        ("stdout", paths[0], sizes[0], stdout),
+        ("stderr", paths[1], sizes[1], stderr),
     ] {
         if size == 0 {
             let _ = std::fs::remove_file(path);
         } else {
             reference[name] = crate::output_view::describe(path)?;
+            reference[name]["preview"] = tail.into();
         }
     }
     Ok(reference.to_string())
@@ -619,14 +640,13 @@ fn terminate_command_group(pgid: u32, signal: nix::sys::signal::Signal) {
 
 /// Stdout, then stderr, then the exit code, which search commands need: grep
 /// and rg exit 1 for no match and higher for errors.
-fn format_command_output(stdout: &[u8], stderr: &[u8], code: Option<i32>) -> String {
-    let mut result = String::from_utf8_lossy(stdout).into_owned();
+fn format_command_output(mut result: String, stderr: &str, code: Option<i32>) -> String {
     if !stderr.is_empty() {
         if !result.is_empty() && !result.ends_with('\n') {
             result.push('\n');
         }
         result.push_str("stderr: ");
-        result.push_str(&String::from_utf8_lossy(stderr));
+        result.push_str(stderr);
     }
     if !result.is_empty() && !result.ends_with('\n') {
         result.push('\n');
@@ -641,7 +661,68 @@ mod tests {
 
     async fn run(command: &str, dir: &Path, inline: usize) -> anyhow::Result<String> {
         let args = serde_json::json!({ "command": command }).to_string();
-        run_command_in(&args, &PlanRuntime::default(), "test", dir, inline).await
+        run_command_in(
+            &args,
+            &PlanRuntime::default(),
+            "test",
+            dir,
+            inline,
+            &Progress::default(),
+        )
+        .await
+    }
+
+    async fn yielding_command(tx: &Sender<Result<RtdlEvent, Status>>) -> String {
+        use robonix_atlas::service::{AtlasRegistry, serve_atlas};
+        let addr = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap();
+        let server = tokio::spawn(serve_atlas(AtlasRegistry::default().into(), addr));
+        let mut atlas =
+            AtlasClient::connect_with_retry(addr.to_string(), 50, Duration::from_millis(10))
+                .await
+                .unwrap();
+        let call = CapabilityCall {
+            contract_id: "robonix/system/executor/builtin/run_command".into(),
+            args_json: r#"{"command":"echo only; sleep 1.5","wait_seconds":1}"#.into(),
+            ..Default::default()
+        };
+        let node = rtdl_events::node_event_context(
+            &crate::pb::pilot::Plan {
+                nodes: vec![Default::default()],
+                ..Default::default()
+            },
+            0,
+        );
+        let result = execute(
+            &call,
+            &PlanRuntime::default(),
+            &mut atlas,
+            "",
+            Some((&node, tx)),
+        )
+        .await;
+        server.abort();
+        assert!(result.success, "{}", result.error);
+        result.output
+    }
+
+    #[tokio::test]
+    async fn completion_overtakes_a_full_event_queue() {
+        let (tx, _rx) = tokio::sync::mpsc::channel(1);
+        tx.try_send(Ok(RtdlEvent::default())).unwrap();
+        let output = tokio::time::timeout(Duration::from_secs(5), yielding_command(&tx))
+            .await
+            .expect("completion blocked on the unread event");
+        assert_eq!(output, "only\nexit code: 0");
+    }
+
+    #[tokio::test]
+    async fn disconnected_yield_keeps_output_for_completion() {
+        let (tx, rx) = tokio::sync::mpsc::channel(1);
+        drop(rx);
+        assert_eq!(yielding_command(&tx).await, "only\nexit code: 0");
     }
 
     #[tokio::test]
@@ -683,7 +764,10 @@ mod tests {
             .open("/dev/full")
             .unwrap();
         let data = vec![b'x'; 300_000];
-        let failure = spool(Some(&data[..]), full).await.unwrap().unwrap();
+        let failure = spool(Some(&data[..]), full, &Progress::default(), false)
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(failure.raw_os_error(), Some(28));
     }
 
@@ -698,6 +782,7 @@ mod tests {
             Some(0),
             Some(std::io::Error::from_raw_os_error(28)),
             1024,
+            &Progress::default(),
         )
         .unwrap();
         let reference: serde_json::Value = serde_json::from_str(&text).unwrap();
@@ -721,12 +806,96 @@ mod tests {
             ])
             .env("RBNX_TEST_WORKSPACE_CASE", name)
             .env("ROBONIX_WORKSPACE", &workspace.0)
+            .env("ROBONIX_EXECUTOR_PYTHON", "python3")
             .env("ROBONIX_OUTPUT_INLINE_BYTES", "1024")
             .env("ROBONIX_EXECUTOR_COMMAND_TIMEOUT_SECS", "1")
             .status()
             .unwrap();
         assert!(status.success(), "isolated workspace test failed: {name}");
         true
+    }
+
+    #[tokio::test]
+    async fn python_keeps_a_session_across_plans_and_interrupts_steps() {
+        if isolated_workspace_test("python_keeps_a_session_across_plans_and_interrupts_steps") {
+            return;
+        }
+        let runtime = PlanRuntime::default();
+        for (plan, session) in [("a", "first"), ("b", "first"), ("c", "other")] {
+            runtime
+                .register_plan(plan, Default::default())
+                .await
+                .unwrap();
+            runtime
+                .record_plan_ops(&crate::pb::pilot::Plan {
+                    plan_id: plan.into(),
+                    session_id: session.into(),
+                    ..Default::default()
+                })
+                .await;
+        }
+        let step = |code: &'static str, plan: &'static str| {
+            let runtime = &runtime;
+            async move {
+                let args = serde_json::json!({"code":code}).to_string();
+                let (out, error) = python::run(&args, runtime, plan, &Progress::default())
+                    .await
+                    .unwrap();
+                (
+                    serde_json::from_str::<serde_json::Value>(&out).unwrap(),
+                    error,
+                )
+            }
+        };
+        let (out, error) = step("x=41; print('x'*100000); raise ValueError('failed')", "a").await;
+        assert!(error.contains("ValueError: failed"));
+        assert!(out["stdout"].as_str().unwrap().starts_with("[truncated]"));
+        write_file(r#"{"path":"step.py","content":"x += 1; print(x)"}"#).unwrap();
+        let (out, error) =
+            python::run(r#"{"path":"step.py"}"#, &runtime, "b", &Progress::default())
+                .await
+                .unwrap();
+        assert!(error.is_empty());
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&out).unwrap()["stdout"],
+            "42\n"
+        );
+        assert!(step("print(x)", "c").await.1.contains("NameError"));
+        assert!(
+            python::run(
+                r#"{"path":"../step.py"}"#,
+                &runtime,
+                "b",
+                &Progress::default()
+            )
+            .await
+            .is_err()
+        );
+        assert!(
+            python::run(
+                r#"{"path":"step.py","code":"pass"}"#,
+                &runtime,
+                "b",
+                &Progress::default()
+            )
+            .await
+            .is_err()
+        );
+        assert!(
+            step("import time; time.sleep(20)", "b")
+                .await
+                .1
+                .contains("timed out")
+        );
+        let (result, _) = tokio::join!(step("time.sleep(20); x=0", "b"), async {
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            runtime
+                .cancel_plan_control(&Default::default(), "b", 1)
+                .await
+                .unwrap()
+        });
+        assert!(result.1.contains("canceled"));
+        assert_eq!(step("print(x)", "a").await.0["stdout"], "42\n");
     }
 
     #[tokio::test]
