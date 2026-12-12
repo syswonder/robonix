@@ -25,6 +25,9 @@ cargo build -p robonix-executor
 | `--id` | `ROBONIX_EXECUTOR_PROVIDER_ID` | Provider id `executor` |
 | `--config` | `ROBONIX_CONFIG_PATH` | Optional YAML file for connection, Sentinel, Keystone, and verification settings |
 | `--config-json` | — | `system.executor` manifest block passed by `rbnx` |
+| — | `ROBONIX_WORKSPACE` | Root for file operations and working directory for `run_command`. Defaults to Executor's current directory. |
+| — | `ROBONIX_EXECUTOR_COMMAND_TIMEOUT_SECS` | Timeout per `run_command` in positive whole seconds, read once at startup. Unset, zero or invalid values use 120 seconds. |
+| — | `ROBONIX_OUTPUT_INLINE_BYTES` | Inline text limit in bytes, default 32768. See [Large capability outputs](#large-capability-outputs). |
 
 Connection settings use CLI > flag environment variable > YAML > default.
 `ROBONIX_ATLAS` is an additional fallback before YAML. Manifest verification
@@ -172,8 +175,14 @@ Replacement rules persist across restarts.
 
 Under `robonix/system/executor/builtin/`:
 
-- `read_file`, `write_file`, `patch_file`, `list_dir`, `run_command`: workspace
-  file and shell helpers.
+- `read_file`, `write_file`, `patch_file` and `list_dir` resolve paths within the
+  workspace. `read_file` recognizes PNG, JPEG and WebP by their file signatures
+  regardless of extension. It returns the base64-encoded bytes in a top-level
+  `image_base64` field so Pilot can attach the image to a user message.
+  Images over 2 MiB before base64 encoding return an error asking the model
+  to save a smaller image.
+- `run_command` starts `bash -c` in the workspace. For example, after
+  `write_file` writes `step.py`, run `python3 step.py` from the same directory.
 - `read_capability_doc`: read a registered provider's documentation so Pilot can
   inspect the abstract interface before use. Args: `provider_id` (required).
   Returns the provider's `CAPABILITY.md` when it registered one, followed by the
@@ -244,8 +253,8 @@ saved.
 
 `run_command` copies the command's stdout and stderr to files in that directory,
 so Executor holds almost none of it in memory. Output that fits the inline limit
-is read back and the files are deleted. `read_file` returns a reference to a large
-file instead of its contents.
+is read back and the files are deleted. `read_file` returns a reference for
+text files over the inline limit. Images use the separate 2 MiB limit above.
 
 Executor sets no size limit and never deletes saved files: available space is
 whatever the temporary directory has, and the operating system clears it. If a

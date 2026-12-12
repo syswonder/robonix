@@ -63,6 +63,7 @@ async fn main() -> Result<()> {
     // Apply the manifest's per-component `log:` level (delivered inside
     // --config-json) to scribe's file sink before the first log line.
     robonix_scribe::init_from_config("executor", parsed.config_json.as_deref());
+    std::sync::LazyLock::force(&dispatch::builtin::COMMAND_TIMEOUT);
     info!("robonix-executor starting");
 
     let cfg = ExecutorConfig::resolve(parsed)?;

@@ -1520,10 +1520,7 @@ pub async fn run_turn(
         .await
         .map_err(|e| anyhow::anyhow!("atlas contract discovery failed: {e}"))?;
 
-    // Build deployment-independent system instructions once per turn.
-    // Provider-specific semantics belong to the discovered capability catalog
-    // and lazily loaded provider documentation, not Pilot's standing prefix.
-    let standing_prompt = build_system_prompt(load_agent_soul().as_deref());
+    let soul = load_agent_soul();
     // Pilot binds to the canonical contract_id, not the LLM-facing tool
     // name: the latter is just the contract_id leaf and a provider could
     // rename it freely. contract_id is the stable identity.
@@ -1702,6 +1699,7 @@ pub async fn run_turn(
                     .to_string()
             });
         let display_caps = build_display_capabilities(&cap_list, &non_llm_callable_contract_ids);
+        let standing_prompt = build_system_prompt(soul.as_deref(), &display_caps);
         let target_map = build_capability_target_map(&display_caps);
         // The RTDL protocol is part of the cacheable system prefix. Starting
         // with its compact form avoids the old full-on-round-zero rewrite that
@@ -1709,7 +1707,6 @@ pub async fn run_turn(
         let protocol_prompt = RTDL_PROTOCOL_REMINDER;
         let forest_block = build_forest_block(&forest.trees, &forest.kill_pending, tasks);
         let (executor_active_block, _) = fetch_executor_active_snapshot(executor).await;
-        // Only instructions that never change sit before history.
         let sections = [
             ("standing_system", standing_prompt.as_str()),
             ("rtdl_protocol", protocol_prompt),
@@ -2663,8 +2660,7 @@ fn load_agent_soul() -> Option<String> {
     None
 }
 
-/// Prepend optional deployment instructions to the stable planning rules.
-fn build_system_prompt(soul: Option<&str>) -> String {
+fn build_system_prompt(soul: Option<&str>, catalog: &[DisplayCapability<'_>]) -> String {
     let mut p = String::new();
     if let Some(s) = soul {
         let t = s.trim();
@@ -2783,6 +2779,26 @@ for a running plan. Concretely:
   concise final result or question.
 ",
     );
+    let has = |id: &str| catalog.iter().any(|entry| entry.cap.contract_id == id);
+    if has("robonix/system/executor/builtin/write_file")
+        && has("robonix/system/executor/builtin/run_command")
+    {
+        p.push_str(
+            "
+## Computing with Python
+Do all arithmetic in Python. Use it for numeric checks, vector geometry, frame
+transforms, optical flow and perception tasks such as deriving 3D positions from
+depth and camera intrinsics. Check SOUL or workspace files for libraries and clients.
+Save a script with `write_file`, then run `python3 <file>` with `run_command`.
+Split long work to stay within the command timeout. Limit each script to one
+observation-dependent step. Print compact numbers or JSON. Save annotated
+detections or depth plots as PNG and inspect them with `read_file` when available.
+Check the exit code, stdout, stderr and results before planning the next physical action.
+Use RTDL for robot actions. A documented Python client may handle short actions,
+but keep long-running actions in RTDL so Executor can track and cancel them.
+",
+        );
+    }
     p
 }
 
@@ -2958,8 +2974,8 @@ mod tests {
         RTDL_PROTOCOL_REMINDER, RTDL_REPEAT, RTDL_SEQUENCE, RUN_TAG, TaskTable, TreeMeta, TreeStep,
         UsageTotals, append_request_context, append_steer, assemble_planning_messages,
         build_capability_target_map, build_display_capabilities, build_forest_block,
-        configured_vlm_idle_timeout, executor_active_snapshot, feed_results_into_history,
-        format_plan_summary, invalid_cancel_target, is_control_only,
+        build_system_prompt, configured_vlm_idle_timeout, executor_active_snapshot,
+        feed_results_into_history, format_plan_summary, invalid_cancel_target, is_control_only,
         is_legacy_plan_control_contract, is_terminal_executor_state, parse_meta_plan_op,
         record_dispatched_plan, repeat_result_message, rtdl_node_kind_name, rtdl_state_name,
         should_replan_after_plan_done, skip_memory_prefetch, task_is_session_end,
@@ -3166,6 +3182,29 @@ mod tests {
                 ..Default::default()
             },
         )
+    }
+
+    #[test]
+    fn python_instructions_require_both_visible_executor_builtins() {
+        let builtins = ["write_file", "run_command"].map(|op| {
+            let mut entry = test_capability("custom_executor", op);
+            entry.1.contract_id = format!("robonix/system/executor/builtin/{op}");
+            entry
+        });
+        let prompt = |caps: &[_], hidden: &HashSet<String>| {
+            build_system_prompt(None, &build_display_capabilities(caps, hidden))
+        };
+        let visible = HashSet::new();
+        let base = prompt(&[], &visible);
+        assert!(!base.contains("python3 <file>"));
+        assert!(prompt(&builtins, &visible).contains("python3 <file>"));
+        for builtin in &builtins {
+            let hidden = HashSet::from([builtin.1.contract_id.clone()]);
+            assert_eq!(prompt(&builtins, &hidden), base);
+            assert_eq!(prompt(std::slice::from_ref(builtin), &visible), base);
+        }
+        let services = ["write_file", "run_command"].map(|op| test_capability("executor", op));
+        assert_eq!(prompt(&services, &visible), base);
     }
 
     #[test]
@@ -3491,6 +3530,25 @@ mod tests {
         assert!(prompt.contains("op_id=op-restaurant"));
         assert!(prompt.contains("move to meeting room"));
         assert!(prompt.contains("cancel_plan"));
+    }
+
+    #[test]
+    fn read_file_leaf_attaches_the_image_to_a_user_message() {
+        let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB";
+        let mut history = Vec::new();
+        let result = CapabilityCallResult {
+            call_id: "p:0".into(),
+            contract_id: "robonix/system/executor/builtin/read_file".into(),
+            success: true,
+            output: json!({"image_base64": png}).to_string(),
+            ..Default::default()
+        };
+        feed_results_into_history(&mut history, "p", "read plot", &[result]);
+        let feedback = history[1].content.as_deref().unwrap();
+        assert!(feedback.contains("[image attached as image/png]"));
+        assert!(!feedback.contains(png));
+        assert_eq!(history[2].role, "user");
+        assert_eq!(history[2].image_base64.as_deref(), Some(png));
     }
 
     #[test]

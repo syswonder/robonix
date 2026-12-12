@@ -5,10 +5,14 @@
 
 use crate::pb::pilot::CapabilityCallResult;
 use crate::plan_runtime::PlanRuntime;
+use base64::prelude::{BASE64_STANDARD, Engine};
 use robonix_atlas::client::AtlasClient;
 use robonix_atlas::pb as atlas_pb;
 use serde::Deserialize;
+use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
+use std::time::Duration;
 
 /// Workspace root for file operations. All file paths are resolved relative to
 /// this directory, and path traversal beyond it is rejected.
@@ -121,7 +125,10 @@ async fn run(
     plan_id: &str,
 ) -> anyhow::Result<String> {
     match op {
-        "read_file" => read_file(args_json),
+        "read_file" => {
+            let args: ReadArgs = serde_json::from_str(args_json)?;
+            tokio::task::spawn_blocking(move || read_file(&args.path)).await?
+        }
         "write_file" => write_file(args_json),
         "patch_file" => patch_file(args_json),
         "list_dir" => list_dir(args_json),
@@ -144,7 +151,7 @@ pub struct BuiltinSpec {
 pub const BUILTINS: &[BuiltinSpec] = &[
     BuiltinSpec {
         op: "read_file",
-        description: "Read a file and return its contents",
+        description: "Read text or attach a PNG, JPEG or WebP image from the workspace",
         input_schema_json: r#"{"type":"object","properties":{"path":{"type":"string","description":"Absolute or relative file path"}},"required":["path"]}"#,
     },
     BuiltinSpec {
@@ -164,7 +171,7 @@ pub const BUILTINS: &[BuiltinSpec] = &[
     },
     BuiltinSpec {
         op: "run_command",
-        description: "Run a shell command and return stdout/stderr",
+        description: "Run a shell command in the workspace and return stdout/stderr",
         input_schema_json: r#"{"type":"object","properties":{"command":{"type":"string"}},"required":["command"]}"#,
     },
     BuiltinSpec {
@@ -279,7 +286,7 @@ fn render_provider_doc(provider: &atlas_pb::CapabilityProvider) -> String {
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
-/// JSON arguments for reading a text file within the workspace.
+/// JSON arguments for reading a workspace file.
 #[derive(Deserialize)]
 struct ReadArgs {
     /// File to read, resolved against and confined to the workspace root.
@@ -316,18 +323,39 @@ struct CmdArgs {
     command: String,
 }
 
-fn read_file(args: &str) -> anyhow::Result<String> {
-    let a: ReadArgs = serde_json::from_str(args)?;
-    let path = safe_resolve(&a.path)?;
-    if std::fs::metadata(&path)?.len() > crate::output_view::inline_bytes() as u64 {
-        // Point at the file itself rather than copying it.
+// Leave room for base64 expansion and event metadata under the 4 MiB gRPC limit.
+const MAX_IMAGE_BYTES: u64 = 2 * 1024 * 1024;
+
+fn read_file(path: &str) -> anyhow::Result<String> {
+    let path = safe_resolve(path)?;
+    let mut file = std::fs::File::open(&path)?;
+    let mut bytes = Vec::new();
+    file.by_ref().take(12).read_to_end(&mut bytes)?;
+    let image = bytes.starts_with(b"\x89PNG\r\n\x1a\n")
+        || bytes.starts_with(b"\xff\xd8\xff")
+        || (bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP"));
+    let limit = if image {
+        MAX_IMAGE_BYTES
+    } else {
+        crate::output_view::inline_bytes() as u64
+    };
+    let remaining = limit.saturating_add(1).saturating_sub(bytes.len() as u64);
+    file.take(remaining).read_to_end(&mut bytes)?;
+    if image {
+        anyhow::ensure!(
+            bytes.len() as u64 <= limit,
+            "Image exceeds {MAX_IMAGE_BYTES} bytes. Save a smaller image and read it again."
+        );
+        return Ok(serde_json::json!({"image_base64": BASE64_STANDARD.encode(bytes)}).to_string());
+    }
+    if bytes.len() as u64 > limit {
         let mut reference = crate::output_view::describe(&path)?;
         reference["note"] = "Too long to inline. Search this file with run_command (rg -n, or \
             grep -n -F), then read the matching lines with sed -n."
             .into();
         return Ok(reference.to_string());
     }
-    Ok(std::fs::read_to_string(path)?)
+    Ok(String::from_utf8(bytes)?)
 }
 
 fn write_file(args: &str) -> anyhow::Result<String> {
@@ -376,8 +404,20 @@ fn list_dir(args: &str) -> anyhow::Result<String> {
 
 /// Maximum command length to prevent abuse.
 const MAX_COMMAND_LEN: usize = 8192;
-/// Command execution timeout.
-const COMMAND_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+
+pub(crate) static COMMAND_TIMEOUT: LazyLock<Duration> = LazyLock::new(|| {
+    const DEFAULT: Duration = Duration::from_secs(120);
+    const KEY: &str = "ROBONIX_EXECUTOR_COMMAND_TIMEOUT_SECS";
+    let Some(value) = std::env::var_os(KEY) else {
+        return DEFAULT;
+    };
+    let Ok(seconds) = value.to_string_lossy().parse::<std::num::NonZeroU64>() else {
+        robonix_scribe::warn!("[executor] invalid {KEY}, using {DEFAULT:?}");
+        return DEFAULT;
+    };
+    Duration::from_secs(seconds.get())
+});
+
 async fn run_command(args: &str, runtime: &PlanRuntime, plan_id: &str) -> anyhow::Result<String> {
     let dir = crate::output_view::output_dir().map_err(|error| {
         anyhow::anyhow!("command not started: the temporary directory is unusable: {error}")
@@ -420,6 +460,7 @@ async fn run_command_in(
     use std::process::Stdio;
     let mut command = tokio::process::Command::new("bash");
     command
+        .current_dir(workspace_root())
         .arg("-c")
         .arg(&a.command)
         .stdin(Stdio::null())
@@ -463,7 +504,7 @@ async fn run_command_in(
         }
     };
     tokio::pin!(canceled);
-    let deadline = tokio::time::sleep(COMMAND_TIMEOUT);
+    let deadline = tokio::time::sleep(*COMMAND_TIMEOUT);
     tokio::pin!(deadline);
 
     let stop_reason = tokio::select! {
@@ -671,6 +712,7 @@ mod tests {
         if std::env::var("RBNX_TEST_WORKSPACE_CASE").as_deref() == Ok(name) {
             return false;
         }
+        let workspace = crate::output_view::tests::TempDir::new();
         let status = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
@@ -678,10 +720,73 @@ mod tests {
                 "--nocapture",
             ])
             .env("RBNX_TEST_WORKSPACE_CASE", name)
+            .env("ROBONIX_WORKSPACE", &workspace.0)
+            .env("ROBONIX_OUTPUT_INLINE_BYTES", "1024")
+            .env("ROBONIX_EXECUTOR_COMMAND_TIMEOUT_SECS", "1")
             .status()
             .unwrap();
         assert!(status.success(), "isolated workspace test failed: {name}");
         true
+    }
+
+    #[tokio::test]
+    async fn commands_run_workspace_scripts_and_obey_timeout() {
+        if isolated_workspace_test("commands_run_workspace_scripts_and_obey_timeout") {
+            return;
+        }
+        write_file(r#"{"path":"step.sh","content":"echo 42"}"#).unwrap();
+        let dir = workspace_root();
+        let output = run("bash step.sh", &dir, 1024).await.unwrap();
+        assert_eq!(output, "42\nexit code: 0");
+        let error = run("sleep 5", &dir, 1024).await.unwrap_err();
+        assert!(error.to_string().contains("timed out after 1s"));
+    }
+
+    #[tokio::test]
+    async fn read_file_identifies_images_before_applying_the_text_limit() {
+        if isolated_workspace_test("read_file_identifies_images_before_applying_the_text_limit") {
+            return;
+        }
+        let path = workspace_root().join("file.txt");
+        for header in [
+            b"\x89PNG\r\n\x1a\n".as_slice(),
+            b"\xff\xd8\xff",
+            b"RIFF1234WEBP",
+        ] {
+            let mut bytes = header.to_vec();
+            bytes.resize(2048, 0);
+            std::fs::write(&path, &bytes).unwrap();
+            let result = CapabilityCallResult {
+                output: read_file("file.txt").unwrap(),
+                success: true,
+                ..Default::default()
+            };
+            let view = crate::output_view::prepare(&result).await;
+            let output: serde_json::Value = serde_json::from_str(&view.output).unwrap();
+            assert_eq!(output["image_base64"], BASE64_STANDARD.encode(bytes));
+        }
+        let file = std::fs::File::options().write(true).open(path).unwrap();
+        file.set_len(MAX_IMAGE_BYTES).unwrap();
+        assert!(read_file("file.txt").is_ok());
+        file.set_len(MAX_IMAGE_BYTES + 1).unwrap();
+        let error = read_file("file.txt").unwrap_err();
+        assert!(error.to_string().contains("Save a smaller image"));
+    }
+
+    #[test]
+    fn read_file_keeps_text_and_large_file_references() {
+        if isolated_workspace_test("read_file_keeps_text_and_large_file_references") {
+            return;
+        }
+        let path = workspace_root().canonicalize().unwrap().join("text.png");
+        let text = "01234567890é\n";
+        std::fs::write(&path, text).unwrap();
+        assert_eq!(read_file("text.png").unwrap(), text);
+        std::fs::write(&path, "a".repeat(1023) + "é").unwrap();
+        let reference: serde_json::Value =
+            serde_json::from_str(&read_file("text.png").unwrap()).unwrap();
+        assert_eq!(reference["file"], serde_json::json!(path));
+        assert_eq!(reference["bytes"], 1025);
     }
 
     /// Check workspace path handling with an isolated process environment.
