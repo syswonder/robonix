@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "robonix-client-gateway"
+version = "0.1.0"
+requires-python = ">=3.10"
+dependencies = [
+    "robonix-api",
+    "fastapi>=0.115",
+    "uvicorn>=0.30",
+    "pydantic>=2.8",
+    "httpx>=0.27",
+    "Pillow>=10",
+    "numpy>=1.26",
+    "websockets>=13",
+]
+
+[tool.uv.sources]
+robonix-api = { workspace = true }
+
+[tool.setuptools.packages.find]
+include = ["client_gateway*"]
