@@ -12,6 +12,7 @@ examples/webots/
 │   ├── start.sh               compose stack (Webots + eaios_webots).
 │   └── ...                    Bring up FIRST, before anything else.
 ├── boot.sh                    Variant-aware wrapper around rbnx boot.
+├── scripts/client_gateway/   Webots-only Gateway container adapter.
 ├── soma.yaml                  TIAGo Lite body description (default).
 ├── soma.full.yaml             Full single-arm TIAGo body description.
 ├── sentinel-rules.v1.json     Initial policy for the Sentinel demo.
@@ -26,6 +27,9 @@ examples/webots/
 └── robonix_manifest.yaml      Top-level deploy manifest.
 ```
 
+Webots selects its Gateway container adapter through
+`package_manifest.webots.yaml`. The generic service package has no Webots
+dependency.
 Drivers run **inside** the sim container via `docker exec` so they share
 the simulator's DDS graph. They are NOT host-side processes; the host
 only needs `rbnx`, Docker, and an X11 display.

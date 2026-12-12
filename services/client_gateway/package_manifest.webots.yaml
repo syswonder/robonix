@@ -1,0 +1,13 @@
+manifestVersion: 1
+package:
+  name: robonix.service.client_gateway
+  version: 0.1.0
+  vendor: robonix
+  description: HTTP gateway for Robonix Studio, Perception and chassis teleoperation.
+  license: MulanPSL-2.0
+build: bash ../../examples/webots/scripts/client_gateway/build.sh
+start: bash ../../examples/webots/scripts/client_gateway/start.sh
+stop: bash ../../examples/webots/scripts/client_gateway/stop.sh
+capabilities:
+  - name: robonix/lifecycle/driver
+    transport: grpc
