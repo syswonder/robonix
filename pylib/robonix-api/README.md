@@ -99,7 +99,23 @@ shared only; direct exact-legacy launches use legacy when that service exists.
 - **`Ok` / `Err` / `Deferred`** — lifecycle return values
 - **`mcp_contract`** — standalone FastMCP decorator (use when you manage your own FastMCP app, e.g. in `scene_service`)
 
-Each Python provider serves up to nine concurrent gRPC calls. At most eight can be client-streaming RPCs that return one response, including `topic_in`, so these streams leave a worker available for lifecycle calls. Calls that exceed either limit receive `RESOURCE_EXHAUSTED`.
+Python providers serve gRPC streams on an asyncio event loop. Register gRPC topics before calling `bootstrap()` or `run()`.
+
+```python
+mic = provider.grpc_publisher("robonix/primitive/audio/mic")
+
+@provider.grpc_topic_in("robonix/primitive/audio/speaker")
+def play(chunk):
+    speaker.write(chunk.data)
+
+# A hardware or ROS callback can call this from its own thread.
+def on_microphone(chunk):
+    mic.publish(chunk)
+```
+
+A `topic_in` callback receives one protobuf message at a time, in order within each stream. It may be synchronous or asynchronous. Synchronous callbacks share eight workers while processing messages. The stream returns `Empty` when the sender finishes. A publisher sends each message to all current subscribers. Each subscriber can queue 16 messages or 16 MiB by default. Set `max_messages` and `max_bytes` on `grpc_publisher()` to change these limits. Exceeding either limit closes that subscriber with `RESOURCE_EXHAUSTED`.
+
+Use `@provider.grpc(contract)` or `attach_grpc_servicer()` for request-scoped RPCs. Async generators can yield responses and coroutines can use the aio context. Existing synchronous handlers, including iterator-based topics, share eight compatibility workers. Migrate long-lived topics to the APIs above to free those workers. The provider admits 128 concurrent data RPCs by default. Pass `grpc_data_limit` to the provider constructor to adjust this budget. The lifecycle Driver has a dedicated worker. Status and cancel calls share a limit of two concurrent calls, independent of the data RPC limit. A call exceeding its limit receives `RESOURCE_EXHAUSTED`.
 
 The Atlas wire protocol (atlas_pb2 / atlas_pb2_grpc) is pre-generated and bundled in the wheel. Per-contract stubs (`robonix_contracts_pb2`, MCP typed dataclasses) are generated **per deployment** by `rbnx codegen` against your contract TOMLs — `robonix-api` automatically picks them up from `<pkg>/rbnx-build/codegen/` at runtime.
 
