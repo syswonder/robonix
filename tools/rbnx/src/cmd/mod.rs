@@ -31,6 +31,7 @@ mod llm_usage;
 mod logs;
 mod package_new;
 mod path;
+mod register_skills;
 mod run_package;
 mod setup;
 mod shutdown;
@@ -361,6 +362,14 @@ pub enum Commands {
         json: bool,
     },
 
+    /// Register one skill per Markdown file until interrupted
+    RegisterSkills {
+        /// Directory of Markdown manuals. Relative paths without .md become skill IDs
+        dir: PathBuf,
+        /// robonix-atlas endpoint
+        #[arg(long, env = "ROBONIX_ATLAS", default_value = DEFAULT_ENDPOINT)]
+        server: String,
+    },
     /// List registered capabilities (one row per provider)
     ///
     /// Pass -v to expand the per-provider capability list, lspci -tv style.
@@ -605,6 +614,7 @@ pub async fn execute(command: Commands, config: Config) -> Result<()> {
         Commands::Setup { path } => setup::execute(config, path).await,
         Commands::Path { key } => path::execute(config, key).await,
         Commands::Version { json } => version::execute(&config, json),
+        Commands::RegisterSkills { dir, server } => register_skills::execute(&dir, &server).await,
         Commands::Caps {
             server,
             json,

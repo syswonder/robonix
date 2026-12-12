@@ -63,6 +63,7 @@ async fn main() -> Result<()> {
     // Apply the manifest's per-component `log:` level (delivered inside
     // --config-json) to scribe's file sink before the first log line.
     robonix_scribe::init_from_config("executor", parsed.config_json.as_deref());
+    std::sync::LazyLock::force(&dispatch::builtin::COMMAND_TIMEOUT);
     info!("robonix-executor starting");
 
     let cfg = ExecutorConfig::resolve(parsed)?;
@@ -245,7 +246,12 @@ async fn main() -> Result<()> {
     // catalog discovery sees them like any user MCP provider. Dispatch never
     // dials the internal endpoint; calls targeting this provider run in-process.
     let builtin_endpoint = format!("internal://{}/builtin", cfg.id);
+    let mut declared = 0;
     for spec in BUILTINS {
+        if spec.op == "run_python" && dispatch::builtin::python::interpreter().is_none() {
+            continue;
+        }
+        declared += 1;
         let contract_id = format!("{EXECUTOR_NAMESPACE}/builtin/{}", spec.op);
         atlas
             .declare_capability_with_description(
@@ -261,7 +267,7 @@ async fn main() -> Result<()> {
     }
     info!(
         "declared executor gRPC capabilities + {} builtin capabilities at {advertised}",
-        BUILTINS.len()
+        declared
     );
 
     let verification = Arc::new(verification::VerificationPolicy::new(
