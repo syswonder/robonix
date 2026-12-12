@@ -30,6 +30,17 @@ start: bash scripts/start.sh
 
 stop: docker rm -f "${ROBONIX_SCENE_CONTAINER:-robonix_scene}"
 
+visualization:
+  links:
+    - name: scene
+      title: Scene
+      type: http
+      port: 50107
+      host_config: web_host
+      port_config: web_port
+      host_env: SCENE_WEB_HOST
+      port_env: SCENE_WEB_PORT
+
 capabilities:
   - name: robonix/system/scene/list_objects
     transport: mcp

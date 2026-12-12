@@ -18,6 +18,17 @@ package:
 build: RBNX_BUILD_TARGET=jetson-native bash scripts/build.sh
 start: ROBONIX_SCENE_FORCE=native bash scripts/start.sh
 
+visualization:
+  links:
+    - name: scene
+      title: Scene
+      type: http
+      port: 50107
+      host_config: web_host
+      port_config: web_port
+      host_env: SCENE_WEB_HOST
+      port_env: SCENE_WEB_PORT
+
 capabilities:
   - name: robonix/system/scene/list_objects
     transport: mcp
