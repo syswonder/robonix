@@ -20,44 +20,76 @@ use tonic::{Request, Response, Status};
 
 include!(concat!(env!("OUT_DIR"), "/driver/robonix.contracts.rs"));
 
+const MAX_SEGMENTS: usize = 8;
+
 fn manuals(dir: &Path) -> Result<Vec<RegisterRequest>> {
     let mut docs = Vec::new();
-    for entry in fs::read_dir(dir.canonicalize()?)? {
+    collect_manuals(&dir.canonicalize()?, Path::new(""), &mut docs)?;
+    ensure!(!docs.is_empty(), "no .md manuals in {}", dir.display());
+    docs.sort_unstable_by(|a, b| a.id.cmp(&b.id));
+    for pair in docs.windows(2) {
+        ensure!(
+            pair[0].id != pair[1].id,
+            "duplicate skill id '{}'",
+            pair[0].id
+        );
+    }
+    Ok(docs)
+}
+
+fn collect_manuals(dir: &Path, prefix: &Path, docs: &mut Vec<RegisterRequest>) -> Result<()> {
+    for entry in fs::read_dir(dir)? {
         let entry = entry?;
         let path = entry.path();
-        if path.extension().is_none_or(|ext| ext != "md") {
+        let meta = fs::symlink_metadata(&path)?;
+        ensure!(
+            !meta.is_symlink(),
+            "symlink in skill directory: {}",
+            path.display()
+        );
+        let name = entry.file_name();
+        let name = name.as_encoded_bytes();
+        let segment = if meta.is_dir() {
+            name
+        } else if let Some(stem) = name.strip_suffix(b".md") {
+            stem
+        } else {
+            continue;
+        };
+        let segment = std::str::from_utf8(segment).context("invalid skill filename")?;
+        ensure!(
+            !segment.is_empty()
+                && segment
+                    .bytes()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_'),
+            "invalid skill id segment '{segment}'"
+        );
+        let id = prefix.join(segment);
+        if meta.is_dir() {
+            ensure!(
+                id.components().count() < MAX_SEGMENTS,
+                "skill id exceeds {MAX_SEGMENTS} segments"
+            );
+            collect_manuals(&path, &id, docs)?;
             continue;
         }
-        let id = path
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .context("invalid skill filename")?;
-        ensure!(
-            id.chars()
-                .all(|c| c.is_ascii_alphanumeric() || "_-.".contains(c)),
-            "invalid skill id '{id}'"
-        );
+        let id = id.display().to_string();
+        ensure!(meta.is_file(), "expected a regular file: {id}");
         let file = fs::File::options()
             .read(true)
             .custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK)
             .open(&path)
             .with_context(|| format!("open regular file {}", path.display()))?;
-        ensure!(file.metadata()?.is_file(), "expected a regular file: {id}");
         let md = std::io::read_to_string(file).with_context(|| format!("read {id}"))?;
-        ensure!(
-            !md.trim().is_empty(),
-            "empty skill manual {}",
-            path.display()
-        );
+        ensure!(!md.trim().is_empty(), "empty skill manual {id}");
         docs.push(RegisterRequest {
-            id: id.into(),
             namespace: format!("robonix/skill/{id}"),
+            id,
             capability_md_path: path.display().to_string(),
             capability_md: md,
         });
     }
-    ensure!(!docs.is_empty(), "no .md manuals in {}", dir.display());
-    Ok(docs)
+    Ok(())
 }
 
 pub(super) async fn execute(dir: &Path, server: &str) -> Result<()> {
@@ -214,4 +246,22 @@ impl RobonixLifecycleDriver for Driver {
             error: String::new(),
         }))
     }
+}
+
+#[test]
+fn accepts_symlinked_parent_but_rejects_symlinks_inside_skills() -> Result<()> {
+    use std::os::unix::{ffi::OsStrExt, fs::symlink};
+
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    fs::create_dir_all(root.join("repo/skills"))?;
+    symlink("repo", root.join("checkout"))?;
+    let skills = root.join("checkout/skills");
+    fs::write(skills.join("pose.md"), "# Pose")?;
+    fs::write(skills.join(std::ffi::OsStr::from_bytes(b"\xff.txt")), "")?;
+    assert_eq!(manuals(&skills)?[0].id, "pose");
+    symlink("pose.md", skills.join("link.txt"))?;
+    let error = manuals(&skills).unwrap_err();
+    assert!(error.to_string().contains("symlink"));
+    Ok(())
 }

@@ -240,17 +240,20 @@ when selected, and the configuration source.
 
 ### Register skills from Markdown
 
-Set `start: rbnx register-skills skills` in `package_manifest.yaml` and list the package under `skill` in `robonix_manifest.yaml`. For example, with the package next to the deployment directory:
+Set `start: rbnx register-skills skills` in `package_manifest.yaml` and list the package under `skill` in `robonix_manifest.yaml`. This example installs four independent skills from one repository.
 
 ```yaml
 skill:
   - name: code_tools
-    path: ../skill-code_tools-rbnx
+    url: https://github.com/syswonder/skill-code_tools-rbnx
+    branch: main
 ```
 
 `rbnx boot` starts the package and `rbnx shutdown` stops it. Under `rbnx boot` or `rbnx start`, the command serves the shared lifecycle Driver on loopback under the instance name. Keep that name distinct from the manual IDs. Running `rbnx register-skills skills` directly against a running Atlas registers only the manuals.
 
-Each regular `<id>.md` file directly inside the directory registers one skill with no endpoints. Use unique IDs such as `code_tools.perception` with ASCII letters, digits, dots, underscores or hyphens. Pilot lists the one-line YAML frontmatter `description` and reads the full manual with `read_capability_doc`.
+`rbnx register-skills DIR` reads Markdown files recursively. Each file registers one skill with no endpoints. Its ID is the path relative to `DIR` without `.md`. For example, `skills/code_tools/grasping.md` under `skills` registers `code_tools/grasping` in `robonix/skill/code_tools/grasping`. Pilot lists the one-line YAML frontmatter `description` and reads the manual with `read_capability_doc` using `{"provider_id":"code_tools/grasping"}`.
+
+Use unique IDs with up to eight slash-separated segments, including the filename stem. Each segment must contain only lowercase ASCII letters, digits or underscores. Manuals must be nonempty regular UTF-8 files. The command resolves symlinks in the path to `DIR` and rejects file and directory symlinks inside it.
 
 `--server` defaults to `ROBONIX_ATLAS` or `localhost:50051`. Check the registrations with `rbnx caps -v`. The command sends heartbeats every 20 seconds and unregisters on SIGINT or SIGTERM. Restart it to reload edited files.
 

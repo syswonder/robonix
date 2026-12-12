@@ -275,7 +275,7 @@ A camera step can leave a depth array in memory for the next step to segment and
 
 Use `run_python` with `{"code":"x = 41"}` for a short step. For a longer script, use `write_file` and then `run_python` with `{"path":"step.py"}` in the same namespace. Use `run_command` for process isolation, installs, downloads and CLI tools. Each command starts a fresh shell in the workspace.
 
-For the optional code skills, run `bash scripts/build.sh` in the skill package and export `ROBONIX_EXECUTOR_PYTHON="$PWD/.venv/bin/python"` there before boot. Supply the robot deployment's existing primitive client modules on `PYTHONPATH`. The worker preloads `code_tools`, `robot` and `image_editor` when installed. Pilot can read each stage with `read_capability_doc`. Shell commands inherit `PATH` separately.
+For the four optional code skills, run `bash scripts/build.sh` in the skill package and export `ROBONIX_EXECUTOR_PYTHON="$PWD/.venv/bin/python"` there before boot. Supply the robot deployment's existing primitive client modules on `PYTHONPATH`. The worker preloads `code_tools`, `robot` and `image_editor` when installed. Pilot can read each skill independently with `read_capability_doc`. Shell commands inherit `PATH` separately.
 
 **Public deployments must disable both execution modes.** Both run arbitrary code as the Executor account. Unsetting `ROBONIX_EXECUTOR_PYTHON` disables only Python. Keep the shell builtin inaccessible to public callers. A workspace or a separate namespace provides no security boundary.
 

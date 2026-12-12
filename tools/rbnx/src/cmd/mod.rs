@@ -364,7 +364,7 @@ pub enum Commands {
 
     /// Register one skill per Markdown file until interrupted
     RegisterSkills {
-        /// Directory of <skill-id>.md manuals
+        /// Directory of Markdown manuals. Relative paths without .md become skill IDs
         dir: PathBuf,
         /// robonix-atlas endpoint
         #[arg(long, env = "ROBONIX_ATLAS", default_value = DEFAULT_ENDPOINT)]
