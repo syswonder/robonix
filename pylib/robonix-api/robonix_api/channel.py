@@ -211,10 +211,10 @@ class _Execution:
             raise ValueError("publish() requires a ROS 2 channel")
         self.protocol.publish(message)
 
-    def subscribe(self, callback):
+    def subscribe(self, callback, *, qos=None):
         if self.channel.transport != Transport.ROS2:
             raise ValueError("subscribe() requires a ROS 2 channel")
-        self.protocol.subscribe(callback)
+        self.protocol.subscribe(callback, qos=qos)
 
     def call(self, request, *, timeout=None):
         return self.protocol.call(request, timeout)

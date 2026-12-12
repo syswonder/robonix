@@ -102,6 +102,26 @@ impl QualityRuntime {
     pub(crate) fn try_observation_snapshot(
         &self,
     ) -> Result<Option<ObservationSnapshot>, ChronosRuntimeError> {
+        self.try_snapshot_with(|chronos| chronos.snapshot())
+    }
+
+    /// Validate the owned helper's earlier receive pair without waiting behind fitting.
+    pub(crate) fn try_collector_snapshot(
+        &self,
+        reference_ns: i64,
+        steady_ns: u64,
+        uncertainty_ns: u64,
+    ) -> Result<Option<ObservationSnapshot>, ChronosRuntimeError> {
+        self.try_snapshot_with(|chronos| {
+            chronos.collector_snapshot(reference_ns, steady_ns, uncertainty_ns)
+        })
+    }
+
+    /// Capture an observation while preserving immediate overload refusal and quality updates.
+    fn try_snapshot_with(
+        &self,
+        capture: impl FnOnce(&mut Chronos) -> Result<ObservationSnapshot, ChronosRuntimeError>,
+    ) -> Result<Option<ObservationSnapshot>, ChronosRuntimeError> {
         if self.worker_failed.load(Ordering::Acquire) {
             return Err(ChronosRuntimeError::QualityStatePoisoned);
         }
@@ -115,7 +135,7 @@ impl QualityRuntime {
         if self.worker_failed.load(Ordering::Acquire) {
             return Err(ChronosRuntimeError::QualityStatePoisoned);
         }
-        let result = chronos.snapshot();
+        let result = capture(&mut chronos);
         *recover_write_lock(&self.latest_status) = chronos.latest_quality_status();
         result.map(Some)
     }

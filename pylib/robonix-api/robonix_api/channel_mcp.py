@@ -114,6 +114,48 @@ def _decode(result):
     return value
 
 
+def _request_payload(request, schema_json):
+    if isinstance(request, dict):
+        return request
+    args = request.to_dict()
+    if len(args) != 1:
+        return args
+    message = next(iter(args.values()))
+    if not isinstance(message, dict):
+        return args
+
+    from jsonschema import Draft202012Validator
+    from referencing import Registry
+    from referencing.exceptions import Unresolvable
+
+    # Provider schemas can use local references without fetching external schemas.
+    validator = Draft202012Validator(json.loads(schema_json), registry=Registry())
+    try:
+        if not validator.is_valid(args) and validator.is_valid(message):
+            return message
+    except Unresolvable:
+        pass
+    return args
+
+
+def _response_payload(raw, schema):
+    fields = schema["properties"]
+    if len(fields) != 1:
+        return raw
+    name, field = next(iter(fields.items()))
+    if field.get("type") != "object":
+        return raw
+
+    from jsonschema import Draft202012Validator
+
+    validator = Draft202012Validator(field)
+    if name in raw and validator.is_valid(raw[name]):
+        return raw
+    if validator.is_valid(raw):
+        return {name: raw}
+    raise ValueError(f"MCP response does not match the message schema for {name!r}")
+
+
 def binding(descriptor):
     try:
         package, kind, name = descriptor.io_srv_type.split("/")
@@ -132,6 +174,7 @@ class _Mcp:
     def __init__(self, execution):
         self.execution = execution
         self.binding = execution.binding
+        self.response_schema = self.binding[1].json_schema()
         self.session_cm = None
         self.session = None
         self.session_lock = threading.RLock()
@@ -174,7 +217,7 @@ class _Mcp:
         deadline = None if timeout is None else time.monotonic() + timeout
         submitted = False
         try:
-            args = request if isinstance(request, dict) else request.to_dict()
+            args = _request_payload(request, execution.channel.params.input_schema_json)
             if self.session is None:
                 raise RuntimeError("MCP session unavailable")
             remaining = None if deadline is None else _remaining(deadline)
@@ -189,7 +232,8 @@ class _Mcp:
             raw = _decode(result)
             with execution.lock:
                 execution.raw_response = raw
-            return output_cls.from_dict(raw), raw
+            payload = _response_payload(raw, self.response_schema)
+            return output_cls.from_dict(payload), raw
         except Exception as exc:
             if not submitted:
                 with execution.lock:

@@ -35,8 +35,8 @@ use robonix_atlas::client::AtlasClient;
 use robonix_atlas::pb as atlas_pb;
 use robonix_cli::launch::{
     CapabilityTransportCheck, PackageRuntimeRecord, ProviderRegistrationSnapshot,
-    RegistrationOutcome, contract_id_to_service_name, driver_register_timeout,
-    resolve_runtime_driver_contract, snapshot_provider_ids, terminate_process_group,
+    RegistrationOutcome, driver_register_timeout, resolve_runtime_driver_contract,
+    snapshot_provider_ids, terminate_process_group,
 };
 use robonix_cli::manifest::KEYSTONE_BOOTSTRAP_PASSWORD_ENV;
 use robonix_cli::output;
@@ -52,13 +52,12 @@ use std::time::{Duration, Instant};
 use tokio::io::AsyncBufReadExt;
 use tokio::process::{Child, Command};
 use tokio::signal::unix::{SignalKind, signal};
-use tonic::Request;
 use tonic::transport::Endpoint;
 use uuid::Uuid;
 
 use robonix_scribe as scribe;
 
-use crate::pb::lifecycle::{DriverRequest, DriverResponse};
+use crate::pb::lifecycle::{DriverRequest, LifecycleDriver};
 
 use super::teardown;
 
@@ -3978,62 +3977,32 @@ async fn call_driver_cmd(
         CMD_SHUTDOWN => "SHUTDOWN",
         _ => "?",
     };
-    let (channel_id, endpoint, _params) = atlas
-        .connect_capability(
+    let channel = atlas
+        .connect_channel::<LifecycleDriver>(
             DEPLOY_CONSUMER_ID,
             provider_id,
             driver_contract,
             atlas_pb::Transport::Grpc,
         )
         .await
-        .with_context(|| {
-            format!("[{component}/{pkg_label}] ConnectCapability for {driver_contract}")
-        })?;
-    let normalized = if endpoint.starts_with("http") {
-        endpoint
-    } else {
-        format!("http://{endpoint}")
-    };
-    let result = async {
-        let driver_timeout = driver_init_timeout();
-        let channel = Endpoint::new(normalized.clone())
-            .with_context(|| format!("invalid driver endpoint '{normalized}'"))?
-            .connect()
-            .await
-            .with_context(|| format!("dial driver at '{normalized}'"))?;
-        let svc_name = contract_id_to_service_name(driver_contract);
-        let path: tonic::codegen::http::uri::PathAndQuery =
-            format!("/robonix.contracts.{svc_name}/Driver")
-                .parse()
-                .with_context(|| format!("build gRPC path for '{driver_contract}'"))?;
-        let mut grpc = tonic::client::Grpc::new(channel);
-        grpc.ready().await.with_context(|| "gRPC ready")?;
-        let codec: tonic_prost::ProstCodec<DriverRequest, DriverResponse> = Default::default();
-        let resp = tokio::time::timeout(
-            driver_timeout,
-            grpc.unary(
-                Request::new(DriverRequest {
-                    command: cmd,
-                    config_json,
-                }),
-                path,
-                codec,
-            ),
-        )
-        .await
-        .map_err(|_| {
-            anyhow::anyhow!(
-                "Driver(CMD_{cmd_name}) timed out after {}s",
-                driver_timeout.as_secs()
-            )
-        })?
-        .with_context(|| format!("Driver(CMD_{cmd_name}) RPC failed"))?;
-        Ok::<_, anyhow::Error>(resp.into_inner())
-    }
+        .with_context(|| format!("[{component}/{pkg_label}] connect {driver_contract}"))?;
+    let driver_timeout = driver_init_timeout();
+    let result = tokio::time::timeout(
+        driver_timeout,
+        channel.call(DriverRequest {
+            command: cmd,
+            config_json,
+        }),
+    )
     .await;
-    let _ = atlas.disconnect_capability(&channel_id).await;
+    if let Err(error) = channel.close().await {
+        scribe::warn!("[{component}/{pkg_label}] close Driver channel: {error:#}");
+    }
     let r = result
-        .map_err(|e| anyhow::anyhow!("[{component}/{pkg_label}] Driver(CMD_{cmd_name}): {e:#}"))?;
+        .with_context(|| {
+            format!("[{component}/{pkg_label}] Driver(CMD_{cmd_name}) timed out after {driver_timeout:?}")
+        })?
+        .with_context(|| format!("[{component}/{pkg_label}] Driver(CMD_{cmd_name}) RPC failed"))?;
     if !r.ok {
         anyhow::bail!(
             "[{component}/{pkg_label}] Driver(CMD_{cmd_name}) returned ok=false (state={}, error={})",

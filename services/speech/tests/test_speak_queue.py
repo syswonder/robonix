@@ -4,9 +4,8 @@ import base64
 import os
 import threading
 import unittest
-from contextlib import nullcontext
 from types import SimpleNamespace
-from unittest.mock import MagicMock, Mock, patch
+from unittest.mock import MagicMock, patch
 
 from speech_service import service as service_module
 from speech_service.service import _speaker_lock, speak
@@ -60,11 +59,10 @@ class SpeakTencentTest(unittest.IsolatedAsyncioTestCase):
             pcm = b"\x00\x00" * len(payload["Text"])
             return {"Audio": base64.b64encode(pcm).decode("ascii")}
 
-        speaker_stub = Mock()
-        speaker_stub.Speaker.side_effect = lambda frames: played_frames.extend(frames)
-        speaker_channel = MagicMock()
+        connection = MagicMock()
+        speaker_channel = connection.__enter__.return_value
+        speaker_channel.call.side_effect = played_frames.extend
         capability = SimpleNamespace(provider_id="test-speaker")
-        connection = nullcontext(SimpleNamespace(endpoint="test-endpoint"))
 
         with patch.dict(os.environ, environment, clear=True):
             backend = TencentTTSBackend()
@@ -75,23 +73,14 @@ class SpeakTencentTest(unittest.IsolatedAsyncioTestCase):
                 ),
                 patch.object(service_module._tts_servicer, "tts_backend", backend),
                 patch.object(
-                    service_module.speech, "connect_capability", return_value=connection
-                ),
-                patch.object(
-                    service_module.grpc,
-                    "insecure_channel",
-                    return_value=speaker_channel,
-                ),
-                patch.object(
-                    service_module.contracts_grpc,
-                    "RobonixPrimitiveAudioSpeakerStub",
-                    return_value=speaker_stub,
-                ),
+                    service_module.speech, "connect_channel", return_value=connection
+                ) as connect,
             ):
                 response = await speak(SimpleNamespace(text=text, target="test-speaker"))
 
-        speaker_channel.__enter__.assert_called_once_with()
-        speaker_channel.__exit__.assert_called_once()
+        connect.assert_called_once_with(capability, service_module._SPEAKER_CONTRACT,
+                                        service_module.Transport.GRPC)
+        connection.__exit__.assert_called_once_with(None, None, None)
 
         return provider_payloads, played_frames, response
 
@@ -135,14 +124,7 @@ class SpeakTencentTest(unittest.IsolatedAsyncioTestCase):
             pcm = b"\x00\x00" * len(payload["Text"])
             return {"Audio": base64.b64encode(pcm).decode("ascii")}
 
-        played_frames = []
-        speaker_stub = Mock()
-        speaker_stub.Speaker.side_effect = lambda frames: played_frames.extend(
-            list(frames)
-        )
-        speaker_channel = MagicMock()
         capability = SimpleNamespace(provider_id="test-speaker")
-        connection = nullcontext(SimpleNamespace(endpoint="test-endpoint"))
         environment = {
             "TENCENTCLOUD_SECRET_ID": "test-id",
             "TENCENTCLOUD_SECRET_KEY": "test-key",
@@ -157,19 +139,7 @@ class SpeakTencentTest(unittest.IsolatedAsyncioTestCase):
                     service_module.ATLAS, "find_capability", return_value=[capability]
                 ),
                 patch.object(service_module._tts_servicer, "tts_backend", backend),
-                patch.object(
-                    service_module.speech, "connect_capability", return_value=connection
-                ),
-                patch.object(
-                    service_module.grpc,
-                    "insecure_channel",
-                    return_value=speaker_channel,
-                ),
-                patch.object(
-                    service_module.contracts_grpc,
-                    "RobonixPrimitiveAudioSpeakerStub",
-                    return_value=speaker_stub,
-                ),
+                patch.object(service_module.speech, "connect_channel") as connect,
             ):
                 task = asyncio.create_task(
                     speak(SimpleNamespace(text=text, target="test-speaker"))
@@ -182,8 +152,7 @@ class SpeakTencentTest(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(len(provider_payloads), 1)
         self.assertEqual(provider_payloads[0]["Text"], _HAN_CHAR * 140)
-        speaker_stub.Speaker.assert_not_called()
-        self.assertEqual(played_frames, [])
+        connect.assert_not_called()
 
 
 if __name__ == "__main__":

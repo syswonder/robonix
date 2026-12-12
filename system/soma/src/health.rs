@@ -4,6 +4,7 @@
 // consumes their gRPC HealthState streams, aggregates data into
 // SomaHealthSnapshot, and broadcasts to subscribers (Vitals).
 
+use crate::pb::health::{PrimitiveHealthStream, StreamHealthStateRequest};
 use crate::pb::soma::{
     ActuatorState, ComponentStatus, FaultState, Metric, PowerSourceState, SafetyEndpointState,
     SafetyState, Scalar, SomaHealthSnapshot,
@@ -11,12 +12,12 @@ use crate::pb::soma::{
 use crate::service::SomaService;
 use crate::store::{SomaBody, SomaComponent};
 use anyhow::{Context, Result};
-use robonix_atlas::client::AtlasClient;
+use robonix_atlas::client::{AtlasClient, channel::ChannelContract};
 use robonix_scribe::info;
 use std::collections::HashMap;
 use std::sync::Arc;
+use tokio::{sync::watch, task::JoinSet};
 use tokio_stream::StreamExt;
-use tonic::transport::Channel;
 
 const SCHEMA_VERSION: u32 = 1;
 const QUALITY_VALID: u32 = 0;
@@ -49,22 +50,18 @@ const FAULT_ERROR: u32 = 2;
 /// SomaHealthSnapshot, and publish them through Soma's snapshot service.
 pub async fn start_health_collector(
     mut atlas: AtlasClient,
+    mut shutdown: watch::Receiver<bool>,
     body: Arc<SomaBody>,
     service: Arc<SomaService>,
 ) -> Result<()> {
-    use robonix_atlas::pb as atlas_pb;
-
     info!("[soma-health] discovering health primitives...");
 
-    // Discover providers implementing robonix/primitive/health/stream.
-    let capabilities = atlas
-        .flatten_capabilities(
-            "robonix/primitive/health/stream",
-            "",
-            atlas_pb::Transport::Grpc,
-        )
-        .await
-        .context("discover health primitives")?;
+    let capabilities = tokio::select! {
+        _ = shutdown.wait_for(|stop| *stop) => return Ok(()),
+        result = atlas.flatten_capabilities(PrimitiveHealthStream::ID, "", PrimitiveHealthStream::TRANSPORT) => {
+            result.context("discover health primitives")?
+        }
+    };
 
     if capabilities.is_empty() {
         info!("[soma-health] no health primitives found; using runtime-state fallback");
@@ -83,92 +80,59 @@ pub async fn start_health_collector(
         providers.len()
     );
 
+    let mut streams = JoinSet::new();
     for cap in providers {
-        let provider_id = cap.provider_id.clone();
+        let atlas = atlas.clone();
+        let shutdown = shutdown.clone();
         let body = Arc::clone(&body);
         let service = Arc::clone(&service);
-        let mut atlas = atlas.clone();
-
-        tokio::spawn(async move {
-            if let Err(e) = consume_primitive_stream(&mut atlas, &provider_id, body, service).await
+        streams.spawn(async move {
+            let provider_id = cap.provider_id;
+            if let Err(error) =
+                consume_primitive_stream(&atlas, &provider_id, shutdown, body, service).await
             {
                 robonix_scribe::warn!(
-                    "[soma-health] primitive '{}' stream ended: {e:#}",
-                    provider_id
+                    "[soma-health] primitive '{provider_id}' stream ended: {error:#}"
                 );
             }
         });
     }
-
+    while let Some(result) = streams.join_next().await {
+        if let Err(error) = result {
+            robonix_scribe::warn!("[soma-health] join health stream task: {error:#}");
+        }
+    }
     Ok(())
 }
 
-/// Connect to one health primitive's StreamHealthState gRPC and forward data.
 async fn consume_primitive_stream(
-    atlas: &mut AtlasClient,
+    atlas: &AtlasClient,
     provider_id: &str,
+    mut shutdown: watch::Receiver<bool>,
     body: Arc<SomaBody>,
     service: Arc<SomaService>,
 ) -> Result<()> {
-    use crate::pb::contracts::robonix_primitive_health_stream_client::RobonixPrimitiveHealthStreamClient;
-    use crate::pb::health::StreamHealthStateRequest;
-    use robonix_atlas::pb as atlas_pb;
-
-    // Get the endpoint from Atlas.
-    let (channel_id, endpoint_str, _params) = atlas
-        .connect_capability(
-            "soma",
-            provider_id,
-            "robonix/primitive/health/stream",
-            atlas_pb::Transport::Grpc,
-        )
-        .await
-        .with_context(|| format!("connect to health primitive '{provider_id}'"))?;
-
-    let normalized = if endpoint_str.starts_with("http") {
-        endpoint_str.clone()
-    } else {
-        format!("http://{endpoint_str}")
+    let channel = tokio::select! {
+        _ = shutdown.wait_for(|stop| *stop) => return Ok(()),
+        result = atlas.connect_channel::<PrimitiveHealthStream>(
+            "soma", provider_id, PrimitiveHealthStream::ID, PrimitiveHealthStream::TRANSPORT,
+        ) => result.with_context(|| format!("connect to health primitive '{provider_id}'"))?,
     };
-
-    info!(
-        "[soma-health] connected to health primitive '{}' at {}",
-        provider_id, normalized
-    );
-
-    let result = async {
-        let channel = Channel::from_shared(normalized)
-            .context("invalid endpoint")?
-            .connect()
-            .await
-            .context("dial health primitive")?;
-        let mut client = RobonixPrimitiveHealthStreamClient::new(channel);
-        let mut stream = client
-            .stream_health_state(StreamHealthStateRequest {})
-            .await
-            .context("open StreamHealthState")?
-            .into_inner();
-
-        while let Some(result) = stream.next().await {
-            match result {
-                Ok(health_state) => {
-                    let snapshot = health_state_to_snapshot(&health_state, &body, 0);
-                    service.publish_primitive_snapshot(snapshot).await;
-                }
-                Err(error) => {
-                    robonix_scribe::warn!(
-                        "[soma-health] stream error from '{}': {error:#}",
-                        provider_id
-                    );
-                    break;
-                }
+    info!("[soma-health] connected to health primitive '{provider_id}'");
+    let result = tokio::select! {
+        _ = shutdown.wait_for(|stop| *stop) => Ok(()),
+        result = async {
+            let mut stream = channel.call(StreamHealthStateRequest {}).await.context("open StreamHealthState")?;
+            while let Some(state) = stream.next().await {
+                let snapshot = health_state_to_snapshot(&state?, &body, 0);
+                service.publish_primitive_snapshot(snapshot).await;
             }
-        }
-        Ok(())
+            Ok(())
+        } => result,
+    };
+    if let Err(error) = channel.close().await {
+        robonix_scribe::warn!("[soma-health] close channel for '{provider_id}': {error:#}");
     }
-    .await;
-
-    let _ = atlas.disconnect_capability(&channel_id).await;
     result
 }
 

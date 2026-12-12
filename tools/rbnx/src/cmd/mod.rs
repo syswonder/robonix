@@ -3,8 +3,10 @@
 //
 // Command definitions and execution for robonix-cli
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use clap::Subcommand;
+use robonix_atlas::client::AtlasClient;
+use robonix_atlas::client::channel::{Channel, ChannelContract};
 use std::path::PathBuf;
 
 use robonix_cli::Config;
@@ -38,6 +40,30 @@ mod validate;
 mod version;
 
 const DEFAULT_ENDPOINT: &str = "localhost:50051";
+
+async fn with_channel<C: ChannelContract, T, F: Future<Output = Result<T>>>(
+    atlas: &AtlasClient,
+    consumer_id: &str,
+    provider_id: &str,
+    call: impl FnOnce(Channel<C>) -> F,
+) -> Result<T> {
+    let channel = atlas
+        .connect_channel::<C>(consumer_id, provider_id, C::ID, C::TRANSPORT)
+        .await?;
+    let result = call(channel.clone()).await;
+    let cleanup = channel
+        .close()
+        .await
+        .with_context(|| format!("close {} channel on {provider_id}", C::ID));
+    if result.is_err()
+        && let Err(error) = &cleanup
+    {
+        robonix_scribe::warn!("{error:#}");
+    }
+    let response = result?;
+    cleanup?;
+    Ok(response)
+}
 
 // gRPC listeners bind IPv4, while localhost may resolve to ::1 first.
 fn canonical_endpoint(server: &str) -> String {

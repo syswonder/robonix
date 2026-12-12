@@ -170,6 +170,7 @@ pub struct Chronos {
     last_observation_sample_ns: BTreeMap<String, u64>,
     latest_quality: Option<ClockQualityReport>,
     last_successful_refresh_steady: Option<VirtualSteadyTime>,
+    last_reference_change_steady: Option<VirtualSteadyTime>,
     refresh_failure: Option<QualityRefreshFailure>,
 }
 
@@ -200,6 +201,7 @@ impl Chronos {
             last_observation_sample_ns: BTreeMap::new(),
             latest_quality: None,
             last_successful_refresh_steady: None,
+            last_reference_change_steady: None,
             refresh_failure: None,
         })
     }
@@ -241,6 +243,53 @@ impl Chronos {
             clock,
             domain_generations,
         })
+    }
+
+    /// Admit a clock pair from the owned same-host helper without replacing its receive time.
+    /// Reject stale/future pairs and samples crossing a known reference-generation change.
+    pub(crate) fn collector_snapshot(
+        &mut self,
+        received_reference_ns: i64,
+        received_steady_ns: u64,
+        received_uncertainty_ns: u64,
+    ) -> Result<ObservationSnapshot, ChronosRuntimeError> {
+        let mut snapshot = self.snapshot()?;
+        let invalid = |reason: &str| ChronosError::InvalidObservation(reason.into());
+        let elapsed = snapshot
+            .clock
+            .steady
+            .timestamp_ns
+            .checked_sub(received_steady_ns)
+            .ok_or_else(|| invalid("collector receive time is in the future"))?;
+        if elapsed > 100_000_000 {
+            return Err(invalid("collector observation is older than 100ms").into());
+        }
+        if self
+            .last_reference_change_steady
+            .is_some_and(|change| received_steady_ns < change.timestamp_ns)
+        {
+            return Err(invalid("collector observation predates a reference clock change").into());
+        }
+        let reference = &mut snapshot.clock.reference;
+        let difference = (i128::from(reference.timestamp_ns)
+            - i128::from(received_reference_ns)
+            - i128::from(elapsed))
+        .abs();
+        let uncertainty = reference.uncertainty_ns.max(received_uncertainty_ns);
+        if received_reference_ns < 0
+            || received_uncertainty_ns == 0
+            || uncertainty > self.config.reference.max_uncertainty_ns
+            || difference
+                > i128::from(self.config.reference.max_clock_step_ns) + i128::from(uncertainty)
+        {
+            return Err(
+                invalid("collector clock pair is inconsistent with the local reference").into(),
+            );
+        }
+        reference.timestamp_ns = received_reference_ns;
+        reference.uncertainty_ns = uncertainty;
+        snapshot.clock.steady.timestamp_ns = received_steady_ns;
+        Ok(snapshot)
     }
 
     /// Read and atomically apply one clock pair to global runtime quality.
@@ -533,6 +582,9 @@ impl Chronos {
         updated.update_reference_generation(snapshot.reference.generation)?;
         updated.update_reference_availability(snapshot.reference.available)?;
         updated.refresh(snapshot.steady.timestamp_ns)?;
+        if snapshot.reference.generation != self.core.reference_generation() {
+            self.last_reference_change_steady = Some(snapshot.steady);
+        }
         self.core = updated;
         Ok(())
     }
@@ -926,6 +978,95 @@ chronos:
             steady: VirtualSteadyTime { timestamp_ns: 100 },
         };
         Chronos::with_clock(config.chronos.core, Box::new(clock)).unwrap()
+    }
+
+    #[test]
+    /// Fifty milliseconds of helper forwarding cannot move the paired reference or global quality.
+    fn collector_pair_excludes_forwarding_delay() {
+        let mut chronos = runtime_with_snapshots(vec![
+            clock_snapshot(1_000_000_100, 100_000_000, 1),
+            clock_snapshot(2_000_000_100, 1_100_000_000, 1),
+        ]);
+        for (sequence, reference, steady) in [
+            (1, 950_000_100, 50_000_000),
+            (2, 1_950_000_100, 1_050_000_000),
+        ] {
+            let snapshot = chronos.collector_snapshot(reference, steady, 100).unwrap();
+            assert_eq!(snapshot.reference().timestamp_ns, reference);
+            assert_eq!(snapshot.steady().timestamp_ns, steady);
+            assert_eq!(snapshot.reference().uncertainty_ns, 100);
+            chronos
+                .observe_device_timestamp_at(
+                    "device_clock",
+                    sequence,
+                    sequence as i64 * 1_000_000_000,
+                    snapshot,
+                )
+                .unwrap();
+        }
+        assert_eq!(
+            chronos
+                .core
+                .convert("device_clock", 2_000_000_000)
+                .unwrap()
+                .reference_timestamp_ns,
+            1_950_000_090
+        );
+        assert_eq!(
+            chronos.latest_quality.as_ref().unwrap().steady.timestamp_ns,
+            1_100_000_000
+        );
+        assert_eq!(
+            chronos
+                .latest_quality
+                .as_ref()
+                .unwrap()
+                .reference
+                .timestamp_ns,
+            2_000_000_100
+        );
+    }
+
+    #[test]
+    /// Delayed, future, uncertain and inconsistent helper samples are rejected before fitting.
+    fn collector_pair_rejects_invalid_clock_evidence() {
+        for (reference, steady, uncertainty) in [
+            (1_000_000_000, 99_999_999, 1),
+            (1_000_000_000, 200_000_001, 1),
+            (700_000_000, 150_000_000, 1),
+            (950_000_000, 150_000_000, 0),
+            (950_000_000, 150_000_000, 1_000_001),
+        ] {
+            let mut chronos =
+                runtime_with_snapshots(vec![clock_snapshot(1_000_000_000, 200_000_000, 1)]);
+            assert!(matches!(
+                chronos.collector_snapshot(reference, steady, uncertainty),
+                Err(ChronosRuntimeError::Core(ChronosError::InvalidObservation(
+                    _
+                )))
+            ));
+            assert!(matches!(
+                chronos.core.model("device_clock"),
+                Err(ChronosError::ModelUnavailable(_))
+            ));
+        }
+    }
+
+    #[test]
+    /// A previously detected clock step remains a boundary for helper samples after later refreshes.
+    fn collector_pair_cannot_cross_reference_generation() {
+        let mut chronos = runtime_with_snapshots(vec![
+            clock_snapshot(1_000, 100, 1),
+            clock_snapshot(2_000, 200, 2),
+            clock_snapshot(2_100, 300, 2),
+            clock_snapshot(2_200, 400, 2),
+        ]);
+        chronos.refresh().unwrap();
+        chronos.refresh().unwrap();
+        assert!(chronos.collector_snapshot(1_090, 190, 1).is_err());
+        let fresh = chronos.collector_snapshot(2_150, 350, 1).unwrap();
+        assert_eq!(fresh.reference().generation, 2);
+        assert_eq!(fresh.steady().timestamp_ns, 350);
     }
 
     #[test]

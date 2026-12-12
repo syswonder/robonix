@@ -53,6 +53,10 @@ struct SourceIdentity {
 }
 
 impl ObservationWorker {
+    /// Share bounded submission with the owned collector; the worker retains shutdown ownership.
+    pub fn sender(&self) -> mpsc::SyncSender<ObservationJob> {
+        self.sender.clone()
+    }
     /// Start one input worker for the existing runtime, retaining identities across activations.
     pub fn start(runtime: Arc<QualityRuntime>) -> Result<Self> {
         let (sender, receiver) = mpsc::sync_channel::<ObservationJob>(QUEUE_CAPACITY);

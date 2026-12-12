@@ -12,6 +12,7 @@ use tokio::sync::{RwLock, Semaphore, oneshot, watch};
 use tokio_stream::{Stream, wrappers::WatchStream};
 use tonic::{Request, Response, Status};
 
+use super::collector::Collector;
 use super::config::parse_manifest;
 use super::observation::{self, ObservationJob, ObservationWorker};
 use super::pb::{
@@ -41,6 +42,7 @@ pub(super) struct ChronosService {
 
 struct State {
     reference_reader: Option<ReferenceReader>,
+    collector: Option<Collector>,
     config: ChronosConfig,
     runtime: Option<Arc<QualityRuntime>>,
     publisher: Option<PublicationWorker>,
@@ -67,6 +69,7 @@ impl ChronosService {
         Self {
             state: Arc::new(RwLock::new(State {
                 reference_reader: None,
+                collector: None,
                 config,
                 runtime: None,
                 publisher: None,
@@ -125,6 +128,11 @@ impl ChronosService {
             .is_some_and(ReferenceReader::is_finished)
     }
 
+    pub async fn collector_failed(&self) -> bool {
+        let state = self.state.read().await;
+        state.collector.as_ref().is_some_and(Collector::is_finished)
+    }
+
     /// Stop streams and workers, retaining cleanup errors for the caller.
     pub async fn close(&self) -> Result<()> {
         let mut state = self.state.write().await;
@@ -134,7 +142,7 @@ impl ChronosService {
     async fn terminate(&self, state: &mut State) -> Result<()> {
         state.terminated = true;
         self.end_streams(state);
-        let reader_result = stop_reference_reader(state.reference_reader.take()).await;
+        let reader_result = stop_readers(state).await;
         let publisher = state.publisher.take();
         let observations = state.observations.take();
         let runtime = state.runtime.take();
@@ -172,8 +180,8 @@ impl ChronosService {
 
     /// Attempt every deactivation cleanup step before returning an error.
     async fn stop_publication(&self, state: &mut State) -> Result<()> {
+        let reader_result = stop_readers(state).await;
         let input_result = self.quiesce_observations(state).await;
-        let reader_result = stop_reference_reader(state.reference_reader.take()).await;
         let publication_result = match state.publisher.take() {
             Some(publisher) => tokio::task::spawn_blocking(move || publisher.stop())
                 .await
@@ -236,7 +244,6 @@ impl ChronosService {
                         },
                     })
                     .unwrap_or_else(|| state.config.clone());
-                let mut config = config;
                 ensure!(
                     manifest
                         .reference_reader_command
@@ -246,12 +253,17 @@ impl ChronosService {
                         }),
                     "set reference_reader_command in the Chronos process configuration"
                 );
-                if let Some(enabled) = manifest.collect_observations {
-                    config.chronos.collect_observations = enabled;
-                }
-                if let Some(enabled) = manifest.collect_ros_observations {
-                    config.chronos.collect_ros_observations = enabled;
-                }
+                // Collection can load adapters from the daemon's Python environment.
+                ensure!(
+                    manifest
+                        .collect_observations
+                        .is_none_or(|enabled| enabled == state.config.chronos.collect_observations)
+                        && manifest.collect_ros_observations.is_none_or(|enabled| {
+                            enabled == state.config.chronos.collect_ros_observations
+                        })
+                        && (!config.chronos.collect_observations || config == state.config),
+                    "set observation collection and its domains in the Chronos process configuration"
+                );
                 config.chronos.core.validate()?;
                 if state.runtime.is_some() {
                     ensure!(
@@ -285,6 +297,13 @@ impl ChronosService {
             1 => {
                 ensure!(
                     state
+                        .collector
+                        .as_ref()
+                        .is_none_or(|collector| !collector.is_finished()),
+                    "Chronos collector has stopped; restart the process"
+                );
+                ensure!(
+                    state
                         .observations
                         .as_ref()
                         .is_some_and(|worker| !worker.is_finished()),
@@ -303,10 +322,6 @@ impl ChronosService {
                     "Chronos publication worker has stopped; restart the process"
                 );
                 if state.publisher.is_none() {
-                    ensure!(
-                        !state.config.chronos.collect_observations,
-                        "automatic collection is not available in this version; submit observations through gRPC"
-                    );
                     let reader = if state.config.chronos.core.reference.kind
                         == crate::ReferenceSourceKind::RosTime
                     {
@@ -337,6 +352,44 @@ impl ChronosService {
                     }
                     state.reference_reader = reader;
                     state.session = Some(watch::channel(false).0);
+                    if state.config.chronos.collect_observations
+                        && !state.config.chronos.collect_ros_observations
+                    {
+                        robonix_scribe::info!(
+                            "Chronos ROS observation collection is disabled; configure collect_ros_observations: true to enable it"
+                        );
+                    }
+                    if state
+                        .config
+                        .chronos
+                        .core
+                        .domains
+                        .values()
+                        .any(|domain| state.config.chronos.collects_domain(domain))
+                    {
+                        let started = Collector::start(
+                            &state.config,
+                            self.atlas.clone(),
+                            &self.provider_id,
+                            state.runtime.clone().expect("initialized runtime"),
+                            state
+                                .observations
+                                .as_ref()
+                                .expect("initialized observation worker"),
+                            state.session.as_ref().expect("active session").subscribe(),
+                        )
+                        .await;
+                        match started {
+                            Ok(collector) => state.collector = Some(collector),
+                            Err(error) => {
+                                self.end_streams(&mut state);
+                                let cleanup = self.stop_publication(&mut state).await;
+                                cleanup
+                                    .context(format!("collector activation failed: {error:#}"))?;
+                                return Err(error);
+                            }
+                        }
+                    }
                 }
                 (atlas_pb::LifecycleState::StateActive, "active")
             }
@@ -396,6 +449,20 @@ impl ChronosService {
             session.subscribe(),
         )))
     }
+}
+
+async fn stop_readers(state: &mut State) -> Result<()> {
+    let collector = match state.collector.take() {
+        Some(collector) => collector
+            .stop()
+            .await
+            .context("stop Chronos observation collector"),
+        None => Ok(()),
+    };
+    combine_cleanup(
+        collector,
+        stop_reference_reader(state.reference_reader.take()).await,
+    )
 }
 
 async fn stop_reference_reader(reader: Option<ReferenceReader>) -> Result<()> {
@@ -616,6 +683,36 @@ mod tests {
     use tokio_stream::StreamExt;
 
     #[tokio::test]
+    async fn driver_init_cannot_enable_observation_collection() {
+        let reserved = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = reserved.local_addr().unwrap();
+        drop(reserved);
+        let server = tokio::spawn(robonix_atlas::service::serve_atlas(
+            Arc::new(robonix_atlas::service::AtlasRegistry::default()),
+            address,
+        ));
+        let atlas =
+            AtlasClient::connect_with_retry(address.to_string(), 50, Duration::from_millis(10))
+                .await
+                .unwrap();
+        let svc = ChronosService::new(
+            super::super::tests::test_config(),
+            atlas,
+            "collector-settings-test".into(),
+        );
+        let error = svc
+            .transition_owned(DriverRequest {
+                command: 0,
+                config_json: r#"{"collect_observations":true}"#.into(),
+            })
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("process configuration"));
+        assert!(svc.state.read().await.runtime.is_none());
+        server.abort();
+    }
+
+    #[tokio::test]
     /// Cancelled callers retain bounded admission until their transactions finish, then release it.
     async fn cancelled_driver_calls_remain_bounded_and_finish() {
         let reserved = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -695,7 +792,9 @@ mod tests {
         .unwrap();
         svc.close().await.unwrap();
         let state = svc.state.read().await;
-        assert!(state.runtime.is_none() && state.observations.is_none());
+        assert!(
+            state.runtime.is_none() && state.observations.is_none() && state.collector.is_none()
+        );
         server.abort();
     }
 

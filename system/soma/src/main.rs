@@ -28,6 +28,7 @@
 
 use anyhow::{Context, Result};
 use clap::Parser;
+use robonix_atlas::client::channel::{Channel, ChannelContract};
 use robonix_atlas::client::{self as atlas_client, AtlasClient};
 use robonix_atlas::pb as atlas_pb;
 use robonix_scribe::{info, warn};
@@ -35,7 +36,6 @@ use robonix_soma::config::{Args, SomaConfig};
 use robonix_soma::deployment::Deployment;
 use robonix_soma::launcher::PackageLauncher;
 use robonix_soma::pb::contracts::{
-    robonix_lifecycle_driver_client::RobonixLifecycleDriverClient,
     robonix_lifecycle_driver_server::{RobonixLifecycleDriver, RobonixLifecycleDriverServer},
     robonix_system_soma_footprint_server::RobonixSystemSomaFootprintServer,
     robonix_system_soma_get_health_server::RobonixSystemSomaGetHealthServer,
@@ -43,7 +43,7 @@ use robonix_soma::pb::contracts::{
     robonix_system_soma_get_yaml_server::RobonixSystemSomaGetYamlServer,
     robonix_system_soma_health_server::RobonixSystemSomaHealthServer,
 };
-use robonix_soma::pb::lifecycle::{DriverRequest, DriverResponse};
+use robonix_soma::pb::lifecycle::{DriverRequest, DriverResponse, LifecycleDriver};
 use robonix_soma::service::SomaService;
 use robonix_soma::store::SomaBody;
 use robonix_soma::{
@@ -58,11 +58,10 @@ use tonic::{Request, Response, Status};
 
 const GET_YAML_TOML: &str = "capabilities/system/soma/get_yaml.v1.toml";
 const GET_URDF_TOML: &str = "capabilities/system/soma/get_urdf.v1.toml";
-const GET_FOOTPRINT_TOML: &str = "capabilities/system/soma/footprint.v1.toml";
 const GET_HEALTH_TOML: &str = "capabilities/system/soma/get_health.v1.toml";
 const HEALTH_TOML: &str = "capabilities/system/soma/health.v1.toml";
 const MAX_URDF_RESPONSE_BYTES: usize = 32 * 1024 * 1024;
-const SHARED_DRIVER_CONTRACT: &str = "robonix/lifecycle/driver";
+const SHARED_DRIVER_CONTRACT: &str = LifecycleDriver::ID;
 const CMD_INIT: u32 = 0;
 const CMD_ACTIVATE: u32 = 1;
 const CMD_DEACTIVATE: u32 = 2;
@@ -181,42 +180,19 @@ fn startup_driver_endpoint(listen_addr: std::net::SocketAddr) -> String {
     std::net::SocketAddr::new(ip, listen_addr.port()).to_string()
 }
 
-/// Connect to this process's just-spawned Driver endpoint during its bounded
-/// bind window, proving tonic is serving before startup publishes ACTIVE.
-async fn connect_startup_driver(
-    endpoint: &str,
-) -> Result<RobonixLifecycleDriverClient<tonic::transport::Channel>> {
-    let endpoint = normalize_endpoint(endpoint);
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-    loop {
-        match RobonixLifecycleDriverClient::connect(endpoint.clone()).await {
-            Ok(client) => return Ok(client),
-            Err(_) if tokio::time::Instant::now() < deadline => {
-                tokio::time::sleep(Duration::from_millis(25)).await;
-            }
-            Err(error) => return Err(error).context("connect startup lifecycle Driver"),
-        }
-    }
-}
-
-/// Invoke one startup command through the generated Driver RPC and reject a
-/// callback-level failure instead of publishing readiness locally.
-async fn call_startup_driver(
-    client: &mut RobonixLifecycleDriverClient<tonic::transport::Channel>,
-    command: u32,
-) -> Result<String> {
-    let response = client
-        .driver(DriverRequest {
+/// Exercise the Driver before publishing readiness.
+async fn call_startup_driver(channel: &Channel<LifecycleDriver>, command: u32) -> Result<()> {
+    let response = channel
+        .call(DriverRequest {
             command,
             config_json: "{}".to_string(),
         })
         .await
-        .context("call startup lifecycle Driver")?
-        .into_inner();
+        .context("call startup lifecycle Driver")?;
     if !response.ok {
         anyhow::bail!("startup lifecycle Driver failed: {}", response.error);
     }
-    Ok(response.state)
+    Ok(())
 }
 
 #[tokio::main]
@@ -331,6 +307,7 @@ async fn main() -> Result<()> {
 
     // ── Soma's own gRPC service registration ─────────────────────────
     let advertised = format!("127.0.0.1:{}", listen_addr.port());
+    let startup_endpoint = startup_driver_endpoint(listen_addr);
     atlas
         .register_service(&config.provider_id, SOMA_NAMESPACE, "")
         .await
@@ -340,7 +317,7 @@ async fn main() -> Result<()> {
             &config.provider_id,
             SHARED_DRIVER_CONTRACT,
             atlas_pb::Transport::Grpc,
-            &advertised,
+            &startup_endpoint,
             atlas_client::grpc_params(
                 "capabilities/lifecycle/driver.v1.toml",
                 "robonix.contracts.RobonixLifecycleDriver",
@@ -349,93 +326,113 @@ async fn main() -> Result<()> {
         )
         .await
         .context("declare Soma shared lifecycle Driver")?;
-    let startup_endpoint = startup_driver_endpoint(listen_addr);
-    let mut startup_driver = tokio::select! {
-        client = connect_startup_driver(&startup_endpoint) => client?,
+    let startup_driver = tokio::select! {
+        channel = tokio::time::timeout(
+            Duration::from_secs(5),
+            atlas.connect_channel::<LifecycleDriver>(
+                &config.provider_id,
+                &config.provider_id,
+                SHARED_DRIVER_CONTRACT,
+                LifecycleDriver::TRANSPORT,
+            ),
+        ) => channel.context("connect startup lifecycle Driver timed out")?
+            .context("connect startup lifecycle Driver")?,
         result = &mut body_server => {
             result.context("join Soma body API task")?
                 .context("Soma body API failed before lifecycle readiness")?;
             anyhow::bail!("Soma body API stopped before lifecycle readiness");
         }
     };
-    call_startup_driver(&mut startup_driver, CMD_INIT)
-        .await
-        .context("initialize Soma lifecycle")?;
-    atlas
-        .declare_capability(
-            &config.provider_id,
-            GET_YAML_CONTRACT,
-            atlas_pb::Transport::Grpc,
-            &advertised,
-            atlas_client::grpc_params(
-                GET_YAML_TOML,
-                "robonix.contracts.RobonixSystemSomaGetYaml",
-                "/robonix.contracts.RobonixSystemSomaGetYaml/GetYaml",
-            ),
-        )
-        .await
-        .context("declare Soma get_yaml gRPC capability")?;
-    atlas
-        .declare_capability(
-            &config.provider_id,
-            GET_URDF_CONTRACT,
-            atlas_pb::Transport::Grpc,
-            &advertised,
-            atlas_client::grpc_params(
-                GET_URDF_TOML,
-                "robonix.contracts.RobonixSystemSomaGetUrdf",
-                "/robonix.contracts.RobonixSystemSomaGetUrdf/GetUrdf",
-            ),
-        )
-        .await
-        .context("declare Soma get_urdf gRPC capability")?;
-    atlas
-        .declare_capability(
-            &config.provider_id,
-            GET_FOOTPRINT_CONTRACT,
-            atlas_pb::Transport::Grpc,
-            &advertised,
-            atlas_client::grpc_params(
-                GET_FOOTPRINT_TOML,
-                "robonix.contracts.RobonixSystemSomaFootprint",
-                "/robonix.contracts.RobonixSystemSomaFootprint/GetFootprint",
-            ),
-        )
-        .await
-        .context("declare Soma footprint gRPC capability")?;
-    atlas
-        .declare_capability(
-            &config.provider_id,
-            GET_HEALTH_CONTRACT,
-            atlas_pb::Transport::Grpc,
-            &advertised,
-            atlas_client::grpc_params(
-                GET_HEALTH_TOML,
-                "robonix.contracts.RobonixSystemSomaGetHealth",
-                "/robonix.contracts.RobonixSystemSomaGetHealth/GetHealth",
-            ),
-        )
-        .await
-        .context("declare Soma get_health gRPC capability")?;
-    atlas
-        .declare_capability(
-            &config.provider_id,
-            HEALTH_CONTRACT,
-            atlas_pb::Transport::Grpc,
-            &advertised,
-            atlas_client::grpc_params(
-                HEALTH_TOML,
-                "robonix.contracts.RobonixSystemSomaHealth",
-                "/robonix.contracts.RobonixSystemSomaHealth/StreamHealth",
-            ),
-        )
-        .await
-        .context("declare Soma health stream gRPC capability")?;
-    call_startup_driver(&mut startup_driver, CMD_ACTIVATE)
-        .await
-        .context("activate Soma lifecycle")?;
-    drop(startup_driver);
-    {
+    let startup_result = async {
+        anyhow::ensure!(
+            startup_driver.endpoint == startup_endpoint,
+            "Atlas Driver endpoint differs from the advertised listener"
+        );
+        call_startup_driver(&startup_driver, CMD_INIT)
+            .await
+            .context("initialize Soma lifecycle")?;
+        atlas
+            .declare_capability(
+                &config.provider_id,
+                GET_YAML_CONTRACT,
+                atlas_pb::Transport::Grpc,
+                &advertised,
+                atlas_client::grpc_params(
+                    GET_YAML_TOML,
+                    "robonix.contracts.RobonixSystemSomaGetYaml",
+                    "/robonix.contracts.RobonixSystemSomaGetYaml/GetYaml",
+                ),
+            )
+            .await
+            .context("declare Soma get_yaml gRPC capability")?;
+        atlas
+            .declare_capability(
+                &config.provider_id,
+                GET_URDF_CONTRACT,
+                atlas_pb::Transport::Grpc,
+                &advertised,
+                atlas_client::grpc_params(
+                    GET_URDF_TOML,
+                    "robonix.contracts.RobonixSystemSomaGetUrdf",
+                    "/robonix.contracts.RobonixSystemSomaGetUrdf/GetUrdf",
+                ),
+            )
+            .await
+            .context("declare Soma get_urdf gRPC capability")?;
+        atlas
+            .declare_capability(
+                &config.provider_id,
+                GET_FOOTPRINT_CONTRACT,
+                atlas_pb::Transport::Grpc,
+                &advertised,
+                atlas_client::grpc_params(
+                    "robonix_contracts.proto",
+                    "robonix.contracts.RobonixSystemSomaFootprint",
+                    "/robonix.contracts.RobonixSystemSomaFootprint/GetFootprint",
+                ),
+            )
+            .await
+            .context("declare Soma footprint gRPC capability")?;
+        atlas
+            .declare_capability(
+                &config.provider_id,
+                GET_HEALTH_CONTRACT,
+                atlas_pb::Transport::Grpc,
+                &advertised,
+                atlas_client::grpc_params(
+                    GET_HEALTH_TOML,
+                    "robonix.contracts.RobonixSystemSomaGetHealth",
+                    "/robonix.contracts.RobonixSystemSomaGetHealth/GetHealth",
+                ),
+            )
+            .await
+            .context("declare Soma get_health gRPC capability")?;
+        atlas
+            .declare_capability(
+                &config.provider_id,
+                HEALTH_CONTRACT,
+                atlas_pb::Transport::Grpc,
+                &advertised,
+                atlas_client::grpc_params(
+                    HEALTH_TOML,
+                    "robonix.contracts.RobonixSystemSomaHealth",
+                    "/robonix.contracts.RobonixSystemSomaHealth/StreamHealth",
+                ),
+            )
+            .await
+            .context("declare Soma health stream gRPC capability")?;
+        call_startup_driver(&startup_driver, CMD_ACTIVATE)
+            .await
+            .context("activate Soma lifecycle")?;
+        Ok::<_, anyhow::Error>(())
+    }
+    .await;
+    if let Err(error) = startup_driver.close().await {
+        warn!("close Soma startup Driver channel: {error:#}");
+    }
+    startup_result?;
+    let (health_shutdown, health_stop) = tokio::sync::watch::channel(false);
+    let health_task = {
         // Started only after ACTIVE, so Atlas discovery already sees the
         // primitives brought up in stage 1. A collector that starts earlier
         // finds none and stays on the runtime-state fallback for the whole
@@ -444,6 +441,7 @@ async fn main() -> Result<()> {
         tokio::spawn(async move {
             if let Err(error) = robonix_soma::health::start_health_collector(
                 health_atlas,
+                health_stop,
                 health_body,
                 health_service,
             )
@@ -451,8 +449,8 @@ async fn main() -> Result<()> {
             {
                 warn!("[soma-health] collector failed: {error:#}");
             }
-        });
-    }
+        })
+    };
     let runtime_dir = log_dir.join("soma-runtime");
     let primitive_dirs: Vec<std::path::PathBuf> = deployment
         .primitives
@@ -561,6 +559,10 @@ async fn main() -> Result<()> {
     stage2_task.abort();
     let _ = stage2_task.await;
     snapshot_task.abort();
+    health_shutdown.send_replace(true);
+    if let Err(error) = health_task.await {
+        warn!("[soma-health] join collector: {error:#}");
+    }
     if let Some(runtime_monitor) = runtime_monitor {
         runtime_monitor.shutdown(&mut atlas).await;
     }

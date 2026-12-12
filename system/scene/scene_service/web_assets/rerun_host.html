@@ -34,7 +34,7 @@
     if (!data) throw new Error(info.detail || "the viewer is not running");
 
     const viewer = new WebViewer();
-    await viewer.start(data, host, { hide_welcome_screen: true, theme: "dark" });
+    await viewer.start(data, host, { hideWelcomeScreen: true, theme: "dark" });
 
     // The 2D view zooms on every wheel event, so a trackpad flings the map
     // out of sight; rerun has no setting for it, so the page damps the delta.
@@ -64,7 +64,7 @@
       const entity = (event.items || []).find((i) => i.type === "entity");
       parent.postMessage(
         { source: "scene-rerun", type: "selection",
-          entity_path: entity ? entity.entity_path : null,
+          entity_path: entity ? entity.entityPath : null,
           position: entity ? entity.position : null },
         location.origin,
       );

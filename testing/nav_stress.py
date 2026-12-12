@@ -4,7 +4,7 @@
 
 Runs where a Robonix provider runs (the nav2 container in the Webots example):
 it needs rclpy for /map and the simulator's collision topic, robonix_api for
-Atlas, grpc for the skill's Driver, and generated MCP types for the tools.
+Atlas, generated gRPC bindings for the skill's Driver, and MCP types for the tools.
 Every call goes through Robonix as a consumer would make it: explore is activated over its
 Driver the way the executor does, and both explore and navigate are called as
 MCP tools resolved through Atlas.
@@ -35,41 +35,22 @@ def log(msg: str) -> None:
 
 
 # ── Robonix ──────────────────────────────────────────────────────────────────
-def endpoint(contract_id: str, transport: str, provider_id: str = "") -> tuple[str, str]:
-    from robonix_api.atlas import ATLAS
-
-    caps = ATLAS.find_capability(contract_id=contract_id, transport=transport, provider_id=provider_id)
-    if not caps:
-        raise RuntimeError(f"no provider for {contract_id} [{transport}]")
-    cap = caps[0]
-    ch = ATLAS.connect_capability(
-        consumer_id=CONSUMER, provider_id=cap.provider_id, contract_id=contract_id, transport=transport
-    )
-    url = ch.endpoint
-    ch.close()
-    return cap.provider_id, url
-
-
 def activate(provider_id: str) -> None:
     """Driver(CMD_ACTIVATE), as the executor sends it before a skill's first call."""
-    import grpc
-    from robonix_api.atlas import ATLAS
-    from robonix_api.lifecycle import contract_id_to_pascal
+    from robonix_api import ATLAS
+    from robonix_api.lifecycle import CMD_ACTIVATE, SHARED_DRIVER_CONTRACT_ID
 
-    caps = [c for c in ATLAS.find_capability(provider_id=provider_id, transport="grpc") if c.contract_id.endswith("/driver")]
-    if not caps:
+    drivers = [cap.contract_id for cap in ATLAS.find_capability(provider_id=provider_id, transport="grpc")
+               if cap.contract_id.endswith("/driver")]
+    if not drivers:
         raise RuntimeError(f"{provider_id} has no */driver capability")
-    contract = caps[0].contract_id
-    _, url = endpoint(contract, "grpc", provider_id)
-    call = grpc.insecure_channel(url.removeprefix("http://")).unary_unary(
-        f"/robonix.contracts.{contract_id_to_pascal(contract)}/Driver",
-        request_serializer=lambda b: b,
-        response_deserializer=lambda b: b,
-    )
-    reply = call(b"\x08\x01", timeout=30)  # command = CMD_ACTIVATE
-    # Field 1 (ok) is a varint; an ok=false reply leaves it out entirely.
-    if not reply.startswith(b"\x08\x01") and b"active" not in reply:
-        raise RuntimeError(f"Driver(CMD_ACTIVATE) on {provider_id} refused: {reply!r}")
+    contract = SHARED_DRIVER_CONTRACT_ID if SHARED_DRIVER_CONTRACT_ID in drivers else drivers[0]
+    with ATLAS.connect_channel(
+        consumer_id=CONSUMER, provider_id=provider_id, contract_id=contract, transport="grpc",
+    ) as channel:
+        reply = channel.call({"command": CMD_ACTIVATE}, timeout=30)
+    if not reply.ok and reply.state.lower() != "active":
+        raise RuntimeError(f"Driver(CMD_ACTIVATE) on {provider_id} refused ({reply.state}): {reply.error}")
 
 
 # ── ROS ──────────────────────────────────────────────────────────────────────

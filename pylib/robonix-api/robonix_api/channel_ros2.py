@@ -102,7 +102,7 @@ class _Ros2:
             self.execution.started = True
             self.entity.publish(message)
 
-    def subscribe(self, callback):
+    def subscribe(self, callback, *, qos=None):
         if self.mode != "topic_out":
             raise ValueError("subscribe() requires a ROS 2 topic_out contract")
         if not callable(callback):
@@ -111,7 +111,7 @@ class _Ros2:
             self.execution.start(subscription=True)
             self.entity = self.backend.create_subscription(
                 self.cls, self.execution.channel.endpoint,
-                lambda message: self._receive(callback, message), self.qos,
+                lambda message: self._receive(callback, message), self.qos if qos is None else qos,
             )
 
     def _receive(self, callback, message):

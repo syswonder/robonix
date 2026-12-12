@@ -623,8 +623,8 @@ properties:
         msg_type:
           type: string
           description: >-
-            ROS message type. Defaults to the one Scene knows for the contract;
-            an entry with neither is skipped with a warning.
+            Accepted for compatibility with older manifests. Channel
+            subscriptions get their message type from the contract.
         provider_id:
           type: string
           x-provider: true

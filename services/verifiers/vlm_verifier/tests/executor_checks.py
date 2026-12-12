@@ -16,8 +16,9 @@ import atlas_pb2_grpc
 import pilot_pb2
 import robonix_contracts_pb2_grpc as contracts
 
-from vlm_verifier.directory import CameraDirectory
+from robonix_api.atlas import _Atlas
 from vlm_verifier.camera import CameraPool
+from vlm_verifier.directory import CameraDirectory
 
 
 def free_port():
@@ -86,7 +87,7 @@ async def check(entry, mcp_port, model, overlap=False, cameras=("wrist",)):
                         "--id", "executor", "--config-json", json.dumps(config),
                     ], stdout=log, stderr=log, env=dict(os.environ, ROBONIX_WORKSPACE=work)))
                     await ready(executor_endpoint)
-                    with patch.dict(os.environ, {"ROBONIX_ATLAS": atlas_endpoint}), patch.object(entry, "ATLAS", CameraDirectory()), ExitStack() as cleanup:
+                    with patch.object(entry, "ATLAS", CameraDirectory(_Atlas(atlas_endpoint))), ExitStack() as cleanup:
                         cleanup.callback(lambda: entry.CAMERAS.close())
                         async with grpc.aio.insecure_channel(executor_endpoint) as channel:
                             stub = contracts.RobonixSystemExecutorExecuteStub(channel)

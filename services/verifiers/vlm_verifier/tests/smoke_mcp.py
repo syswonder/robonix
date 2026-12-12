@@ -26,6 +26,7 @@ from mcp.client.streamable_http import streamablehttp_client
 from PIL import Image as PillowImage
 from rclpy.context import Context
 from rclpy.executors import SingleThreadedExecutor
+from robonix_api.ros import RosBackend
 from sensor_msgs.msg import Image
 
 from vlm_verifier import camera
@@ -148,12 +149,19 @@ async def main():
 
     def connect(**kwargs):
         assert kwargs["provider_id"] in ("wrist", "head")
-        channel = Mock(endpoint="/verifier_test/rgb" if kwargs["provider_id"] == "wrist" else "/verifier_test/head_rgb")
+        topic = "/verifier_test/rgb" if kwargs["provider_id"] == "wrist" else "/verifier_test/head_rgb"
+        channel = Mock()
+
+        def subscribe(callback, *, qos):
+            subscription = node.create_subscription(Image, topic, callback, qos)
+            channel.close.side_effect = lambda: node.destroy_subscription(subscription)
+
+        channel.subscribe.side_effect = subscribe
         channels.append(channel)
         return channel
 
     atlas.find_capability.side_effect = find
-    atlas.connect_capability.side_effect = connect
+    atlas.connect_channel.side_effect = connect
     sock = socket.socket()
     sock.bind(("127.0.0.1", 0))
     port = sock.getsockname()[1]
@@ -243,6 +251,7 @@ async def main():
                     assert all(channel.close.call_count == 1 for channel in channels)
     finally:
         entry.shutdown()
+        RosBackend.get().shutdown()
         server.should_exit = True
         await server_task
         sock.close()

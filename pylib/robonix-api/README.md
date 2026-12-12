@@ -161,7 +161,7 @@ with ATLAS.connect_channel(
 | `provider.connect_channel(provider, contract_id, transport)` | Accept a discovered capability or provider record; use this instance's ID as the consumer. |
 | `channel.call(request, *, timeout=None)` | Submit one RPC execution; gRPC streaming calls take or return iterators. |
 | `channel.publish(message)` | Publish repeatedly to a ROS 2 `topic_in`. |
-| `channel.subscribe(callback)` | Subscribe once to a ROS 2 `topic_out`. |
+| `channel.subscribe(callback, *, qos=None)` | Subscribe once to a ROS 2 `topic_out`. The default uses the provider's QoS. Pass a ROS 2 QoS profile to override it. |
 | `channel.status(*, timeout=30.0)` / `channel.cancel(*, timeout=30.0)` | Query or cancel an async execution using its `run_id`. |
 | `channel.close(*, timeout=5.0)` / `with channel:` | Close communication and release the allocation after confirming termination; failed close raises and retains the handle. |
 | `ATLAS.get_channel(channel_id)` | Recover a retained Channel, or return `None` if absent. |
@@ -174,6 +174,11 @@ calls. A local timeout can leave the first RPC active until it finishes.
 response, subject to the streaming forms below. These methods are synchronous;
 asyncio callers should use a worker thread. MCP sessions share a client-owned
 event loop and connect directly to providers without shell proxy settings.
+
+Python gRPC channels accept up to 4 MiB per incoming message by default.
+For uncompressed 1080p `rgb8` camera frames, set
+`ROBONIX_GRPC_MAX_RECEIVE_MESSAGE_BYTES=8388608` in the consumer process
+before opening the channel. The value is a byte count from 1 to 2147483647.
 
 An async capability allows one active execution per Channel. Start another
 after `status()` confirms that the current one reached a terminal state.
