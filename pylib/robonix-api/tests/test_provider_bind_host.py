@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MulanPSL-2.0
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 from pathlib import Path
@@ -14,6 +15,7 @@ from unittest import mock
 
 import grpc
 import uvicorn
+from anyio.from_thread import start_blocking_portal
 
 from robonix_api import capability
 from robonix_api.atlas import _Atlas
@@ -23,6 +25,7 @@ from robonix_api.capability import (
     mcp_loopback_allowed_hosts,
     provider_bind_host,
 )
+from robonix_api.channel_mcp import _invoke, _session
 from robonix_api.lifecycle import (
     CMD_SHUTDOWN,
     SHARED_DRIVER_CONTRACT_ID,
@@ -242,6 +245,61 @@ class McpServerLifecycleTest(unittest.TestCase):
                 socket.create_connection(("127.0.0.1", port), timeout=2)
 
             provider._teardown()
+
+    def test_teardown_cancels_a_pending_mcp_tool(self) -> None:
+        with tempfile.TemporaryDirectory() as directory, mock.patch.dict(
+            os.environ, {"ROBONIX_PROVIDER_BIND_HOST": "127.0.0.1"}, clear=True
+        ):
+            provider = _mcp_provider(directory, "drain")
+            started = threading.Event()
+            cancelled = threading.Event()
+
+            @provider.mcp("robonix/service/drain/slow")
+            async def slow(request: _Ping) -> None:
+                started.set()
+                try:
+                    await asyncio.Event().wait()
+                except asyncio.CancelledError:
+                    cancelled.set()
+                    raise
+
+            provider._start_mcp_server()
+            self.addCleanup(provider._teardown)
+            thread = provider._mcp_server_thread
+            with start_blocking_portal() as portal, portal.wrap_async_context_manager(
+                _session(provider.mcp_endpoint, timeout=5)
+            ) as session:
+                call = portal.start_task_soon(_invoke, session, "slow", {}, 10)
+                try:
+                    self.assertTrue(started.wait(5))
+                    provider._teardown()
+                    self.assertTrue(cancelled.is_set())
+                    self.assertFalse(thread.is_alive())
+                finally:
+                    call.cancel()
+
+    def test_teardown_keeps_mcp_handles_until_the_thread_exits(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            provider = _mcp_provider(directory, "retry")
+            server = provider._mcp_server = mock.Mock()
+            thread = provider._mcp_server_thread = mock.Mock()
+            sock = provider._mcp_socket = mock.Mock()
+            thread.is_alive.side_effect = [True, False]
+
+            provider._teardown()
+            with self.assertRaisesRegex(RuntimeError, "still needs teardown"):
+                provider._start_mcp_server()
+            self.assertIs(provider._mcp_server, server)
+            self.assertIs(provider._mcp_server_thread, thread)
+            self.assertIs(provider._mcp_socket, sock)
+            sock.close.assert_not_called()
+
+            provider._teardown()
+            self.assertEqual(thread.join.call_count, 2)
+            sock.close.assert_called_once()
+            self.assertIsNone(provider._mcp_server)
+            self.assertIsNone(provider._mcp_server_thread)
+            self.assertIsNone(provider._mcp_socket)
 
     def test_driver_shutdown_stops_the_mcp_server(self) -> None:
         with tempfile.TemporaryDirectory() as directory, mock.patch.dict(

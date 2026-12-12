@@ -66,6 +66,8 @@ log = logging.getLogger("robonix_api.capability")
 _INSTANCE_NAME_ENV = "RBNX_INSTANCE_NAME"
 
 _MCP_START_TIMEOUT_S = 10.0
+# Leave time for cancellation and FastMCP cleanup before the join times out.
+_MCP_DRAIN_TIMEOUT_S = 2
 _MCP_STOP_TIMEOUT_S = 5.0
 
 
@@ -921,6 +923,9 @@ class _ProviderBase:
         import socket
         import uvicorn
 
+        if self._mcp_server_thread is not None:
+            raise RuntimeError(f"[{self.id}] previous MCP server still needs teardown")
+
         s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         # Keep the bound socket open and hand it directly to uvicorn so no
         # other provider can claim this port before uvicorn starts listening.
@@ -937,6 +942,7 @@ class _ProviderBase:
             host=self._bind_host,
             port=self._mcp_port,
             log_level="warning",
+            timeout_graceful_shutdown=_MCP_DRAIN_TIMEOUT_S,
         )
         server = uvicorn.Server(cfg)
         start_error: list[BaseException] = []
@@ -978,19 +984,20 @@ class _ProviderBase:
         server = self._mcp_server
         thread = self._mcp_server_thread
         sock = self._mcp_socket
-        self._mcp_server = None
-        self._mcp_server_thread = None
-        self._mcp_socket = None
         if server is not None:
             server.should_exit = True
         if thread is not None:
             thread.join(_MCP_STOP_TIMEOUT_S)
             if thread.is_alive():
                 log.warning("[%s] MCP server thread did not exit in time", self.id)
+                return
         if sock is not None:
             # uvicorn closes the socket it was handed; this releases the port
             # when startup failed before uvicorn took ownership of it.
             sock.close()
+        self._mcp_server = None
+        self._mcp_server_thread = None
+        self._mcp_socket = None
 
     def _declare_mcp_handlers(self) -> None:
         endpoint = self.mcp_endpoint
