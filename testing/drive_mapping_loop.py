@@ -109,7 +109,7 @@ def main() -> None:
                 contract_id=explore.contract_id, transport="mcp",
             ) as channel:
                 result = channel.call({
-                    "area_hint": "", "timeout_s": 120., "max_speed_m_s": 0.,
+                    "area_hint": "", "timeout_s": 120., "max_speed_m_s": 0.25,
                 }, timeout=30).to_dict()
                 if not result.get("accepted"):
                     raise RuntimeError(f"mapping preparation rejected: {result}")

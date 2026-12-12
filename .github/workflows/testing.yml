@@ -653,6 +653,7 @@ jobs:
               $((28000 + candidate_suffix))
               $((29000 + candidate_suffix))
               $((30000 + candidate_suffix))
+              $((31000 + candidate_suffix))
             )
 
             busy=0
@@ -691,12 +692,13 @@ jobs:
           soma_port=$((28000 + suffix))
           audio_port=$((29000 + suffix))
           chronos_port=$((30000 + suffix))
+          vitals_port=$((31000 + suffix))
           ros_domain_id=$((90 + (suffix % 100)))
           runtime_dir="$RUNNER_TEMP/robonix-ci-${RUN_KEY}"
           rm -rf "$runtime_dir"
           mkdir -p "$runtime_dir"
 
-          echo "run isolation slot: suffix=${suffix} xdisplay=:${xdisplay} ports=${fake_vlm_port},${atlas_port},${executor_port},${pilot_port},${liaison_port},${stream_port},${viewer_port},${mapping_port},${nav2_port},${scene_web_port},${soma_port},${audio_port},${chronos_port} ros_domain_id=${ros_domain_id} runtime_dir=${runtime_dir}"
+          echo "run isolation slot: suffix=${suffix} xdisplay=:${xdisplay} ports=${fake_vlm_port},${atlas_port},${executor_port},${pilot_port},${liaison_port},${stream_port},${viewer_port},${mapping_port},${nav2_port},${scene_web_port},${soma_port},${audio_port},${chronos_port},${vitals_port} ros_domain_id=${ros_domain_id} runtime_dir=${runtime_dir}"
 
           {
             echo "ATLAS_PORT=$atlas_port"
@@ -705,6 +707,7 @@ jobs:
             echo "LIAISON_PORT=$liaison_port"
             # Chronos defaults to 50094, which another run on the host may hold.
             echo "CHRONOS_PORT=$chronos_port"
+            echo "VITALS_PORT=$vitals_port"
             echo "SOMA_PORT=$soma_port"
             # The audio bridge defaults to 60002, which other tenants of a
             # shared runner may hold.
@@ -830,6 +833,9 @@ jobs:
       - name: Validate Executor control-plane isolation
         run: |
           set -euo pipefail
+          export RBNX_TEST_ATLAS_ADDR="$ROBONIX_CI_ATLAS"
+          export RBNX_TEST_EXECUTOR_ADDR="127.0.0.1:$EXECUTOR_PORT"
+          export ROBONIX_SENTINEL_LISTEN="127.0.0.1:0"
           bash scripts/test_executor_cancel_isolation.sh
 
       - name: Start isolated Webots simulator
@@ -1033,6 +1039,7 @@ jobs:
           system.setdefault("executor", {})["listen"] = f"127.0.0.1:{os.environ['EXECUTOR_PORT']}"
           system["executor"]["sentinel_listen"] = "127.0.0.1:0"
           system.setdefault("soma", {})["listen"] = f"127.0.0.1:{os.environ['SOMA_PORT']}"
+          system.setdefault("vitals", {})["listen"] = f"127.0.0.1:{os.environ['VITALS_PORT']}"
           system.setdefault("pilot", {})["listen"] = f"127.0.0.1:{os.environ['PILOT_PORT']}"
           system.setdefault("pilot", {}).setdefault("vlm", {}).update({
               "upstream": os.environ["VLM_BASE_URL"],
@@ -1615,7 +1622,7 @@ jobs:
           docker inspect "$ROBONIX_SIM_CONTAINER" --format '{{.Config.Image}}' \
             >"$RUNNER_TEMP/sim-logs/sim-container-image.txt" 2>&1 || true
           # rbnx caps snapshot at end-of-run for post-mortem.
-          rbnx caps --server "${ROBONIX_CI_ATLAS:-127.0.0.1:50051}" --json >"$RUNNER_TEMP/sim-logs/caps.final.json" 2>&1 || true
+          rbnx caps --server "$ROBONIX_CI_ATLAS" --json >"$RUNNER_TEMP/sim-logs/caps.final.json" 2>&1 || true
 
       - name: Stop run resources
         if: always()
