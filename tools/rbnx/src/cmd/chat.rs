@@ -26,21 +26,68 @@ use ratatui::{
     text::{Line, Span},
     widgets::{Block, Borders, Paragraph, Wrap},
 };
-use robonix_atlas::client::AtlasClient;
+use robonix_atlas::client::{AtlasClient, channel::ChannelContract};
 use robonix_atlas::pb as atlas_pb;
-use robonix_scribe::{info, warn};
+use robonix_scribe::warn;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::io;
+use std::pin::Pin;
 use std::rc::Rc;
-use tokio_stream::StreamExt;
+use tokio_stream::{Stream, StreamExt};
 use uuid::Uuid;
 
+use crate::pb::audio::{
+    ListAudioDevicesRequest, ListAudioDevicesResponse, PrimitiveAudioListDevices,
+    PrimitiveAudioSelectDevice, SelectAudioDeviceRequest,
+};
+use crate::pb::liaison::{
+    StartVoiceSessionRequest, SystemLiaisonSubmit, SystemLiaisonVoice, VoiceEvent,
+};
+use crate::pb::pilot::{PilotEvent, Task};
+
+pub(super) type EventStream<T> = Pin<Box<dyn Stream<Item = Result<T>> + Send + 'static>>;
+
+/// Liaison selected through Atlas for the lifetime of the chat.
+#[derive(Clone)]
+struct Liaison {
+    /// Opens independent Channels for concurrent turns and control calls.
+    client: AtlasClient,
+    /// Routes text and voice to the same Liaison.
+    provider_id: String,
+}
+
+impl Liaison {
+    async fn submit<F: Future<Output = Result<()>>>(
+        &self,
+        task: Task,
+        handle: impl FnOnce(EventStream<PilotEvent>) -> F,
+    ) -> Result<()> {
+        super::with_channel::<SystemLiaisonSubmit, _, _>(
+            &self.client,
+            CONSUMER_ID,
+            &self.provider_id,
+            async |channel| handle(channel.call(task).await?).await,
+        )
+        .await
+    }
+
+    async fn voice<F: Future<Output = Result<()>>>(
+        &self,
+        request: StartVoiceSessionRequest,
+        handle: impl FnOnce(EventStream<VoiceEvent>) -> F,
+    ) -> Result<()> {
+        super::with_channel::<SystemLiaisonVoice, _, _>(
+            &self.client,
+            CONSUMER_ID,
+            &self.provider_id,
+            async |channel| handle(channel.call(request).await?).await,
+        )
+        .await
+    }
+}
+
 const CONSUMER_ID: &str = "rbnx-cli/chat";
-// Liaison was split into two contracts (submit + voice). chat only needs
-// to find one of them in atlas to know liaison is up; submit is the
-// always-present one (voice is optional / mode-gated), so wait on it.
-pub(super) const LIAISON_CONTRACT_ID: &str = "robonix/system/liaison/submit";
 
 /// Atlas contract ids for the audio primitives that have user-visible
 /// device choices on a multi-provider host (e.g. local ALSA driver vs
@@ -346,8 +393,6 @@ fn forest_node_lines(
     }
 }
 
-const DEFAULT_LIAISON_FALLBACK: &str = "http://127.0.0.1:50081";
-
 /// Persisted user choices for `rbnx chat`, written to ~/.robonix/chat.yaml.
 ///
 /// Two layers per audio side:
@@ -396,26 +441,7 @@ pub async fn execute(server: &str) -> Result<()> {
     let atlas_endpoint = super::canonical_endpoint(server);
     let login = super::auth::resolve(&atlas_endpoint, true).await?;
 
-    let liaison_endpoint = if let Ok(ep) = std::env::var("ROBONIX_LIAISON_ENDPOINT") {
-        info!("using ROBONIX_LIAISON_ENDPOINT={ep}");
-        if ep.starts_with("http") {
-            ep
-        } else {
-            format!("http://{ep}")
-        }
-    } else {
-        match discover_liaison(&atlas_endpoint, !login.session_token.is_empty()).await {
-            Ok(endpoint) => endpoint,
-            Err(error) if !login.session_token.is_empty() => return Err(error),
-            Err(e) => {
-                warn!(
-                    "liaison discovery timed out ({e:#}), falling back to {DEFAULT_LIAISON_FALLBACK}"
-                );
-                DEFAULT_LIAISON_FALLBACK.to_string()
-            }
-        }
-    };
-    let liaison_endpoint = super::canonical_endpoint(&liaison_endpoint);
+    let liaison = discover_liaison(&atlas_endpoint, !login.session_token.is_empty()).await?;
 
     let mut stdout = io::stdout();
     stdout.execute(EnterAlternateScreen)?;
@@ -442,7 +468,7 @@ pub async fn execute(server: &str) -> Result<()> {
     let result = run_tui(
         &mut terminal,
         &atlas_endpoint,
-        &liaison_endpoint,
+        &liaison,
         login,
         chat_cfg,
         &audio_warnings,
@@ -456,7 +482,7 @@ pub async fn execute(server: &str) -> Result<()> {
 }
 
 /// Try to discover Liaison via Atlas, retrying for up to `timeout_secs`.
-async fn discover_liaison(atlas_endpoint: &str, authenticated: bool) -> Result<String> {
+async fn discover_liaison(atlas_endpoint: &str, authenticated: bool) -> Result<Liaison> {
     const RETRY_INTERVAL_MS: u64 = 2_000;
     const TIMEOUT_SECS: u64 = 60;
 
@@ -485,7 +511,7 @@ pub(super) async fn liaison_provider(
     authenticated: bool,
 ) -> Result<Option<String>> {
     let providers = atlas
-        .flatten_capabilities(LIAISON_CONTRACT_ID, "", atlas_pb::Transport::Grpc)
+        .flatten_capabilities(SystemLiaisonSubmit::ID, "", atlas_pb::Transport::Grpc)
         .await?;
     Ok(providers
         .into_iter()
@@ -493,21 +519,15 @@ pub(super) async fn liaison_provider(
         .map(|provider| provider.provider_id))
 }
 
-async fn try_discover_once(atlas_endpoint: &str, authenticated: bool) -> Result<String> {
-    let mut atlas = AtlasClient::connect(atlas_endpoint).await?;
-    let provider = liaison_provider(&mut atlas, authenticated)
+async fn try_discover_once(atlas_endpoint: &str, authenticated: bool) -> Result<Liaison> {
+    let mut client = AtlasClient::connect(atlas_endpoint).await?;
+    let provider_id = liaison_provider(&mut client, authenticated)
         .await?
         .context("Liaison is unavailable")?;
-    let (_, endpoint, _) = atlas
-        .connect_capability(
-            CONSUMER_ID,
-            &provider,
-            LIAISON_CONTRACT_ID,
-            atlas_pb::Transport::Grpc,
-        )
-        .await?;
-    anyhow::ensure!(!endpoint.is_empty(), "Liaison has no endpoint");
-    Ok(super::canonical_endpoint(&endpoint))
+    Ok(Liaison {
+        client,
+        provider_id,
+    })
 }
 
 // ── Audio-device first-run picker ───────────────────────────────────────────
@@ -747,65 +767,14 @@ async fn pick_device_for_cap(
     saved_device_id: Option<&str>,
     mode: PickMode,
 ) -> Result<String> {
-    use crate::pb::contracts::robonix_primitive_audio_list_devices_client::RobonixPrimitiveAudioListDevicesClient;
-
-    const LIST_CONTRACT: &str = "robonix/primitive/audio/list_devices";
-    // Reconfigure mode shows visible feedback for every silent path
-    // below; FirstRun stays quiet so a missing list_devices contract
-    // doesn't litter chat history with a non-actionable message.
-    let reconf = matches!(mode, PickMode::Reconfigure);
-
-    let endpoint = match atlas
-        .connect_capability(
-            CONSUMER_ID,
-            provider_id,
-            LIST_CONTRACT,
-            atlas_pb::Transport::Grpc,
-        )
-        .await
-    {
-        Ok((_, ep, _)) => {
-            if ep.starts_with("http") {
-                ep
-            } else {
-                format!("http://{ep}")
-            }
-        }
-        Err(_) => {
-            if reconf {
+    let resp = match list_audio_devices(atlas, provider_id).await {
+        Ok(response) => response,
+        Err(error) => {
+            if matches!(mode, PickMode::Reconfigure) {
                 flash_picker_message(
                     terminal,
-                    &format!(
-                        "{provider_id} doesn't expose list_devices — \
-                         using OS default device. Rebuild the package \
-                         (bash scripts/build.sh) to pick up the new contract."
-                    ),
+                    &format!("ListAudioDevices on {provider_id}: {error}"),
                 )?;
-            }
-            return Ok(String::new());
-        }
-    };
-
-    let mut client = match RobonixPrimitiveAudioListDevicesClient::connect(endpoint.clone()).await {
-        Ok(c) => c,
-        Err(e) => {
-            if reconf {
-                flash_picker_message(
-                    terminal,
-                    &format!("connect list_devices on {provider_id}: {e}"),
-                )?;
-            }
-            return Ok(String::new());
-        }
-    };
-    let resp = match client
-        .list_audio_devices(crate::pb::audio::ListAudioDevicesRequest {})
-        .await
-    {
-        Ok(r) => r.into_inner(),
-        Err(e) => {
-            if reconf {
-                flash_picker_message(terminal, &format!("ListAudioDevices on {provider_id}: {e}"))?;
             }
             return Ok(String::new());
         }
@@ -817,7 +786,7 @@ async fn pick_device_for_cap(
         .filter(|d| d.kind == kind || d.kind == "duplex")
         .collect();
     if usable.is_empty() {
-        if reconf {
+        if matches!(mode, PickMode::Reconfigure) {
             flash_picker_message(
                 terminal,
                 &format!("{provider_id} reports no {kind} devices — using OS default"),
@@ -862,30 +831,20 @@ async fn call_select_device(
     kind: &str,
     device_id: &str,
 ) -> Result<()> {
-    use crate::pb::contracts::robonix_primitive_audio_select_device_client::RobonixPrimitiveAudioSelectDeviceClient;
-    const SELECT_CONTRACT: &str = "robonix/primitive/audio/select_device";
-
-    let (_, ep, _) = atlas
-        .connect_capability(
-            CONSUMER_ID,
-            provider_id,
-            SELECT_CONTRACT,
-            atlas_pb::Transport::Grpc,
-        )
-        .await?;
-    let endpoint = if ep.starts_with("http") {
-        ep
-    } else {
-        format!("http://{ep}")
-    };
-    let mut client = RobonixPrimitiveAudioSelectDeviceClient::connect(endpoint).await?;
-    let resp = client
-        .select_audio_device(crate::pb::audio::SelectAudioDeviceRequest {
-            kind: kind.to_string(),
-            id: device_id.to_string(),
-        })
-        .await?
-        .into_inner();
+    let resp = super::with_channel::<PrimitiveAudioSelectDevice, _, _>(
+        atlas,
+        CONSUMER_ID,
+        provider_id,
+        |channel| async move {
+            channel
+                .call(SelectAudioDeviceRequest {
+                    kind: kind.to_string(),
+                    id: device_id.to_string(),
+                })
+                .await
+        },
+    )
+    .await?;
     if !resp.ok {
         anyhow::bail!("impl rejected: {}", resp.error);
     }
@@ -1044,39 +1003,29 @@ struct AudioSettingsPage {
     status: String,
 }
 
+async fn list_audio_devices(
+    atlas: &AtlasClient,
+    provider_id: &str,
+) -> Result<ListAudioDevicesResponse> {
+    super::with_channel::<PrimitiveAudioListDevices, _, _>(
+        atlas,
+        CONSUMER_ID,
+        provider_id,
+        async |channel| channel.call(ListAudioDevicesRequest {}).await,
+    )
+    .await
+}
+
 async fn fetch_devices_filtered(
     atlas: &mut AtlasClient,
     provider_id: &str,
     kind: &str,
 ) -> Vec<crate::pb::audio::AudioDevice> {
-    use crate::pb::contracts::robonix_primitive_audio_list_devices_client::RobonixPrimitiveAudioListDevicesClient;
-    const LIST_CONTRACT: &str = "robonix/primitive/audio/list_devices";
     if provider_id.is_empty() {
         return Vec::new();
     }
-    let endpoint = match atlas
-        .connect_capability(
-            CONSUMER_ID,
-            provider_id,
-            LIST_CONTRACT,
-            atlas_pb::Transport::Grpc,
-        )
-        .await
-    {
-        Ok((_, ep, _)) if ep.starts_with("http") => ep,
-        Ok((_, ep, _)) => format!("http://{ep}"),
-        Err(_) => return Vec::new(),
-    };
-    let mut client = match RobonixPrimitiveAudioListDevicesClient::connect(endpoint).await {
-        Ok(c) => c,
-        Err(_) => return Vec::new(),
-    };
-    let resp = match client
-        .list_audio_devices(crate::pb::audio::ListAudioDevicesRequest {})
-        .await
-    {
-        Ok(r) => r.into_inner(),
-        Err(_) => return Vec::new(),
+    let Ok(resp) = list_audio_devices(atlas, provider_id).await else {
+        return Vec::new();
     };
     resp.devices
         .into_iter()
@@ -1561,7 +1510,7 @@ fn flash_picker_message(
 async fn run_tui(
     terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
     atlas_endpoint: &str,
-    liaison_endpoint: &str,
+    liaison: &Liaison,
     login: super::auth::Session,
     mut chat_cfg: ChatConfig,
     audio_warnings: &[String],
@@ -1575,9 +1524,9 @@ async fn run_tui(
     initial.push(ChatMessage {
         role: Role::Status,
         text: format!(
-            "Connected to Liaison at {liaison_endpoint} as {}. \
+            "Connected to Liaison {} as {}. \
              Enter = send · F2 = voice (auto end on silence) · Ctrl+A = audio settings · Esc = abort turn · Ctrl+C = quit.",
-            username
+            liaison.provider_id, username
         ),
     });
     for w in audio_warnings {
@@ -1607,8 +1556,7 @@ async fn run_tui(
             && let Event::Key(key) = event::read()?
         {
             if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
-                let _ = notify_session_end(liaison_endpoint, &session_id, &user_id, &session_token)
-                    .await;
+                let _ = notify_session_end(liaison, &session_id, &user_id, &session_token).await;
                 break;
             }
 
@@ -1658,7 +1606,7 @@ async fn run_tui(
                     busy,
                 )?;
                 if let Err(e) = run_voice_session_with_esc_abort(
-                    liaison_endpoint,
+                    liaison,
                     &session_id,
                     &user_id,
                     &session_token,
@@ -1697,13 +1645,8 @@ async fn run_tui(
                         continue;
                     }
                     if msg == "quit" || msg == "exit" {
-                        let _ = notify_session_end(
-                            liaison_endpoint,
-                            &session_id,
-                            &user_id,
-                            &session_token,
-                        )
-                        .await;
+                        let _ = notify_session_end(liaison, &session_id, &user_id, &session_token)
+                            .await;
                         break;
                     }
                     messages.borrow_mut().push(ChatMessage {
@@ -1723,7 +1666,7 @@ async fn run_tui(
                     )?;
 
                     match run_text_intent_with_esc_abort(
-                        liaison_endpoint,
+                        liaison,
                         &session_id,
                         &user_id,
                         &session_token,
@@ -1824,49 +1767,38 @@ fn build_control_task(
 }
 
 async fn notify_session_end(
-    liaison_endpoint: &str,
+    liaison: &Liaison,
     session_id: &str,
     user_id: &str,
     session_token: &str,
 ) -> Result<()> {
-    use crate::pb::contracts::robonix_system_liaison_submit_client::RobonixSystemLiaisonSubmitClient;
-
-    let mut client = RobonixSystemLiaisonSubmitClient::connect(liaison_endpoint.to_string())
-        .await
-        .context("failed to connect to Liaison for session_end")?;
-
     let task = build_control_task(
         session_id,
         user_id,
         session_token,
         r#"{"session_end":true}"#,
     );
-    let mut stream = client
-        .submit_task(tonic::Request::new(task))
+    liaison
+        .submit(task, drain)
         .await
-        .context("Liaison Stream session_end failed")?
-        .into_inner();
-    while stream.next().await.is_some() {}
-    Ok(())
+        .context("Liaison session_end failed")
 }
 
 async fn abort_session(
-    liaison_endpoint: &str,
+    liaison: &Liaison,
     session_id: &str,
     user_id: &str,
     session_token: &str,
 ) -> Result<()> {
-    use crate::pb::contracts::robonix_system_liaison_submit_client::RobonixSystemLiaisonSubmitClient;
-
-    let mut client = RobonixSystemLiaisonSubmitClient::connect(liaison_endpoint.to_string())
-        .await
-        .context("failed to connect to Liaison for abort_turn")?;
-
     let task = build_control_task(session_id, user_id, session_token, r#"{"abort_turn":true}"#);
-    let _ = client
-        .submit_task(tonic::Request::new(task))
+    liaison
+        .submit(task, |_| async { Ok(()) })
         .await
-        .context("Liaison abort_turn Stream failed")?;
+        .context("Liaison abort_turn failed")
+}
+
+async fn drain<T>(mut stream: EventStream<T>) -> Result<()> {
+    while stream.next().await.is_some() {}
     Ok(())
 }
 
@@ -1876,15 +1808,13 @@ async fn abort_session(
 /// here (the per-segment playback rides the main turn's stream); we just drain
 /// this session's events on a spawned task.
 fn spawn_voice_steer(
-    liaison_endpoint: &str,
+    liaison: &Liaison,
     session_id: &str,
     user_id: &str,
     session_token: &str,
     chat_cfg: &ChatConfig,
 ) {
-    use crate::pb::contracts::robonix_system_liaison_voice_client::RobonixSystemLiaisonVoiceClient;
-    use crate::pb::liaison::StartVoiceSessionRequest;
-    let ep = liaison_endpoint.to_string();
+    let liaison = liaison.clone();
     let req = StartVoiceSessionRequest {
         session_id: session_id.to_string(),
         client_user_id: user_id.to_string(),
@@ -1903,12 +1833,7 @@ fn spawn_voice_steer(
         session_token: session_token.to_string(),
     };
     tokio::spawn(async move {
-        if let Ok(mut client) = RobonixSystemLiaisonVoiceClient::connect(ep).await
-            && let Ok(resp) = client.start_voice_session(tonic::Request::new(req)).await
-        {
-            let mut s = resp.into_inner();
-            while s.next().await.is_some() {}
-        }
+        let _ = liaison.voice(req, drain).await;
     });
 }
 
@@ -1916,7 +1841,7 @@ fn spawn_voice_steer(
 
 #[allow(clippy::too_many_arguments)]
 async fn run_text_intent_with_esc_abort(
-    liaison_endpoint: &str,
+    liaison: &Liaison,
     session_id: &str,
     user_id: &str,
     session_token: &str,
@@ -1928,16 +1853,13 @@ async fn run_text_intent_with_esc_abort(
     scroll: &mut u16,
 ) -> Result<()> {
     use crate::pb::pilot::PilotEvent;
-    use tonic::Status;
-
-    let (tx, mut rx) = tokio::sync::mpsc::channel::<Result<PilotEvent, Status>>(64);
-    let liaison_ep = liaison_endpoint.to_string();
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<Result<PilotEvent>>(64);
     let task = build_text_task(session_id, user_id, session_token, user_msg);
 
     // Steers forward into the same channel; the turn ends when the first
     // message's stream and every steer's stream have closed.
     let steers = tx.downgrade();
-    tokio::spawn(forward_submit(liaison_ep.clone(), task, tx));
+    tokio::spawn(forward_submit(liaison.clone(), task, tx));
 
     // Mid-task input: the user can keep typing while the turn runs. Enter sends
     // the text as a steer (a new Task on the same session); pilot routes it to
@@ -1972,7 +1894,7 @@ async fn run_text_intent_with_esc_abort(
                         match key.code {
                             KeyCode::Esc => {
                                 let _ = abort_session(
-                                    liaison_endpoint,
+                                    liaison,
                                     session_id,
                                     user_id,
                                     session_token,
@@ -1997,7 +1919,7 @@ async fn run_text_intent_with_esc_abort(
                                     // does for it: read it here, never block on it.
                                     if let Some(tx) = steers.upgrade() {
                                         let task = build_text_task(session_id, user_id, session_token, &steer);
-                                        tokio::spawn(forward_submit(liaison_ep.clone(), task, tx));
+                                        tokio::spawn(forward_submit(liaison.clone(), task, tx));
                                     }
                                     *scroll = 0;
                                     draw(terminal, &messages.borrow(), &forest.borrow(), &steer_input, *scroll, true)?;
@@ -2030,63 +1952,50 @@ async fn run_text_intent_with_esc_abort(
 
 /// Submit a task to Liaison and forward its event stream into `tx`.
 async fn forward_submit(
-    liaison_ep: String,
-    task: crate::pb::pilot::Task,
-    tx: tokio::sync::mpsc::Sender<Result<crate::pb::pilot::PilotEvent, tonic::Status>>,
+    liaison: Liaison,
+    task: Task,
+    tx: tokio::sync::mpsc::Sender<Result<PilotEvent>>,
 ) {
-    use crate::pb::contracts::robonix_system_liaison_submit_client::RobonixSystemLiaisonSubmitClient;
-    let mut client = match RobonixSystemLiaisonSubmitClient::connect(liaison_ep).await {
-        Ok(c) => c,
-        Err(e) => {
-            let _ = tx
-                .send(Err(tonic::Status::unavailable(e.to_string())))
-                .await;
-            return;
-        }
-    };
-    let mut stream = match client.submit_task(tonic::Request::new(task)).await {
-        Ok(r) => r.into_inner(),
-        Err(e) => {
-            let _ = tx.send(Err(e)).await;
-            return;
-        }
-    };
+    if let Err(error) = liaison
+        .submit(task, |stream| forward_events(stream, &tx))
+        .await
+    {
+        let _ = tx.send(Err(error)).await;
+    }
+}
+
+async fn forward_events<T>(
+    mut stream: EventStream<T>,
+    tx: &tokio::sync::mpsc::Sender<Result<T>>,
+) -> Result<()> {
     while let Some(item) = stream.next().await {
         if tx.send(item).await.is_err() {
             break;
         }
     }
+    Ok(())
 }
 
-/// Submit `text` as a mid-task steer on an already-running session. Pilot routes
-/// it to the live turn's steer queue and returns an empty stream, which we drain.
+/// Submit `text` as a mid-task steer and drain the resulting stream.
 async fn send_steer(
-    liaison_endpoint: &str,
+    liaison: &Liaison,
     session_id: &str,
     user_id: &str,
     session_token: &str,
     text: &str,
 ) -> Result<()> {
-    use crate::pb::contracts::robonix_system_liaison_submit_client::RobonixSystemLiaisonSubmitClient;
-
-    let mut client = RobonixSystemLiaisonSubmitClient::connect(liaison_endpoint.to_string())
-        .await
-        .context("failed to connect to Liaison for steer")?;
     let task = build_text_task(session_id, user_id, session_token, text);
-    let mut stream = client
-        .submit_task(tonic::Request::new(task))
+    liaison
+        .submit(task, drain)
         .await
-        .context("Liaison steer submit failed")?
-        .into_inner();
-    while stream.next().await.is_some() {}
-    Ok(())
+        .context("Liaison steer submit failed")
 }
 
 // ── Voice turn ───────────────────────────────────────────────────────────────
 
 #[allow(clippy::too_many_arguments)]
 async fn run_voice_session_with_esc_abort(
-    liaison_endpoint: &str,
+    liaison: &Liaison,
     session_id: &str,
     user_id: &str,
     session_token: &str,
@@ -2097,10 +2006,6 @@ async fn run_voice_session_with_esc_abort(
     scroll: &mut u16,
     chat_cfg: &ChatConfig,
 ) -> Result<()> {
-    use crate::pb::contracts::robonix_system_liaison_voice_client::RobonixSystemLiaisonVoiceClient;
-    use crate::pb::liaison::{StartVoiceSessionRequest, VoiceEvent};
-    use tonic::Status;
-
     let req = StartVoiceSessionRequest {
         session_id: session_id.to_string(),
         client_user_id: user_id.to_string(),
@@ -2119,29 +2024,14 @@ async fn run_voice_session_with_esc_abort(
         session_token: session_token.to_string(),
     };
 
-    let (tx, mut rx) = tokio::sync::mpsc::channel::<Result<VoiceEvent, Status>>(64);
-    let liaison_ep = liaison_endpoint.to_string();
-
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<Result<VoiceEvent>>(64);
+    let voice_liaison = liaison.clone();
     let _stream_task = tokio::spawn(async move {
-        let mut client = match RobonixSystemLiaisonVoiceClient::connect(liaison_ep.clone()).await {
-            Ok(c) => c,
-            Err(e) => {
-                let _ = tx.send(Err(Status::unavailable(e.to_string()))).await;
-                return;
-            }
-        };
-        let stream = match client.start_voice_session(tonic::Request::new(req)).await {
-            Ok(r) => r.into_inner(),
-            Err(e) => {
-                let _ = tx.send(Err(e)).await;
-                return;
-            }
-        };
-        let mut stream = stream;
-        while let Some(item) = stream.next().await {
-            if tx.send(item).await.is_err() {
-                break;
-            }
+        if let Err(error) = voice_liaison
+            .voice(req, |stream| forward_events(stream, &tx))
+            .await
+        {
+            let _ = tx.send(Err(error)).await;
         }
     });
 
@@ -2182,7 +2072,7 @@ async fn run_voice_session_with_esc_abort(
                                 text: "Ctrl+V — voice steer: speak your addition…".to_string(),
                             });
                             spawn_voice_steer(
-                                liaison_endpoint,
+                                liaison,
                                 session_id,
                                 user_id,
                                 session_token,
@@ -2193,7 +2083,7 @@ async fn run_voice_session_with_esc_abort(
                             match key.code {
                                 KeyCode::Esc => {
                                     let _ = abort_session(
-                                        liaison_endpoint,
+                                        liaison,
                                         session_id,
                                         user_id,
                                         session_token,
@@ -2215,7 +2105,7 @@ async fn run_voice_session_with_esc_abort(
                                         });
                                         if let Err(e) =
                                             send_steer(
-                                                liaison_endpoint,
+                                                liaison,
                                                 session_id,
                                                 user_id,
                                                 session_token,

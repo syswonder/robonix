@@ -8,13 +8,10 @@ service.py flushes derived objects when it changes.
 """
 from __future__ import annotations
 
-import logging
 import re
-import time
+import threading
 from dataclasses import dataclass
 from typing import Optional
-
-log = logging.getLogger("scene.map_binding")
 
 # Every map_id-partitioned store keys on this one rule. Unsafe in a directory
 # name or URL segment: control characters, path separators and the set
@@ -64,58 +61,20 @@ def choose_map_binding(
     return MapBinding(map_id="default", source="default")
 
 
-def read_latched_lifecycle(topic: str, timeout_s: float) -> Optional[dict]:
-    """One read of the latched MapLifecycle sample, on a private rclpy
-    context so the hub's later rclpy.init() does not clash. None on timeout
-    or when rclpy / the ros2_idl overlay is missing."""
-    try:
-        import rclpy  # type: ignore
-        from rclpy.executors import SingleThreadedExecutor  # type: ignore
-        from rclpy.qos import (  # type: ignore
-            DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy,
-        )
-        from map.msg import MapLifecycle  # type: ignore  # ros2_idl overlay
-    except ImportError as e:
-        log.warning(
-            "[scene] lifecycle probe unavailable (%s) — falling back to "
-            "static map binding (is the ros2_idl overlay built + sourced?)", e,
-        )
-        return None
+def read_latched_lifecycle(channel, timeout_s: float) -> Optional[dict]:
+    """Read the first latched map lifecycle message from an open Channel."""
+    ready = threading.Event()
+    sample = None
 
-    ctx = None
-    try:
-        # Inside the guard: a broken RMW env must degrade, not stop startup.
-        ctx = rclpy.Context()
-        rclpy.init(context=ctx, args=None)
-        node = rclpy.create_node("scene_map_binding_probe", context=ctx)
-        executor = SingleThreadedExecutor(context=ctx)
-        executor.add_node(node)
-        got: list = []
-        qos = QoSProfile(
-            reliability=ReliabilityPolicy.RELIABLE,
-            # Latched: a late probe still gets the sample.
-            durability=DurabilityPolicy.TRANSIENT_LOCAL,
-            history=HistoryPolicy.KEEP_LAST,
-            depth=1,
-        )
-        node.create_subscription(MapLifecycle, topic, got.append, qos)
-        deadline = time.monotonic() + timeout_s
-        while not got and time.monotonic() < deadline:
-            executor.spin_once(timeout_sec=0.2)
-        if not got:
-            return None
-        msg = got[0]
-        return {
-            "map_id": str(msg.map_id),
-            "mode": str(msg.mode),
-            "generation": int(msg.generation),
-        }
-    except Exception as e:  # noqa: BLE001
-        log.warning("[scene] lifecycle probe failed: %s", e)
-        return None
-    finally:
-        if ctx is not None:
-            try:
-                rclpy.shutdown(context=ctx)
-            except Exception:  # noqa: BLE001
-                pass
+    def receive(msg):
+        nonlocal sample
+        if not ready.is_set():
+            sample = {
+                "map_id": str(msg.map_id),
+                "mode": str(msg.mode),
+                "generation": int(msg.generation),
+            }
+            ready.set()
+
+    channel.subscribe(receive, qos="latched")
+    return sample if ready.wait(timeout_s) else None

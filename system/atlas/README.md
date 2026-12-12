@@ -89,6 +89,9 @@ let response = channel.call(pb::map::GetModeRequest {}).await?;
 channel.close().await?;
 ```
 
+Channels accept the fully qualified protobuf service name and the matching
+short name for a generated Robonix contract.
+
 All four gRPC forms use `call`: unary takes and returns a message; server
 streaming returns a stream; client streaming takes a boxed request stream;
 bidirectional streaming takes and returns streams. Output streams yield

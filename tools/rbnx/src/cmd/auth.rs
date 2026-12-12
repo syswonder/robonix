@@ -6,44 +6,35 @@ use std::path::Path;
 
 use anyhow::{Context, Result};
 use crossterm::event::{self, Event, KeyCode, KeyModifiers};
-use robonix_atlas::client::{self as atlas_client, AtlasClient};
+use robonix_atlas::client::{AtlasClient, channel::ChannelContract};
 use robonix_atlas::pb as atlas_pb;
 use serde::{Deserialize, Serialize};
-use tonic::{Code, Request};
+use tonic::Code;
 
-use crate::pb::contracts::robonix_system_keystone_change_password_client::RobonixSystemKeystoneChangePasswordClient;
-use crate::pb::contracts::robonix_system_keystone_get_profile_client::RobonixSystemKeystoneGetProfileClient;
-use crate::pb::contracts::robonix_system_keystone_login_client::RobonixSystemKeystoneLoginClient;
-use crate::pb::contracts::robonix_system_keystone_logout_client::RobonixSystemKeystoneLogoutClient;
 use crate::pb::keystone::{
-    ChangePasswordRequest, GetProfileRequest, LoginRequest, LogoutRequest, User,
+    ChangePasswordRequest, GetProfileRequest, LoginRequest, LogoutRequest,
+    SystemKeystoneChangePassword, SystemKeystoneGetProfile, SystemKeystoneLogin,
+    SystemKeystoneLogout, User,
 };
 use robonix_cli::Config;
 
-const LOGIN_CONTRACT: &str = "robonix/system/keystone/login";
-const LOGOUT_CONTRACT: &str = "robonix/system/keystone/logout";
-const GET_PROFILE_CONTRACT: &str = "robonix/system/keystone/get_profile";
-const CHANGE_PASSWORD_CONTRACT: &str = "robonix/system/keystone/change_password";
 const CONSUMER_ID: &str = "rbnx-cli/auth";
 
 fn keystone_provider_id() -> String {
     std::env::var("ROBONIX_KEYSTONE_PROVIDER_ID").unwrap_or_else(|_| "keystone".into())
 }
 
-async fn keystone_rpc<T>(
-    atlas: &mut AtlasClient,
-    contract: &str,
-    invoke: impl AsyncFnOnce(tonic::transport::Channel) -> Result<tonic::Response<T>, tonic::Status>,
-) -> Result<T> {
-    let (id, channel) =
-        atlas_client::connect_to_provider(atlas, CONSUMER_ID, &keystone_provider_id(), contract)
-            .await
-            .with_context(|| format!("locate {contract} through Atlas"))?;
-    let result = invoke(channel).await;
-    if let Err(error) = atlas.disconnect_capability(&id).await {
-        robonix_scribe::warn!("disconnect Keystone channel {id}: {error:#}");
-    }
-    Ok(result?.into_inner())
+async fn keystone_rpc<C: ChannelContract>(
+    atlas: &AtlasClient,
+    request: C::Input,
+) -> Result<C::Output> {
+    super::with_channel::<C, _, _>(
+        atlas,
+        CONSUMER_ID,
+        &keystone_provider_id(),
+        async |channel| channel.call(request).await,
+    )
+    .await
 }
 
 pub struct Session {
@@ -210,14 +201,13 @@ pub async fn login(server: &str, username: Option<String>) -> Result<()> {
     let mut atlas = AtlasClient::connect(&endpoint)
         .await
         .with_context(|| format!("connect to atlas at '{server}'"))?;
-    let response = keystone_rpc(&mut atlas, LOGIN_CONTRACT, async |channel| {
-        RobonixSystemKeystoneLoginClient::new(channel)
-            .login(Request::new(LoginRequest {
-                username: username.trim().to_string(),
-                password: password.clone(),
-            }))
-            .await
-    })
+    let response = keystone_rpc::<SystemKeystoneLogin>(
+        &atlas,
+        LoginRequest {
+            username: username.trim().to_string(),
+            password: password.clone(),
+        },
+    )
     .await
     .context("Keystone login failed")?;
     let user = response
@@ -269,13 +259,12 @@ pub async fn logout(server: &str) -> Result<()> {
 }
 
 async fn logout_with_atlas(atlas: &mut AtlasClient, token: &str) -> Result<()> {
-    keystone_rpc(atlas, LOGOUT_CONTRACT, async |channel| {
-        RobonixSystemKeystoneLogoutClient::new(channel)
-            .logout(Request::new(LogoutRequest {
-                session_token: token.to_string(),
-            }))
-            .await
-    })
+    keystone_rpc::<SystemKeystoneLogout>(
+        atlas,
+        LogoutRequest {
+            session_token: token.to_string(),
+        },
+    )
     .await
     .context("Keystone logout failed")?;
     Ok(())
@@ -305,27 +294,26 @@ async fn revoke_previous_session(
 
 async fn has_keystone(atlas: &mut AtlasClient) -> Result<bool> {
     let providers = atlas
-        .query_capabilities("", LOGIN_CONTRACT, atlas_pb::Transport::Grpc)
+        .query_capabilities("", SystemKeystoneLogin::ID, atlas_pb::Transport::Grpc)
         .await
         .context("query Keystone login capability")?;
     let pinned = keystone_provider_id();
     Ok(providers.iter().any(|provider| {
         provider.id == pinned
             && provider.capabilities.iter().any(|capability| {
-                capability.contract_id == LOGIN_CONTRACT
+                capability.contract_id == SystemKeystoneLogin::ID
                     && capability.transport == atlas_pb::Transport::Grpc as i32
             })
     }))
 }
 
 async fn get_profile(atlas: &mut AtlasClient, token: &str) -> Result<User> {
-    keystone_rpc(atlas, GET_PROFILE_CONTRACT, async |channel| {
-        RobonixSystemKeystoneGetProfileClient::new(channel)
-            .get_profile(Request::new(GetProfileRequest {
-                session_token: token.to_string(),
-            }))
-            .await
-    })
+    keystone_rpc::<SystemKeystoneGetProfile>(
+        atlas,
+        GetProfileRequest {
+            session_token: token.to_string(),
+        },
+    )
     .await
     .context("resolve Keystone login session")?
     .user
@@ -343,15 +331,14 @@ async fn change_required_password(
     if new_password != confirmation {
         anyhow::bail!("password confirmation does not match");
     }
-    keystone_rpc(atlas, CHANGE_PASSWORD_CONTRACT, async |channel| {
-        RobonixSystemKeystoneChangePasswordClient::new(channel)
-            .change_password(Request::new(ChangePasswordRequest {
-                session_token: session_token.to_string(),
-                current_password: current_password.to_string(),
-                new_password,
-            }))
-            .await
-    })
+    keystone_rpc::<SystemKeystoneChangePassword>(
+        atlas,
+        ChangePasswordRequest {
+            session_token: session_token.to_string(),
+            current_password: current_password.to_string(),
+            new_password,
+        },
+    )
     .await
     .context("Keystone password change failed")?;
     Ok(())

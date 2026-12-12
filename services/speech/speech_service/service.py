@@ -1240,27 +1240,22 @@ async def speak(req: Speak_Request) -> Speak_Response:
         )
 
         def _play() -> None:
-            with (
-                speech.connect_capability(cap, _SPEAKER_CONTRACT, Transport.GRPC) as ch,
-                grpc.insecure_channel(ch.endpoint) as speaker_channel,
-            ):
-                stub = contracts_grpc.RobonixPrimitiveAudioSpeakerStub(speaker_channel)
+            def frames():
+                frame_bytes = 9600 * 2  # 600 ms s16le frames
+                seq = 0
+                for i in range(0, len(pcm), frame_bytes):
+                    if not active.is_set():
+                        return
+                    seq += 1
+                    yield audio_pb2.AudioChunk(
+                        data=pcm[i : i + frame_bytes],
+                        timestamp_ns=0,
+                        sequence=seq,
+                        duration_s=0.0,
+                    )
 
-                def frames():
-                    frame_bytes = 9600 * 2  # 600 ms s16le frames
-                    seq = 0
-                    for i in range(0, len(pcm), frame_bytes):
-                        if not active.is_set():
-                            return
-                        seq += 1
-                        yield audio_pb2.AudioChunk(
-                            data=pcm[i : i + frame_bytes],
-                            timestamp_ns=0,
-                            sequence=seq,
-                            duration_s=0.0,
-                        )
-
-                stub.Speaker(frames())
+            with speech.connect_channel(cap, _SPEAKER_CONTRACT, Transport.GRPC) as channel:
+                channel.call(frames())
 
         play_future = loop.run_in_executor(None, _play)
         try:

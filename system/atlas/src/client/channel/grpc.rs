@@ -27,12 +27,19 @@ impl Binding {
         let Some(pb::transport_params::Kind::Grpc(params)) = &params.kind else {
             anyhow::bail!("missing gRPC transport parameters");
         };
+        let service = if contract.id == C::ID
+            && C::SERVICE.strip_prefix("robonix.contracts.") == Some(params.service_name.as_str())
+        {
+            C::SERVICE
+        } else {
+            &params.service_name
+        };
         ensure!(
-            params.service_name == C::SERVICE
+            service == C::SERVICE
                 || (!C::ID.is_empty() && contract.id != C::ID && C::matches_contract(contract)),
             "gRPC service does not match channel binding"
         );
-        let route = format!("/{}/{}", params.service_name, C::METHOD);
+        let route = format!("/{service}/{}", C::METHOD);
         ensure!(
             params.method == C::METHOD || params.method == route,
             "gRPC method does not match channel binding"

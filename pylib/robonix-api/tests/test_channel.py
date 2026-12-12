@@ -207,8 +207,10 @@ class ChannelTest(unittest.TestCase):
                     "robonix/service/speech/asr_stream", "robonix/primitive/audio/mic", "robonix/primitive/audio/speaker"):
             service = contracts.DESCRIPTOR.services_by_name[contract_id_to_pascal(cid)]
             method = service.methods[0]
+            proto_file = "capabilities/service/map/get_mode.v1.toml" if cid == ECHO else "robonix_contracts.proto"
             cls.atlas.declare_capability("grpc-test", cid, Transport.GRPC, f"127.0.0.1:{port}",
-                params=GrpcParams(service_name=service.full_name, method=f"/{service.full_name}/{method.name}"))
+                params=GrpcParams(proto_file=proto_file, service_name=service.name if cid == ECHO else service.full_name,
+                                  method=f"/{service.full_name}/{method.name}"))
 
     def grpc_channel(self, cid=ECHO):
         self.start_grpc()
@@ -607,6 +609,55 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                             contract_id=ECHO, transport="mcp") as old:
             self.assertEqual(old.endpoint, self.endpoint)
         self.assertFalse(self.channel_exists(old))
+
+    def test_wrapped_request_stays_wrapped_when_provider_accepts_it(self):
+        from memory_mcp import Search_Request
+        from robonix_api.channel_mcp import _request_payload
+        from std_msgs_mcp import String
+
+        request = Search_Request(query=String(data="previous task"))
+        self.assertEqual(
+            _request_payload(request, json.dumps(Search_Request.json_schema())),
+            request.to_dict(),
+        )
+
+    def test_single_message_request_matches_provider_schema(self):
+        from memory_mcp import Search_Request
+        from robonix_api.atlas_types import McpParams
+        from std_msgs_mcp import String
+
+        contract = "robonix/service/memory/search"
+        self.atlas.declare_capability(
+            "channel-test", contract, Transport.MCP, self.endpoint,
+            params=McpParams(input_schema_json=json.dumps(String.json_schema())),
+        )
+        typed = Search_Request(query=String(data="previous task"))
+        with self.connect(contract) as channel:
+            self.assertEqual(channel.call(typed).results.data, "previous task")
+            self.assertEqual(channel.call({"data": "direct"}).results.data, "direct")
+            with self.assertRaisesRegex(RuntimeError, "MCP tool error"):
+                channel.call(typed.to_dict())
+
+    def test_single_message_response_can_arrive_unwrapped(self):
+        from lidar_mcp import GetLaserScan_Response
+        from sensor_msgs_mcp import LaserScan
+
+        contract = "robonix/primitive/lidar/snapshot"
+        self.atlas.declare_capability("channel-test", contract, Transport.MCP, self.endpoint)
+        scan = LaserScan(ranges=[1.5, 3.0]).to_dict()
+        with self.connect(contract) as channel:
+            for raw in ({"scan": scan}, scan):
+                with self.subTest(wrapped="scan" in raw):
+                    self.configure(scan_response=raw)
+                    response = channel.call({})
+                    self.assertIsInstance(response, GetLaserScan_Response)
+                    self.assertEqual(response.scan.ranges, [1.5, 3.0])
+                    self.assertEqual(channel.raw_response, raw)
+
+            for raw in ({}, {"scan": {}}, dict(scan, ranges=["invalid"])):
+                self.configure(scan_response=raw)
+                with self.assertRaisesRegex(RuntimeError, "does not match the message schema"):
+                    channel.call({})
 
     def test_generated_response_does_not_depend_on_tool_catalog(self):
         with mock.patch("mcp.client.session.ClientSession.list_tools", side_effect=RuntimeError("catalog unavailable")):
