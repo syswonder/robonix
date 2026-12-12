@@ -34,7 +34,9 @@
     if (!data) throw new Error(info.detail || "the viewer is not running");
 
     const viewer = new WebViewer();
-    await viewer.start(data, host, { hideWelcomeScreen: true, theme: "dark" });
+    await viewer.start(data, host, {
+      hideWelcomeScreen: true, theme: "dark", analytics: "off",
+    });
 
     // The 2D view zooms on every wheel event, so a trackpad flings the map
     // out of sight; rerun has no setting for it, so the page damps the delta.
