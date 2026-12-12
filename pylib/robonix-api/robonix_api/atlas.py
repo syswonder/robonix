@@ -286,10 +286,33 @@ class _Atlas:
             if e.code() == grpc.StatusCode.ALREADY_EXISTS:
                 if time_descriptor is not None:
                     raise
-                log.debug("declare %s/%s/%s already exists; ok",
-                          provider_id, contract_id, _resolve_transport(transport).name)
-                return endpoint
+                # Atlas uses ALREADY_EXISTS both for idempotent re-declares by
+                # the same provider and for endpoint collisions with another
+                # provider. Only treat it as ok when this provider already owns
+                # the capability in Atlas.
+                if self._provider_has_capability(provider_id, contract_id, transport):
+                    log.debug("declare %s/%s/%s already exists; ok",
+                              provider_id, contract_id, _resolve_transport(transport).name)
+                    return endpoint
             raise
+
+    def _provider_has_capability(
+        self,
+        provider_id: str,
+        contract_id: str,
+        transport: Transport | str | int,
+    ) -> bool:
+        if not provider_id:
+            return False
+        try:
+            matches = self.find_capability(
+                provider_id=provider_id,
+                contract_id=contract_id,
+                transport=transport,
+            )
+        except Exception:  # noqa: BLE001
+            return False
+        return any(cap.provider_id == provider_id for cap in matches)
 
     def _time_descriptor_to_pb(
         self, value: CapabilityTimeDescriptor
