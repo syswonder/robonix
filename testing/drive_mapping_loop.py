@@ -120,6 +120,14 @@ def main() -> None:
             if read_collision_count(world) != before or len(world.collisions) != events_before:
                 raise RuntimeError("simulator reported a collision during mapping preparation")
             waypoints = mapping_square(world.costmap)
+        # Navigation can retain a clear costmap after SLAM has withdrawn mapping.
+        mode = ATLAS.find_unique_capability(contract_id="robonix/service/map/get_mode", transport="mcp")
+        with ATLAS.connect_channel(
+            consumer_id=CONSUMER, provider_id=mode.provider_id, contract_id=mode.contract_id, transport="mcp",
+        ) as channel:
+            current = channel.call({}, timeout=30).to_dict()
+            if not current.get("ok") or current.get("mode") != "mapping":
+                raise RuntimeError(f"mapping inactive before waypoint 0: {current}")
         nav = ATLAS.find_unique_capability(
             contract_id="robonix/service/navigation/navigate", transport="mcp",
         )
