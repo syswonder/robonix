@@ -34,17 +34,24 @@ pub enum Protocol {
     OpenAiChat,
     /// OpenAI Responses, used by OpenAI, DeepSeek, xAI, OpenRouter and vLLM.
     OpenAiResponses,
+    /// Anthropic Messages, used by Claude and Anthropic-compatible endpoints.
+    AnthropicMessages,
+    /// Google Gemini generateContent, the native (non-OpenAI) shape.
+    GeminiGenerateContent,
 }
 
 impl Protocol {
-    /// Parse a protocol name. `openai` is accepted as an alias so existing
-    /// `api_format` values keep working.
+    /// Parse a protocol name. `openai` and `anthropic` are accepted aliases so
+    /// existing `api_format` values keep working.
     pub fn parse(value: &str) -> Result<Self> {
         match value.trim().to_ascii_lowercase().as_str() {
             "openai" | "openai-chat" => Ok(Self::OpenAiChat),
             "openai-responses" => Ok(Self::OpenAiResponses),
+            "anthropic" | "anthropic-messages" => Ok(Self::AnthropicMessages),
+            "gemini" | "gemini-generate-content" => Ok(Self::GeminiGenerateContent),
             other => bail!(
-                "unsupported vlm protocol {other:?}; expected openai-chat or openai-responses"
+                "unsupported vlm protocol {other:?}; expected openai-chat, openai-responses, \
+                 anthropic-messages or gemini-generate-content"
             ),
         }
     }
@@ -54,7 +61,14 @@ impl Protocol {
         match self {
             Self::OpenAiChat => "openai-chat",
             Self::OpenAiResponses => "openai-responses",
+            Self::AnthropicMessages => "anthropic-messages",
+            Self::GeminiGenerateContent => "gemini-generate-content",
         }
+    }
+
+    /// Protocols whose `/models` metadata Pilot can probe.
+    pub fn uses_openai_model_list(self) -> bool {
+        matches!(self, Self::OpenAiChat | Self::OpenAiResponses)
     }
 }
 
@@ -149,7 +163,8 @@ pub struct Args {
     #[arg(long, env = "ROBONIX_VLM_CONTEXT_WINDOW_TOKENS")]
     pub vlm_context_window_tokens: Option<usize>,
 
-    /// LLM API dialect: openai-chat (alias openai) or openai-responses.
+    /// LLM API dialect: openai-chat (alias openai), openai-responses,
+    /// anthropic-messages or gemini-generate-content.
     #[arg(long, env = "ROBONIX_VLM_FORMAT")]
     pub vlm_format: Option<String>,
 
@@ -311,7 +326,12 @@ impl PilotConfig {
                     // so it does not require the json_schema feature here.
                     let protocols: Vec<Protocol> = match explicit_protocol {
                         Some(protocol) => vec![protocol],
-                        None => vec![Protocol::OpenAiResponses, Protocol::OpenAiChat],
+                        None => vec![
+                            Protocol::OpenAiResponses,
+                            Protocol::OpenAiChat,
+                            Protocol::AnthropicMessages,
+                            Protocol::GeminiGenerateContent,
+                        ],
                     };
                     let names: Vec<&str> =
                         protocols.iter().map(|protocol| protocol.as_str()).collect();
