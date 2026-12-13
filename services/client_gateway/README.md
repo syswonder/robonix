@@ -83,7 +83,10 @@ RTSP Links use MediaMTX and FFmpeg to publish browser WebRTC; VNC Links use a
 Gateway TCP/WebSocket bridge and Client's noVNC viewer. RTSP requires those
 binaries on the Gateway host and a reachable WebRTC UDP port (default 8200).
 A Link with `webrtc_url` uses existing signaling instead of a local publisher.
-`/api/v1/health` reports media process and publisher status.
+`/api/v1/health` reports MediaMTX readiness and each managed publisher's
+status. Gateway still serves perception and control if MediaMTX fails to
+start. The media supervisor retries each failed RTSP publisher independently,
+and the Studio link directory reports whether its stream is available.
 
 Gateway permits up to 128 active, connecting, or unclosed channels at once.
 If an Atlas disconnect fails, Gateway retries the close and rejects new

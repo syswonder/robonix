@@ -25,7 +25,7 @@ def read_gateway_authorization() -> bytes | None:
 
 
 class Limits(BaseModel):
-    model_config = ConfigDict(strict=True)
+    model_config = ConfigDict(strict=True, extra="forbid")
 
     linear_x_max_mps: Positive
     linear_y_max_mps: Annotated[FiniteFloat, Field(ge=0)]
@@ -33,19 +33,23 @@ class Limits(BaseModel):
 
 
 class MoveLimits(BaseModel):
-    model_config = ConfigDict(strict=True)
+    model_config = ConfigDict(strict=True, extra="forbid")
 
     forward_m: Positive
     rotate_deg: Positive
 
 
 class FieldDisplayHint(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     label: str = ""
     unit: str = ""
     chart: str = ""
 
 
 class GatewayConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     host: str = "127.0.0.1"
     port: int = Field(default=7870, ge=1, le=65535)
     fixed_links: list[FixedLink] = Field(default_factory=list)

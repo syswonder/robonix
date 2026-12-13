@@ -94,7 +94,7 @@ def create_app(config: GatewayConfig, capabilities: Capabilities, *, panel_trans
             media = app.state.media
             if transforms is not None:
                 await asyncio.to_thread(transforms.start)
-            await media.start()
+            media_start = asyncio.create_task(media.start())
             rpc_executor = app.state.rpc_executor = ThreadPoolExecutor(
                 max_workers=rpc_workers, thread_name_prefix="gateway-rpc-stream",
             )
@@ -105,10 +105,16 @@ def create_app(config: GatewayConfig, capabilities: Capabilities, *, panel_trans
             finally:
                 rpc_executor.shutdown(wait=False, cancel_futures=True)
                 stop.set()
-                await refresh
-                await media.close()
-                if transforms is not None:
-                    await asyncio.to_thread(transforms.close)
+                media_start.cancel()
+                try:
+                    await refresh
+                finally:
+                    try:
+                        await asyncio.gather(media_start, return_exceptions=True)
+                        await media.close()
+                    finally:
+                        if transforms is not None:
+                            await asyncio.to_thread(transforms.close)
 
     app = FastAPI(title="Robonix Client Gateway", lifespan=lifespan)
     config.require_token_for_external_listener()
@@ -127,6 +133,7 @@ def create_app(config: GatewayConfig, capabilities: Capabilities, *, panel_trans
     media = MediaSupervisor(config, config.fixed_links)
     registry = LinkRegistry(config)
     registry.discovery_ok = lambda: capabilities.discovery_ok
+    registry.media_available = media.available
     app.state.media = media
     app.state.link_registry = registry
     capabilities.on_provider_update = registry.set_active_providers

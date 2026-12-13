@@ -234,7 +234,7 @@ def _panel_redirect(entry, location: str, target: str, *, prefix=None, origin=No
         public = urlsplit(origin)
         origins.add((public.scheme, public.netloc))
     if (resolved.scheme, resolved.netloc) in origins:
-        if not resolved.path.startswith(base.path) or not safe_path(resolved.path):
+        if not (resolved.path == base.path.rstrip("/") or resolved.path.startswith(base.path)) or not safe_path(resolved.path):
             raise HTTPException(502, "Panel redirect leaves the configured base path")
         location = (entry.proxy_prefix if prefix is None else prefix) + "/" + resolved.path[len(base.path):]
         if resolved.query:
@@ -432,12 +432,33 @@ def link_routes(registry: LinkRegistry, media) -> APIRouter:
         if origin and headers.get("content-type", "").startswith("application/grpc-web"):
             # An idle Rerun feed can stay open until its Link is revoked.
             extensions["timeout"] = client.timeout.as_dict() | {"read": None}
+        configured = urlsplit(entry.data.upstream_url)
+        base_paths = {configured.path, configured.path.rstrip("/")} if not path and configured.path != "/" else set()
+        allowed_origins = {(configured.scheme, configured.netloc)}
+        if origin:
+            public = urlsplit(origin)
+            allowed_origins.add((public.scheme, public.netloc))
+        visited = {str(target)}
         try:
-            # Construct directly to avoid forwarding the shared client's cookie jar.
-            upstream = await client.send(
-                httpx.Request(request.method, target, headers=headers, content=payload, extensions=extensions),
-                stream=True,
-            )
+            while True:
+                # Construct directly to avoid forwarding the shared client's cookie jar.
+                upstream = await client.send(
+                    httpx.Request(request.method, target, headers=headers, content=payload, extensions=extensions),
+                    stream=True,
+                )
+                location = upstream.headers.get("location")
+                if revoked.is_set() or not base_paths or not location or not 300 <= upstream.status_code < 400:
+                    break
+                resolved = urlsplit(urljoin(str(target), location))
+                if ((resolved.scheme, resolved.netloc) not in allowed_origins or resolved.path not in base_paths
+                        or (request.method not in {"GET", "HEAD"} and upstream.status_code not in {307, 308})):
+                    break
+                # Both upstream spellings map to the same public panel root.
+                await upstream.aclose()
+                target = target.copy_with(path=resolved.path, query=resolved.query.encode() or None)
+                if str(target) in visited or len(visited) >= 4:
+                    raise HTTPException(502, "Panel base path redirects in a loop")
+                visited.add(str(target))
         except httpx.HTTPError as exc:
             if "text/html" in request.headers.get("accept", ""):
                 return HTMLResponse(

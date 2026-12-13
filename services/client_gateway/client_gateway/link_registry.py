@@ -212,6 +212,7 @@ MANUAL_OWNER = "studio-manual"
 
 class LinkRegistry:
     def __init__(self, config):
+        self.media_available = None
         self.store = LinkStore()
         self.deployment_id = self.store.deployment_id
         self.fixed = {(link.owner_id, link.name): link for link in config.fixed_links}
@@ -277,6 +278,8 @@ class LinkRegistry:
                 return "unconfirmed"
             if entry.provider_id not in self.active_providers:
                 return "unavailable"
+        if entry.data.kind == "video" and self.media_available and not self.media_available(entry.data):
+            return "unavailable"
         return "available"
 
     def live(self, key: tuple[str, str]) -> Entry | None:

@@ -362,6 +362,54 @@ class TestLinks(unittest.TestCase):
             self.assertEqual(client.get(panel + "redirect").headers["location"], panel + "end?a=1")
             self.assertEqual(client.get(panel + "down").status_code, 502)
 
+    def test_proxy_follows_bare_base_once_without_redirecting_the_browser(self):
+        requests = []
+        loop = False
+        canonical_query = False
+
+        class Body(httpx.AsyncByteStream):
+            async def __aiter__(self):
+                yield b"Camera"
+
+        def upstream(request):
+            requests.append((request.method, request.url.path, request.url.query))
+            if request.url.path == "/cam/":
+                if canonical_query and request.url.query == b"view=front":
+                    return httpx.Response(200, stream=Body())
+                return httpx.Response(307, headers={"location": "/cam?view=front"})
+            if loop:
+                return httpx.Response(307, headers={"location": "/cam/"})
+            if canonical_query:
+                return httpx.Response(307, headers={"location": "/cam/?view=front"})
+            return httpx.Response(200, stream=Body())
+
+        config = GatewayConfig(fixed_links=[{
+            "owner_id": "owner", "name": "camera", "title": "Camera",
+            "upstream_url": "http://upstream/cam",
+        }])
+        app = create_app(config, Capabilities(None, "test", config),
+                         panel_transport=httpx.MockTransport(upstream))
+        with TestClient(app, follow_redirects=False) as client:
+            panel = "/panels/owner/camera/"
+            response = client.get(panel + "?view=wide")
+            assert response.status_code == 200
+            assert response.text == "Camera"
+            assert requests == [("GET", "/cam/", b"view=wide"), ("GET", "/cam", b"view=front")]
+
+            canonical_query = True
+            requests.clear()
+            response = client.get(panel)
+            assert response.status_code == 200
+            assert response.text == "Camera"
+            assert requests == [
+                ("GET", "/cam/", b""), ("GET", "/cam", b"view=front"), ("GET", "/cam/", b"view=front"),
+            ]
+
+            loop = True
+            requests.clear()
+            assert client.get(panel).status_code == 502
+            assert len(requests) == 2
+
     def test_directory_checks_deployment_and_versions(self):
         config = GatewayConfig(
             fixed_links=[{"owner_id": "pkg", "name": "maps", "source": "package",
