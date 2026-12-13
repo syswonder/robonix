@@ -27,7 +27,7 @@ class TestGrpcBinding(unittest.TestCase):
                             proto_file="robonix_contracts.proto")
         with patch("google.protobuf.message_factory.GetMessageClass", side_effect=lambda value: value, create=True), \
              patch("robonix_api.channel_grpc.importlib.import_module", return_value=module):
-            _, _, _, route = binding(params, "rpc")
+            _, _, _, route = binding(params, "rpc", "robonix/primitive/chassis/move")
         self.assertEqual(route, "/robonix.contracts.RobonixPrimitiveChassisMove/ExecuteMoveCommand")
 
 if __name__ == "__main__":
