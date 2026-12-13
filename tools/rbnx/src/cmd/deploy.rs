@@ -236,6 +236,21 @@ fn inject_visualization_links(
         Value::Mapping(config) => config.clone(),
         _ => anyhow::bail!("client_gateway.config must be a mapping or null"),
     };
+    let media_enabled_key = Value::String("media_enabled".into());
+    let media_hosts_key = Value::String("media_advertise_hosts".into());
+    if let Some(media_enabled) = config.get(&media_enabled_key)
+        && !media_enabled.is_bool()
+    {
+        anyhow::bail!("client_gateway.config.media_enabled must be a boolean");
+    }
+    if let Some(media_hosts) = config.get(&media_hosts_key) {
+        let Some(hosts) = media_hosts.as_sequence() else {
+            anyhow::bail!("client_gateway.config.media_advertise_hosts must be a list");
+        };
+        if hosts.iter().any(|host| host.as_str().is_none()) {
+            anyhow::bail!("client_gateway.config.media_advertise_hosts must contain only strings");
+        }
+    }
     let fixed_key = Value::String("fixed_links".into());
     let mut merged = match config.remove(&fixed_key) {
         None => Vec::new(),
@@ -391,12 +406,19 @@ fn inject_visualization_links(
     }
     let gateway = &mut deploy.service[gateway_index];
     if declarations.iter().any(|item| item["kind"] == "video") {
-        config.insert(Value::String("media_enabled".into()), Value::Bool(true));
+        match config.get(&media_enabled_key).and_then(Value::as_bool) {
+            Some(false) => anyhow::bail!(
+                "client_gateway.config.media_enabled=false conflicts with video visualization Links"
+            ),
+            Some(true) => {}
+            None => {
+                config.insert(media_enabled_key, Value::Bool(true));
+            }
+        }
     }
     if !advertise_hosts.is_empty() {
-        let key = Value::String("media_advertise_hosts".into());
         let mut hosts = config
-            .get(&key)
+            .get(&media_hosts_key)
             .and_then(Value::as_sequence)
             .cloned()
             .unwrap_or_default();
@@ -406,7 +428,7 @@ fn inject_visualization_links(
                 hosts.push(value);
             }
         }
-        config.insert(key, Value::Sequence(hosts));
+        config.insert(media_hosts_key, Value::Sequence(hosts));
     }
     for existing in &merged {
         if let (Some(owner), Some(name)) =
@@ -437,6 +459,10 @@ mod tests {
             ("[]", "client_gateway.config"),
             ("{fixed_links: {}}", "client_gateway.config.fixed_links"),
             ("{fixed_links: null}", "client_gateway.config.fixed_links"),
+            (
+                "{media_advertise_hosts: bad-type}",
+                "client_gateway.config.media_advertise_hosts",
+            ),
         ] {
             let mut deploy: DeployManifest = serde_yaml::from_str(&format!(
                 "service:\n  - name: client_gateway\n    path: gateway\n    config: {config}\n"
@@ -445,6 +471,47 @@ mod tests {
             let error = inject_visualization_links(&mut deploy, root, root, None).unwrap_err();
             assert!(error.to_string().contains(field), "{error:#}");
         }
+    }
+
+    #[test]
+    fn video_links_reject_an_explicitly_disabled_media_runtime() {
+        let temp = tempfile::tempdir().unwrap();
+        let package = temp.path().join("camera");
+        std::fs::create_dir_all(&package).unwrap();
+        std::fs::write(
+            package.join("package_manifest.yaml"),
+            r#"
+manifestVersion: 1
+package:
+  name: example.camera
+visualization:
+  links:
+    - name: stream
+      title: Stream
+      type: rtsp
+      port: 8554
+"#,
+        )
+        .unwrap();
+        let mut deploy: DeployManifest = serde_yaml::from_str(
+            r#"
+service:
+  - name: camera
+    path: camera
+  - name: client_gateway
+    path: gateway
+    config:
+      media_enabled: false
+"#,
+        )
+        .unwrap();
+
+        let error =
+            inject_visualization_links(&mut deploy, temp.path(), temp.path(), None).unwrap_err();
+        assert!(
+            error.to_string().contains("media_enabled=false"),
+            "{error:#}"
+        );
     }
 
     #[test]
