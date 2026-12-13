@@ -125,7 +125,10 @@ class _Admission(grpc.aio.ServerInterceptor):
         self.legacy = _SyncWorkers(legacy_workers, "grpc-legacy")
         self.control = _SyncWorkers(1, "grpc-driver")
         # A legacy handler may wait for its cancellation callback to release a device.
-        self.completions = ThreadPoolExecutor(2, thread_name_prefix="grpc-completion")
+        self.legacy_completions = ThreadPoolExecutor(2, thread_name_prefix="grpc-completion")
+        # A blocked data callback must not hold up Status or Cancel slot release.
+        self.companion_completions = ThreadPoolExecutor(
+            _COMPANION_SLOTS, thread_name_prefix="grpc-companion-completion")
 
     async def intercept_service(self, continuation, details):
         handler = await continuation(details)
@@ -134,9 +137,10 @@ class _Admission(grpc.aio.ServerInterceptor):
         kind = ("stream" if handler.request_streaming else "unary") + "_" + (
             "stream" if handler.response_streaming else "unary")
         fn = getattr(handler, kind)
-        companion = details.method in self.companion_routes
-        slots = self.companions if companion else self.data
-        workers = self.companion_workers if companion else self.legacy
+        if details.method in self.companion_routes:
+            slots, workers, completions = self.companions, self.companion_workers, self.companion_completions
+        else:
+            slots, workers, completions = self.data, self.legacy, self.legacy_completions
         if details.method == self.driver_route:
             slots = self.driver
         if slots.locked():
@@ -159,7 +163,7 @@ class _Admission(grpc.aio.ServerInterceptor):
             elif inspect.iscoroutinefunction(fn):
                 return await fn(request, context)
             else:
-                return await workers.rpc(fn, request, context, handler, self.completions)
+                return await workers.rpc(fn, request, context, handler, completions)
 
         return handler._replace(**{kind: dispatch})
 
@@ -205,4 +209,5 @@ class ProviderServer:
             self._portal_cm.__exit__(None, None, None)
             for workers in (self.callbacks, self._admission.legacy, self._admission.companion_workers, self._admission.control):
                 workers.pool.shutdown(wait=False)
-            self._admission.completions.shutdown(wait=False)
+            self._admission.legacy_completions.shutdown(wait=False)
+            self._admission.companion_completions.shutdown(wait=False)

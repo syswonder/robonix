@@ -13,12 +13,13 @@ from robonix_api._grpc_topic import GrpcPublisher
 
 
 @contextmanager
-def local_channel(handlers, *, data_limit=128):
+def local_channel(handlers, *, data_limit=128, legacy_workers=1):
     def register(server):
         server.add_generic_rpc_handlers((grpc.method_handlers_generic_handler("test", handlers),))
 
     server = ProviderServer("127.0.0.1:0", "/test/Unary", register,
-                            companion_routes={"/test/Status"}, data_limit=data_limit, legacy_workers=1)
+                            companion_routes={"/test/Status", "/test/Cancel"},
+                            data_limit=data_limit, legacy_workers=legacy_workers)
     port = server.port
     try:
         with grpc.insecure_channel(f"127.0.0.1:{port}") as channel:
@@ -232,5 +233,43 @@ def test_slow_legacy_cleanup_is_bounded():
             with pytest.raises(grpc.RpcError) as error:
                 call(b"second", timeout=3)
             assert error.value.code() == grpc.StatusCode.RESOURCE_EXHAUSTED
+        finally:
+            release.set()
+
+
+def test_blocked_data_callbacks_leave_status_and_cancel_available():
+    release = Event()
+    started = {b"a": Event(), b"b": Event()}
+    completed = {b"a": Event(), b"b": Event()}
+
+    def data(request, context):
+        def cleanup():
+            started[request].set()
+            release.wait(10)
+
+        assert context.add_callback(cleanup)
+        return request
+
+    def companion(request, context):
+        assert context.add_callback(completed[request].set)
+        return request
+
+    with local_channel({
+        "Data": grpc.unary_unary_rpc_method_handler(data),
+        "Status": grpc.unary_unary_rpc_method_handler(companion),
+        "Cancel": grpc.unary_unary_rpc_method_handler(companion),
+    }, legacy_workers=2) as wire:
+        try:
+            for key in started:
+                assert wire.unary_unary("/test/Data")(key, timeout=3) == key
+                assert started[key].wait(3)
+            for key in completed:
+                assert wire.unary_unary("/test/Status")(key, timeout=3) == key
+            for done in completed.values():
+                assert done.wait(3)
+                done.clear()
+            assert wire.unary_unary("/test/Cancel")(b"a", timeout=3) == b"a"
+            assert wire.unary_unary("/test/Status")(b"b", timeout=3) == b"b"
+            assert all(done.wait(3) for done in completed.values())
         finally:
             release.set()
