@@ -91,17 +91,19 @@ properties:
         type: string
         description: >-
           Optional reasoning effort sent to a Chat Completions or Responses
-          model API. Set only when the selected model supports this field.
+          model API. Ignored (with a startup warning) for Anthropic and Gemini
+          endpoints, which use different thinking controls.
 
       api_format:
         type: string
-        enum: [openai, openai-chat, openai-responses]
+        enum: [openai, openai-chat, openai-responses, anthropic-messages, gemini-generate-content]
         default: openai
         description: >-
           Request dialect. openai is an alias for openai-chat. When the
           endpoint comes from a catalog entry, an explicit value must match
           that entry's protocol; when absent, Pilot ranks across
-          openai-responses and openai-chat, preferring Responses for the same
+          openai-responses, openai-chat, anthropic-messages and
+          gemini-generate-content, preferring Responses for the same
           provider/model/endpoint and then latency/price. An explicit endpoint
           without a value uses openai-chat.
 
