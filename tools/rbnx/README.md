@@ -80,6 +80,8 @@ With Keystone registered, `rbnx ask` requires a saved login or `ROBONIX_SESSION_
 use the local OS user. In a deployment with only Pilot and no Liaison or Keystone, `rbnx ask` submits directly to Pilot. For remote connections, use a trusted network or an
 encrypted tunnel because the gRPC connection carries credentials in plaintext.
 
+`rbnx chat` shows a failed turn's component, summary and suggested fix, with the cause below. `rbnx ask --json` includes `status.failure` when available. Both forms of `rbnx ask` exit with an error on FAILED.
+
 `rbnx boot` passes each component its own `require_keystone` setting from
 `system.liaison`, `system.pilot`, or `system.executor`. Each component gives
 its CLI flag precedence over its environment variable, then its manifest value.

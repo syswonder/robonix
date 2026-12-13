@@ -57,6 +57,8 @@ reads with old response types.
 
 ## Client execution channels
 
+`client::channel::grpc::failure_status` encodes the caller's generated `module_health/Failure` in gRPC status details. Use `status_failure` to decode it and fall back to the status message for peers without details.
+
 `AtlasClient::connect_channel::<C>(consumer_id, provider_id, contract_id, transport)`
 allocates a reusable channel using a compile-time contract binding. `Mcp` uses JSON
 requests and responses. gRPC bindings use generated protobuf messages; no

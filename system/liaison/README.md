@@ -69,7 +69,8 @@ User
 ## Contracts
 
 - `robonix/system/liaison/submit`: accepts a `pilot::Task` and streams
-  `PilotEvent` responses back to the caller.
+  `PilotEvent` responses back to the caller. Liaison forwards Pilot's FAILED
+  events and preserves gRPC status codes and details on transport errors.
 - `robonix/system/liaison/voice`: starts a voice session and streams
   `VoiceEvent` state, ASR, voiceprint, Pilot, and TTS progress.
 - `robonix/system/liaison/voice/finish`: ends microphone capture for an

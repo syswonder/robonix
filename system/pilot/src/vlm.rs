@@ -4,7 +4,9 @@
 // Embedded OpenAI-compatible chat-completions client.
 // TODO: maybe we will support Google/Anthropic/etc. in the future :D
 use crate::config::VlmConfig;
-use anyhow::{Context, Result, bail};
+use crate::model_failure;
+use crate::pb::module_health::{Failure, failure::FailureEnum as Category};
+use anyhow::{Context, Result};
 use async_openai::types::chat::{
     ChatCompletionMessageToolCall, ChatCompletionMessageToolCalls,
     ChatCompletionRequestAssistantMessageArgs, ChatCompletionRequestMessage,
@@ -358,6 +360,36 @@ fn context_window_match_from_model_list(
     matches.next().is_none().then_some(first)
 }
 
+fn log_probe_failure(failure: &Failure) {
+    robonix_scribe::warn!(
+        "[pilot/context_budget] model metadata probe failed (category={}): {} {} {}",
+        Category::try_from(failure.category as i32)
+            .unwrap_or_default()
+            .as_str_name(),
+        failure.summary,
+        failure.hint,
+        failure.detail
+    );
+}
+
+async fn body_prefix(mut response: reqwest::Response, limit: usize) -> reqwest::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    while bytes.len() < limit
+        && let Some(chunk) = response.chunk().await?
+    {
+        bytes.extend_from_slice(&chunk[..chunk.len().min(limit - bytes.len())]);
+    }
+    Ok(bytes)
+}
+
+// Read enough for compatibility checks without buffering an entire proxy page.
+async fn error_body(response: reqwest::Response) -> String {
+    match body_prefix(response, 8192).await {
+        Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+        Err(error) => format!("Could not read reply: {}", error.without_url()),
+    }
+}
+
 /// Direct HTTP client for an OpenAI-compatible chat-completions endpoint.
 /// Cheap to clone — `async_openai::Client` wraps a `reqwest::Client` (an
 /// `Arc<...>` internally). No mutex needed when sharing across tasks.
@@ -611,6 +643,22 @@ impl VlmClient {
         &self.prompt_cache_key
     }
 
+    pub fn idle_timeout(&self, limit: Duration) -> anyhow::Error {
+        model_failure::timeout(&self.api_base, limit, "reading").into()
+    }
+
+    pub fn rejection_reason(&self, error: &anyhow::Error) -> String {
+        model_failure::preview(&format!("{error:#}"), &self.api_key)
+    }
+
+    pub fn invalid_reply(&self, error: &anyhow::Error, reply: &str) -> anyhow::Error {
+        model_failure::bad_response(&format!("{error:#}"), reply, &self.api_key).into()
+    }
+
+    fn http_failure(&self, status: reqwest::StatusCode, body: &str) -> Failure {
+        model_failure::http(&self.api_base, &self.model, status, body, &self.api_key)
+    }
+
     /// Resolve the usable context-window limit at process start.
     ///
     /// A deployment setting is authoritative. Then prefer provider metadata,
@@ -625,7 +673,10 @@ impl VlmClient {
             };
         }
 
-        let Ok(list_url) = reqwest::Url::parse(&format!("{}/models", self.api_base)) else {
+        let Ok(list_url) = reqwest::Url::parse(&format!("{}/models", self.api_base))
+            .map_err(|error| model_failure::invalid_url(error.to_string()))
+            .inspect_err(log_probe_failure)
+        else {
             return ContextWindowInfo {
                 tokens: None,
                 source: "unavailable",
@@ -677,14 +728,41 @@ impl VlmClient {
     }
 
     async fn get_model_metadata(&self, url: reqwest::Url) -> Option<Value> {
-        let mut request = self.inner.get(url);
+        self.fetch_model_metadata(url)
+            .await
+            .inspect_err(|failure| log_probe_failure(failure))
+            .ok()
+    }
+
+    async fn fetch_model_metadata(&self, url: reqwest::Url) -> Result<Value, Box<Failure>> {
+        let mut request = self.inner.get(url).timeout(Duration::from_secs(5));
         if !self.api_key.is_empty() {
             request = request.bearer_auth(&self.api_key);
         }
-        match request.send().await {
-            Ok(response) if response.status().is_success() => response.json::<Value>().await.ok(),
-            Ok(_) | Err(_) => None,
+        let transport = |error| Box::new(model_failure::transport(&self.api_base, error));
+        let response = request.send().await.map_err(transport)?;
+        let status = response.status();
+        if !status.is_success() {
+            return Err(Box::new(
+                self.http_failure(status, &error_body(response).await),
+            ));
         }
+        const LIMIT: usize = 4 * 1024 * 1024;
+        let bytes = body_prefix(response, LIMIT + 1).await.map_err(transport)?;
+        if bytes.len() > LIMIT {
+            return Err(Box::new(model_failure::bad_response(
+                "Model metadata exceeds 4 MiB",
+                "",
+                "",
+            )));
+        }
+        serde_json::from_slice(&bytes).map_err(|error| {
+            Box::new(model_failure::bad_response(
+                &format!("Invalid model metadata: {error}"),
+                &String::from_utf8_lossy(&bytes),
+                &self.api_key,
+            ))
+        })
     }
 
     /// Open a streaming chat completion. Yields:
@@ -775,11 +853,29 @@ impl VlmClient {
                     Ok(response) => response,
                     Err(error) => {
                         call.finish(Status::TransportError, None);
-                        return Err(error).context("open VLM chat stream");
+                        return Err(model_failure::transport(&self.api_base, error).into());
                     }
                 };
                 let status = response.status();
                 if status.is_success() {
+                    if let Some(content_type) =
+                        response.headers().get(reqwest::header::CONTENT_TYPE)
+                        && !content_type
+                            .to_str()
+                            .ok()
+                            .and_then(|s| s.split(';').next())
+                            .is_some_and(|mime| {
+                                mime.trim().eq_ignore_ascii_case("text/event-stream")
+                            })
+                    {
+                        call.finish(Status::TransportError, Some(status.as_u16()));
+                        return Err(model_failure::bad_response(
+                            "Expected text/event-stream",
+                            &error_body(response).await,
+                            &self.api_key,
+                        )
+                        .into());
+                    }
                     // Until the stream ends, dropping it means the caller gave up.
                     call.finish(Status::Cancelled, Some(status.as_u16()));
                     break (response, status.as_u16());
@@ -790,7 +886,11 @@ impl VlmClient {
                     .get(reqwest::header::RETRY_AFTER)
                     .and_then(|value| value.to_str().ok())
                     .map(str::to_string);
-                let text = response.text().await.unwrap_or_default();
+                let text = error_body(response).await;
+                let failure = self.http_failure(status, &text);
+                if failure.category == Category::AuthOrConfig as u32 {
+                    return Err(failure.into());
+                }
                 // Providers word a refused response_format in their own way
                 // (MiniMax: "Mismatch type string with value array"), so any 400 or
                 // 422 to a request carrying one steps it down; an unrelated error
@@ -826,7 +926,7 @@ impl VlmClient {
                         }
                     }
                     if dropped.is_empty() && downgraded.is_none() {
-                        bail!("open VLM chat stream: HTTP {status}: {text}");
+                        return Err(failure.into());
                     }
                     // Name what changed rather than "retrying without them": a
                     // downgrade is not a removal, and a run that later reads as
@@ -835,8 +935,7 @@ impl VlmClient {
                         robonix_scribe::warn!(
                             "[pilot/vlm] upstream rejected response_format with HTTP {status}; \
                          response_format is now {now} for the rest of this stream. RTDL shape \
-                         is no longer schema-guided; admission still runs in Pilot. \
-                         Upstream said: {text}"
+                         is no longer schema-guided; admission still runs in Pilot."
                         );
                     }
                     if !dropped.is_empty() {
@@ -862,7 +961,7 @@ impl VlmClient {
                     call.retry();
                     continue;
                 }
-                bail!("open VLM chat stream: HTTP {status}: {text}");
+                return Err(failure.into());
             };
             anyhow::Ok(opened)
         };
@@ -873,10 +972,7 @@ impl VlmClient {
                     // Keep a 429 seen before a long Retry-After wait.
                     let last = call.http_status();
                     call.finish(Status::Timeout, last);
-                    bail!(
-                        "open VLM chat stream: no response within {:.1}s",
-                        limit.as_secs_f64()
-                    );
+                    return Err(model_failure::timeout(&self.api_base, limit, "opening").into());
                 }
             },
             None => opened.await,
@@ -900,6 +996,7 @@ impl VlmClient {
         // and a final Finish event. Use mpsc + spawn so the caller keeps
         // reading while this task polls the upstream.
         let (tx, rx) = tokio::sync::mpsc::channel::<Result<VlmStreamItem>>(64);
+        let client = self.clone();
         tokio::spawn(async move {
             let mut tc_acc: BTreeMap<u32, AccumulatedToolCall> = BTreeMap::new();
             // Stays empty unless the upstream names a finish reason.
@@ -944,7 +1041,9 @@ impl VlmClient {
                                 Ok(None) => {}
                                 Err(e) => {
                                     call.finish(Status::TransportError, Some(http_status));
-                                    let _ = tx.send(Err(e)).await;
+                                    let error =
+                                        client.invalid_reply(&e, &String::from_utf8_lossy(&line));
+                                    let _ = tx.send(Err(error)).await;
                                     return;
                                 }
                             }
@@ -953,7 +1052,7 @@ impl VlmClient {
                     Err(e) => {
                         call.finish(Status::TransportError, Some(http_status));
                         let _ = tx
-                            .send(Err(anyhow::anyhow!("VLM stream chunk error: {e}")))
+                            .send(Err(model_failure::transport(&client.api_base, e).into()))
                             .await;
                         return;
                     }
@@ -969,7 +1068,8 @@ impl VlmClient {
                     Ok(None) => {}
                     Err(e) => {
                         call.finish(Status::TransportError, Some(http_status));
-                        let _ = tx.send(Err(e)).await;
+                        let error = client.invalid_reply(&e, &String::from_utf8_lossy(&buf));
+                        let _ = tx.send(Err(error)).await;
                         return;
                     }
                 }
@@ -1043,6 +1143,7 @@ mod tests {
         downgrade_response_format, open_retry_delay, parse_usage, process_stream_line,
         rejects_optional_request_fields, response_format_for,
     };
+    use crate::pb::module_health::{Failure, failure::FailureEnum as Category};
     use robonix_llm_metrics::Call;
     use serde_json::json;
     use std::collections::BTreeMap;
@@ -1415,7 +1516,13 @@ mod tests {
             body.extend_from_slice(suffix);
             let items = receive_http_chunks(vec![body]).await;
             assert_eq!(items.len(), 1);
-            assert!(matches!(&items[0], Err(error) if error.to_string().contains("invalid UTF-8")));
+            let failure = items[0]
+                .as_ref()
+                .err()
+                .unwrap()
+                .downcast_ref::<Failure>()
+                .unwrap();
+            assert!(failure.detail.contains("invalid UTF-8"));
         }
     }
 
@@ -1501,6 +1608,51 @@ mod tests {
                 open_timeout,
             )
             .await
+    }
+
+    #[tokio::test]
+    async fn model_failures_retain_their_cause_without_credentials() {
+        let directory = tempfile::tempdir().unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!(
+            "http://user:private@{}/?token=hidden",
+            listener.local_addr().unwrap()
+        );
+        drop(listener);
+        let error = open(&base, directory.path(), "refused", None)
+            .await
+            .err()
+            .unwrap();
+        let failure = error.downcast_ref::<Failure>().unwrap();
+        assert_eq!(failure.category, Category::Unreachable as u32);
+        assert!(failure.summary.contains("127.0.0.1"));
+        assert!(!failure.detail.is_empty());
+        assert!(!format!("{failure:?}").contains("private"));
+        assert!(!format!("{failure:?}").contains("hidden"));
+
+        let html = b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n<h1>proxy responded</h1>";
+        let (base, server) = canned(html.to_vec(), false).await;
+        let error = open(&base, directory.path(), "proxy", None)
+            .await
+            .err()
+            .unwrap();
+        server.await.unwrap();
+        let failure = error.downcast_ref::<Failure>().unwrap();
+        assert_eq!(failure.category, Category::BadResponse as u32);
+        assert!(failure.detail.contains("proxy responded"));
+        assert!(!failure.detail.contains("<h1>"));
+        assert!(!crate::model_failure::retry_open(&error));
+    }
+
+    #[tokio::test]
+    async fn invalid_sse_is_a_protocol_failure_even_with_event_stream_headers() {
+        for body in ["plain answer", "data: broken JSON"] {
+            let items = receive_http_chunks(vec![body.as_bytes().to_vec()]).await;
+            let error = items[0].as_ref().err().unwrap();
+            let failure = error.downcast_ref::<Failure>().unwrap();
+            assert_eq!(failure.category, Category::BadResponse as u32);
+            assert!(failure.detail.contains(body));
+        }
     }
 
     /// Records written under `directory` for `operation`, waiting for the
@@ -1631,7 +1783,9 @@ mod tests {
             .await
             .err()
             .expect("a silent upstream must time out");
-        assert!(format!("{error:#}").contains("no response"), "{error:#}");
+        let failure = error.downcast_ref::<Failure>().unwrap();
+        assert_eq!(failure.category, Category::Timeout as u32);
+        assert!(failure.summary.contains("0.2s"));
         let [record] = records(dir, "silent", false).await.try_into().unwrap();
         assert_eq!(record["status"], "timeout");
         drop(silent);
@@ -1670,6 +1824,10 @@ async fn process_stream_line(
         return Ok(None);
     }
     let Some(data) = line.strip_prefix("data:") else {
+        anyhow::ensure!(
+            line.starts_with("event:") || line.starts_with("id:") || line.starts_with("retry:"),
+            "Expected SSE data"
+        );
         return Ok(None);
     };
     let data = data.trim();
@@ -1677,8 +1835,7 @@ async fn process_stream_line(
         return Ok(Some(StreamEnd::Complete));
     }
 
-    let v: Value = serde_json::from_str(data)
-        .with_context(|| format!("deserialize VLM stream chunk: {data}"))?;
+    let v: Value = serde_json::from_str(data).context("deserialize VLM stream chunk")?;
     call.observe(&v);
     if let Some(usage) = parse_usage(&v)
         && tx.send(Ok(VlmStreamItem::Usage(usage))).await.is_err()

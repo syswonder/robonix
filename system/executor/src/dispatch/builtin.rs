@@ -108,7 +108,7 @@ pub async fn execute(
         }
         Err(e) => {
             out.success = false;
-            out.error = e.to_string();
+            out.error = format!("{e:#}");
         }
     }
     out

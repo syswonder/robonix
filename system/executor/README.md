@@ -170,6 +170,8 @@ Replacement rules persist across restarts.
 
 ## Builtin capabilities
 
+When a builtin operation fails, `CapabilityCallResult.error` includes the cause chain.
+
 Under `robonix/system/executor/builtin/`:
 
 - `read_file`, `write_file`, `patch_file`, `list_dir`, `run_command`: workspace

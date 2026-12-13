@@ -220,7 +220,7 @@ impl Reader<'_> {
             {
                 Ok(None)
             }
-            Err(e) => Err(e.into()),
+            Err(e) => Err(anyhow::Error::new(e).context("invalid JSON in model reply")),
         }
     }
 }
@@ -317,9 +317,14 @@ impl RtdlIncrementalParser {
     /// Inspect structural boundaries even inside a large delta so a bad tail cannot erase a prefix.
     pub(crate) fn push(&mut self, delta: &str) -> Result<()> {
         ensure!(!self.failed, "response already failed");
+        let start = self.text.len();
         let result = self.push_inner(delta);
         if result.is_err() {
             self.failed = true;
+            // Parsing can stop at the first delimiter of a malformed reply.
+            // Keep the rest of this delta for diagnostics, within the same bound.
+            let end = delta.floor_char_boundary((MAX_BYTES - start).min(delta.len()));
+            self.text.push_str(&delta[self.text.len() - start..end]);
         }
         result
     }
@@ -824,6 +829,22 @@ mod tests {
         )
     }
     use std::collections::HashMap;
+
+    #[test]
+    fn bad_envelopes_report_the_protocol_and_show_the_reply() {
+        use crate::pb::module_health::failure::FailureEnum;
+        for reply in ["plain answer", "```json\n{}\n```", "{invalid,"] {
+            let mut parser = parser();
+            let Err(error) = parser.push(reply).and_then(|()| parser.finish()) else {
+                panic!("accepted invalid reply");
+            };
+            let failure =
+                crate::model_failure::bad_response(&format!("{error:#}"), parser.text(), "");
+            assert_eq!(failure.category, FailureEnum::BadResponse as u32);
+            assert!(failure.summary.contains("Robonix protocol"));
+            assert!(failure.detail.ends_with(&reply.replace('\n', " ")));
+        }
+    }
 
     /// Production finalization requires all envelope fields and validates completed task metadata.
     #[test]

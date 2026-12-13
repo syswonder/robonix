@@ -1468,6 +1468,7 @@ pub async fn run_turn(
                 .send(Ok(service::pack(
                     &session_id,
                     PilotStreamBody::Status(SessionStatusEvent {
+                        failure: None,
                         session_id: session_id.clone(),
                         state: SessionState::Failed as u32,
                         message: "interrupted".to_string(),
@@ -1498,6 +1499,7 @@ pub async fn run_turn(
             .send(Ok(service::pack(
                 &session_id,
                 PilotStreamBody::Status(SessionStatusEvent {
+                    failure: None,
                     session_id: session_id.clone(),
                     state: SessionState::Completed as u32,
                     message: String::new(),
@@ -1788,6 +1790,7 @@ pub async fn run_turn(
             .send(Ok(service::pack(
                 &session_id,
                 PilotStreamBody::Status(SessionStatusEvent {
+                    failure: None,
                     session_id: session_id.clone(),
                     state: SessionState::Active as u32,
                     message: "Planning the next step".to_string(),
@@ -1831,7 +1834,7 @@ pub async fn run_turn(
                 .await
             {
                 Ok(stream) => break stream,
-                Err(error) if !open_retried => {
+                Err(error) if !open_retried && crate::model_failure::retry_open(&error) => {
                     warn!("[pilot/vlm] opening stream failed; retrying once: {error:#}");
                     open_retried = true;
                 }
@@ -1854,7 +1857,8 @@ pub async fn run_turn(
         let mut execution_failed = false;
         let mut invalid_output = false;
         let mut reasoning_bytes = 0_usize;
-        let idle = tokio::time::sleep(vlm_idle_timeout());
+        let idle_limit = vlm_idle_timeout();
+        let idle = tokio::time::sleep(idle_limit);
         tokio::pin!(idle);
 
         // Submitted nodes can already be running. Every exit must hand their
@@ -1889,9 +1893,13 @@ pub async fn run_turn(
                         Err(error) => { live.transport_failed = true; stream_error = Some(error); break; }
                     }
                 }
-                () = &mut idle => { stream.mark_timed_out(); stream_error = Some(anyhow::anyhow!("VLM stream idle timeout")); break; }
+                () = &mut idle => {
+                    stream.mark_timed_out();
+                    stream_error = Some(vlm.idle_timeout(idle_limit));
+                    break;
+                }
                 item = stream.next() => {
-                    idle.as_mut().reset(tokio::time::Instant::now() + vlm_idle_timeout());
+                    idle.as_mut().reset(tokio::time::Instant::now() + idle_limit);
                     match item {
                         Some(Ok(VlmStreamItem::TextDelta(delta))) => {
                             if let Err(error) = parser.push(&delta) { invalid_output = true; stream_error = Some(error); break; }
@@ -1980,7 +1988,6 @@ pub async fn run_turn(
             if let Some(error) = stream_error {
                 return Err(error);
             }
-            debug!("[pilot/rtdl/raw] raw_content={}", parser.text());
             let parsed = parser.finish().inspect_err(|_| invalid_output = true)?;
             if let Some(op) = &parsed.1
                 && let Some(problem) = meta_op_problem(op, &forest.trees, &forest.kill_pending)
@@ -2010,16 +2017,22 @@ pub async fn run_turn(
                     if parser.text().trim().is_empty() {
                         reply_shape = ReplyShape::RtdlJsonObject;
                     }
+                    let reason = vlm.rejection_reason(&error);
                     history.push(Message::user(&format!(
-                        "Pilot rejected your RTDL output: {error:#}. \
+                        "Pilot rejected your RTDL output: {reason}. \
                          This attempt's plan has ended; completed actions were not undone. \
                          Use the recorded execution results and current state to replan \
                          the remaining work in valid RTDL."
                     )));
-                    warn!("[pilot/rtdl] output correction {output_retries}/2: {error:#}");
+                    warn!("[pilot/rtdl] output correction {output_retries}/2: {reason}");
                     should_plan = true;
                     continue 'supervisor;
                 }
+                let error = if invalid_output {
+                    vlm.invalid_reply(&error, parser.text())
+                } else {
+                    error
+                };
                 history.push(Message::user(&format!(
                     "Pilot RTDL generation failed: {error:#}. The turn ended; consult recorded execution results before continuing."
                 )));
@@ -2086,6 +2099,7 @@ pub async fn run_turn(
                         .send(Ok(service::pack(
                             &session_id,
                             PilotStreamBody::Status(SessionStatusEvent {
+                                failure: None,
                                 session_id: session_id.clone(),
                                 state: SessionState::Active as u32,
                                 message: "Plan control accepted".to_string(),
@@ -2182,6 +2196,7 @@ pub async fn run_turn(
                         .send(Ok(service::pack(
                             &session_id,
                             PilotStreamBody::Status(SessionStatusEvent {
+                                failure: None,
                                 session_id: session_id.clone(),
                                 state: SessionState::Active as u32,
                                 message: "Waiting for in-flight work".to_string(),
@@ -2235,6 +2250,7 @@ pub async fn run_turn(
         .send(Ok(service::pack(
             &session_id,
             PilotStreamBody::Status(SessionStatusEvent {
+                failure: None,
                 session_id: session_id.clone(),
                 state: SessionState::Completed as u32,
                 message: String::new(),

@@ -44,6 +44,7 @@ use crate::pb::audio::{
 use crate::pb::liaison::{
     StartVoiceSessionRequest, SystemLiaisonSubmit, SystemLiaisonVoice, VoiceEvent,
 };
+use crate::pb::module_health::Failure;
 use crate::pb::pilot::{PilotEvent, Task};
 
 pub(super) type EventStream<T> = Pin<Box<dyn Stream<Item = Result<T>> + Send + 'static>>;
@@ -1882,7 +1883,7 @@ async fn run_text_intent_with_esc_abort(
                     Some(Err(e)) => {
                         messages.borrow_mut().push(ChatMessage {
                             role: Role::Status,
-                            text: format!("Liaison stream error: {e}"),
+                            text: stream_error(&e),
                         });
                         draw(terminal, &messages.borrow(), &forest.borrow(), &steer_input, 0, true)?;
                     }
@@ -2054,7 +2055,7 @@ async fn run_voice_session_with_esc_abort(
                     Some(Err(e)) => {
                         messages.borrow_mut().push(ChatMessage {
                             role: Role::Status,
-                            text: format!("Voice stream error: {e}"),
+                            text: stream_error(&e),
                         });
                         draw(terminal, &messages.borrow(), &forest.borrow(), &steer_input, 0, true)?;
                         break;
@@ -2184,6 +2185,30 @@ fn voice_node_with_cfg(env_key: &str, cfg_value: Option<&str>) -> String {
 
 // ── Event → ChatMessage rendering ────────────────────────────────────────────
 
+fn render_failure(failure: &Failure) -> String {
+    let mut text = format!(
+        "[{}] {} {}",
+        failure.component, failure.summary, failure.hint
+    )
+    .replace(char::is_control, " ");
+    if !failure.detail.is_empty() {
+        text.push('\n');
+        text.push_str(&failure.detail.replace(char::is_control, " "));
+    }
+    text
+}
+
+fn stream_error(error: &anyhow::Error) -> String {
+    use robonix_atlas::client::channel::grpc::status_failure;
+    let Some(status) = error.downcast_ref::<tonic::Status>() else {
+        return format!("{error:#}");
+    };
+    match status_failure::<Failure>(status) {
+        Some(f) if !f.component.is_empty() && !f.summary.is_empty() => render_failure(&f),
+        _ => status.message().to_owned(),
+    }
+}
+
 fn apply_pilot_event(
     messages: &Rc<RefCell<Vec<ChatMessage>>>,
     forest: &Rc<RefCell<ForestView>>,
@@ -2193,12 +2218,28 @@ fn apply_pilot_event(
     const EVT_TEXT_CHUNK: u32 = 0;
     const EVT_PLAN: u32 = 1;
     const EVT_BATCH_RESULT: u32 = 2;
+    const EVT_STATUS: u32 = 3;
+    const STATE_FAILED: u32 = 2;
     const EVT_FINAL_TEXT: u32 = 4;
     const EVT_NODE_STATE: u32 = 5;
     const EVT_TASK_STATE: u32 = 6;
 
     let mut m = messages.borrow_mut();
     match event.event_kind {
+        EVT_STATUS => {
+            if let Some(status) = &event.status
+                && status.state == STATE_FAILED
+            {
+                m.push(ChatMessage {
+                    role: Role::Status,
+                    text: status
+                        .failure
+                        .as_ref()
+                        .map(render_failure)
+                        .unwrap_or_else(|| status.message.clone()),
+                });
+            }
+        }
         EVT_TEXT_CHUNK => {
             let t = event.text_chunk.clone();
             if let Some(last) = m.last_mut() {
@@ -2537,6 +2578,33 @@ fn now_ms() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failed_event_and_grpc_status_render_the_same_diagnosis() {
+        use robonix_atlas::client::channel::grpc::failure_status;
+        let failure = Failure {
+            component: "pilot".into(),
+            summary: "Model unavailable.".into(),
+            hint: "Check DNS.".into(),
+            detail: "Resolution failed".into(),
+            ..Default::default()
+        };
+        let status = failure_status(tonic::Code::Unavailable, &failure.summary, &failure);
+        let event = PilotEvent {
+            event_kind: 3,
+            status: Some(crate::pb::pilot::SessionStatusEvent {
+                state: 2,
+                failure: Some(failure),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let messages = Rc::default();
+        apply_pilot_event(&messages, &Rc::default(), &event).unwrap();
+        let expected = "[pilot] Model unavailable. Check DNS.\nResolution failed";
+        assert_eq!(messages.borrow()[0].text, expected);
+        assert_eq!(stream_error(&status.into()), expected);
+    }
 
     #[test]
     fn control_task_uses_the_current_authenticated_identity() {

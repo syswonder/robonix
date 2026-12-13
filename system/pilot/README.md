@@ -125,6 +125,8 @@ On every planning round the model sees, in this order:
 
 ## Tasks
 
+If Pilot cannot open an Executor connection or complete a turn, it sends a FAILED `SessionStatusEvent` and closes the reply stream. The optional `module_health/Failure` identifies the component, category, summary, suggested fix, cause and log path when known. The message includes the summary and fix for older clients. A failed model context probe logs a warning and allows startup to continue.
+
 The user's messages arrive one at a time. A task is one piece of work the user asked for: the user's messages about it (the request, then every correction, addition or answer), the goal and success criterion the model has drawn from them, its status (`in_progress`, `done`, `failed`, `superseded`), and the RTDL trees dispatched for it. Several tasks can be open at once; every tree belongs to exactly one task. `src/tasks.rs` keeps them per session, and the transcript keeps them across a restart. A failed node can trigger recovery while its tree is still running. When the task’s last tree finishes with a failure, Pilot can close the task or plan another action.
 
 Pilot owns identity and facts: message ids (`m1`, `m2`, …), task ids (`T1`, `T2`, …), the user's words, which task each message and tree is filed under, and how each tree ended. A message enters history once, as `User message m7 (filed under T2): …`, and a `Pilot task record` line is appended when a task changes. Compaction keeps the open tasks' messages before anything else, newest first when they do not all fit. The model owns the judgement, through three reply fields:

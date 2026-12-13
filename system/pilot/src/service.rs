@@ -14,7 +14,8 @@ use crate::pb::executor::{
 };
 use crate::pb::keystone::{GetProfileRequest, SystemKeystoneGetProfile};
 use crate::pb::module_health::{
-    GetModuleHealthRequest, GetModuleHealthResponse, ModuleHealth, ModuleHealthReport,
+    Failure, GetModuleHealthRequest, GetModuleHealthResponse, ModuleHealth, ModuleHealthReport,
+    failure::FailureEnum as Category,
 };
 use crate::pb::pilot::{
     BatchResult, PilotEvent, Plan, RtdlNodeState, SessionStatusEvent, Task, TaskStateEvent,
@@ -26,6 +27,7 @@ use crate::vlm::{Message, VlmClient};
 use anyhow::Context;
 use robonix_atlas::client::AtlasClient;
 use robonix_atlas::client::channel::ChannelContract;
+use robonix_atlas::client::channel::grpc::{failure_status, status_failure};
 use robonix_atlas::pb::Transport;
 use robonix_scribe::{debug, error, info};
 use std::collections::{HashMap, VecDeque};
@@ -122,15 +124,15 @@ type Transcripts = Arc<Mutex<HashMap<String, Arc<Mutex<Transcript>>>>>;
 struct ActiveTurnInput {
     turn_id: String,
     tx: mpsc::Sender<Task>,
-    events: broadcast::Sender<Result<PilotEvent, String>>,
+    events: broadcast::Sender<Result<PilotEvent, Status>>,
     reply_generation: Arc<AtomicU64>,
 }
 
 /// Give each SubmitTask caller its own view of the active supervisor stream.
-/// A caller is complete after one user-facing FinalText, while the underlying
+/// A caller is complete after FinalText or a failed turn, while the underlying
 /// supervisor and its long-running RTDL trees may remain alive for later input.
 fn subscribe_turn_events(
-    events: &broadcast::Sender<Result<PilotEvent, String>>,
+    events: &broadcast::Sender<Result<PilotEvent, Status>>,
     reply_generation: &Arc<AtomicU64>,
 ) -> ReceiverStream<Result<PilotEvent, Status>> {
     let generation = reply_generation.fetch_add(1, Ordering::AcqRel) + 1;
@@ -140,7 +142,7 @@ fn subscribe_turn_events(
     tokio::spawn(async move {
         loop {
             match subscriber.recv().await {
-                Ok(Ok(event)) => {
+                Ok(item) => {
                     // A newer same-session SubmitTask owns all subsequent
                     // user-facing events. Closing this stale view prevents one
                     // supervisor reply from being rendered by every historical
@@ -148,14 +150,19 @@ fn subscribe_turn_events(
                     if reply_generation.load(Ordering::Acquire) != generation {
                         break;
                     }
-                    let complete = event.event_kind == EVT_FINAL_TEXT;
-                    if tx.send(Ok(event)).await.is_err() || complete {
+                    let complete = match &item {
+                        Ok(event) => {
+                            event.event_kind == EVT_FINAL_TEXT
+                                || event
+                                    .status
+                                    .as_ref()
+                                    .is_some_and(|s| s.state == SessionState::Failed as u32)
+                        }
+                        Err(_) => true,
+                    };
+                    if tx.send(item).await.is_err() || complete {
                         break;
                     }
-                }
-                Ok(Err(error)) => {
-                    let _ = tx.send(Err(Status::internal(error))).await;
-                    break;
                 }
                 Err(broadcast::error::RecvError::Lagged(skipped)) => {
                     let _ = tx
@@ -170,6 +177,55 @@ fn subscribe_turn_events(
         }
     });
     ReceiverStream::new(rx)
+}
+
+fn failed_turn(session_id: &str, error: &anyhow::Error, fallback: Category) -> PilotEvent {
+    let failure = error
+        .downcast_ref::<Failure>()
+        .map(|failure| {
+            let mut failure = failure.clone();
+            for context in error.chain().rev().skip(1) {
+                failure.detail.insert_str(0, &format!("{context}: "));
+            }
+            failure
+        })
+        .or_else(|| {
+            error
+                .downcast_ref::<Status>()
+                .and_then(status_failure::<Failure>)
+                .filter(|f| !f.component.is_empty() && !f.summary.is_empty())
+        })
+        .unwrap_or_else(|| {
+            let (component, summary, hint) = match fallback {
+                Category::NotAvailable => (
+                    "executor",
+                    "Pilot could not reach Executor.",
+                    "Check Executor's registration with Atlas.",
+                ),
+                _ => (
+                    "pilot",
+                    "Pilot could not finish this turn.",
+                    "Check the Pilot log and retry the task.",
+                ),
+            };
+            Failure {
+                component: component.into(),
+                category: fallback as u32,
+                summary: summary.into(),
+                hint: hint.into(),
+                detail: format!("{error:#}"),
+                ..Default::default()
+            }
+        });
+    pack(
+        session_id,
+        PilotStreamBody::Status(SessionStatusEvent {
+            session_id: session_id.into(),
+            state: SessionState::Failed as u32,
+            message: format!("{} {}", failure.summary, failure.hint),
+            failure: Some(failure),
+        }),
+    )
 }
 
 const SEEN_TASK_IDS_PER_SESSION: usize = 256;
@@ -248,7 +304,11 @@ impl PilotServiceImpl {
         )
         .await
         .map_err(|_| Status::deadline_exceeded("resolve Keystone timed out"))?
-        .map_err(|error| Status::unavailable(format!("resolve Keystone: {error:#}")))?;
+        .map_err(|error| {
+            error
+                .downcast::<Status>()
+                .unwrap_or_else(|error| Status::unavailable(format!("resolve Keystone: {error:#}")))
+        })?;
         let response = tokio::time::timeout(
             Duration::from_secs(2),
             channel.call(GetProfileRequest {
@@ -497,6 +557,7 @@ impl RobonixSystemPilot for PilotServiceImpl {
                         session_id: id.clone(),
                         state: SessionState::Completed as u32,
                         message,
+                        failure: None,
                     }),
                 )))
                 .await;
@@ -541,10 +602,22 @@ impl RobonixSystemPilot for PilotServiceImpl {
                 && expected != existing.turn_id
             {
                 if strict_expected_turn(&task) {
-                    return Err(Status::failed_precondition(format!(
-                        "steer expected turn {expected}, but active turn is {}",
-                        existing.turn_id
-                    )));
+                    let failure = Failure {
+                        component: "pilot".into(),
+                        category: Category::Precondition as u32,
+                        summary: "The requested turn is no longer active.".into(),
+                        hint: "Send the message to the current turn.".into(),
+                        detail: format!(
+                            "Expected turn {expected}, active turn {}",
+                            existing.turn_id
+                        ),
+                        ..Default::default()
+                    };
+                    return Err(failure_status(
+                        tonic::Code::FailedPrecondition,
+                        &failure.summary,
+                        &failure,
+                    ));
                 }
                 debug!(
                     "[pilot] accepting same-session steer with stale expected turn {} (active={})",
@@ -579,8 +652,7 @@ impl RobonixSystemPilot for PilotServiceImpl {
         let relay_events = candidate_events.clone();
         tokio::spawn(async move {
             while let Some(item) = internal_rx.recv().await {
-                let shared = item.map_err(|status| status.message().to_string());
-                let _ = relay_events.send(shared);
+                let _ = relay_events.send(item);
             }
         });
         let atlas = self.atlas.clone();
@@ -608,6 +680,7 @@ impl RobonixSystemPilot for PilotServiceImpl {
                         session_id: session_id.clone(),
                         state: SessionState::Active as u32,
                         message: format!("turn_id={}", task.task_id),
+                        failure: None,
                     }),
                 )))
                 .await;
@@ -618,9 +691,7 @@ impl RobonixSystemPilot for PilotServiceImpl {
                     Ok(e) => e,
                     Err(e) => {
                         let _ = tx
-                            .send(Err(Status::unavailable(format!(
-                                "cannot reach Executor via atlas: {e:#}"
-                            ))))
+                            .send(Ok(failed_turn(&session_id, &e, Category::NotAvailable)))
                             .await;
                         term_signals.lock().await.remove(&session_id);
                         steers.lock().await.remove(&session_id);
@@ -658,7 +729,9 @@ impl RobonixSystemPilot for PilotServiceImpl {
             let result = result.and_then(|()| archive_result.map_err(anyhow::Error::from));
             if let Err(e) = result {
                 error!("[pilot] turn error for session '{session_id}': {e:#}");
-                let _ = tx.send(Err(Status::internal(e.to_string()))).await;
+                let _ = tx
+                    .send(Ok(failed_turn(&session_id, &e, Category::Internal)))
+                    .await;
             }
 
             term_signals.lock().await.remove(&session_id);
@@ -804,6 +877,49 @@ mod tests {
         )));
         assert!(task_is_steer(&task(r#"{"steer":true}"#)));
         assert!(!task_is_steer(&task(r#"{"interaction_mode":"task"}"#)));
+    }
+
+    #[tokio::test]
+    async fn relay_preserves_transport_status_details() {
+        let (events, _) = tokio::sync::broadcast::channel(8);
+        let mut stream = subscribe_turn_events(&events, &Default::default());
+        let status =
+            tonic::Status::with_details(tonic::Code::Unavailable, "offline", vec![1, 2].into());
+        events.send(Err(status)).unwrap();
+        let error = stream.next().await.unwrap().unwrap_err();
+        assert_eq!(error.code(), tonic::Code::Unavailable);
+        assert_eq!(error.message(), "offline");
+        assert_eq!(error.details(), &[1, 2]);
+        assert!(stream.next().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn failure_ends_only_the_current_subscription_and_keeps_the_cause() {
+        let (events, _) = tokio::sync::broadcast::channel(8);
+        let generation = Default::default();
+        let mut stale = subscribe_turn_events(&events, &generation);
+        let mut current = subscribe_turn_events(&events, &generation);
+        let failure = super::Failure {
+            component: "pilot/vlm".into(),
+            category: super::Category::Timeout as u32,
+            summary: "Model timed out.".into(),
+            hint: "Check the server.".into(),
+            detail: "No response after 30s".into(),
+            ..Default::default()
+        };
+        let error = anyhow::Error::new(failure.clone()).context("open stream");
+        let event = super::failed_turn("s", &error, super::Category::Internal);
+        events.send(Ok(event)).unwrap();
+        assert!(stale.next().await.is_none());
+        let event = current.next().await.unwrap().unwrap();
+        let status = event.status.unwrap();
+        assert_eq!(status.state, super::SessionState::Failed as u32);
+        assert_eq!(status.message, "Model timed out. Check the server.");
+        assert_eq!(
+            status.failure.unwrap().detail,
+            "open stream: No response after 30s"
+        );
+        assert!(current.next().await.is_none());
     }
 
     #[tokio::test]

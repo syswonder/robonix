@@ -107,6 +107,10 @@ async fn print_events(
 
     while let Some(event) = stream.next().await {
         let event = event.context("pilot stream error")?;
+        had_failure |= event
+            .status
+            .as_ref()
+            .is_some_and(|s| s.state == STATE_FAILED);
         if json {
             // One JSON object per event, line-delimited. Lets callers
             // pipe through `jq` without grappling with the TUI shape.
@@ -149,6 +153,14 @@ async fn print_events(
                 "status": event.status.as_ref().map(|s| serde_json::json!({
                     "state": s.state,
                     "message": s.message,
+                    "failure": s.failure.as_ref().map(|f| serde_json::json!({
+                        "component": f.component,
+                        "category": f.category,
+                        "summary": f.summary,
+                        "hint": f.hint,
+                        "detail": f.detail,
+                        "log_path": f.log_path,
+                    })),
                 })),
             });
             writeln!(out, "{v}")?;
@@ -232,7 +244,6 @@ async fn print_events(
                         last_was_chunk = false;
                     }
                     if s.state == STATE_FAILED {
-                        had_failure = true;
                         writeln!(out, "[status FAILED] {}", s.message)?;
                     } else if !s.message.is_empty() {
                         writeln!(out, "[status] {}", s.message)?;

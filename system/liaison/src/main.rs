@@ -326,7 +326,7 @@ impl LiaisonPipeline {
 
         let mut events = channel::submit_task(&self.atlas, task)
             .await
-            .map_err(|error| Status::unavailable(error.to_string()))?;
+            .map_err(|error| pilot_status(error, tonic::Code::Unavailable))?;
         tokio::spawn(async move {
             loop {
                 let item = tokio::select! {
@@ -335,7 +335,7 @@ impl LiaisonPipeline {
                 };
                 let Some(item) = item else { break };
                 if tx
-                    .send(item.map_err(|e| Status::internal(e.to_string())))
+                    .send(item.map_err(|error| pilot_status(error, tonic::Code::Internal)))
                     .await
                     .is_err()
                 {
@@ -345,6 +345,27 @@ impl LiaisonPipeline {
         });
         Ok(rx)
     }
+}
+
+fn pilot_status(error: anyhow::Error, code: tonic::Code) -> Status {
+    use crate::pb::module_health::{Failure, failure::FailureEnum};
+    use robonix_atlas::client::channel::grpc::failure_status;
+
+    error.downcast::<Status>().unwrap_or_else(|error| {
+        let failure = Failure {
+            component: "liaison".into(),
+            category: FailureEnum::Unreachable as u32,
+            summary: "Liaison could not communicate with Pilot.".into(),
+            hint: "Check that Pilot is running and registered with Atlas.".into(),
+            detail: format!("{error:#}"),
+            ..Default::default()
+        };
+        failure_status(
+            code,
+            format!("{} {}", failure.summary, failure.hint),
+            &failure,
+        )
+    })
 }
 
 /// Move a public-contract token to Pilot's typed credential field without
@@ -363,8 +384,7 @@ fn forward_session_token(task: &mut Task) -> Result<(), Status> {
     {
         task.auth_session_token = token;
     }
-    task.context_json =
-        serde_json::to_string(&context).map_err(|error| Status::internal(error.to_string()))?;
+    task.context_json = context.to_string();
     Ok(())
 }
 
@@ -403,8 +423,7 @@ fn install_authenticated_identity(
         serde_json::json!(user.display_name),
     );
     object.insert("roles".to_string(), serde_json::json!(user.roles));
-    task.context_json =
-        serde_json::to_string(&context).map_err(|error| Status::internal(error.to_string()))?;
+    task.context_json = context.to_string();
     task.auth_session_token = token;
     Ok(())
 }
@@ -1140,6 +1159,29 @@ mod tests {
     use pb::contracts::robonix_lifecycle_driver_client::RobonixLifecycleDriverClient;
     use robonix_atlas::service::{AtlasRegistry, serve_atlas};
     use std::net::SocketAddr;
+
+    #[test]
+    fn pilot_status_survives_channel_context() {
+        use pb::module_health::{Failure, failure::FailureEnum};
+        use robonix_atlas::client::channel::grpc::{failure_status, status_failure};
+        use tonic::Code;
+
+        let failure = Failure {
+            component: "pilot".into(),
+            category: FailureEnum::Precondition as u32,
+            summary: "The turn ended.".into(),
+            hint: "Start another turn.".into(),
+            detail: "Steer rejected".into(),
+            ..Default::default()
+        };
+        let status = failure_status(Code::FailedPrecondition, &failure.summary, &failure);
+        let error = anyhow::Error::new(status).context("Pilot SubmitTask");
+        let forwarded = pilot_status(error, Code::Unavailable);
+        assert_eq!(forwarded.code(), Code::FailedPrecondition);
+        assert_eq!(forwarded.message(), failure.summary);
+        assert_eq!(status_failure(&forwarded), Some(failure));
+        assert_eq!(status_failure::<Failure>(&Status::internal("plain")), None);
+    }
 
     fn reserve_address() -> SocketAddr {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("reserve port");

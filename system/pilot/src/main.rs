@@ -27,6 +27,7 @@ mod discovery;
 mod expression;
 mod history;
 mod memory;
+mod model_failure;
 mod pb;
 mod planner;
 mod prompt;
@@ -259,7 +260,7 @@ async fn main() -> Result<()> {
     }
     if history_budget.context_window_tokens.is_none() {
         warn!(
-            "[pilot/context_budget] model '{}' has no declared capacity; starting without pre-emptive compaction. Set ROBONIX_VLM_CONTEXT_WINDOW_TOKENS to enable predictable history compaction.",
+            "[pilot/context_budget] could not determine capacity for model '{}'; starting without pre-emptive compaction. Set ROBONIX_VLM_CONTEXT_WINDOW_TOKENS to enable predictable history compaction.",
             cfg.vlm.model
         );
     }

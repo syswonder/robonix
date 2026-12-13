@@ -8,6 +8,21 @@ use futures_util::{Stream, StreamExt};
 use prost::Message;
 use std::pin::Pin;
 use tonic::codegen::http::uri::PathAndQuery;
+use tonic::{Code, Status};
+
+/// Each contract consumer generates its own module_health/Failure type.
+pub fn failure_status(code: Code, message: impl Into<String>, failure: &impl Message) -> Status {
+    Status::with_details(code, message, failure.encode_to_vec().into())
+}
+
+/// Plain gRPC errors have no details. Unknown encodings keep their original status.
+pub fn status_failure<F: Message + Default>(status: &Status) -> Option<F> {
+    let bytes = status.details();
+    if bytes.is_empty() {
+        return None;
+    }
+    F::decode(bytes).ok()
+}
 
 /// An initialized HTTP/2 connection and the authoritative Atlas method route.
 #[derive(Clone)]
