@@ -215,7 +215,7 @@ fn resolve_entry_path(
     }
 }
 
-fn inject_visualization_links(
+fn inject_package_panels(
     deploy: &mut DeployManifest,
     cache_root: &Path,
     manifest_dir: &Path,
@@ -280,7 +280,7 @@ fn inject_visualization_links(
         }
         let manifest = robonix_cli::manifest::detect_and_load(&root, entry.manifest.as_deref())?;
         let provider_id = entry.instance_name(&root);
-        for link in &manifest.manifest.visualization.links {
+        for link in &manifest.manifest.panels {
             let configured_port = link
                 .port_config
                 .as_ref()
@@ -298,15 +298,17 @@ fn inject_visualization_links(
                 }
                 Some(Value::String(value)) => Some(value.clone()),
                 Some(Value::Number(value)) => Some(value.to_string()),
-                Some(_) => anyhow::bail!("invalid port for Link {provider_id}/{}", link.name),
+                Some(_) => {
+                    anyhow::bail!("invalid port for package panel {provider_id}/{}", link.name)
+                }
                 None => port_env,
             };
             let port = match port_override.as_deref().map(str::trim) {
                 Some("") => 0,
                 Some(value) => value.parse::<u16>().with_context(|| {
-                    format!("invalid port for Link {provider_id}/{}", link.name)
+                    format!("invalid port for package panel {provider_id}/{}", link.name)
                 })?,
-                None => link.port.context("visualization Link requires port")?,
+                None => link.port.context("package panel requires port")?,
             };
             if port == 0 {
                 continue;
@@ -319,7 +321,7 @@ fn inject_visualization_links(
             let identity = (manifest.manifest.package.name.clone(), link.name.clone());
             if !seen.insert(identity) {
                 anyhow::bail!(
-                    "duplicate visualization Link {}/{}",
+                    "duplicate package panel {}/{}",
                     manifest.manifest.package.name,
                     link.name
                 );
@@ -334,7 +336,7 @@ fn inject_visualization_links(
                 && (!path.starts_with('/') || path.split('/').any(|part| part == ".."))
             {
                 anyhow::bail!(
-                    "visualization Link {}/{} has invalid path",
+                    "package panel {}/{} has invalid path",
                     manifest.manifest.package.name,
                     link.name
                 );
@@ -363,7 +365,7 @@ fn inject_visualization_links(
             let upstream = match protocol {
                 "http" | "rtsp" => format!("{protocol}://{host}:{port}{path}"),
                 "vnc" => format!("tcp://{host}:{port}"),
-                other => anyhow::bail!("unsupported visualization protocol '{other}'"),
+                other => anyhow::bail!("unsupported panel protocol '{other}'"),
             };
             let mut item = Mapping::new();
             for (key, value) in [
@@ -407,7 +409,7 @@ fn inject_visualization_links(
     if declarations.iter().any(|item| item["kind"] == "video") {
         match config.get(&media_enabled_key).and_then(Value::as_bool) {
             Some(false) => anyhow::bail!(
-                "client_gateway.config.media_enabled=false conflicts with video visualization Links"
+                "client_gateway.config.media_enabled=false conflicts with package video panels"
             ),
             Some(true) => {}
             None => {
@@ -434,7 +436,7 @@ fn inject_visualization_links(
             (existing["owner_id"].as_str(), existing["name"].as_str())
             && seen.contains(&(owner.to_string(), name.to_string()))
         {
-            anyhow::bail!("duplicate visualization Link {owner}/{name}");
+            anyhow::bail!("duplicate package panel {owner}/{name}");
         }
     }
     let link_count = declarations.len();
@@ -451,7 +453,7 @@ mod tests {
     use std::sync::{Mutex, MutexGuard};
 
     #[test]
-    fn gateway_config_rejects_invalid_shapes_without_visualization_links() {
+    fn gateway_config_rejects_invalid_shapes_without_package_panels() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
         for (config, field) in [
@@ -467,7 +469,7 @@ mod tests {
                 "service:\n  - name: client_gateway\n    path: gateway\n    config: {config}\n"
             ))
             .unwrap();
-            let error = inject_visualization_links(&mut deploy, root, root, None).unwrap_err();
+            let error = inject_package_panels(&mut deploy, root, root, None).unwrap_err();
             assert!(error.to_string().contains(field), "{error:#}");
         }
     }
@@ -483,12 +485,11 @@ mod tests {
 manifestVersion: 1
 package:
   name: example.camera
-visualization:
-  links:
-    - name: stream
-      title: Stream
-      type: rtsp
-      port: 8554
+panels:
+  - name: stream
+    title: Stream
+    type: rtsp
+    port: 8554
 "#,
         )
         .unwrap();
@@ -505,8 +506,7 @@ service:
         )
         .unwrap();
 
-        let error =
-            inject_visualization_links(&mut deploy, temp.path(), temp.path(), None).unwrap_err();
+        let error = inject_package_panels(&mut deploy, temp.path(), temp.path(), None).unwrap_err();
         assert!(
             error.to_string().contains("media_enabled=false"),
             "{error:#}"
@@ -514,7 +514,7 @@ service:
     }
 
     #[test]
-    fn visualization_links_collect_system_and_remote_packages_using_runtime_config() {
+    fn package_panels_collect_system_and_remote_packages_using_runtime_config() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
         let cache = root.join("cache");
@@ -526,13 +526,12 @@ service:
 manifestVersion: 1
 package:
   name: robonix.service.mapping
-visualization:
-  links:
-    - name: map
-      title: Map
-      type: http
-      port: 8091
-      port_config: webui_port
+panels:
+  - name: map
+    title: Map
+    type: http
+    port: 8091
+    port_config: webui_port
 "#,
         )
         .unwrap();
@@ -545,14 +544,13 @@ visualization:
 manifestVersion: 1
 package:
   name: com.robonix.system.scene
-visualization:
-  links:
-    - name: scene
-      title: Scene
-      type: http
-      port: 50107
-      host_config: web_host
-      port_config: web_port
+panels:
+  - name: scene
+    title: Scene
+    type: http
+    port: 50107
+    host_config: web_host
+    port_config: web_port
 "#,
         )
         .unwrap();
@@ -581,7 +579,7 @@ service:
         let mut disabled = deploy.clone();
         disabled.service[0].config = serde_yaml::from_str("webui_port: 0").unwrap();
         assert_eq!(
-            inject_visualization_links(&mut disabled, &cache, root, Some(&source)).unwrap(),
+            inject_package_panels(&mut disabled, &cache, root, Some(&source)).unwrap(),
             1
         );
         assert_eq!(
@@ -593,7 +591,7 @@ service:
         );
 
         assert_eq!(
-            inject_visualization_links(&mut deploy, &cache, root, Some(&source)).unwrap(),
+            inject_package_panels(&mut deploy, &cache, root, Some(&source)).unwrap(),
             2
         );
         let config = &deploy.service[1].config;
@@ -2675,7 +2673,7 @@ pub async fn execute(
         config.robonix_source_path.as_deref(),
     )?;
 
-    let link_count = inject_visualization_links(
+    let link_count = inject_package_panels(
         &mut deploy,
         &cache_root,
         &manifest_dir,
@@ -2685,11 +2683,9 @@ pub async fn execute(
             config.robonix_source_path.as_deref()
         },
     )
-    .context("collect visualization Links")?;
+    .context("collect package panels")?;
     if link_count > 0 {
-        scribe::info!(
-            "aggregated {link_count} visualization Link declaration(s) for Client Gateway"
-        );
+        scribe::info!("aggregated {link_count} package panel declaration(s) for Client Gateway");
     }
 
     // Record what this run is about to use, after the caches are settled and

@@ -333,25 +333,17 @@ pub struct Manifest {
     pub start: String,
     pub stop: String,
     pub capabilities: Vec<CapabilityRef>,
-    /// Links exported by the package for Client Gateway.
-    pub visualization: Visualization,
+    /// Panels exported by the package for Client Gateway.
+    pub panels: Vec<Panel>,
     pub depends: Vec<DependsRef>,
     /// True iff the manifest was parsed from legacy fields (id/nodes/build.script).
     /// `rbnx` prints a deprecation warning in this case.
     pub is_legacy: bool,
 }
 
-/// User-facing panels and media exported by a package.
-#[derive(Debug, Clone, Default, Deserialize)]
-pub struct Visualization {
-    /// Links collected when the package is enabled in a deployment.
-    #[serde(default)]
-    pub links: Vec<VisualizationLink>,
-}
-
-/// A package-owned upstream for the Studio Link directory.
+/// A user-facing panel exported by a package.
 #[derive(Debug, Clone, Deserialize)]
-pub struct VisualizationLink {
+pub struct Panel {
     /// Stable name within the package.
     pub name: String,
     /// Title shown in Studio.
@@ -501,8 +493,10 @@ struct RawManifest {
     nodes: Vec<LegacyNode>,
     #[serde(default)]
     capabilities: Vec<CapabilityRef>,
+    panels: Option<Vec<Panel>>,
+    /// Legacy package-owned Studio links. New manifests use top-level `panels`.
     #[serde(default)]
-    visualization: Visualization,
+    visualization: Option<LegacyVisualization>,
     #[serde(default)]
     depends: Vec<DependsRef>,
     /// Legacy `provider_id:` field. Removed from spec — accepted by serde but
@@ -530,6 +524,12 @@ struct LegacyNode {
     node_type: Option<String>,
     #[serde(default)]
     start: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+struct LegacyVisualization {
+    #[serde(default)]
+    links: Vec<Panel>,
 }
 
 /// Locate a package's manifest file inside `package_root`.
@@ -643,6 +643,10 @@ fn normalize(raw: RawManifest, manifest_path: &Path) -> Manifest {
         is_legacy = true;
     }
 
+    let panels = raw.panels.unwrap_or_else(|| {
+        raw.visualization.map_or_else(Vec::new, |legacy| legacy.links)
+    });
+
     Manifest {
         manifest_version: raw.manifest_version,
         package,
@@ -650,7 +654,7 @@ fn normalize(raw: RawManifest, manifest_path: &Path) -> Manifest {
         start,
         stop,
         capabilities: raw.capabilities,
-        visualization: raw.visualization,
+        panels,
         depends: raw.depends,
         is_legacy,
     }
@@ -917,6 +921,40 @@ mod tests {
             assert_eq!(manifest.capabilities[0].transport, expected);
             manifest.validate_and_summarize().unwrap();
         }
+    }
+
+    #[test]
+    fn legacy_visualization_links_remain_available_when_panels_are_absent() {
+        let root = std::env::temp_dir().join(format!("rbnx-legacy-panels-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join(MANIFEST_FILE);
+        std::fs::write(
+            &path,
+            "manifestVersion: 1\npackage:\n  name: test.package\n  version: 1.0.0\n  description: Test package\n  license: MIT\nstart: 'true'\nvisualization:\n  links:\n    - name: scene\n      title: Scene\n      type: http\n      port: 4880\n",
+        )
+        .unwrap();
+
+        let manifest = load_from_path(&path).unwrap();
+        assert_eq!(manifest.panels.len(), 1);
+        assert_eq!(manifest.panels[0].name, "scene");
+        assert_eq!(manifest.panels[0].title, "Scene");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn explicitly_empty_panels_take_precedence_over_legacy_links() {
+        let root = std::env::temp_dir().join(format!("rbnx-empty-panels-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join(MANIFEST_FILE);
+        std::fs::write(
+            &path,
+            "manifestVersion: 1\npackage:\n  name: test.package\n  version: 1.0.0\n  description: Test package\n  license: MIT\nstart: 'true'\npanels: []\nvisualization:\n  links:\n    - name: scene\n      title: Scene\n      type: http\n      port: 4880\n",
+        )
+        .unwrap();
+
+        let manifest = load_from_path(&path).unwrap();
+        assert!(manifest.panels.is_empty());
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
