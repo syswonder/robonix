@@ -119,7 +119,7 @@ On every planning round the model sees, in this order:
 - the session history, which only grows (see Tasks below);
 - the live sections of the round (catalog changes, in-flight trees, Executor snapshot, embodiment and environment);
 - the task status board, the request's tail, rebuilt every round and never written into history;
-- the response JSON schema, built by `rtdl_envelope_schema` in `src/vlm.rs`, sent in the protocol's structured-output field (`response_format`, Responses `text.format`, or Gemini `responseSchema`; Anthropic gets it as a system-prompt instruction because it has no native field).
+- the response JSON schema, built by `rtdl_envelope_schema` in `src/vlm/schema.rs`, sent in the protocol's structured-output field (`response_format`, Responses `text.format`, or Gemini `responseSchema`; Anthropic gets it as a system-prompt instruction because it has no native field).
 
 `assemble_planning_messages` in `src/prompt.rs` puts them in order; `src/prompt.rs` also does usage accounting, and each round's section list supplies both context-budget estimates and request rendering. There is no other prompt text: no protocol file is sent.
 
