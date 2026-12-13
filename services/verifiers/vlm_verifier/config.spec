@@ -18,18 +18,25 @@ properties:
         type: string
         enum: [vlm, jev]
         description: >-
-          Defaults to vlm. vlm uses the openai-chat protocol; jev uses
-          OpenRouter Decisions (the openrouter-decisions protocol). With no
-          endpoint fields, mode selects the catalog protocol.
+          Defaults to vlm. vlm uses a chat-shaped request over
+          openai-responses, openai-chat, anthropic-messages or
+          gemini-generate-content, preferring Responses for the same
+          provider/model/endpoint and then ranking by latency/price. jev uses
+          OpenRouter Decisions (openrouter-decisions). A catalog id must match
+          the mode.
       base_url:
         type: string
         description: >-
-          API base URL for the selected mode. Must use http or https and
-          have a host, with no user credentials, query or fragment. The service
-          appends /chat/completions or /decisions based on the mode.
+          API base URL for an explicit block. Must use http or https and
+          have a host, with no user credentials, query or fragment. An explicit
+          block speaks openai-chat in vlm mode and appends /chat/completions;
+          jev appends /decisions. A catalog entry supplies its own protocol
+          path and auth header.
       api_key:
         type: string
-        description: API credential, sent as a Bearer token.
+        description: >-
+          API credential for an explicit block, sent as a Bearer token. Catalog
+          entries use their protocol's auth header.
         x-secret: true
       model:
         type: string

@@ -38,6 +38,25 @@
         "price_output_per_mtok": 0.28
       },
       {
+        "id": "deepseek/flash-responses",
+        "provider": "deepseek",
+        "base_url": "https://api.deepseek.com",
+        "model": "deepseek-flash",
+        "api_key_env": "DEEPSEEK_API_KEY",
+        "protocol": "openai-responses",
+        "features": {
+          "vision": true,
+          "json_object": true,
+          "json_schema": true,
+          "tools": true,
+          "stream": true
+        },
+        "context": 131072,
+        "latency_p95_ms": 2100,
+        "price_input_per_mtok": 0.14,
+        "price_output_per_mtok": 0.28
+      },
+      {
         "id": "cloud/gpt",
         "provider": "openai",
         "base_url": "https://api.openai.com/v1",
@@ -72,6 +91,44 @@
         "latency_p95_ms": 500,
         "price_input_per_mtok": 0.4,
         "price_output_per_mtok": 1.6
+      },
+      {
+        "id": "anthropic/claude-opus-5.5",
+        "provider": "anthropic",
+        "base_url": "https://api.anthropic.com/v1",
+        "model": "claude-opus-5.5",
+        "api_key_env": "ANTHROPIC_API_KEY",
+        "protocol": "anthropic-messages",
+        "features": {
+          "vision": true,
+          "json_object": false,
+          "json_schema": false,
+          "tools": true,
+          "stream": true
+        },
+        "context": 200000,
+        "latency_p95_ms": 2000,
+        "price_input_per_mtok": 5.0,
+        "price_output_per_mtok": 25.0
+      },
+      {
+        "id": "google/gemini-3.8-flash",
+        "provider": "google",
+        "base_url": "https://generativelanguage.googleapis.com/v1beta",
+        "model": "gemini-3.8-flash",
+        "api_key_env": "GEMINI_API_KEY",
+        "protocol": "gemini-generate-content",
+        "features": {
+          "vision": true,
+          "json_object": true,
+          "json_schema": true,
+          "tools": true,
+          "stream": true
+        },
+        "context": 1000000,
+        "latency_p95_ms": 800,
+        "price_input_per_mtok": 0.3,
+        "price_output_per_mtok": 2.5
       },
       {
         "id": "openrouter/jev-1.14",
@@ -133,6 +190,30 @@
         "protocol": "openrouter-decisions"
       },
       "expected_ids": ["openrouter/jev-1.14"]
+    },
+    {
+      "name": "protocol selects the OpenAI Responses target",
+      "requirements": {
+        "features": ["vision"],
+        "protocol": "openai-responses"
+      },
+      "expected_ids": ["deepseek/flash-responses"]
+    },
+    {
+      "name": "protocol selects the Anthropic Messages target",
+      "requirements": {
+        "features": ["vision"],
+        "protocol": "anthropic-messages"
+      },
+      "expected_ids": ["anthropic/claude-opus-5.5"]
+    },
+    {
+      "name": "protocol selects the Gemini generateContent target",
+      "requirements": {
+        "features": ["vision"],
+        "protocol": "gemini-generate-content"
+      },
+      "expected_ids": ["google/gemini-3.8-flash"]
     },
     {
       "name": "unknown protocol returns no targets",

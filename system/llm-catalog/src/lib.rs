@@ -6,12 +6,27 @@
 //! returns every matching model in preference order; the consumer
 //! connects to the first one directly.  This crate does not proxy traffic,
 //! track health or manage keys.
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 use serde::de::{self, Deserializer};
 use serde::{Deserialize, Serialize};
+
+/// Wire protocols a consumer in this repository can speak. A model entry names
+/// exactly one; a consumer requests the one its client implements. Keep this
+/// list in sync with `PROTOCOLS` in `robonix_api/llm/catalog.py`.
+pub const PROTOCOLS: &[&str] = &[
+    "openai-chat",
+    "openai-responses",
+    "anthropic-messages",
+    "gemini-generate-content",
+    "openrouter-decisions",
+];
+
+/// Protocol a model and consumer use when the catalog does not name one.
+pub const DEFAULT_PROTOCOL: &str = "openai-chat";
 
 /// One concrete model endpoint a consumer can connect to.
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -53,7 +68,7 @@ pub struct ModelSpec {
 }
 
 fn default_protocol() -> String {
-    "openai-chat".to_owned()
+    DEFAULT_PROTOCOL.to_owned()
 }
 
 /// Treat a missing `features` field as empty, but reject an explicit `null`.
@@ -83,6 +98,48 @@ impl ModelSpec {
     }
 }
 
+/// Order two models by the catalog's preference: latency, combined token
+/// price, then id.
+fn preference_cmp(left: &ModelSpec, right: &ModelSpec) -> Ordering {
+    let left_latency = left.latency_p95_ms.unwrap_or(f64::INFINITY);
+    let right_latency = right.latency_p95_ms.unwrap_or(f64::INFINITY);
+    let left_price = left.price_input_per_mtok + left.price_output_per_mtok;
+    let right_price = right.price_input_per_mtok + right.price_output_per_mtok;
+    left_latency
+        .total_cmp(&right_latency)
+        .then(left_price.total_cmp(&right_price))
+        .then_with(|| left.id.cmp(&right.id))
+}
+
+/// Keep one target per `(provider, model, base_url)` and rank the groups.
+///
+/// `candidates` pairs each target with its protocol's preference index; the
+/// lowest index wins within a group. Groups are ranked by latency, combined
+/// token price, then id. The base URL is part of the key so the same model in
+/// two regions stays two ranked alternatives. Callers that need credentials
+/// filter first, so a same-model Chat entry can back up a Responses entry
+/// whose key is missing.
+#[must_use]
+pub fn rank_candidates(candidates: impl IntoIterator<Item = (usize, ModelSpec)>) -> Vec<ModelSpec> {
+    let mut best: BTreeMap<(String, String, String), (usize, ModelSpec)> = BTreeMap::new();
+    for (index, target) in candidates {
+        let key = (
+            target.provider.clone(),
+            target.model.clone(),
+            target.base_url.clone(),
+        );
+        match best.get(&key) {
+            Some((best_index, _)) if *best_index <= index => {}
+            _ => {
+                best.insert(key, (index, target));
+            }
+        }
+    }
+    let mut targets: Vec<ModelSpec> = best.into_values().map(|(_, target)| target).collect();
+    targets.sort_by(preference_cmp);
+    targets
+}
+
 /// A catalog file: a non-empty list of model endpoints.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct ModelCatalog {
@@ -99,7 +156,7 @@ pub struct Requirements {
     pub input_tokens: u64,
     /// Maximum tokens the model may generate.
     pub max_output_tokens: u64,
-    /// Wire protocol the consumer speaks; defaults to `openai-chat`.
+    /// Wire protocol the consumer speaks; defaults to [`DEFAULT_PROTOCOL`].
     pub protocol: String,
 }
 
@@ -109,7 +166,7 @@ impl Default for Requirements {
             features: Vec::new(),
             input_tokens: 0,
             max_output_tokens: 0,
-            protocol: "openai-chat".to_owned(),
+            protocol: DEFAULT_PROTOCOL.to_owned(),
         }
     }
 }
@@ -136,7 +193,7 @@ impl Requirements {
                 .ok()
                 .and_then(|value| value.parse().ok())
                 .unwrap_or(0),
-            protocol: "openai-chat".to_owned(),
+            protocol: DEFAULT_PROTOCOL.to_owned(),
         }
     }
 }
@@ -190,17 +247,34 @@ impl ModelCatalog {
             .cloned()
             .collect();
 
-        matches.sort_by(|left, right| {
-            let left_latency = left.latency_p95_ms.unwrap_or(f64::INFINITY);
-            let right_latency = right.latency_p95_ms.unwrap_or(f64::INFINITY);
-            let left_price = left.price_input_per_mtok + left.price_output_per_mtok;
-            let right_price = right.price_input_per_mtok + right.price_output_per_mtok;
-            left_latency
-                .total_cmp(&right_latency)
-                .then(left_price.total_cmp(&right_price))
-                .then_with(|| left.id.cmp(&right.id))
-        });
+        matches.sort_by(preference_cmp);
         matches
+    }
+
+    /// Return one target per `(provider, model)`, best first.
+    ///
+    /// A model exposed through several protocols is represented by the
+    /// protocol that appears earliest in `protocols`, so the same
+    /// provider/model pair prefers Responses over Chat. Groups are ranked by
+    /// latency, combined token price, then id. Credentials are not considered
+    /// here; callers filter and then pass candidates to [`rank_candidates`].
+    #[must_use]
+    pub fn resolve_across(
+        &self,
+        requirements: &Requirements,
+        protocols: &[&str],
+    ) -> Vec<ModelSpec> {
+        let mut candidates = Vec::new();
+        for (index, protocol) in protocols.iter().enumerate() {
+            let mut requirements = requirements.clone();
+            requirements.protocol = (*protocol).to_owned();
+            candidates.extend(
+                self.resolve(&requirements)
+                    .into_iter()
+                    .map(|target| (index, target)),
+            );
+        }
+        rank_candidates(candidates)
     }
 
     fn validate(&mut self) -> Result<()> {
@@ -224,6 +298,14 @@ impl ModelCatalog {
             model.base_url = model.base_url.trim_end_matches('/').to_owned();
             if model.base_url.is_empty() {
                 bail!("model.base_url must not be empty");
+            }
+            if !PROTOCOLS.contains(&model.protocol.as_str()) {
+                bail!(
+                    "model {:?}.protocol {:?} is not supported; expected one of {}",
+                    model.id,
+                    model.protocol,
+                    PROTOCOLS.join(", ")
+                );
             }
             if let Some(name) = &model.api_key_env {
                 let valid_start = name

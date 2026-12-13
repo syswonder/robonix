@@ -2,8 +2,10 @@
 # Example feature catalog.  Copy it into a deployment and edit the model
 # list; never put a key here.  `api_key_env` names the environment variable a
 # consumer reads before connecting directly.  `protocol` names the wire API;
-# it defaults to openai-chat.  The VLM Verifier's jev mode uses
-# openrouter-decisions, whose base_url is the OpenRouter Decisions prefix.
+# it defaults to openai-chat.  openrouter-decisions is used by the VLM
+# Verifier's jev mode; anthropic-messages and gemini-generate-content use
+# their provider's native request shapes; openai-responses covers DeepSeek,
+# OpenAI, xAI, OpenRouter, vLLM and other Responses implementations.
 
 models:
   - id: deepseek/flash
@@ -20,6 +22,27 @@ models:
       stream: true
     context: 131072
     latency_p95_ms: 2000
+    price_input_per_mtok: 0.14
+    price_output_per_mtok: 0.28
+
+  # Same provider and model as deepseek/flash, but speaking Responses instead
+  # of Chat Completions. A multi-protocol consumer prefers this entry within
+  # the same provider/model; a consumer that pins openai-chat (or a bare
+  # standard-library CI script) still uses deepseek/flash.
+  - id: deepseek/flash-responses
+    provider: deepseek
+    base_url: https://api.deepseek.com
+    model: deepseek-flash
+    api_key_env: DEEPSEEK_API_KEY
+    protocol: openai-responses
+    features:
+      vision: true
+      json_object: true
+      json_schema: true
+      tools: true
+      stream: true
+    context: 131072
+    latency_p95_ms: 2100
     price_input_per_mtok: 0.14
     price_output_per_mtok: 0.28
 
@@ -56,6 +79,44 @@ models:
     latency_p95_ms: 500
     price_input_per_mtok: 0.4
     price_output_per_mtok: 1.6
+
+  # Native Messages API. Anthropic has no response_format, so entries that
+  # must return JSON advertise json_object=false and consumers ask in prose.
+  - id: anthropic/claude-opus-5.5
+    provider: anthropic
+    base_url: https://api.anthropic.com/v1
+    model: claude-opus-5.5
+    api_key_env: ANTHROPIC_API_KEY
+    protocol: anthropic-messages
+    features:
+      vision: true
+      json_object: false
+      json_schema: false
+      tools: true
+      stream: true
+    context: 200000
+    latency_p95_ms: 2000
+    price_input_per_mtok: 5.0
+    price_output_per_mtok: 25.0
+
+  # Native generateContent API. Google's OpenAI-compatible endpoint is an
+  # alternative; this entry exercises the native request shape.
+  - id: google/gemini-3.8-flash
+    provider: google
+    base_url: https://generativelanguage.googleapis.com/v1beta
+    model: gemini-3.8-flash
+    api_key_env: GEMINI_API_KEY
+    protocol: gemini-generate-content
+    features:
+      vision: true
+      json_object: true
+      json_schema: true
+      tools: true
+      stream: true
+    context: 1000000
+    latency_p95_ms: 800
+    price_input_per_mtok: 0.3
+    price_output_per_mtok: 2.5
 
   - id: openrouter/jev-1.14
     provider: openrouter

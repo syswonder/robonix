@@ -7,7 +7,14 @@ from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import patch
 
-from robonix_api.llm import ModelCatalog, Requirements, api_key_for, resolve_from_env
+from robonix_api.llm import (
+    ModelCatalog,
+    Requirements,
+    api_key_for,
+    resolve_across,
+    resolve_first_usable,
+    resolve_from_env,
+)
 
 def _catalog(*models):
     return ModelCatalog.from_dict({"models": list(models)})
@@ -128,6 +135,18 @@ class ContractTests(unittest.TestCase):
                 targets = catalog.resolve(Requirements(**raw))
                 self.assertEqual([t.id for t in targets], case["expected_ids"])
 
+    def test_shared_across_cases(self):
+        path = Path(__file__).resolve().parent.parent / "robonix_api/llm/contract/across_cases.json"
+        fixture = json.loads(path.read_text(encoding="utf-8"))
+        catalog = ModelCatalog.from_dict(fixture["catalog"])
+        protocols = tuple(fixture["protocols"])
+        for case in fixture["cases"]:
+            with self.subTest(case=case["name"]):
+                raw = dict(case["requirements"])
+                raw["features"] = tuple(raw.get("features", ()))
+                targets = resolve_across(catalog, Requirements(**raw), protocols)
+                self.assertEqual([t.id for t in targets], case["expected_ids"])
+
 
 @contextmanager
 def _env_catalog(models, **env):
@@ -188,6 +207,103 @@ class ResolveFromEnvTests(unittest.TestCase):
             target = resolve_from_env(Requirements(
                 features=("vision",), protocol="openrouter-decisions"))
             self.assertEqual(target.id, "jev/model")
+
+    def test_first_usable_prefers_responses_for_the_same_model(self):
+        chat = {
+            **MODELS[0],
+            "id": "chat/model",
+            "provider": "deepseek",
+            "model": "same-model",
+            "base_url": "https://api.deepseek.com",
+            "latency_p95_ms": 100,
+        }
+        responses = {
+            **MODELS[1],
+            "id": "responses/model",
+            "provider": "deepseek",
+            "model": "same-model",
+            "base_url": "https://api.deepseek.com",
+            "protocol": "openai-responses",
+            "latency_p95_ms": 2000,
+        }
+        with _env_catalog([chat, responses], FAST_KEY="fast", SLOW_KEY="slow"):
+            target = resolve_first_usable(Requirements(features=("vision",)))
+        self.assertEqual(target.id, "responses/model")
+
+    def test_first_usable_keeps_a_faster_different_model(self):
+        local = {
+            **MODELS[0],
+            "id": "local/model",
+            "provider": "vllm",
+            "model": "local-model",
+            "latency_p95_ms": 100,
+        }
+        cloud = {
+            **MODELS[1],
+            "id": "cloud/model",
+            "provider": "deepseek",
+            "model": "cloud-model",
+            "protocol": "openai-responses",
+            "latency_p95_ms": 2000,
+        }
+        with _env_catalog([local, cloud], FAST_KEY="fast", SLOW_KEY="slow"):
+            target = resolve_first_usable(Requirements(features=("vision",)))
+        self.assertEqual(target.id, "local/model")
+
+    def test_first_usable_accepts_a_responses_only_catalog(self):
+        responses = {
+            **MODELS[0],
+            "id": "responses/model",
+            "protocol": "openai-responses",
+        }
+        with _env_catalog([responses], FAST_KEY="fast"):
+            target = resolve_first_usable(Requirements(features=("vision",)))
+            self.assertEqual(target.id, "responses/model")
+
+    def test_first_usable_falls_back_within_the_same_model(self):
+        chat = {
+            **MODELS[0],
+            "id": "chat/model",
+            "provider": "deepseek",
+            "model": "same-model",
+            "base_url": "https://api.deepseek.com",
+        }
+        responses = {
+            **MODELS[1],
+            "id": "responses/model",
+            "provider": "deepseek",
+            "model": "same-model",
+            "base_url": "https://api.deepseek.com",
+            "protocol": "openai-responses",
+        }
+        # The preferred Responses entry has no key; the same-model Chat entry
+        # still backs it up.
+        with _env_catalog([chat, responses], FAST_KEY="fast"):
+            target = resolve_first_usable(Requirements(features=("vision",)))
+        self.assertEqual(target.id, "chat/model")
+
+    def test_first_usable_skips_a_protocol_whose_key_is_missing(self):
+        chat = {**MODELS[0], "id": "chat/model"}
+        responses = {
+            **MODELS[1],
+            "id": "responses/model",
+            "protocol": "openai-responses",
+        }
+        with _env_catalog([chat, responses], SLOW_KEY="slow"):
+            target = resolve_first_usable(Requirements(features=("vision",)))
+            self.assertEqual(target.id, "responses/model")
+
+    def test_first_usable_names_missing_keys_across_protocols(self):
+        chat = {**MODELS[0], "id": "chat/model"}
+        responses = {
+            **MODELS[1],
+            "id": "responses/model",
+            "protocol": "openai-responses",
+        }
+        with _env_catalog([chat, responses]), self.assertRaises(RuntimeError) as ctx:
+            resolve_first_usable(Requirements(features=("vision",)))
+        self.assertIn("FAST_KEY", str(ctx.exception))
+        self.assertIn("SLOW_KEY", str(ctx.exception))
 
     def test_missing_schema_key_does_not_relax_features(self):
         schema = {**MODELS[0], "features": {"json_schema": True}}

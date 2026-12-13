@@ -1,5 +1,9 @@
 # SPDX-License-Identifier: MulanPSL-2.0
-"""Visual judgement with strict, fail-closed parsing."""
+"""Visual judgement with strict, fail-closed parsing.
+
+``vlm`` mode accepts every chat-shaped protocol the shared client implements;
+``jev`` mode sends the same evidence to OpenRouter's Decisions API.
+"""
 import base64
 import json
 from dataclasses import dataclass, field
@@ -7,11 +11,17 @@ from urllib.parse import urlsplit
 
 import httpx
 from robonix_api.llm import (
+    CHAT_PROTOCOLS,
+    CompletionRequest,
+    Image,
+    ModelSpec,
     Requirements,
+    Text,
     api_key_for,
     catalog_from_env,
+    complete,
     metrics,
-    resolve_from_env,
+    resolve_first_usable,
 )
 
 SYSTEM_PROMPT = """You verify completed robot actions using BEFORE and AFTER camera images.
@@ -64,9 +74,11 @@ class InsufficientEvidence(RuntimeError):
     """The model cannot judge the action from the supplied visual evidence."""
 
 
+# `vlm` mode is a chat-shaped request; every protocol the shared client
+# implements can serve it. `jev` is the Decisions classification shape.
 MODE_PROTOCOLS = {
-    "vlm": "openai-chat",
-    "jev": "openrouter-decisions",
+    "vlm": CHAT_PROTOCOLS,
+    "jev": ("openrouter-decisions",),
 }
 
 
@@ -77,6 +89,7 @@ class VlmConfig:
     model: str
     requires_key: bool = True
     mode: str = "vlm"
+    protocol: str = "openai-chat"
 
     @classmethod
     def parse(cls, cfg):
@@ -121,10 +134,10 @@ class VlmConfig:
                 raise ValueError(f"vlm.{missing} is required")
 
         try:
-            target = resolve_from_env(Requirements(
-                features=("vision",),
-                protocol=MODE_PROTOCOLS[mode],
-            ))
+            target = resolve_first_usable(
+                Requirements(features=("vision",)),
+                MODE_PROTOCOLS[mode],
+            )
         except RuntimeError as exc:
             raise ValueError(str(exc)) from exc
         if target is not None:
@@ -135,11 +148,10 @@ class VlmConfig:
 
     @classmethod
     def _from_target(cls, target, mode):
-        protocol = MODE_PROTOCOLS[mode]
-        if target.protocol != protocol:
+        if target.protocol not in MODE_PROTOCOLS[mode]:
             raise ValueError(
-                f"vlm.mode {mode!r} requires catalog protocol {protocol!r}, "
-                f"but catalog target {target.id!r} uses {target.protocol!r}"
+                f"vlm.mode {mode!r} does not support catalog protocol "
+                f"{target.protocol!r} (target {target.id!r})"
             )
         api_key = api_key_for(target)
         if target.api_key_env is not None and not api_key:
@@ -152,6 +164,7 @@ class VlmConfig:
             target.model,
             requires_key=target.api_key_env is not None,
             mode=mode,
+            protocol=target.protocol,
         )
 
 
@@ -210,44 +223,66 @@ def describe_context(envelope):
 
 async def judge(config, envelope, before, after):
     """Send separate labelled views in one model request."""
-    images = [{"type": "text", "text": describe_context(envelope)}]
+    parts: list[Text | Image] = [Text(describe_context(envelope))]
     for provider_id in before:
         for phase, frames in (("BEFORE", before), ("AFTER", after)):
-            images.extend([
-                {"type": "text", "text": f"{phase} capability execution; camera_provider_id={json.dumps(provider_id)}"},
-                {"type": "image_url", "image_url": {
-                    "url": "data:image/jpeg;base64," + base64.b64encode(frames[provider_id]).decode("ascii"),
-                }},
-            ])
+            parts.append(
+                Text(
+                    f"{phase} capability execution; "
+                    f"camera_provider_id={json.dumps(provider_id)}"
+                )
+            )
+            parts.append(
+                Image(
+                    base64.b64encode(frames[provider_id]).decode("ascii"),
+                    "image/jpeg",
+                )
+            )
     decisions = config.mode == "jev"
-    if decisions:
-        path = "/decisions"
-        payload = {
-            "model": config.model,
-            "state": [part["text"] if part["type"] == "text" else part for part in images],
-            "questions": {
-                "result": {
-                    "type": "choice",
-                    "instructions": JEV_INSTRUCTIONS,
-                    "criteria": {
-                        "success": "Clear visual evidence that the intended result was achieved.",
-                        "failure": "Clear visual evidence that the intended result was not achieved.",
-                        "uncertain": "The images or action context do not establish success or failure.",
-                    },
+    if not decisions:
+        try:
+            completion = await complete(
+                ModelSpec(
+                    id="explicit",
+                    provider="",
+                    base_url=config.base_url,
+                    model=config.model,
+                    protocol=config.protocol,
+                ),
+                CompletionRequest(
+                    system=SYSTEM_PROMPT,
+                    parts=tuple(parts),
+                    temperature=0,
+                    timeout=40.0,
+                ),
+                consumer="vlm_verifier",
+                operation="judge",
+                api_key=config.api_key,
+            )
+        except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError, RuntimeError):
+            raise RuntimeError("VLM request or response unavailable") from None
+        return parse_verdict(completion.text)
+
+    payload = {
+        "model": config.model,
+        "state": [
+            part.text
+            if isinstance(part, Text)
+            else {"type": "image_url", "image_url": {"url": part.data_url}}
+            for part in parts
+        ],
+        "questions": {
+            "result": {
+                "type": "choice",
+                "instructions": JEV_INSTRUCTIONS,
+                "criteria": {
+                    "success": "Clear visual evidence that the intended result was achieved.",
+                    "failure": "Clear visual evidence that the intended result was not achieved.",
+                    "uncertain": "The images or action context do not establish success or failure.",
                 },
             },
-        }
-    else:
-        path = "/chat/completions"
-        payload = {
-            "model": config.model,
-            "temperature": 0,
-            "messages": [
-                {"role": "system", "content": SYSTEM_PROMPT},
-                {"role": "user", "content": images},
-            ],
-        }
-    model_kind = "Jev" if decisions else "VLM"
+        },
+    }
     try:
         with metrics.Call("vlm_verifier", "judge", config.base_url, config.model) as call:
             async with httpx.AsyncClient(timeout=40, follow_redirects=False) as client:
@@ -255,26 +290,21 @@ async def judge(config, envelope, before, after):
                 if config.api_key:
                     headers["Authorization"] = "Bearer " + config.api_key
                 response = await client.post(
-                    config.base_url + path,
+                    config.base_url + "/decisions",
                     headers=headers,
                     json=payload,
                 )
             call.finish(response)
             response.raise_for_status()
-            data = response.json(object_pairs_hook=strict_object) if decisions else response.json()
-        if decisions:
-            answer = data["answers"]["result"]
-            choice = answer["choice"]
-            if answer["type"] != "choice" or choice not in ("success", "failure", "uncertain"):
-                raise ValueError("invalid Jev decision")
-        else:
-            content = data["choices"][0]["message"]["content"]
+            data = response.json(object_pairs_hook=strict_object)
+        answer = data["answers"]["result"]
+        choice = answer["choice"]
+        if answer["type"] != "choice" or choice not in ("success", "failure", "uncertain"):
+            raise ValueError("invalid Jev decision")
     except httpx.HTTPStatusError as exc:
-        raise RuntimeError(f"{model_kind} HTTP status {exc.response.status_code}") from None
+        raise RuntimeError(f"Jev HTTP status {exc.response.status_code}") from None
     except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError):
-        raise RuntimeError(f"{model_kind} request or response unavailable") from None
-    if not decisions:
-        return parse_verdict(content)
+        raise RuntimeError("Jev request or response unavailable") from None
     if choice == "uncertain":
         raise InsufficientEvidence("insufficient visual evidence")
     if choice == "failure":

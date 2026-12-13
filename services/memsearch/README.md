@@ -12,7 +12,7 @@ not a system component.
 | `robonix/service/memory/driver` | Runs lifecycle initialization and builds the initial corpus index before the provider becomes active. |
 | `robonix/service/memory/search` | Searches the index and returns up to two relevant Markdown excerpts. |
 | `robonix/service/memory/save` | Appends text to `<memory-dir>/YYYY-MM-DD_notes.md`, then refreshes the index. |
-| `robonix/service/memory/compact` | Uses an OpenAI-compatible model to compact the indexed memory and returns the generated summary path. |
+| `robonix/service/memory/compact` | Uses the deployment model (any chat-shaped catalog protocol) to compact the indexed memory and returns the generated summary path. |
 
 The IDL files are in
 [`capabilities/lib/memory/`](../../capabilities/lib/memory/), and the contract
@@ -59,7 +59,7 @@ needed before lifecycle initialization or contain secrets:
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `MEMSEARCH_LOG_LEVEL` | `INFO` | Python log level forwarded to Scribe. |
-| `VLM_BASE_URL` | unset | Preferred OpenAI-compatible endpoint used by `compact`. |
+| `VLM_BASE_URL` | unset | Preferred explicit endpoint for `compact`; explicit configuration speaks `openai-chat`. |
 | `VLM_API_KEY` | unset | Preferred API key used by `compact`; required for compaction. |
 | `VLM_MODEL` | unset | Preferred model used by `compact`. |
 | `OPENAI_BASE_URL` | unset | Fallback endpoint when `VLM_BASE_URL` is unset. |
@@ -70,7 +70,9 @@ needed before lifecycle initialization or contain secrets:
 With `ROBONIX_LLM_CATALOG` set and no explicit `VLM_BASE_URL`,
 initialization validates the compaction model before constructing the backend.
 A keyless catalog entry needs no credential. An explicit `VLM_BASE_URL` wins
-over the catalog; without one the catalog supplies endpoint, key and model.
+over the catalog and speaks `openai-chat`; without one the catalog supplies
+endpoint, key, model and protocol (the chat-shaped protocols are ranked,
+preferring Responses for the same provider/model/endpoint).
 The package hook uses the [catalog launcher](../../pylib/robonix-api/robonix_api/llm/README.md#deployment)
 to restrict inherited environment variables.
 Without a catalog, `search` and `save` do not require model API credentials. When neither

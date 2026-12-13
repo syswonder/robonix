@@ -15,10 +15,12 @@ mapping; do not create duplicate YAML keys or replace other providers.
 
 With `ROBONIX_LLM_CATALOG` set, omit the endpoint fields to resolve a catalog
 target, or set only `vlm.model` to a catalog id. `vlm.mode` selects the wire
-protocol: `vlm` requires a catalog target with `protocol: openai-chat`, and
+protocol: `vlm` accepts any chat-shaped protocol (`openai-responses`,
+`openai-chat`, `anthropic-messages`, `gemini-generate-content`), preferring
+Responses for the same provider/model/endpoint and then ranking by latency/price;
 `jev` requires `protocol: openrouter-decisions`. A complete explicit `vlm`
-block (`base_url`, `api_key`, `model`) takes precedence over the catalog. The
-package hook uses the
+block (`base_url`, `api_key`, `model`) takes precedence over the catalog and
+speaks `openai-chat` in `vlm` mode. The package hook uses the
 [catalog launcher](../../../pylib/robonix-api/robonix_api/llm/README.md#deployment)
 to restrict inherited environment variables.
 
@@ -49,9 +51,9 @@ system:
 | --- | --- |
 | `service[].name` | Provider ID used by `verifier_provider_id`. |
 | `service[].path` | Package directory containing `package_manifest.yaml`. |
-| `config.vlm.base_url` | API base URL for the selected mode, without the protocol path the verifier appends. |
-| `config.vlm.mode` | Defaults to `vlm` (`openai-chat`). `jev` uses OpenRouter Decisions (`openrouter-decisions`). |
-| `config.vlm.api_key` | API credential. Required for a complete explicit block; sent as a Bearer token. |
+| `config.vlm.base_url` | API base URL for an explicit block, without the protocol path the verifier appends. A catalog entry supplies its own base URL. |
+| `config.vlm.mode` | Defaults to `vlm`, which ranks the chat-shaped protocols, preferring Responses for the same provider/model/endpoint. `jev` uses OpenRouter Decisions (`openrouter-decisions`). |
+| `config.vlm.api_key` | API credential for an explicit block; sent as a Bearer token in `vlm` mode. Catalog entries use their protocol's auth header. |
 | `config.vlm.model` | API model ID, or a catalog id when the block has no `base_url`/`api_key`. Required; no model default. |
 | `target_contract_id` | Completed capability to verify. Required. |
 | `target_provider_id` | Optional exact target provider filter. An exact rule takes precedence over a contract-only rule. |
@@ -105,9 +107,9 @@ vlm:
 
 The catalog supplies the endpoint, model and key; `ROBONIX_LLM_CATALOG` is set
 by the deployment, and the launcher forwards `OPENROUTER_API_KEY` because it is
-the entry's `api_key_env`. `mode: jev` never selects an `openai-chat` entry,
-and `vlm` mode never selects an `openrouter-decisions` entry; a mismatch is an
-initialization error. Other consumers request `openai-chat` by default, so a
+the entry's `api_key_env`. `mode: jev` never selects a chat-shaped entry, and
+`vlm` mode never selects an `openrouter-decisions` entry; a mismatch is an
+initialization error. Other consumers try the chat-shaped protocols, so a
 Decisions entry cannot be selected for them.
 
 ### Explicit Jev endpoint

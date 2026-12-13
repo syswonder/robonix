@@ -109,6 +109,72 @@
       }
     },
     {
+      "name": "openai responses completed event",
+      "body": {
+        "type": "response.completed",
+        "response": {
+          "model": "gpt-5.5",
+          "usage": {
+            "input_tokens": 1000,
+            "output_tokens": 50,
+            "input_tokens_details": {
+              "cached_tokens": 800
+            },
+            "output_tokens_details": {
+              "reasoning_tokens": 20
+            }
+          }
+        }
+      },
+      "expected": {
+        "input_tokens": 1000,
+        "output_tokens": 50,
+        "cached_input_tokens": 800,
+        "reasoning_tokens": 20,
+        "provider_model": "gpt-5.5"
+      }
+    },
+    {
+      "name": "anthropic message start event",
+      "body": {
+        "type": "message_start",
+        "message": {
+          "model": "claude-opus-5.5",
+          "usage": {
+            "input_tokens": 900,
+            "output_tokens": 1,
+            "cache_read_input_tokens": 600
+          }
+        }
+      },
+      "expected": {
+        "input_tokens": 900,
+        "output_tokens": 1,
+        "cached_input_tokens": 600,
+        "reasoning_tokens": null,
+        "provider_model": "claude-opus-5.5"
+      }
+    },
+    {
+      "name": "gemini usage metadata",
+      "body": {
+        "modelVersion": "gemini-3.8-flash",
+        "usageMetadata": {
+          "promptTokenCount": 120,
+          "candidatesTokenCount": 30,
+          "cachedContentTokenCount": 100,
+          "thoughtsTokenCount": 12
+        }
+      },
+      "expected": {
+        "input_tokens": 120,
+        "output_tokens": 30,
+        "cached_input_tokens": 100,
+        "reasoning_tokens": 12,
+        "provider_model": "gemini-3.8-flash"
+      }
+    },
+    {
       "name": "not an object",
       "body": null,
       "expected": {

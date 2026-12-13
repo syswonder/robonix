@@ -25,34 +25,65 @@ resolver returns it so the consumer can read the key locally and connect
 directly. Omit it for a keyless endpoint such as a local vLLM/Ollama server.
 
 `protocol` names the wire API a consumer must speak and defaults to
-`openai-chat`. The other built-in protocol is `openrouter-decisions`, used by
-the VLM Verifier's `jev` mode for OpenRouter's Decisions API
-(`POST {base_url}/decisions`). Requirements carry a protocol as well; a model
-matches only when its protocol equals the requested one, so a Decisions entry
-cannot be selected by the chat consumers.
+`openai-chat`. The supported protocols are:
 
-[catalog.example.yaml](catalog.example.yaml) also shows protocol, context,
-latency, price and OpenRouter Decisions fields.
+| Protocol | Wire shape |
+|---|---|
+| `openai-chat` | `POST {base_url}/chat/completions` |
+| `openai-responses` | `POST {base_url}/responses` (OpenAI, DeepSeek, xAI, OpenRouter beta, vLLM) |
+| `anthropic-messages` | `POST {base_url}/messages` |
+| `gemini-generate-content` | `POST {base_url}/models/{model}:generateContent` |
+| `openrouter-decisions` | `POST {base_url}/decisions` (VLM Verifier `jev` mode) |
+
+Requirements carry a protocol as well; a model matches only when its protocol
+equals the requested one. A provider that exposes one model through several
+protocols needs one catalog entry per protocol; the `deepseek/flash` and
+`deepseek/flash-responses` example entries show the pattern. A consumer that
+can speak several protocols tries its preferred order itself (Pilot and the
+verifier do this); the catalog never guesses or translates.
+
+[catalog.example.yaml](catalog.example.yaml) shows every protocol, plus
+context, latency and price fields.
 
 ## Python
 
+Use the shared one-shot client; it speaks every protocol the catalog can
+return and picks the auth header, request body and response reader from
+`target.protocol`:
+
 ```python
-from openai import OpenAI
-from robonix_api.llm import ModelCatalog, Requirements, api_key_for
+from robonix_api.llm import (
+    CompletionRequest, Image, ModelCatalog, Requirements, complete,
+)
 
 catalog = ModelCatalog.load("catalog.example.yaml")
-targets = catalog.resolve(
-    Requirements(features=("vision", "tools")),
+target = catalog.resolve(
+    Requirements(features=("vision",), protocol="openai-responses")
+)[0]
+completion = await complete(
+    target,
+    CompletionRequest(
+        system="Answer briefly.",
+        prompt="What color is this?",
+        images=(Image(image_base64, "image/jpeg"),),
+        json_object=True,
+    ),
+    consumer="scene",
+    operation="relations",
 )
-target = targets[0]
-
-# The consumer's own OpenAI-compatible client connects directly.
-client = OpenAI(
-    base_url=target.base_url,
-    api_key=api_key_for(target),   # "" for a keyless local endpoint
-)
-client.chat.completions.create(model=target.model, messages=...)
+print(completion.text)
 ```
+
+`CompletionRequest` carries a system prompt, a user prompt or ordered
+`Text`/`Image` parts, temperature, an output cap, JSON-object/JSON-schema
+output, reasoning effort and a timeout. `complete` writes the usage record
+through `metrics`; callers do not wrap it in `metrics.Call`. It performs one
+non-streaming request and returns visible text; Pilot has its own streaming
+client because its planner consumes deltas and tool calls. A protocol with no
+one-shot adapter (currently `openrouter-decisions`) raises `ProtocolError`.
+
+The raw target fields remain available when a consumer keeps its own client:
+`target.base_url`, `target.model`, `target.protocol` and `api_key_for(target)`.
 
 All requested features must be supported, the model's `protocol` must equal
 `Requirements.protocol` (default `"openai-chat"`), and the model's `context`
@@ -78,11 +109,18 @@ else:
 ```
 
 `resolve_from_env` reads `ROBONIX_LLM_CATALOG` and returns the first usable
-target. Targets without `api_key_env` need no credential; targets that name an
-unset key are skipped. If no target is usable, it raises an error naming the
-missing variables. When the catalog variable is unset it returns `None`, which
-keeps the legacy configuration. The catalog is read once per process; restart
-the consumer after editing it.
+target for one protocol. `resolve_first_usable` is the multi-protocol
+shortcut the Python services use: it filters targets by key, keeps one per
+`(provider, model, base_url)` (the protocol listed first wins within a group,
+so Responses beats Chat for the same model/endpoint), then ranks groups by latency,
+combined token price and id. A faster local Chat model therefore still beats a
+slower cloud Responses model. Targets without `api_key_env` need no
+credential; targets that name an unset key are skipped. If no target is
+usable, it raises an error naming the missing variables. When the catalog
+variable is unset it returns `None`, which keeps the legacy configuration.
+`resolve_across` returns the full ranked group list for a consumer that wants
+to try alternatives; it does not consider credentials.
+The catalog is read once per process; restart the consumer after editing it.
 
 Explicit configuration wins: a consumer with its own endpoint configured
 (`VLM_BASE_URL`, or memory's `MEMGRAPH_LLM_BASE_URL`) keeps that endpoint and
@@ -92,11 +130,15 @@ explicit endpoint the catalog supplies endpoint, key and model.
 
 Pilot follows the same idea with its `vlm` block rather than environment
 variables: a complete block (upstream, model, key) is explicit, a bare
-`vlm.model` selects a catalog id, and no block resolves by features. The
-verifier accepts either a complete block or a bare model and rejects a partial
-one, rather than mixing a block with catalog fields. Its `vlm.mode` selects
-the protocol: `vlm` requires `openai-chat` and `jev` requires
-`openrouter-decisions`; a selected catalog entry must match that protocol.
+`vlm.model` selects a catalog id, and no block resolves by features. An
+explicit `api_format` pins the protocol; without one, Pilot ranks across
+`openai-responses`, `openai-chat`, `anthropic-messages` and
+`gemini-generate-content`, preferring Responses for the same provider/model/endpoint
+and then latency/price, so a catalog with only a Responses entry still works.
+The verifier accepts either a complete block or a bare model and rejects a
+partial one. Its `vlm.mode` selects the protocol family:
+`vlm` uses the same multi-protocol ranking (Responses before Chat for the same
+model), and `jev` requires `openrouter-decisions`.
 
 ### Deployment
 
@@ -130,16 +172,23 @@ The requirements used by the in-tree consumers:
 
 | Consumer | Features | Protocol |
 |---|---|---|
-| Pilot | `vision, tools, stream` (schema is downgraded at request time) | `openai-chat` |
-| Scene relation/caption | `vision` | `openai-chat` |
-| Scene perception | `vision` | `openai-chat` |
-| Memory search | `json_object` | `openai-chat` |
-| Memory observe | `vision` | `openai-chat` |
-| Memsearch compact | text (no hard feature) | `openai-chat` |
-| VLM Verifier (`vlm` mode) | `vision` | `openai-chat` |
+| Pilot | `vision, tools, stream` (schema is downgraded at request time) | explicit `api_format`, else responses → chat → anthropic → gemini |
+| Scene relation/caption | `vision` | responses → chat → anthropic → gemini |
+| Scene perception | `vision` | responses → chat → anthropic → gemini |
+| Memory search | `json_object` | responses → chat → anthropic → gemini |
+| Memory observe | `vision` | responses → chat → anthropic → gemini |
+| Memsearch compact | text (no hard feature) | responses → chat → anthropic → gemini |
+| VLM Verifier (`vlm` mode) | `vision` | responses → chat → anthropic → gemini |
 | VLM Verifier (`jev` mode) | `vision` | `openrouter-decisions` |
-| CI diagnose | `json_object` | `openai-chat` |
-| CI label judge | text (no hard feature) | `openai-chat` |
+| CI diagnose | `json_object` | `openai-chat` (scripts speak chat only) |
+| CI label judge | text (no hard feature) | `openai-chat` (scripts speak chat only) |
+
+The Python services call `resolve_first_usable`, which filters unusable keys,
+groups the rest by provider/model/endpoint, prefers Responses within a group, and then
+ranks groups by latency/price. A catalog with only a Responses or Anthropic
+entry still resolves; a faster local Chat model still beats a slower cloud
+Responses model. CI keeps an explicit `openai-chat` requirement because those
+scripts use a bare interpreter and the standard library only.
 
 ## Rust
 
@@ -165,12 +214,16 @@ with metrics.Call("scene", "relations", base_url, model) as call:
 
 `finish(response)` reads `status_code` and the token usage in `response.json()`;
 call it for any answer, including an error status, so the attempt is counted.
-The usage parser accepts Chat Completions fields (`prompt_tokens`,
-`completion_tokens`, `prompt_tokens_details.cached_tokens`) and OpenRouter
-Decisions fields (`input_tokens`, `output_tokens`,
-`input_tokens_details.cached_tokens`). A Decisions response's
-`usage.cost` is not recorded; cost stays a join of token totals and a price
-list, using the catalog's `price_*` fields when available.
+The usage parser accepts every supported protocol's fields: Chat Completions
+(`prompt_tokens`, `completion_tokens`, `prompt_tokens_details.cached_tokens`),
+Responses and Decisions (`input_tokens`, `output_tokens`,
+`input_tokens_details.cached_tokens`), Anthropic (`input_tokens`,
+`output_tokens`, `cache_read_input_tokens`, and `message_start`'s nested
+`message.usage`), and Gemini (`usageMetadata.promptTokenCount`,
+`candidatesTokenCount`, `cachedContentTokenCount`, `thoughtsTokenCount`).
+A Decisions response's `usage.cost` is not recorded; cost stays a join of
+token totals and a price list, using the catalog's `price_*` fields when
+available.
 `retry()` counts one more request sent for the same call. Leaving the block
 without `finish` records `timeout`, `cancelled` or `transport_error` from
 the exception, and the exception still propagates; so call `finish` before

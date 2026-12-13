@@ -29,7 +29,9 @@ static WARNED: AtomicBool = AtomicBool::new(false);
 /// Token counts a provider reported; `None` means it did not report that count.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct Usage {
-    /// Prompt tokens, including cached ones.
+    /// Prompt tokens as the provider reports them. OpenAI includes cached
+    /// tokens here; Anthropic reports cache reads only in
+    /// `cached_input_tokens`.
     pub input_tokens: Option<u64>,
     /// Generated tokens, including reasoning.
     pub output_tokens: Option<u64>,
@@ -41,29 +43,73 @@ pub struct Usage {
     pub provider_model: Option<String>,
 }
 
+/// Follow one object path, returning `None` as soon as a segment is absent.
+fn at<'a>(mut value: &'a Value, path: &[&str]) -> Option<&'a Value> {
+    for key in path {
+        value = value.get(*key)?;
+    }
+    Some(value)
+}
+
+/// Find the usage object in a response or stream chunk. Chat Completions and
+/// Decisions keep it top-level, Gemini uses `usageMetadata`, Anthropic's
+/// `message_start` nests it under `message.usage`, and Responses'
+/// `response.completed` nests it under `response.usage`.
+fn usage_object(body: &Value) -> Option<&Value> {
+    [
+        &["usage"][..],
+        &["usageMetadata"][..],
+        &["message", "usage"][..],
+        &["response", "usage"][..],
+    ]
+    .iter()
+    .find_map(|path| at(body, path))
+    .filter(|usage| usage.is_object())
+}
+
+/// Model name from any response shape the consumers see.
+fn provider_model(body: &Value) -> Option<String> {
+    [
+        &["model"][..],
+        &["modelVersion"][..],
+        &["message", "model"][..],
+        &["response", "model"][..],
+    ]
+    .iter()
+    .find_map(|path| {
+        at(body, path)
+            .and_then(Value::as_str)
+            .filter(|model| !model.is_empty())
+            .map(str::to_owned)
+    })
+}
+
 impl Usage {
-    /// Read usage from a Chat Completions or Decisions body or stream chunk.
+    /// Read usage from any supported protocol's body or stream chunk.
     #[must_use]
     pub fn from_response(body: &Value) -> Self {
-        let usage = body.get("usage").filter(|usage| usage.is_object());
+        let usage = usage_object(body);
         let count = |value: Option<&Value>| value.and_then(Value::as_u64);
         let field = |name: &str| usage.and_then(|usage| usage.get(name));
         let detail = |group: &str, name: &str| count(field(group).and_then(|g| g.get(name)));
         Self {
-            // OpenRouter Decisions uses the provider-neutral names.
-            input_tokens: count(field("prompt_tokens")).or_else(|| count(field("input_tokens"))),
+            input_tokens: count(field("prompt_tokens"))
+                .or_else(|| count(field("input_tokens")))
+                .or_else(|| count(field("promptTokenCount"))),
             output_tokens: count(field("completion_tokens"))
-                .or_else(|| count(field("output_tokens"))),
-            // DeepSeek reports cache hits outside prompt_tokens_details.
+                .or_else(|| count(field("output_tokens")))
+                .or_else(|| count(field("candidatesTokenCount"))),
+            // DeepSeek reports cache hits outside prompt_tokens_details;
+            // Anthropic and Gemini have their own top-level fields.
             cached_input_tokens: detail("prompt_tokens_details", "cached_tokens")
                 .or_else(|| count(field("prompt_cache_hit_tokens")))
-                .or_else(|| detail("input_tokens_details", "cached_tokens")),
-            reasoning_tokens: detail("completion_tokens_details", "reasoning_tokens"),
-            provider_model: body
-                .get("model")
-                .and_then(Value::as_str)
-                .filter(|model| !model.is_empty())
-                .map(str::to_owned),
+                .or_else(|| detail("input_tokens_details", "cached_tokens"))
+                .or_else(|| count(field("cache_read_input_tokens")))
+                .or_else(|| count(field("cachedContentTokenCount"))),
+            reasoning_tokens: detail("completion_tokens_details", "reasoning_tokens")
+                .or_else(|| detail("output_tokens_details", "reasoning_tokens"))
+                .or_else(|| count(field("thoughtsTokenCount"))),
+            provider_model: provider_model(body),
         }
     }
 

@@ -204,7 +204,7 @@ class ParsingTests(unittest.TestCase):
 
     def test_catalog_protocol_must_match_mode(self):
         with self._catalog():
-            with self.assertRaisesRegex(ValueError, "requires catalog protocol"):
+            with self.assertRaisesRegex(ValueError, "does not support catalog protocol"):
                 vlm.VlmConfig.parse({"mode": "jev", "model": "test/vision"})
             with self.assertRaisesRegex(ValueError, "openrouter-decisions"):
                 vlm.VlmConfig.parse({"mode": "jev"})
@@ -215,7 +215,7 @@ class ParsingTests(unittest.TestCase):
         ):
             with self.assertRaisesRegex(ValueError, "openai-chat"):
                 vlm.VlmConfig.parse(None)
-            with self.assertRaisesRegex(ValueError, "requires catalog protocol"):
+            with self.assertRaisesRegex(ValueError, "does not support catalog protocol"):
                 vlm.VlmConfig.parse({"model": "jev/vision"})
 
     @unittest.skipIf(yaml is None, "PyYAML is not installed")
@@ -430,6 +430,56 @@ class JevTests(unittest.IsolatedAsyncioTestCase):
                 vlm.VlmConfig.parse({
                     "model": "typesafe/jev-1.14", "mode": "jev",
                 })
+
+
+class VlmModeRequestTests(unittest.IsolatedAsyncioTestCase):
+    async def test_vlm_mode_uses_the_shared_client_and_keeps_image_labels(self):
+        config = vlm.VlmConfig.parse({
+            "mode": "vlm",
+            "base_url": "https://vlm.example/v1",
+            "model": "m",
+            "api_key": "k",
+        })
+        captured = {}
+
+        class Response:
+            status_code = 200
+            text = ""
+
+            def json(self):
+                return {
+                    "model": "m",
+                    "choices": [{
+                        "message": {
+                            "content": '{"observable":true,"passed":true,"detail":"ok"}'
+                        }
+                    }],
+                }
+
+        class Client:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *_args):
+                return None
+
+            async def post(self, url, *, headers, json):
+                captured.update(url=url, headers=headers, body=json)
+                return Response()
+
+        with patch("robonix_api.llm.client._http_client", return_value=Client()):
+            result = await vlm.judge(
+                config, envelope(), {"wrist": b"before"}, {"wrist": b"after"}
+            )
+        self.assertTrue(result["passed"])
+        self.assertEqual(captured["url"], "https://vlm.example/v1/chat/completions")
+        self.assertEqual(captured["headers"]["Authorization"], "Bearer k")
+        parts = captured["body"]["messages"][1]["content"]
+        self.assertIn("Pick up the red bottle", parts[0]["text"])
+        self.assertEqual(parts[1]["text"].split(";")[0], "BEFORE capability execution")
+        self.assertEqual(parts[2]["image_url"]["url"], "data:image/jpeg;base64,YmVmb3Jl")
+        self.assertEqual(parts[3]["text"].split(";")[0], "AFTER capability execution")
+        self.assertEqual(parts[4]["image_url"]["url"], "data:image/jpeg;base64,YWZ0ZXI=")
 
 
 class RequestTests(unittest.IsolatedAsyncioTestCase):

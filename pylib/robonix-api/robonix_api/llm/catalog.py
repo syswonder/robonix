@@ -12,6 +12,19 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from .resolve import Requirements
 
+# Wire protocols a consumer in this repository can speak. A model entry names
+# exactly one; a consumer requests the one its client implements. Keep this
+# list in sync with PROTOCOLS in system/llm-catalog/src/lib.rs and the shared
+# validation cases.
+PROTOCOLS = (
+    "openai-chat",
+    "openai-responses",
+    "anthropic-messages",
+    "gemini-generate-content",
+    "openrouter-decisions",
+)
+DEFAULT_PROTOCOL = "openai-chat"
+
 
 @dataclass(frozen=True)
 class ModelSpec:
@@ -29,7 +42,7 @@ class ModelSpec:
     price_input_per_mtok: float = 0.0
     price_output_per_mtok: float = 0.0
     # Wire protocol; consumers select it through Requirements.protocol.
-    protocol: str = "openai-chat"
+    protocol: str = DEFAULT_PROTOCOL
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "ModelSpec":
@@ -39,6 +52,14 @@ class ModelSpec:
         latency = data.get("latency_p95_ms")
         if latency is not None:
             latency = _non_negative(latency, "latency_p95_ms")
+        protocol = (
+            _required_str(data, "protocol") if "protocol" in data else DEFAULT_PROTOCOL
+        )
+        if protocol not in PROTOCOLS:
+            raise ValueError(
+                f"model.protocol {protocol!r} is not a supported protocol; "
+                f"expected one of {', '.join(PROTOCOLS)}"
+            )
         spec = cls(
             id=model_id,
             provider=_required_str(data, "provider"),
@@ -54,7 +75,7 @@ class ModelSpec:
             price_output_per_mtok=_non_negative(
                 data.get("price_output_per_mtok", 0.0), "price_output_per_mtok"
             ),
-            protocol=_required_str(data, "protocol") if "protocol" in data else "openai-chat",
+            protocol=protocol,
         )
         if not spec.base_url:
             raise ValueError("model.base_url is required")

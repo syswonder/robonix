@@ -74,7 +74,7 @@ fn loads_the_example_yaml_catalog() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../pylib/robonix-api/robonix_api/llm/catalog.example.yaml");
     let catalog = ModelCatalog::load(&path).expect("load catalog.example.yaml");
-    assert_eq!(catalog.models.len(), 4);
+    assert_eq!(catalog.models.len(), 7);
     let deepseek = catalog
         .models
         .iter()
@@ -83,6 +83,22 @@ fn loads_the_example_yaml_catalog() {
     assert_eq!(deepseek.base_url, "https://api.deepseek.com");
     assert!(deepseek.supports("vision"));
     assert!(!deepseek.supports("json_schema"));
+    let responses = catalog
+        .model("deepseek/flash-responses")
+        .expect("deepseek responses entry");
+    assert_eq!(responses.protocol, "openai-responses");
+    assert_eq!(responses.model, deepseek.model);
+    assert!(responses.supports("json_schema"));
+    let anthropic = catalog
+        .model("anthropic/claude-opus-5.5")
+        .expect("anthropic entry");
+    assert_eq!(anthropic.protocol, "anthropic-messages");
+    assert!(!anthropic.supports("json_object"));
+    let gemini = catalog
+        .model("google/gemini-3.8-flash")
+        .expect("gemini entry");
+    assert_eq!(gemini.protocol, "gemini-generate-content");
+    assert!(gemini.supports("json_schema"));
     let jev = catalog
         .model("openrouter/jev-1.14")
         .expect("jev example entry");

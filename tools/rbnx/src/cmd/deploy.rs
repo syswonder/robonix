@@ -1073,7 +1073,7 @@ sentinel_listen: 127.0.0.1:50061
         let error = validate_model_catalog(&env.path, "manifest", &HashMap::new(), true)
             .expect_err("unsupported protocol");
         let message = format!("{error:#}");
-        assert!(message.contains("satisfies"), "{message}");
+        assert!(message.contains("not supported"), "{message}");
         assert!(message.contains("openai-chat"), "{message}");
     }
 

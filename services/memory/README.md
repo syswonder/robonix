@@ -43,7 +43,9 @@ print(f'Nodes: {svc.graph.count()}')
   `json_object`; image observation requires `vision`. Search takes
   `MEMGRAPH_LLM_BASE_URL` or `VLM_BASE_URL` as its explicit endpoint and
   observation takes `VLM_BASE_URL`; without one the catalog supplies endpoint,
-  key and model. A catalog that is used is validated at startup, before the HTTP
+  key, model and protocol (chat-shaped protocols are ranked, preferring
+  Responses for the same provider/model/endpoint, so a Responses, Anthropic or
+  Gemini entry works too). Explicit endpoints speak `openai-chat`. A catalog that is used is validated at startup, before the HTTP
   hook opens, and again during initialization; an explicit endpoint is not
   validated against the catalog.
   The package hook uses the [catalog launcher](../../pylib/robonix-api/robonix_api/llm/README.md#deployment)

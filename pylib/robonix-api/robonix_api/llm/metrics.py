@@ -28,37 +28,83 @@ _warned = False
 _announced = False
 
 
+def _usage_object(body: Any) -> dict[str, Any]:
+    """Find the usage object in a response or stream chunk.
+
+    Chat Completions and Decisions put it at the top level, Gemini under
+    ``usageMetadata``, Anthropic's ``message_start`` under ``message.usage``,
+    and Responses' ``response.completed`` under ``response.usage``.
+    """
+    if not isinstance(body, dict):
+        return {}
+    for path in (("usage",), ("usageMetadata",), ("message", "usage"), ("response", "usage")):
+        value: Any = body
+        for key in path:
+            value = value.get(key) if isinstance(value, dict) else None
+        if isinstance(value, dict):
+            return value
+    return {}
+
+
+def _provider_model(body: Any) -> Any:
+    """Model name from any of the response shapes the consumers see."""
+    if not isinstance(body, dict):
+        return None
+    for path in (("model",), ("modelVersion",), ("message", "model"), ("response", "model")):
+        value: Any = body
+        for key in path:
+            value = value.get(key) if isinstance(value, dict) else None
+        if isinstance(value, str) and value:
+            return value
+    return None
+
+
 def usage_from_response(body: Any) -> dict[str, Any]:
-    """Token counts from a Chat Completions or Decisions body; absent ones are None."""
-    usage = body.get("usage") if isinstance(body, dict) else None
-    if not isinstance(usage, dict):
-        usage = {}
+    """Token counts from any supported protocol's body or stream chunk.
+
+    Absent counts stay None; a field another protocol names is not guessed.
+    """
+    usage = _usage_object(body)
     prompt = usage.get("prompt_tokens_details")
     input_details = usage.get("input_tokens_details")
     completion = usage.get("completion_tokens_details")
+    output_details = usage.get("output_tokens_details")
     cached = prompt.get("cached_tokens") if isinstance(prompt, dict) else None
     if cached is None:
         # DeepSeek reports cache hits outside prompt_tokens_details.
         cached = usage.get("prompt_cache_hit_tokens")
     if cached is None:
-        # OpenRouter Decisions reports cache hits under input_tokens_details.
+        # OpenRouter Decisions and OpenAI Responses use the neutral group.
         cached = input_details.get("cached_tokens") if isinstance(input_details, dict) else None
-    model = body.get("model") if isinstance(body, dict) else None
+    if cached is None:
+        # Anthropic prices cache reads separately from fresh input.
+        cached = usage.get("cache_read_input_tokens")
+    if cached is None:
+        # Gemini names cached prompt tokens here.
+        cached = usage.get("cachedContentTokenCount")
     input_tokens = _count(usage.get("prompt_tokens"))
     if input_tokens is None:
-        # OpenRouter Decisions uses the provider-neutral names.
+        # Responses, Decisions and Anthropic use the provider-neutral names.
         input_tokens = _count(usage.get("input_tokens"))
+    if input_tokens is None:
+        input_tokens = _count(usage.get("promptTokenCount"))
     output_tokens = _count(usage.get("completion_tokens"))
     if output_tokens is None:
         output_tokens = _count(usage.get("output_tokens"))
+    if output_tokens is None:
+        output_tokens = _count(usage.get("candidatesTokenCount"))
+    reasoning = None
+    for details in (completion, output_details):
+        if isinstance(details, dict) and reasoning is None:
+            reasoning = _count(details.get("reasoning_tokens"))
+    if reasoning is None:
+        reasoning = _count(usage.get("thoughtsTokenCount"))
     return {
         "input_tokens": input_tokens,
         "output_tokens": output_tokens,
         "cached_input_tokens": _count(cached),
-        "reasoning_tokens": _count(
-            completion.get("reasoning_tokens") if isinstance(completion, dict) else None
-        ),
-        "provider_model": model if isinstance(model, str) and model else None,
+        "reasoning_tokens": reasoning,
+        "provider_model": _provider_model(body),
     }
 
 
