@@ -9,7 +9,9 @@ source "$ROOT/examples/webots/scripts/container_network.sh"
 ATLAS="$(resolve_container_atlas_endpoint "$SIM_CT")"
 NO_PROXY_VALUE="$(append_no_proxy_hosts "${NO_PROXY:-localhost,127.0.0.1}" "${ATLAS%:*}")"
 
-if [[ ! -x "$PKG/rbnx-build/webots-venv/bin/python" ]]; then
+if [[ ! -f "$PKG/rbnx-build/webots-runtime.ready" ||
+      ! -x "$PKG/rbnx-build/webots-venv/bin/python" ||
+      ! -f "$PKG/rbnx-build/codegen/ros2_idl/install/setup.bash" ]]; then
     bash "$ROOT/examples/webots/scripts/client_gateway/build.sh"
 fi
 exec docker exec \
@@ -29,6 +31,7 @@ exec docker exec \
     "$SIM_CT" bash -lc '
         set -eo pipefail
         source /opt/ros/humble/setup.bash
+        source "$PKG/rbnx-build/codegen/ros2_idl/install/setup.bash"
         cd "$PKG"
         export PYTHONPATH="$PKG:$PKG/rbnx-build/codegen/proto_gen:$PKG/rbnx-build/codegen/robonix_mcp_types:/robonix_pkgs/pylib/robonix-api:${PYTHONPATH:-}"
         exec rbnx-build/webots-venv/bin/python -m client_gateway.main "$@"
