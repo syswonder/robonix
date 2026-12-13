@@ -271,6 +271,15 @@ pub struct ChronosSection {
     pub core: CoreConfig,
 }
 
+impl ChronosSection {
+    /// Select automatic query input first; ROS receipt requires both explicit switches.
+    pub(crate) fn collects_domain(&self, domain: &DomainConfig) -> bool {
+        self.collect_observations
+            && matches!(&domain.strategy, DomainStrategyConfig::AffineModel { observation, .. }
+                if observation.query.is_some() || self.collect_ros_observations)
+    }
+}
+
 /// Top-level configuration accepted by the current Chronos library.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -461,8 +470,8 @@ fn default_warning_interval_ns() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::{
-        CapabilityTransportKind, ChronosConfig, DomainStrategyConfig, ReferenceSourceKind,
-        TimestampScaleKind,
+        CapabilityTransportKind, ChronosConfig, DomainStrategyConfig, ObservationReferenceKind,
+        ReferenceSourceKind, TimestampScaleKind,
     };
 
     const DOMAIN_CONFIG: &str = r#"
@@ -812,6 +821,34 @@ chronos:
             "capabilities: []",
         );
         assert!(ChronosConfig::from_yaml(&yaml).is_ok());
+    }
+
+    #[test]
+    /// Query selection never enables ROS implicitly, and the master switch gates both sources.
+    fn collection_switches_select_sources_explicitly() {
+        let mut config = ChronosConfig::from_yaml(&query_config()).unwrap();
+        for (master, ros, expected_query, expected_ros) in [
+            (false, false, false, false),
+            (false, true, false, false),
+            (true, false, true, false),
+            (true, true, true, true),
+        ] {
+            config.chronos.collect_observations = master;
+            config.chronos.collect_ros_observations = ros;
+            let query = &config.chronos.core.domains["lidar_uptime_clock"];
+            assert_eq!(config.chronos.collects_domain(query), expected_query);
+            let mut receipt = query.clone();
+            if let DomainStrategyConfig::AffineModel { observation, .. } = &mut receipt.strategy {
+                observation.query = None;
+                observation.reference_at = ObservationReferenceKind::HostReceiveTime;
+            }
+            assert_eq!(config.chronos.collects_domain(&receipt), expected_ros);
+            assert!(
+                !config
+                    .chronos
+                    .collects_domain(&config.chronos.core.domains["front_camera_clock"])
+            );
+        }
     }
 
     #[test]

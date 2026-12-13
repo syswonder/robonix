@@ -10,6 +10,7 @@ from typing import Any
 from mcp.server.fastmcp import FastMCP
 from mcp.types import CallToolResult, TextContent
 from navigation_mcp import GetNavigationSpeedLimit_Request, GetNavigationSpeedLimit_Response
+from std_msgs_mcp import String
 from robonix_api.tool import mcp_contract
 
 parser = argparse.ArgumentParser()
@@ -57,6 +58,17 @@ async def get_robot_context() -> CallToolResult:
         content=[TextContent(type="text", text=settings.get("scene_text", json.dumps(value)))],
         structuredContent=None if settings.get("text_only") else value,
     )
+
+
+@mcp_contract(app, contract_id="robonix/service/memory/search")
+async def search(msg: String) -> String:
+    return msg
+
+
+@app.tool()
+async def snapshot() -> CallToolResult:
+    value = config()["scan_response"]
+    return CallToolResult(content=[], structuredContent=value)
 
 
 @app.tool()

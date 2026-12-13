@@ -1,65 +1,63 @@
 # SPDX-License-Identifier: MulanPSL-2.0
 """Pure-Python regression tests for Scene's Atlas/ROS observation wiring."""
 
-import importlib.util
-import os
+import asyncio
 from pathlib import Path
-import sys
 import unittest
+from unittest.mock import Mock, patch
 
+from robonix_api import Ros2Params, Transport
+from scene_service.ingest import ros_subscribers
 
-MODULE_PATH = os.path.join(
-    os.path.dirname(__file__),
-    "..",
-    "scene_service",
-    "ingest",
-    "ros_subscribers.py",
-)
-SPEC = importlib.util.spec_from_file_location("scene_ros_subscribers", MODULE_PATH)
-MODULE = importlib.util.module_from_spec(SPEC)
-sys.modules["scene_ros_subscribers"] = MODULE
-SPEC.loader.exec_module(MODULE)
+MODULE_PATH = Path(ros_subscribers.__file__)
 
 
 class RosContractQosTests(unittest.TestCase):
-    def policy(self, kind: str, profile: str = "default"):
-        return MODULE.topic_qos_policy(
-            MODULE.TopicSpec(kind, "/test", "Image", profile)
-        )
+    def test_channel_owns_the_subscription_and_is_closed_on_shutdown(self):
+        async def run():
+            channel = Mock(endpoint="/mapping/pose", params=Ros2Params("reliable"))
+            message = object()
+            channel.subscribe.side_effect = lambda write, *, qos: write(message)
+            spec = ros_subscribers.TopicSpec("pose", "robonix/service/map/pose", "mapping")
+            hub = ros_subscribers.SubscribersHub("scene")
+            with (
+                patch.object(ros_subscribers, "_subscription_qos", return_value="reliable"),
+                patch.object(ros_subscribers.ATLAS, "connect_channel", return_value=channel) as connect,
+            ):
+                self.assertTrue(await hub.add_spec(spec))
+                self.assertFalse(await hub.add_spec(spec))
+                connect.assert_called_once_with(
+                    consumer_id="scene", provider_id="mapping",
+                    contract_id=spec.contract_id, transport=Transport.ROS2,
+                )
+            self.assertIs(hub.latest("pose")[0], message)
+            await hub.stop()
+            channel.close.assert_called_once_with()
+            self.assertFalse(hub.has("pose"))
 
-    def test_atlas_best_effort_is_preserved(self):
-        self.assertEqual(
-            self.policy("rgb", "best_effort"),
-            ("best_effort", "volatile", 1),
-        )
-        self.assertEqual(
-            self.policy("lidar3d", "best_effort"),
-            ("best_effort", "volatile", 2),
-        )
+        asyncio.run(run())
 
-    def test_atlas_reliable_and_latched_are_preserved(self):
-        self.assertEqual(
-            self.policy("odom", "reliable"),
-            ("reliable", "volatile", 10),
-        )
-        self.assertEqual(
-            self.policy("occupancy_grid", "latched"),
-            ("reliable", "transient_local", 1),
-        )
-        self.assertEqual(
-            self.policy("occupancy_grid", "reliable"),
-            ("reliable", "transient_local", 1),
-        )
+    def test_failed_subscription_retries_cleanup_before_opening_another_channel(self):
+        async def run():
+            channel = Mock(params=Ros2Params("reliable"))
+            channel.subscribe.side_effect = RuntimeError("subscription failed")
+            channel.close.side_effect = [RuntimeError("close failed"), None]
+            next_channel = Mock(params=Ros2Params("reliable"))
+            hub = ros_subscribers.SubscribersHub("scene")
+            spec = ros_subscribers.TopicSpec("pose", "robonix/service/map/pose", "mapping")
+            with (
+                patch.object(ros_subscribers, "_subscription_qos", return_value="reliable"),
+                patch.object(ros_subscribers.ATLAS, "connect_channel",
+                             side_effect=[channel, next_channel]),
+            ):
+                self.assertFalse(await hub.add_spec(spec))
+                self.assertFalse(hub.has("pose"))
+                self.assertTrue(await hub.add_spec(spec))
+            self.assertEqual(channel.close.call_count, 2)
+            await hub.stop()
+            next_channel.close.assert_called_once_with()
 
-    def test_default_sensor_subscription_is_compatible(self):
-        self.assertEqual(
-            self.policy("lidar3d"),
-            ("best_effort", "volatile", 2),
-        )
-        self.assertEqual(
-            self.policy("intrinsics"),
-            ("best_effort", "volatile", 1),
-        )
+        asyncio.run(run())
 
     def test_scene_uses_canonical_lidar_and_chassis_odom_contracts(self):
         service = (Path(MODULE_PATH).parents[1] / "service.py").read_text(

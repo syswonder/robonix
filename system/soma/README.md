@@ -330,8 +330,10 @@ components:
 
 ### Runtime chassis, arm, and gripper state
 
-Soma reads live state through standard ROS 2 primitive capabilities discovered
-in Atlas; it does not depend on a task skill:
+Soma uses Atlas `connect_channel` for its startup Driver and primitive health
+streams. For ROS 2 runtime state, Soma resolves topics in Atlas and passes the
+topics and QoS to its ROS 2 reader. The reader subscribes to the following
+capabilities:
 
 - `robonix/primitive/chassis/odom`: produces `body/chassis/<provider_id>` plus
   `linear_speed`, `angular_speed`, and `moving` metrics.

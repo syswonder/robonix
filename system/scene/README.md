@@ -884,10 +884,15 @@ below).
 | `robonix/system/scene/delete_object`           | `delete_object`  | Delete one incorrect derived object. |
 | `robonix/system/scene/flush_objects`           | `flush_objects`  | Clear all derived objects; the robot and annotations stay. |
 
-These are MCP-only (transport=mcp). Schemas auto-derive from the IDL via `robonix-api`'s `@mcp_contract`. The MCP port is picked at startup and registered with Atlas; Scene logs it as `MCP HTTP serving on <host>:<port>`. Example:
+These are MCP-only (transport=mcp). Schemas auto-derive from the IDL via `robonix-api`'s `@mcp_contract`. The MCP port is picked at startup and registered with Atlas; Scene logs it as `MCP HTTP serving on <host>:<port>`.
 
-Both goal tools resolve `robonix/system/soma/footprint` through Atlas and use
-the returned polygon. Until Soma publishes valid geometry, they fail closed
+Scene uses Atlas `connect_channel` for ROS 2 observations and map lifecycle,
+gRPC map operations, and the Soma footprint. For ROS 2 observations, Atlas
+supplies the provider's QoS and the contract supplies the message type. Scene
+requests latched occupancy grids and applies best-effort QoS to camera and lidar
+inputs when the provider has no QoS declaration.
+
+Both goal tools use the polygon from `robonix/system/soma/footprint`. Until Soma publishes valid geometry, they fail closed
 with `Soma footprint unavailable`; Scene never substitutes a simulator-sized
 disc. The web state exposes the same polygon as `robot_footprint`.
 

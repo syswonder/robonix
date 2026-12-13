@@ -11,8 +11,8 @@ import time
 from typing import Any, Callable
 
 RGB_CONTRACT = "robonix/primitive/camera/rgb"
-
-log = logging.getLogger("vlm_verifier.camera")
+_CAPTURE_TIMEOUT = 5.0
+log = logging.getLogger(__name__)
 
 
 def save_verification_frame(call_id, jpeg, log_dir=None):
@@ -41,7 +41,7 @@ def resolve_camera(atlas, consumer_id, provider_id):
     caps = [cap for cap in caps if cap.provider_id == provider_id and cap.contract_id == RGB_CONTRACT]
     if len(caps) != 1:
         raise RuntimeError("configured camera RGB capability missing or ambiguous")
-    return atlas.connect_capability(
+    return atlas.connect_channel(
         consumer_id=consumer_id, provider_id=provider_id,
         contract_id=RGB_CONTRACT, transport="ros2",
     )
@@ -73,111 +73,95 @@ class _CameraEntry:
     """Resources and latest frame retained for one exact camera provider."""
 
     channel: Any
-    subscription: Any
+    """Owns the subscription for as long as this camera is cached."""
     message: Any = None
+    """Latest frame received from this provider."""
 
 
 class CameraPool:
-    """Own one ROS node and one long-lived subscription per camera provider."""
+    """Keep one long-lived subscription per camera provider."""
 
     def __init__(self, atlas: Callable[[], Any], consumer_id: str):
         self._atlas = atlas
         self._consumer_id = consumer_id
         self._condition = threading.Condition()
         self._entries: dict[str, _CameraEntry] = {}
-        self._context = None
-        self._node = None
-        self._executor = None
-        self._spin_thread = None
-        self._stop = threading.Event()
+        self._connecting: set[str] = set()
         self._closed = False
 
-    def _ensure_ros(self):
-        """Start the shared ROS context, node, executor, and spin thread once."""
-        if self._node is not None:
-            return
-        import rclpy
-        from rclpy.context import Context
-        from rclpy.executors import SingleThreadedExecutor
+    def _remaining(self, deadline, stop):
+        if self._closed:
+            raise RuntimeError("camera pool is closed")
+        remaining = deadline - time.monotonic()
+        if stop.is_set() or remaining <= 0:
+            raise TimeoutError("camera observation timed out")
+        return remaining
 
-        self._context = Context()
-        rclpy.init(context=self._context)
-        self._node = rclpy.create_node("vlm_verifier_camera_pool", context=self._context)
-        self._executor = SingleThreadedExecutor(context=self._context)
-        self._executor.add_node(self._node)
-        self._spin_thread = threading.Thread(
-            target=self._spin, name="vlm-verifier-camera", daemon=True,
-        )
-        self._spin_thread.start()
-
-    def _spin(self):
-        """Dispatch callbacks until service shutdown without owning request state."""
-        while not self._stop.is_set():
-            try:
-                self._executor.spin_once(timeout_sec=0.1)
-            except Exception:
-                if not self._stop.is_set():
-                    log.exception("shared camera ROS spin loop stopped")
-                return
-
-    def _ensure_camera(self, provider_id):
+    def _ensure_camera(self, provider_id, deadline, stop):
         """Resolve and subscribe once, closing partial resources on failure."""
         from rclpy.qos import QoSProfile, ReliabilityPolicy, DurabilityPolicy
-        from sensor_msgs.msg import Image
 
         with self._condition:
-            if self._closed:
-                raise RuntimeError("camera pool is closed")
+            while provider_id in self._connecting:
+                self._condition.wait(timeout=self._remaining(deadline, stop))
+            self._remaining(deadline, stop)
             entry = self._entries.get(provider_id)
             if entry is not None:
                 return entry
-            self._ensure_ros()
+            self._connecting.add(provider_id)
+
+        channel = None
+        try:
             channel = resolve_camera(self._atlas(), self._consumer_id, provider_id)
-            entry = _CameraEntry(channel=channel, subscription=None)
+            entry = _CameraEntry(channel=channel)
 
             def receive(message):
-                """Replace this provider's cached frame and wake initial readers."""
                 with self._condition:
                     entry.message = message
                     self._condition.notify_all()
 
-            try:
-                entry.subscription = self._node.create_subscription(
-                    Image, channel.endpoint, receive,
-                    QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT,
-                               durability=DurabilityPolicy.VOLATILE),
-                )
-            except Exception:
-                channel.close()
-                raise
-            self._entries[provider_id] = entry
-            return entry
+            with self._condition:
+                self._remaining(deadline, stop)
+            channel.subscribe(
+                receive, qos=QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT,
+                                        durability=DurabilityPolicy.VOLATILE),
+            )
+            with self._condition:
+                self._remaining(deadline, stop)
+                self._entries[provider_id] = entry
+                return entry
+        except Exception:
+            if channel is not None:
+                try:
+                    channel.close()
+                except Exception:
+                    log.exception("Could not close camera Channel for %s", provider_id)
+            raise
+        finally:
+            with self._condition:
+                self._connecting.remove(provider_id)
+                self._condition.notify_all()
 
-    def capture_sync(self, provider_id, stop):
+    def capture_sync(self, provider_id, stop, deadline):
         """Return the cached latest frame, waiting only for the first delivery."""
-        deadline = time.monotonic() + 5
-        entry = self._ensure_camera(provider_id)
+        entry = self._ensure_camera(provider_id, deadline, stop)
         with self._condition:
-            while entry.message is None and not stop.is_set() and not self._closed:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    break
-                self._condition.wait(timeout=min(0.1, remaining))
-            if entry.message is None:
-                raise TimeoutError("camera observation timed out")
+            while entry.message is None:
+                self._condition.wait(timeout=self._remaining(deadline, stop))
             message = entry.message
         return encode_jpeg(message)
 
     async def capture(self, provider_id):
         """Read the shared latest-frame cache without blocking the MCP event loop."""
         stop = threading.Event()
+        deadline = time.monotonic() + _CAPTURE_TIMEOUT
         try:
             return await asyncio.wait_for(
-                asyncio.to_thread(self.capture_sync, provider_id, stop), 5,
+                asyncio.to_thread(self.capture_sync, provider_id, stop, deadline), _CAPTURE_TIMEOUT,
             )
         finally:
-            stop.set()
             with self._condition:
+                stop.set()
                 self._condition.notify_all()
 
     def close(self):
@@ -186,17 +170,8 @@ class CameraPool:
             if self._closed:
                 return
             self._closed = True
-            self._stop.set()
             entries = list(self._entries.values())
             self._entries.clear()
             self._condition.notify_all()
-        if self._spin_thread is not None:
-            self._spin_thread.join(timeout=2)
-        if self._executor is not None:
-            self._executor.shutdown()
-        if self._node is not None:
-            self._node.destroy_node()
-        if self._context is not None and self._context.ok():
-            self._context.shutdown()
         for entry in entries:
             entry.channel.close()

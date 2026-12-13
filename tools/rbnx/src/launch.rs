@@ -23,9 +23,8 @@
 //     channel, no UI. Returns the response's `state` string.
 //   * `CMD_*` constants and the `DRIVER_*_TIMEOUT` values — single source
 //     of truth so rbnx + soma agree on the deadlines.
-//   * `contract_id_to_service_name` — mirrors codegen's PascalCase rule,
-//     needed by both the rbnx CLI and Soma to assemble the
-//     `/robonix.contracts.<Name>/Driver` gRPC path.
+//   * `contract_id_to_service_name` — mirrors codegen's PascalCase rule
+//     for rbnx deploy's Driver gRPC path.
 //
 // What's NOT here:
 //   * `spawn_package` — depends on `cmd::install` / `cmd::run` / the
@@ -41,7 +40,7 @@
 // Soma; both are workspace members and bumped together. The API is
 // free to evolve as long as we keep the two callers in sync.
 
-use crate::pb::lifecycle::{DriverRequest, DriverResponse};
+use crate::pb::lifecycle::{DriverRequest, LifecycleDriver};
 use anyhow::{Context, Result};
 use robonix_atlas::client::AtlasClient;
 use robonix_atlas::pb as atlas_pb;
@@ -52,8 +51,6 @@ use std::path::PathBuf;
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 use tokio::process::Command;
-use tonic::Request;
-use tonic::transport::Endpoint;
 
 // ── Driver.srv command discriminators (mirrors capabilities/lib/lifecycle/srv/Driver.srv) ──
 
@@ -586,9 +583,6 @@ async fn process_is_not_zombie(_pid: u32) -> bool {
 /// Uniform PascalCase: `robonix/primitive/chassis/driver` →
 /// `RobonixPrimitiveChassisDriver`. No prefix stripping. Full gRPC
 /// service path: `/robonix.contracts.<this>/Driver`.
-///
-/// Lifted out of `cmd::deploy` so Soma can build the same gRPC URLs
-/// without re-implementing the rule (which would drift).
 pub fn contract_id_to_service_name(id: &str) -> String {
     id.split('/')
         .filter(|x| !x.is_empty())
@@ -985,60 +979,31 @@ pub async fn call_driver_cmd(
         CMD_SHUTDOWN => "SHUTDOWN",
         _ => "?",
     };
-    let (channel_id, endpoint, _params) = atlas
-        .connect_capability(
+    let channel = atlas
+        .connect_channel::<LifecycleDriver>(
             BOOT_CONSUMER_ID,
             provider_id,
             driver_contract,
             atlas_pb::Transport::Grpc,
         )
         .await
-        .with_context(|| format!("[{who}] ConnectCapability for {driver_contract}"))?;
-    let normalized = if endpoint.starts_with("http") {
-        endpoint
-    } else {
-        format!("http://{endpoint}")
-    };
-    let result = async {
-        let channel = Endpoint::new(normalized.clone())
-            .with_context(|| format!("invalid driver endpoint '{normalized}'"))?
-            .connect()
-            .await
-            .with_context(|| format!("dial driver at '{normalized}'"))?;
-        let svc_name = contract_id_to_service_name(driver_contract);
-        let path: tonic::codegen::http::uri::PathAndQuery =
-            format!("/robonix.contracts.{svc_name}/Driver")
-                .parse()
-                .with_context(|| format!("build gRPC path for '{driver_contract}'"))?;
-        let mut grpc = tonic::client::Grpc::new(channel);
-        grpc.ready().await.with_context(|| "gRPC ready")?;
-        let codec: tonic_prost::ProstCodec<DriverRequest, DriverResponse> = Default::default();
-        let resp = tokio::time::timeout(
-            DRIVER_INIT_TIMEOUT,
-            grpc.unary(
-                Request::new(DriverRequest {
-                    command: cmd,
-                    config_json,
-                }),
-                path,
-                codec,
-            ),
-        )
-        .await
-        .map_err(|_| {
-            anyhow::anyhow!(
-                "Driver(CMD_{cmd_name}) timed out after {:?}",
-                DRIVER_INIT_TIMEOUT
-            )
-        })?
-        .with_context(|| format!("Driver(CMD_{cmd_name}) RPC failed"))?;
-        Ok::<_, anyhow::Error>(resp.into_inner())
-    }
+        .with_context(|| format!("[{who}] connect {driver_contract}"))?;
+    let result = tokio::time::timeout(
+        DRIVER_INIT_TIMEOUT,
+        channel.call(DriverRequest {
+            command: cmd,
+            config_json,
+        }),
+    )
     .await;
-    // Always disconnect, even on error — Atlas counts open channels and
-    // we don't want them to leak when boot races a half-up provider.
-    let _ = atlas.disconnect_capability(&channel_id).await;
-    let r = result.map_err(|e| anyhow::anyhow!("[{who}] Driver(CMD_{cmd_name}): {e:#}"))?;
+    if let Err(error) = channel.close().await {
+        robonix_scribe::warn!("[{who}] close Driver channel: {error:#}");
+    }
+    let r = result
+        .with_context(|| {
+            format!("[{who}] Driver(CMD_{cmd_name}) timed out after {DRIVER_INIT_TIMEOUT:?}")
+        })?
+        .with_context(|| format!("[{who}] Driver(CMD_{cmd_name}) RPC failed"))?;
     if !r.ok {
         anyhow::bail!(
             "[{who}] Driver(CMD_{cmd_name}) returned ok=false (state={}, error={})",

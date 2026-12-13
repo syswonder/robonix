@@ -66,8 +66,9 @@ When Liaison requires Keystone:
 - Changing a password keeps the current session and revokes the user's other
   sessions. Once the change commits, pending logins using the old password fail.
 
-Keystone enrolls and deletes voiceprints through the Atlas provider selected by
-`ROBONIX_VOICEPRINT_PROVIDER_ID` (default `voiceprint`). Configure Liaison
+Keystone uses Atlas `connect_channel` for its startup Driver and for Voiceprint
+enrollment and deletion. `ROBONIX_VOICEPRINT_PROVIDER_ID` selects the Voiceprint
+provider (default `voiceprint`). Configure Liaison
 with the same provider ID. Replacing a sample keeps the speaker's ID.
 For a legacy binding without a saved sample, unbind it before enrolling again.
 If Voiceprint rejects the sample, the previous enrollment remains active.

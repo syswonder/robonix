@@ -169,8 +169,8 @@ class Channel:
     def publish(self, message) -> None:
         self._managed().publish(message)
 
-    def subscribe(self, callback) -> None:
-        self._managed().subscribe(callback)
+    def subscribe(self, callback, *, qos=None) -> None:
+        self._managed().subscribe(callback, qos=qos)
 
     def status(self, *, timeout: float = 30.0):
         return self._managed().companion("status", timeout=timeout)
