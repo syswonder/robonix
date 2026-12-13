@@ -121,6 +121,16 @@ fn main() -> Result<()> {
             if verbose_boot { "info" } else { "error" },
         );
     }
+    // Doctor applies the manifest environment before starting any worker threads.
+    if matches!(cli.command, cmd::Commands::Doctor { .. }) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        let result = runtime.block_on(cmd::execute(cli.command, Config::load()?));
+        // An outstanding DNS lookup can outlive the probe deadline.
+        runtime.shutdown_background();
+        return result;
+    }
     run(cli)
 }
 

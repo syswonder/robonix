@@ -31,6 +31,7 @@ cargo install --force --path tools/rbnx --bin rbnx
 | --- | --- |
 | `rbnx build [-f MANIFEST \| -p PKG \| -g NAME]` | Build a deploy or a single package (incl. ROS workspaces) |
 | `rbnx boot [-f MANIFEST]` | Bring up the full stack from a deploy manifest         |
+| `rbnx doctor [--json] [--no-model-request] [MANIFEST]` | Check Atlas, required providers and Pilot's model endpoint |
 | `rbnx shutdown`           | Tear down what `rbnx boot` brought up                  |
 | `rbnx start [-p PKG]`     | Launch one package directly (used internally by boot)  |
 | `rbnx caps [-v]`          | List capabilities currently registered with atlas      |
@@ -88,6 +89,26 @@ its CLI flag precedence over its environment variable, then its manifest value.
 `llm_callable = false`; `rbnx contracts` still lists those contracts and marks
 them `pilot-hidden`, because they remain registered and callable by system
 consumers.
+
+### Check a running deployment
+
+`rbnx doctor` reads `./robonix_manifest.yaml` by default. Run it with the
+same environment as `rbnx boot`. It checks Atlas and expects every enabled
+package and system provider to be ACTIVE. For ERROR it reports the last
+Driver error and the default log path under `rbnx-boot/logs/`.
+
+When Pilot is enabled, doctor uses the same model settings and catalog as
+boot. It resolves the host, measures three TCP connections and requests
+`GET /models` with the configured key, if present. It checks TLS for HTTPS
+and verifies that the model is listed. A public listing alone cannot confirm
+chat access. By default it then sends one chat request asking for a JSON object.
+The request consumes tokens and may incur charges. Use `--no-model-request`
+to skip chat while keeping the model list check. Without Pilot, doctor
+contacts no model endpoint.
+
+Each check prints PASS, WARN or FAIL. Partial TCP failures produce WARN.
+Any FAIL makes the command exit with status 1. Use `--json` for an array
+of checks with `name`, `status`, `category`, `reason` and `fix`.
 
 ### What a boot leaves behind
 

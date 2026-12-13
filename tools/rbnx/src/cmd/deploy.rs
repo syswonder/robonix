@@ -89,7 +89,7 @@ fn driver_init_timeout() -> Duration {
 // ── Deploy manifest schema (subset used by this orchestrator) ───────────
 
 #[derive(Debug, Clone, Deserialize, Default)]
-struct DeployManifest {
+pub(super) struct DeployManifest {
     #[serde(default)]
     name: String,
     /// Optional path to the model catalog for this deployment. Overrides the
@@ -98,13 +98,45 @@ struct DeployManifest {
     #[serde(default)]
     model_catalog: Option<String>,
     #[serde(default)]
-    system: HashMap<String, serde_yaml::Value>,
+    pub(super) system: HashMap<String, serde_yaml::Value>,
     #[serde(default)]
     primitive: Vec<PackageEntry>,
     #[serde(default)]
     service: Vec<PackageEntry>,
     #[serde(default)]
     skill: Vec<PackageEntry>,
+}
+
+impl DeployManifest {
+    pub(super) fn package_names(&self) -> impl Iterator<Item = &str> {
+        self.primitive
+            .iter()
+            .chain(&self.service)
+            .chain(&self.skill)
+            .map(|entry| entry.name.as_str())
+    }
+
+    pub(super) fn include_soma(&mut self, manifest_dir: &Path, manifest_path: &Path) {
+        if self.system.contains_key("soma") || !self.primitive.is_empty() || !self.skill.is_empty()
+        {
+            ensure_soma_defaults(&mut self.system, manifest_dir, manifest_path);
+        }
+    }
+
+    fn catalog(&self, dir: &Path, validate_pilot: bool) -> Result<Option<CatalogInfo>> {
+        resolve_model_catalog(self.model_catalog.as_deref(), dir)
+            .map(|(path, source)| {
+                validate_model_catalog(&path, source, &self.system, validate_pilot)
+            })
+            .transpose()
+    }
+
+    pub(super) fn pilot_vlm(&self, dir: &Path) -> Result<VlmConfig> {
+        if let Some(vlm) = self.catalog(dir, true)?.and_then(|catalog| catalog.pilot) {
+            return Ok(vlm);
+        }
+        resolve_pilot_config(&system_cli_args("pilot", self.system.get("pilot"), None))
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -1551,7 +1583,7 @@ struct Spawned {
     stop: Option<String>,
 }
 
-fn log_path(log_dir: &Path, name: &str) -> PathBuf {
+pub(super) fn log_path(log_dir: &Path, name: &str) -> PathBuf {
     // `name` is the provider_id — the exact Scribe tag, so `<name>.log` is the
     // real file rbnx should point at. No name mangling.
     log_dir.join(format!("{name}.log"))
@@ -2088,24 +2120,12 @@ pub async fn execute(
     // Resolve and validate the model catalog before any component is spawned.
     // A broken catalog must fail here, not print `[ OK ]` and then take Pilot
     // down during config load.
-    let catalog = if let Some((path, source)) =
-        resolve_model_catalog(deploy.model_catalog.as_deref(), &manifest_dir)
-    {
-        Some(
-            validate_model_catalog(
-                &path,
-                source,
-                &deploy.system,
-                !skip_system && deploy.system.contains_key("pilot"),
-            )
-            .map_err(|error| {
-                output::boot_fail("pilot", &format!("{error:#}"));
-                error
-            })?,
+    let catalog = deploy
+        .catalog(
+            &manifest_dir,
+            !skip_system && deploy.system.contains_key("pilot"),
         )
-    } else {
-        None
-    };
+        .inspect_err(|error| output::boot_fail("pilot", &format!("{error:#}")))?;
     let pilot_preflighted = catalog.as_ref().is_some_and(|info| info.pilot.is_some());
 
     // soma owns primitive + skill bring-up (see
@@ -2137,12 +2157,8 @@ pub async fn execute(
     // relative paths against manifest_dir. An operator who writes
     // `system.soma: { config: soma_config.local.yaml }` on its own
     // deserves the same path-normalisation as the auto-injected case.
-    let soma_declared = deploy.system.contains_key("soma");
-    let soma_implied = !deploy.primitive.is_empty() || !deploy.skill.is_empty();
-    if (soma_declared || soma_implied) && !skip_system {
-        ensure_soma_defaults(&mut deploy.system, &manifest_dir, &manifest_path);
-    }
     if !skip_system {
+        deploy.include_soma(&manifest_dir, &manifest_path);
         resolve_executor_rule_paths(&mut deploy.system, &manifest_dir);
         validate_system_listen_plan(&deploy).context("invalid system listen plan")?;
     }
@@ -3856,7 +3872,10 @@ fn read_log_tail(path: &Path, max_lines: usize) -> String {
 /// providers commonly report lifecycle transitions at info level, so prefer
 /// `-> ERROR (...)` messages before falling back to an error-level record.
 fn read_provider_failure(path: &Path) -> Option<String> {
-    let contents = std::fs::read_to_string(path).ok()?;
+    provider_failure(&std::fs::read_to_string(path).ok()?)
+}
+
+pub(super) fn provider_failure(contents: &str) -> Option<String> {
     let mut error_level_fallback = None;
     for line in contents.lines().rev() {
         let Ok(record) = serde_json::from_str::<serde_json::Value>(line) else {

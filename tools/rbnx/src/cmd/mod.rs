@@ -22,6 +22,7 @@ mod codegen;
 mod config;
 mod deploy;
 mod docs;
+mod doctor;
 mod info;
 mod init;
 mod inspect;
@@ -181,6 +182,18 @@ pub enum Commands {
         /// like a Linux/FreeBSD kernel boot log or Android logcat.
         #[arg(short, long)]
         verbose: bool,
+    },
+    /// Check Atlas, required providers and Pilot's model endpoint
+    Doctor {
+        /// Deployment manifest to check
+        #[arg(default_value = "robonix_manifest.yaml")]
+        manifest: PathBuf,
+        /// Print the checks as a JSON array
+        #[arg(long)]
+        json: bool,
+        /// Skip the chat request, which consumes tokens. Still check GET /models.
+        #[arg(long)]
+        no_model_request: bool,
     },
     /// Internal detached cleanup process for one `rbnx boot` invocation.
     #[command(name = "__watch-boot", hide = true)]
@@ -564,6 +577,11 @@ pub async fn execute(command: Commands, config: Config) -> Result<()> {
             )
             .await
         }
+        Commands::Doctor {
+            manifest,
+            json,
+            no_model_request,
+        } => doctor::execute(&config, &manifest, json, no_model_request).await,
         Commands::WatchBoot {
             state,
             boot_pid,

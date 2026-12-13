@@ -19,7 +19,7 @@ fn transport_name(t: i32) -> &'static str {
     }
 }
 
-fn state_name(s: i32) -> &'static str {
+pub(super) fn state_name(s: i32) -> &'static str {
     match atlas_pb::LifecycleState::try_from(s)
         .unwrap_or(atlas_pb::LifecycleState::StateUnspecified)
     {
