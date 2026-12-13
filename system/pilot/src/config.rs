@@ -17,7 +17,7 @@
 use anyhow::{Context, Result, bail};
 use clap::Parser;
 use robonix_llm_catalog::{
-    ModelSpec, Requirements, api_key_for, catalog_from_env, resolve_from_env,
+    ModelSpec, Requirements, api_key_for, catalog_from_env, rank_candidates,
 };
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
@@ -26,7 +26,37 @@ pub const DEFAULT_PILOT_PROVIDER_ID: &str = "pilot";
 pub const PILOT_NAMESPACE: &str = "robonix/system/pilot";
 pub const DEFAULT_ATLAS_ENDPOINT: &str = "127.0.0.1:50051";
 pub const DEFAULT_LISTEN: &str = "127.0.0.1:50071";
-pub const DEFAULT_VLM_FORMAT: &str = "openai";
+
+/// Wire protocol Pilot's model client speaks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Protocol {
+    /// OpenAI Chat Completions, the compatibility dialect most providers use.
+    OpenAiChat,
+    /// OpenAI Responses, used by OpenAI, DeepSeek, xAI, OpenRouter and vLLM.
+    OpenAiResponses,
+}
+
+impl Protocol {
+    /// Parse a protocol name. `openai` is accepted as an alias so existing
+    /// `api_format` values keep working.
+    pub fn parse(value: &str) -> Result<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "openai" | "openai-chat" => Ok(Self::OpenAiChat),
+            "openai-responses" => Ok(Self::OpenAiResponses),
+            other => bail!(
+                "unsupported vlm protocol {other:?}; expected openai-chat or openai-responses"
+            ),
+        }
+    }
+
+    /// Canonical catalog name for this protocol.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::OpenAiChat => "openai-chat",
+            Self::OpenAiResponses => "openai-responses",
+        }
+    }
+}
 
 /// Fully-resolved settings the pilot binary runs against.
 #[derive(Debug, Clone)]
@@ -53,10 +83,8 @@ pub struct VlmConfig {
     /// metadata and the built-in registry because a proxy may expose a logical
     /// model name while routing to a smaller physical context window.
     pub context_window_tokens: Option<usize>,
-    /// Wire dialect. Currently only "openai" is implemented; checked at
-    /// `resolve` time, kept on the struct for diagnostics / future routing.
-    #[allow(dead_code)]
-    pub api_format: String,
+    /// Wire protocol the model client speaks.
+    pub protocol: Protocol,
 }
 
 impl VlmConfig {
@@ -121,7 +149,7 @@ pub struct Args {
     #[arg(long, env = "ROBONIX_VLM_CONTEXT_WINDOW_TOKENS")]
     pub vlm_context_window_tokens: Option<usize>,
 
-    /// LLM API dialect ("openai" only for now).
+    /// LLM API dialect: openai-chat (alias openai) or openai-responses.
     #[arg(long, env = "ROBONIX_VLM_FORMAT")]
     pub vlm_format: Option<String>,
 
@@ -212,13 +240,14 @@ impl PilotConfig {
             .id
             .or(file_cfg.id)
             .unwrap_or_else(|| DEFAULT_PILOT_PROVIDER_ID.to_string());
-        let api_format = args
+        // An explicit dialect wins over the catalog's protocol; without one
+        // the catalog entry selects the protocol, and an explicit endpoint
+        // keeps the historical chat dialect.
+        let explicit_protocol = args
             .vlm_format
             .or(file_vlm.api_format)
-            .unwrap_or_else(|| DEFAULT_VLM_FORMAT.to_string());
-        if api_format != "openai" {
-            bail!("vlm api_format='{api_format}' not supported (only 'openai')");
-        }
+            .map(|value| Protocol::parse(&value))
+            .transpose()?;
 
         let explicit_upstream = args
             .vlm_upstream
@@ -256,7 +285,7 @@ impl PilotConfig {
                 reasoning_effort,
                 catalog_id: None,
                 context_window_tokens: explicit_context,
-                api_format,
+                protocol: explicit_protocol.unwrap_or(Protocol::OpenAiChat),
             }
         } else {
             // A model name without an upstream selects a catalog entry: the
@@ -275,12 +304,55 @@ impl PilotConfig {
                         .clone()
                 }
                 None => {
-                    // Pilot handles schema refusal at request time, so it does
-                    // not require the json_schema feature here.
+                    // An explicit dialect pins resolution to that protocol.
+                    // Without one, try every protocol Pilot speaks, preferring
+                    // Responses for a model published under both Chat and
+                    // Responses. Pilot handles schema refusal at request time,
+                    // so it does not require the json_schema feature here.
+                    let protocols: Vec<Protocol> = match explicit_protocol {
+                        Some(protocol) => vec![protocol],
+                        None => vec![Protocol::OpenAiResponses, Protocol::OpenAiChat],
+                    };
+                    let names: Vec<&str> =
+                        protocols.iter().map(|protocol| protocol.as_str()).collect();
+                    let Some(catalog) = catalog_from_env()? else {
+                        return Err(missing_field(
+                            "vlm.upstream",
+                            "ROBONIX_VLM_UPSTREAM",
+                            "--vlm-upstream",
+                        ));
+                    };
                     let requirements = Requirements::from_env("vision,tools,stream");
-                    resolve_from_env(&requirements)?.ok_or_else(|| {
-                        missing_field("vlm.upstream", "ROBONIX_VLM_UPSTREAM", "--vlm-upstream")
-                    })?
+                    let mut candidates = Vec::new();
+                    let mut missing = Vec::new();
+                    for (index, protocol) in names.iter().enumerate() {
+                        let mut request = requirements.clone();
+                        request.protocol = (*protocol).to_owned();
+                        for target in catalog.resolve(&request) {
+                            if target.api_key_env.is_none() || !api_key_for(&target).is_empty() {
+                                candidates.push((index, target));
+                            } else if let Some(name) = &target.api_key_env {
+                                missing.push(name.clone());
+                            }
+                        }
+                    }
+                    let Some(target) = rank_candidates(candidates).into_iter().next() else {
+                        missing.sort();
+                        missing.dedup();
+                        if !missing.is_empty() {
+                            bail!(
+                                "no usable model for {}; set one of {}",
+                                requirements.features.join(","),
+                                missing.join(", ")
+                            );
+                        }
+                        bail!(
+                            "no model satisfies {} with protocols {}",
+                            requirements.features.join(","),
+                            names.join(", ")
+                        );
+                    };
+                    target
                 }
             };
             vlm_from_catalog(
@@ -288,7 +360,7 @@ impl PilotConfig {
                 explicit_key,
                 explicit_context,
                 reasoning_effort,
-                api_format,
+                explicit_protocol,
             )?
         };
         Ok(Self {
@@ -312,13 +384,17 @@ fn vlm_from_catalog(
     explicit_key: Option<String>,
     context_override: Option<usize>,
     reasoning_effort: Option<String>,
-    api_format: String,
+    explicit_protocol: Option<Protocol>,
 ) -> Result<VlmConfig> {
-    if target.protocol != "openai-chat" {
+    let protocol = Protocol::parse(&target.protocol)?;
+    if let Some(requested) = explicit_protocol
+        && requested != protocol
+    {
         bail!(
-            "catalog target {} uses protocol {}; pilot only speaks openai-chat",
+            "vlm api_format {} does not match catalog target {} protocol {}",
+            requested.as_str(),
             target.id,
-            target.protocol
+            protocol.as_str()
         );
     }
     let api_key = explicit_key.unwrap_or_else(|| api_key_for(target));
@@ -337,7 +413,7 @@ fn vlm_from_catalog(
         reasoning_effort,
         catalog_id: Some(target.id.clone()),
         context_window_tokens,
-        api_format,
+        protocol,
     })
 }
 
@@ -478,6 +554,77 @@ mod tests {
         assert_eq!(config.vlm.api_key, "secret");
         assert_eq!(config.vlm.model, "catalog-model");
         assert_eq!(config.vlm.context_window_tokens, Some(8192));
+    }
+
+    #[test]
+    fn catalog_protocol_selects_the_client_dialect() {
+        let _env = catalog_env(
+            "responses",
+            r#"{"models":[{"id":"catalog/model","provider":"test",
+            "base_url":"http://catalog.example/v1","model":"catalog-model",
+            "api_key_env":"CAT_KEY","protocol":"openai-responses",
+            "features":{"vision":true,"tools":true,"stream":true}}]}"#,
+        );
+        let mut args = base_args();
+        args.vlm_format = None;
+        let config = PilotConfig::resolve(args).expect("responses catalog");
+        assert_eq!(config.vlm.protocol, Protocol::OpenAiResponses);
+    }
+
+    #[test]
+    fn same_model_prefers_responses_without_an_explicit_dialect() {
+        let _env = catalog_env(
+            "same-model",
+            r#"{"models":[
+              {"id":"deepseek/chat","provider":"deepseek","base_url":"http://x",
+               "model":"deepseek-flash","api_key_env":"CAT_KEY","latency_p95_ms":100,
+               "features":{"vision":true,"tools":true,"stream":true}},
+              {"id":"deepseek/responses","provider":"deepseek","base_url":"http://x",
+               "model":"deepseek-flash","api_key_env":"CAT_KEY",
+               "protocol":"openai-responses","latency_p95_ms":2000,
+               "features":{"vision":true,"tools":true,"stream":true}}
+            ]}"#,
+        );
+        let mut args = base_args();
+        args.vlm_format = None;
+        let config = PilotConfig::resolve(args).expect("same model");
+        assert_eq!(config.vlm.protocol, Protocol::OpenAiResponses);
+        assert_eq!(config.vlm.catalog_id.as_deref(), Some("deepseek/responses"));
+    }
+
+    #[test]
+    fn a_faster_different_model_outranks_responses() {
+        let _env = catalog_env(
+            "faster-local",
+            r#"{"models":[
+              {"id":"local/vllm","provider":"vllm",
+               "base_url":"http://127.0.0.1:8000/v1","model":"local",
+               "features":{"vision":true,"tools":true,"stream":true},
+               "latency_p95_ms":100},
+              {"id":"deepseek/responses","provider":"deepseek","base_url":"http://x",
+               "model":"deepseek-flash","api_key_env":"CAT_KEY",
+               "protocol":"openai-responses","latency_p95_ms":2000,
+               "features":{"vision":true,"tools":true,"stream":true}}
+            ]}"#,
+        );
+        let mut args = base_args();
+        args.vlm_format = None;
+        let config = PilotConfig::resolve(args).expect("local wins");
+        assert_eq!(config.vlm.protocol, Protocol::OpenAiChat);
+        assert_eq!(config.vlm.catalog_id.as_deref(), Some("local/vllm"));
+    }
+
+    #[test]
+    fn explicit_dialect_must_match_the_catalog_protocol() {
+        let _env = catalog_env(
+            "protocol-mismatch",
+            r#"{"models":[{"id":"catalog/model","provider":"test",
+            "base_url":"http://catalog.example/v1","model":"catalog-model",
+            "api_key_env":"CAT_KEY","protocol":"openai-responses",
+            "features":{"vision":true,"tools":true,"stream":true}}]}"#,
+        );
+        let error = PilotConfig::resolve(base_args()).expect_err("protocol mismatch");
+        assert!(format!("{error:#}").contains("openai-chat"), "{error:#}");
     }
 
     #[test]
