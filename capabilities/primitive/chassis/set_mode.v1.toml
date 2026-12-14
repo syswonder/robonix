@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: MulanPSL-2.0
+[contract]
+id = "robonix/primitive/chassis/set_mode"
+version = "1"
+kind = "primitive"
+idl = "chassis/srv/SetMode.srv"
+description = "Operator control: request regular or navigation mode and check actual mode."
+llm_callable = false
+
+[mode]
+type = "rpc"

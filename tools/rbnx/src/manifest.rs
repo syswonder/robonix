@@ -75,11 +75,8 @@ pub fn entry_disabled(entry: &serde_yaml::Value, at: &str) -> Result<bool> {
     }
 }
 
-/// Take the entries marked `status: disabled` out of a deployment, and
-/// name them. [`prepare_deployment_manifest`] does this, so rbnx and soma
-/// both see the deployment without them; rbnx calls it first to report them. A disabled entry stays in the file, `url`, `branch` and
-/// `config` included; nothing builds, starts or updates it until it is
-/// enabled again. Atlas, executor and soma cannot be disabled
+/// Remove disabled entries from the expanded deployment and return their
+/// names for CLI reporting. Atlas, executor and soma are required
 /// ([`SYSTEM_REQUIRED`]): without them nothing else runs.
 pub fn drop_disabled(root: &mut serde_yaml::Value) -> Result<Vec<String>> {
     let mut dropped = Vec::new();
@@ -120,14 +117,21 @@ pub fn drop_disabled(root: &mut serde_yaml::Value) -> Result<Vec<String>> {
     Ok(dropped)
 }
 
-/// Apply deployment `env:` and expand `$VAR` / `${VAR}` in every scalar.
-///
-/// `rbnx` and Soma call this same entry point before parsing a deployment so
-/// they cannot disagree about paths, selected manifests, or package config.
+/// Prepare the same deployment as the CLI without reporting skipped entries.
 pub fn prepare_deployment_manifest(
-    mut root: serde_yaml::Value,
+    root: serde_yaml::Value,
     robonix_source_path: Option<&Path>,
 ) -> Result<serde_yaml::Value> {
+    let (prepared, _) = prepare_deployment_manifest_with_skips(root, robonix_source_path)?;
+    Ok(prepared)
+}
+
+/// Apply deployment `env`, expand `$VAR` and `${VAR}`, then remove disabled
+/// entries and return their names so the CLI reports exactly what it skips.
+pub fn prepare_deployment_manifest_with_skips(
+    mut root: serde_yaml::Value,
+    robonix_source_path: Option<&Path>,
+) -> Result<(serde_yaml::Value, Vec<String>)> {
     if std::env::var_os("ROBONIX_SOURCE_PATH").is_none()
         && let Some(path) = robonix_source_path
     {
@@ -155,8 +159,8 @@ pub fn prepare_deployment_manifest(
         unsafe { std::env::set_var(key, value) };
     }
     expand_deployment_yaml(&mut root);
-    drop_disabled(&mut root)?;
-    Ok(root)
+    let skipped = drop_disabled(&mut root)?;
+    Ok((root, skipped))
 }
 
 /// Validate package instance identities in one deployment.

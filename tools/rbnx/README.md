@@ -206,6 +206,10 @@ when selected, and the configuration source.
 
 ## Environment
 
+`rbnx build` and `rbnx boot` apply the deployment's top-level `env` before
+checking `status`. For example, `env: {FEATURE_STATE: disabled}` disables
+entries with `status: ${FEATURE_STATE}`.
+
 - `ROBONIX_ATLAS` — atlas endpoint, default `localhost:50051`.
 - `ROBONIX_SESSION_TOKEN` — Keystone session token for automation. It takes precedence over the saved login.
 - `ROBONIX_LIAISON_REQUIRE_KEYSTONE`, `ROBONIX_PILOT_REQUIRE_KEYSTONE`, and
