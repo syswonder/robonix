@@ -253,23 +253,23 @@ pub const BUILTINS: &[BuiltinSpec] = &[
     },
     BuiltinSpec {
         op: "read_capability_doc",
-        description: "Read a capability provider's full CAPABILITY.md manual by provider_id. Call this to learn how to use a provider before invoking it. Only providers listed as having a doc carry one; never guess or read a file path for docs.",
-        input_schema_json: r#"{"type":"object","properties":{"provider_id":{"type":"string","description":"The provider_id whose CAPABILITY.md to read"}},"required":["provider_id"]}"#,
+        description: "Read a capability provider's full manual (CAPABILITY.md or SKILL.md) by provider_id. Call this to learn how to use a provider before invoking it. Only providers listed as having a doc carry one; never guess or read a file path for docs.",
+        input_schema_json: r#"{"type":"object","properties":{"provider_id":{"type":"string","description":"The provider_id whose manual to read"}},"required":["provider_id"]}"#,
     },
 ];
 
 /// JSON arguments selecting whose registered capability documentation to read.
 #[derive(Deserialize)]
 struct DocArgs {
-    /// Provider ID used to look up the registered CAPABILITY.md content in Atlas.
+    /// Provider ID used to look up the registered manual in Atlas.
     provider_id: String,
 }
 
 /// Apply the `read_capability_doc` builtin: fetch a provider's registered
-/// CAPABILITY.md *content* from atlas and return it as markdown text.
+/// manual *content* from atlas and return it as markdown text.
 ///
-/// Unlike `read_file`, this never touches the filesystem — atlas serves the
-/// content the provider sent at registration, so it works regardless of the
+/// Unlike `read_file`, this does not read the manual from disk — atlas serves
+/// the content the provider sent at registration, so it works regardless of the
 /// provider's (possibly containerised) mount layout. Errors when the provider
 /// is unknown or registered no doc. Long results are retained as files when
 /// the model-visible event is prepared.
@@ -883,6 +883,22 @@ mod tests {
         });
         assert!(error.contains("canceled"));
         assert_eq!(step("a", "print(x)").await.0["stdout"], "42\n");
+
+        // A crash loses the variables but not the output before it.
+        let (out, error) = step("a", "import os; print('last words'); os._exit(1)").await;
+        assert_eq!(out["stdout"], "last words\n");
+        assert!(error.contains("Python session reset"), "{error}");
+        assert!(step("a", "print(x)").await.1.contains("NameError"));
+
+        let root = workspace_root();
+        let fifo = std::process::Command::new("mkfifo").arg(root.join("fifo")).status();
+        assert!(fifo.unwrap().success());
+        std::fs::write(root.join("big.py"), vec![b'#'; 256 * 1024 + 1]).unwrap();
+        for path in ["fifo", "big.py"] {
+            let read = call("a", serde_json::json!({ "path": path }));
+            let read = tokio::time::timeout(Duration::from_secs(5), read).await;
+            assert!(read.unwrap().is_err(), "{path}");
+        }
     }
 
     #[tokio::test]

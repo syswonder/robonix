@@ -680,8 +680,8 @@ async fn handle_interrupt(
             // Any non-success terminal outcome escalates to the VLM at once
             // rather than waiting for the whole tree to finish: the result is
             // already in context above, so the model can recover or abort
-            // without blocking on still-running sibling branches. Successes
-            // still batch at tree completion, which avoids per-node re-plan
+            // without blocking on still-running sibling branches. Other
+            // successes batch at tree completion, which avoids per-node re-plan
             // storms.
             let replan = (progress
                 || finished_in_background
@@ -3937,6 +3937,67 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[tokio::test]
+    async fn a_long_code_step_wakes_the_model_for_progress_and_its_result() {
+        let (running, done) = (RtdlNodeStateEnum::Running, RtdlNodeStateEnum::Succeeded);
+        let mut forest = super::SessionForest::default();
+        let calls = [1, 2, 3].map(|node_index| (node_index, "call".to_owned()));
+        forest.trees.insert(
+            "p".into(),
+            TreeMeta {
+                description: "load a model".into(),
+                control_only: false,
+                call_signatures: calls.into(),
+                steps: Vec::new(),
+                repeat_counts: HashMap::new(),
+            },
+        );
+        let mut tasks = TaskTable::default();
+        tasks.receive("load a model");
+        let mut history = Vec::new();
+        let (tx, _rx) = tokio::sync::mpsc::channel(8);
+        // Node 1 reports progress. Node 2 is an ordinary step beside it.
+        for (node_index, state, detail, replan) in [
+            (1, running, "", false),
+            (1, running, "still running: loading", true),
+            (2, done, "", false),
+            (1, done, "", true),
+        ] {
+            let node_state = RtdlNodeState {
+                node_index,
+                state: state as u32,
+                operator_detail: detail.into(),
+                leaf_result: (state == done).then(|| CapabilityCallResult {
+                    call_id: format!("p:{node_index}"),
+                    success: true,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            let event = super::TreeInterrupt::NodeState {
+                plan_id: "p".into(),
+                failed_without_leaf_result: false,
+                node_state: Box::new(node_state),
+            };
+            let woken = super::handle_interrupt(
+                event,
+                &mut forest,
+                &mut history,
+                &mut tasks,
+                0,
+                "session",
+                &tx,
+            );
+            assert_eq!(woken.await, replan, "node {node_index} {state:?} {detail}");
+        }
+        let progress = |m: &&crate::vlm::Message| {
+            let text = m.content.as_deref().unwrap_or_default();
+            text.contains("still running: loading")
+        };
+        assert_eq!(history.iter().filter(progress).count(), 1);
+        assert!(forest.still_running.is_empty());
     }
 
     #[tokio::test]

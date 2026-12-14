@@ -1118,17 +1118,19 @@ fn check_prerequisites(
     robonix_source_path: Option<&Path>,
 ) -> Result<()> {
     use std::collections::BTreeMap;
+    let packages = || {
+        let packages = deploy.primitive.iter().chain(&deploy.service);
+        packages.chain(&deploy.skill)
+    };
+    robonix_cli::manifest::ensure_one_branch_per_repo(
+        packages().filter_map(|e| Some((e.url.as_deref()?, e.branch.as_deref()))),
+    )?;
     // value: (url, branch, manifest_override)
     let mut needs_clone: BTreeMap<String, (String, Option<String>, Option<String>)> =
         BTreeMap::new();
     // value: (pkg_path, manifest_override)
     let mut needs_build: BTreeMap<String, (PathBuf, Option<String>)> = BTreeMap::new();
-    for entry in deploy
-        .primitive
-        .iter()
-        .chain(deploy.service.iter())
-        .chain(deploy.skill.iter())
-    {
+    for entry in packages() {
         let pkg_path = match resolve_entry_path(entry, cache_root, manifest_dir) {
             Ok(p) => p,
             Err(_) => continue, // bad manifest entry; later steps will surface it
@@ -1173,11 +1175,9 @@ fn check_prerequisites(
             if !pkg_path.exists() {
                 continue; // the later system-package loop reports optional packages
             }
-            let stamp = pkg_path.join("rbnx-build").join(".rbnx-built");
-            if !stamp.exists() {
-                let (manifest_override, _) =
-                    robonix_cli::manifest::split_system_package_config(value)
-                        .with_context(|| format!("parse system/{name} package selector"))?;
+            let (manifest_override, _) = robonix_cli::manifest::split_system_package_config(value)
+                .with_context(|| format!("parse system/{name} package selector"))?;
+            if needs_build_first(&pkg_path, manifest_override.as_deref()) {
                 needs_build.insert(name.clone(), (pkg_path, manifest_override));
             }
         }

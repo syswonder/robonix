@@ -29,7 +29,7 @@ pub async fn execute(path: Option<PathBuf>) -> Result<()> {
 
     if let Some(namespace) = detected.manifest.manual_skill_namespace() {
         anyhow::ensure!(
-            manifest::skill_manual_path(&package_root, &detected.path).is_file(),
+            manifest::skill_manual_path(&detected.path).is_file(),
             "a skill without `start` needs a CAPABILITY.md"
         );
         output::sub_step(&format!("Skill: {namespace}"));

@@ -188,10 +188,7 @@ impl PackageLauncher {
                     .ok()
                     .and_then(|manifest| manifest.manual_skill_namespace())
         {
-            let manual = robonix_cli::manifest::skill_manual_path(
-                &target.package_dir,
-                &target.package_manifest_path,
-            );
+            let manual = robonix_cli::manifest::skill_manual_path(&target.package_manifest_path);
             let command = format!("{} (no process)", manual.display());
             return match self
                 .register_manual_skill(&target.name, manual, namespace, atlas)

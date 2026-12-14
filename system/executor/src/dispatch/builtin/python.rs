@@ -20,6 +20,7 @@ use tokio::time::{Instant, sleep, timeout};
 
 const MAX_SESSIONS: usize = 16;
 const IDLE: Duration = Duration::from_secs(1800);
+const MAX_SOURCE: u64 = 256 * 1024;
 
 type Slot = Arc<Mutex<Option<Worker>>>;
 type SessionKey = (String, String);
@@ -163,10 +164,20 @@ async fn request(args: &str) -> Result<Vec<u8>> {
     let args: Args = serde_json::from_str(args)?;
     let (code, filename) = match (args.code, args.path) {
         (Some(code), None) => (code, "<run_python>".to_owned()),
-        (None, Some(path)) => (tokio::fs::read_to_string(safe_resolve(&path)?).await?, path),
+        (None, Some(path)) => {
+            let file = safe_resolve(&path)?;
+            // Reading a FIFO would block without reacting to a cancellation.
+            let metadata = tokio::fs::metadata(&file).await?;
+            ensure!(metadata.is_file(), "{path} is not a regular file");
+            ensure!(metadata.len() <= MAX_SOURCE, "{path} exceeds 256 KiB");
+            (tokio::fs::read_to_string(file).await?, path)
+        }
         _ => bail!("provide exactly one of code or path"),
     };
-    ensure!(code.len() <= 256 * 1024, "Python source exceeds 256 KiB");
+    ensure!(
+        code.len() as u64 <= MAX_SOURCE,
+        "Python source exceeds 256 KiB"
+    );
     Ok(serde_json::to_vec(
         &json!({"code": code, "filename": filename}),
     )?)
@@ -195,9 +206,12 @@ pub(super) async fn run(
         Some(worker) => worker,
         None => Worker::start(interpreter())?,
     };
-    let mut result = worker
-        .step(&request, progress, runtime, plan_id, deadline)
-        .await?;
+    let step = worker.step(&request, progress, runtime, plan_id, deadline);
+    let mut result = match step.await {
+        Ok(result) => result,
+        // The session is lost, but its last output may explain why.
+        Err(error) => return Ok((progress.take().to_string(), format!("{error:#}"))),
+    };
     *guard = Some(worker);
     let fields = result.as_object_mut().context("invalid Python response")?;
     fields.remove("interrupted");

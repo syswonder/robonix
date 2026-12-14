@@ -181,7 +181,7 @@ Under `robonix/system/executor/builtin/`:
   [Persistent Python steps](#persistent-python-steps).
 - `read_capability_doc`: read a registered provider's documentation so Pilot can
   inspect the abstract interface before use. Args: `provider_id` (required).
-  Returns the provider's `CAPABILITY.md` when it registered one, with the
+  Returns the provider's `CAPABILITY.md` or `SKILL.md` when it registered one, with the
   manual's directory if it exists on this host, followed by the
   full description of each capability it offers. The planning catalog prints
   only the opening paragraph of a description, so this is where the rest of a
@@ -281,7 +281,7 @@ The second call runs a workspace file that can use `depth`. `print()` returns te
 `display(image)` returns a PIL image. Only `display` is defined at the start. Packages
 come from the interpreter's environment. If a skill has its own environment, set
 `ROBONIX_EXECUTOR_PYTHON` to that interpreter. When it is an absolute path,
-`python3` in `run_command` is the same interpreter.
+its directory comes first in the `PATH` of `run_command`.
 
 - **Order:** steps of one session run one at a time. Other sessions and other plan
   nodes run in parallel.
@@ -290,9 +290,11 @@ come from the interpreter's environment. If a skill has its own environment, set
   `get_plan_status` returns its new output to callers in the same session.
 - **Cancellation and timeout:** the step receives `KeyboardInterrupt` and the variables
   are kept. If it does not stop within five seconds, Executor kills the process and the
-  session state is lost. Check the device state before continuing.
+  session state is lost. A subprocess that ignores the interrupt keeps running with the
+  session, so stop it in the step's own cleanup. Check the device state before continuing.
 - **Limits:** 256 KiB of source, the last 8 KiB of each output stream and one image of
-  up to 2 MiB per step. Executor keeps 16 sessions and drops those unused for 30 minutes.
+  up to 2 MiB per result. Executor keeps 16 sessions. A new one replaces those unused for
+  30 minutes, or else the least recently used one that is not running a step.
 
 `run_python` and `run_command` execute arbitrary code as the Executor account. Public
 deployments must deny access to both.

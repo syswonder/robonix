@@ -288,7 +288,9 @@ impl PlanRuntime {
             );
         };
         let same_session = plans.get(caller).is_some_and(|source| {
-            source.owner.user_id == run.owner.user_id && source.session_id == run.session_id
+            !run.session_id.trim().is_empty()
+                && source.owner.user_id == run.owner.user_id
+                && source.session_id == run.session_id
         });
         let ops: Vec<serde_json::Value> = run
             .ops
@@ -864,6 +866,31 @@ mod tests {
         assert!(r.output.contains(r#""running":true"#));
         assert!(r.output.contains("realsense_camera"));
         assert!(r.output.contains("robonix/primitive/camera/capture"));
+    }
+
+    #[tokio::test]
+    async fn plans_without_a_session_do_not_share_output() {
+        let runtime = PlanRuntime::default();
+        for plan_id in ["p", "q"] {
+            let caller = Default::default();
+            runtime.register_plan(plan_id, caller).await.unwrap();
+            let plan = crate::pb::pilot::Plan {
+                plan_id: plan_id.into(),
+                nodes: vec![crate::pb::pilot::RtdlNode {
+                    op_id: "1".into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            };
+            runtime.record_plan_ops(&plan).await;
+        }
+        let progress = Progress::default();
+        progress.write(false, b"private");
+        runtime.set_progress("p", "1", Some(progress.clone())).await;
+        let query = status_call(r#"{"plan_id":"p"}"#);
+        let status = runtime.get_plan_status_builtin(&query, "q").await;
+        assert!(status.success && !status.output.contains("private"));
+        assert_eq!(progress.take()["stdout"], "private");
     }
 
     #[tokio::test]

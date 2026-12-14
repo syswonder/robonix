@@ -51,6 +51,23 @@ pub fn deploy_repo_dir_name(url: &str) -> String {
         .to_string()
 }
 
+/// Entries of one repository share its clone, so they must name the same branch.
+pub fn ensure_one_branch_per_repo<'a>(
+    entries: impl IntoIterator<Item = (&'a str, Option<&'a str>)>,
+) -> Result<()> {
+    let mut branches = HashMap::new();
+    for (url, branch) in entries {
+        let first = *branches.entry(deploy_repo_dir_name(url)).or_insert(branch);
+        anyhow::ensure!(
+            first == branch,
+            "entries that use {url} must all set the same `branch`: found {} and {}",
+            first.unwrap_or("none"),
+            branch.unwrap_or("none")
+        );
+    }
+    Ok(())
+}
+
 /// Single source of truth for which `system:` keys are shipped binaries
 /// rather than packages under `<robonix_source>/system/<key>/`.
 pub const SYSTEM_BUILTINS: &[&str] = &[
@@ -534,12 +551,12 @@ pub fn is_skill_file(manifest_path: &Path) -> bool {
 }
 
 /// Manual of a skill without a process: the `SKILL.md` itself, or the
-/// `CAPABILITY.md` at the package root.
-pub fn skill_manual_path(package_root: &Path, manifest_path: &Path) -> PathBuf {
+/// `CAPABILITY.md` beside the manifest.
+pub fn skill_manual_path(manifest_path: &Path) -> PathBuf {
     if is_skill_file(manifest_path) {
         manifest_path.to_path_buf()
     } else {
-        package_root.join("CAPABILITY.md")
+        manifest_path.with_file_name("CAPABILITY.md")
     }
 }
 
@@ -1056,8 +1073,12 @@ mod tests {
                 detected.manifest.manual_skill_namespace().as_deref(),
                 Some("robonix/skill/motion_planning")
             );
-            assert_eq!(skill_manual_path(&dir, &detected.path), root.join(nested));
+            assert_eq!(skill_manual_path(&detected.path), root.join(nested));
         }
+        assert_eq!(
+            skill_manual_path(Path::new("skills/a/package_manifest.yaml")),
+            Path::new("skills/a/CAPABILITY.md")
+        );
 
         for bad in [
             "# No frontmatter",
@@ -1066,6 +1087,14 @@ mod tests {
         ] {
             assert!(parse_skill_file(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn entries_of_one_repository_use_one_branch() {
+        let (a, a_git, b) = ("https://host/a", "https://host/a.git", "https://host/b");
+        ensure_one_branch_per_repo([(a, Some("x")), (a_git, Some("x")), (b, None)]).unwrap();
+        assert!(ensure_one_branch_per_repo([(a, Some("x")), (a_git, Some("y"))]).is_err());
+        assert!(ensure_one_branch_per_repo([(a, None), (a, Some("x"))]).is_err());
     }
 
     #[test]
