@@ -1,0 +1,9 @@
+[contract]
+id = "robonix/primitive/gripper/get_state"
+version = "1"
+kind = "primitive"
+idl = "gripper_feedback/srv/GetState.srv"
+description = "Read one measured GripperState and device faults on demand."
+
+[mode]
+type = "rpc"

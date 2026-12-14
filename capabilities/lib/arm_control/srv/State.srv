@@ -1,0 +1,20 @@
+# Return the same fields and acquisition semantics as arm_control/ArmState.
+# A missing pose does not invalidate measured joint positions.
+---
+bool ok
+string message
+string instance_id
+float64 sampled_at_unix_s
+string control_source
+string drive_state
+string motion_state
+string fault_state
+string[] faults
+string frame_id
+string controlled_frame_id
+bool pose_valid
+float64[] position_m
+float64[] quaternion_xyzw
+string[] joint_names
+float64[] positions_rad
+float64[] velocities_rad_s

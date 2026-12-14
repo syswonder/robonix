@@ -1,0 +1,24 @@
+# Preserve the named joint order and timing of the supplied trajectory.
+# Require a nonempty path with finite values, complete positions and strictly
+# increasing nonnegative times. Reject unsupported interpolation or optional
+# fields. Apply speed scaling only once; use 1 for an already scaled path.
+# Use a nonempty request_id. Identical retries return the same run;
+# reject changed parameters for an existing ID. Before dispatch, check
+# the Unix deadline and any nonempty instance and revision preconditions.
+# Never dispatch an expired retry, even if its record is gone. Reject
+# a mismatched instance or configuration revision before moving.
+# speed_scale is finite in (0, 1]. Acceptance does not establish arrival.
+# See Status for state and outcome semantics.
+string request_id
+float64 deadline_unix_s
+string expected_instance_id
+string expected_configuration_revision
+trajectory_msgs/JointTrajectory trajectory
+float64 speed_scale
+---
+bool ok
+string message
+bool accepted
+string run_id
+string state
+string outcome

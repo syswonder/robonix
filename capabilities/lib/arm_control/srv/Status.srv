@@ -1,0 +1,21 @@
+# Set exactly one of run_id or request_id. Lookup is read-only.
+# Clients generate unique request IDs. Providers issue unique run IDs.
+# Neither ID may be recycled across instances or operation families.
+# Retain active runs and keep their results through the request deadline.
+# After that, expired records may return known=false. Reject new work
+# when capacity is full rather than evicting unexpired requests.
+# known=false or INDETERMINATE is not permission to replay a command.
+# state reports execution progress (PENDING, RUNNING) or a terminal result
+# (SUCCEEDED, FAILED, CANCELED, TIMEOUT). outcome independently reports
+# PENDING_RESULT, CONFIRMED or INDETERMINATE. Only confirmed success
+# establishes completion. Retained terminal results must not change.
+string run_id
+string request_id
+---
+bool ok
+string message
+bool known
+string run_id
+string request_id
+string state
+string outcome
