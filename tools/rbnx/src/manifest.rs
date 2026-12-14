@@ -644,7 +644,8 @@ fn normalize(raw: RawManifest, manifest_path: &Path) -> Manifest {
     }
 
     let panels = raw.panels.unwrap_or_else(|| {
-        raw.visualization.map_or_else(Vec::new, |legacy| legacy.links)
+        raw.visualization
+            .map_or_else(Vec::new, |legacy| legacy.links)
     });
 
     Manifest {
@@ -925,7 +926,8 @@ mod tests {
 
     #[test]
     fn legacy_visualization_links_remain_available_when_panels_are_absent() {
-        let root = std::env::temp_dir().join(format!("rbnx-legacy-panels-{}", uuid::Uuid::new_v4()));
+        let root =
+            std::env::temp_dir().join(format!("rbnx-legacy-panels-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();
         let path = root.join(MANIFEST_FILE);
         std::fs::write(
