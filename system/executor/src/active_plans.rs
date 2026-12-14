@@ -58,7 +58,7 @@ struct PlanRun {
     /// op_id → latest RTDL node state observed during execution. Absent = the
     /// op has not started yet (reported as `pending`).
     op_state: HashMap<String, u32>,
-    /// Output is readable only after the first yield and until the leaf completes.
+    /// op_id → output of a code step that has reported it is still running.
     progress: HashMap<String, Progress>,
 }
 
@@ -209,6 +209,7 @@ impl PlanRuntime {
         }
     }
 
+    /// Expose the output of a running code step, or withdraw it with `None`.
     pub async fn set_progress(&self, plan_id: &str, op_id: &str, output: Option<Progress>) {
         if let Some(run) = self.inner.lock().await.get_mut(plan_id) {
             if let Some(output) = output {
@@ -219,6 +220,7 @@ impl PlanRuntime {
         }
     }
 
+    /// Key of the Python session that a plan's steps share: its user and Pilot session.
     pub async fn python_session(&self, plan_id: &str) -> anyhow::Result<(String, String)> {
         let plans = self.inner.lock().await;
         let run = plans
@@ -250,6 +252,12 @@ impl PlanRuntime {
         }
     }
 
+    /// Apply the `get_plan_status` builtin: return the plan's ops as JSON, each
+    /// with `op_id`, `kind`, `description`, and current `state`. Callers in the
+    /// plan's session also get the unread output of its running code steps.
+    /// Errors when the plan is not in the active table (stale/wrong id, or
+    /// already finished) — it is a query,
+    /// so "not found" is an error; use `get_all_plans` to check liveness.
     pub async fn get_plan_status_builtin(
         &self,
         call: &CapabilityCall,
@@ -267,7 +275,10 @@ impl PlanRuntime {
         };
         let plans = self.inner.lock().await;
         let Some(run) = plans.get(&args.plan_id) else {
-            // Unlike cancellation, a query needs a live target.
+            // A query for a specific plan that is not in the active table is an
+            // error (the id is stale or wrong) — unlike cancel
+            // commands, which are idempotent "ensure stopped" no-ops. Use
+            // get_all_plans to check whether a plan is still running.
             return error_result(
                 call,
                 format!(
@@ -276,15 +287,9 @@ impl PlanRuntime {
                 ),
             );
         };
-        let can_read = plans.get(caller).is_some_and(|source| {
+        let same_session = plans.get(caller).is_some_and(|source| {
             source.owner.user_id == run.owner.user_id && source.session_id == run.session_id
         });
-        if !can_read {
-            return error_result(
-                call,
-                "get_plan_status requires a plan in this session".into(),
-            );
-        }
         let ops: Vec<serde_json::Value> = run
             .ops
             .iter()
@@ -302,9 +307,7 @@ impl PlanRuntime {
                     "contract_id": op.contract_id,
                     "state": state,
                 });
-                if !run.session_id.is_empty()
-                    && let Some(output) = run.progress.get(&op.op_id)
-                {
+                if same_session && let Some(output) = run.progress.get(&op.op_id) {
                     value["output"] = output.take();
                 }
                 value
@@ -380,6 +383,7 @@ impl PlanRuntime {
             .is_some_and(|run| run.cancelled)
     }
 
+    /// Return once the plan is cancelled.
     pub async fn wait_for_cancel(&self, plan_id: &str) {
         loop {
             let changed = self.changed.notified();
@@ -787,6 +791,7 @@ mod tests {
         }
     }
 
+    /// Status queries retain node identity and progress after cancellation controls are simplified.
     #[tokio::test]
     async fn get_plan_status_reports_ops_states() {
         use crate::pb::pilot::{Plan, RtdlNode};
@@ -843,9 +848,8 @@ mod tests {
             ..Default::default()
         };
         runtime.record_plan_ops(&caller).await;
-        let denied = runtime.get_plan_status_builtin(&query, "q").await;
-        assert!(!denied.success);
-        assert!(!denied.output.contains("chunk"));
+        let other = runtime.get_plan_status_builtin(&query, "q").await;
+        assert!(other.success && !other.output.contains("chunk"));
         caller.session_id = plan.session_id;
         runtime.record_plan_ops(&caller).await;
         let first = runtime.get_plan_status_builtin(&query, "q").await;

@@ -6,16 +6,20 @@ use super::{
 };
 use anyhow::{Context, Result, bail, ensure};
 use nix::sys::signal::Signal;
+use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::process::Stdio;
-use std::sync::{Arc, Weak};
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, Command};
 use tokio::sync::Mutex;
 use tokio::time::{Instant, sleep, timeout};
+
+const MAX_SESSIONS: usize = 16;
+const IDLE: Duration = Duration::from_secs(1800);
 
 type Slot = Arc<Mutex<Option<Worker>>>;
 type SessionKey = (String, String);
@@ -34,43 +38,34 @@ struct Worker {
     child: Child,
 }
 
-pub(crate) fn interpreter() -> Option<OsString> {
-    std::env::var_os("ROBONIX_EXECUTOR_PYTHON").filter(|path| !path.is_empty())
+/// `python3` from `PATH` unless the deployment selects another interpreter.
+pub(super) fn interpreter() -> OsString {
+    std::env::var_os("ROBONIX_EXECUTOR_PYTHON")
+        .filter(|path| !path.is_empty())
+        .unwrap_or_else(|| "python3".into())
 }
 
 impl Sessions {
+    /// The session's slot. Other sessions unused for [`IDLE`] are dropped, and
+    /// so is the least recently used one when [`MAX_SESSIONS`] exist.
     async fn slot(&self, key: SessionKey) -> Result<Slot> {
         let mut workers = self.workers.lock().await;
-        if let Some((last, slot)) = workers.get_mut(&key) {
-            *last = Instant::now();
-            return Ok(slot.clone());
+        let busy = |slot: &Slot| Arc::strong_count(slot) > 1;
+        workers.retain(|k, (last, slot)| *k == key || last.elapsed() < IDLE || busy(slot));
+        if !workers.contains_key(&key) && workers.len() >= MAX_SESSIONS {
+            let oldest = workers
+                .iter()
+                .filter(|(_, (_, slot))| !busy(slot))
+                .min_by_key(|(_, (last, _))| *last)
+                .map(|(key, _)| key.clone())
+                .with_context(|| format!("all {MAX_SESSIONS} Python sessions are busy"))?;
+            workers.remove(&oldest);
         }
-        if workers.is_empty() {
-            tokio::spawn(evict_idle(Arc::downgrade(&self.workers)));
-        }
-        // Failed starts and resets have no namespace to preserve.
-        workers.retain(|_, (_, slot)| {
-            Arc::strong_count(slot) > 1 || !slot.try_lock().is_ok_and(|worker| worker.is_none())
-        });
-        ensure!(workers.len() < 16, "all 16 Python sessions are in use");
-        let slot = Slot::default();
-        workers.insert(key, (Instant::now(), slot.clone()));
-        Ok(slot)
-    }
-}
-
-async fn evict_idle(weak: Weak<Workers>) {
-    let idle = Duration::from_secs(1800);
-    loop {
-        sleep(idle).await;
-        let Some(workers) = weak.upgrade() else {
-            return;
-        };
-        let mut workers = workers.lock().await;
-        workers.retain(|_, (last, slot)| last.elapsed() < idle || Arc::strong_count(slot) > 1);
-        if workers.is_empty() {
-            return;
-        }
+        let (last, slot) = workers
+            .entry(key)
+            .or_insert_with(|| (Instant::now(), Slot::default()));
+        *last = Instant::now();
+        Ok(slot.clone())
     }
 }
 
@@ -98,6 +93,7 @@ impl Worker {
         Ok(Self { child })
     }
 
+    /// Run one step, interrupting it on cancellation or at the deadline.
     async fn step(
         &mut self,
         request: &[u8],
@@ -125,6 +121,7 @@ impl Worker {
         Ok(reply)
     }
 
+    /// Send one step and collect its output frames until the final result object.
     async fn exchange(&mut self, request: &[u8], progress: &Progress) -> Result<Value> {
         let input = self.child.stdin.as_mut().unwrap();
         input.write_all(request).await?;
@@ -144,9 +141,10 @@ impl Worker {
             );
             let mut frame: Value = serde_json::from_slice(&line)?;
             if frame.is_object() {
-                let [stdout, stderr] = progress.drain();
-                frame["stdout"] = stdout.into();
-                frame["stderr"] = stderr.into();
+                let mut unread = progress.take();
+                for stream in ["stdout", "stderr"] {
+                    frame[stream] = unread[stream].take();
+                }
                 return Ok(frame);
             }
             let [stream, text]: [String; 2] = serde_json::from_value(frame)?;
@@ -155,40 +153,33 @@ impl Worker {
     }
 }
 
+/// Encode the source of a step for the worker.
 async fn request(args: &str) -> Result<Vec<u8>> {
-    const LIMIT: u64 = 256 * 1024;
-    let mut step: Value = serde_json::from_str(args)?;
-    let fields = step.as_object_mut().context("expected Python arguments")?;
-    fields.remove("wait_seconds");
-    ensure!(fields.len() == 1, "provide exactly one of code or path");
-    if let Some(path) = step["path"].as_str() {
-        let path = safe_resolve(path)?;
-        ensure!(
-            tokio::fs::metadata(&path).await?.is_file(),
-            "expected a regular file"
-        );
-        let file = tokio::fs::File::open(path).await?;
-        let mut code = String::new();
-        file.take(LIMIT + 1).read_to_string(&mut code).await?;
-        step["code"] = json!(code);
+    #[derive(Deserialize)]
+    struct Args {
+        code: Option<String>,
+        path: Option<String>,
     }
-    let code = step["code"]
-        .as_str()
-        .context("provide code or path as a string")?;
-    ensure!(
-        code.len() <= LIMIT as usize,
-        "Python source exceeds 256 KiB"
-    );
-    Ok(serde_json::to_vec(&step)?)
+    let args: Args = serde_json::from_str(args)?;
+    let (code, filename) = match (args.code, args.path) {
+        (Some(code), None) => (code, "<run_python>".to_owned()),
+        (None, Some(path)) => (tokio::fs::read_to_string(safe_resolve(&path)?).await?, path),
+        _ => bail!("provide exactly one of code or path"),
+    };
+    ensure!(code.len() <= 256 * 1024, "Python source exceeds 256 KiB");
+    Ok(serde_json::to_vec(
+        &json!({"code": code, "filename": filename}),
+    )?)
 }
 
+/// Run one step in the caller's session. Returns its output and its error, which
+/// is empty on success.
 pub(super) async fn run(
     args: &str,
     runtime: &PlanRuntime,
     plan_id: &str,
     progress: &Progress,
 ) -> Result<(String, String)> {
-    let executable = interpreter().context("run_python is disabled")?;
     let key = runtime.python_session(plan_id).await?;
     let request = request(args).await?;
     let slot = runtime.python.slot(key).await?;
@@ -202,7 +193,7 @@ pub(super) async fn run(
     };
     let mut worker = match guard.take() {
         Some(worker) => worker,
-        None => Worker::start(executable)?,
+        None => Worker::start(interpreter())?,
     };
     let mut result = worker
         .step(&request, progress, runtime, plan_id, deadline)
@@ -230,7 +221,7 @@ mod tests {
             .unwrap();
         let mut worker = Worker::start("python3".into()).unwrap();
         let progress = Progress::default();
-        let request = br#"{"code":"import time\ntry:\n print('ready')\n time.sleep(20)\nfinally:\n raise RuntimeError('cleanup failed')"}"#;
+        let request = br#"{"filename":"step","code":"import time\ntry:\n print('ready')\n time.sleep(20)\nfinally:\n raise RuntimeError('cleanup failed')"}"#;
         let deadline = sleep(Duration::from_secs(10));
         tokio::pin!(deadline);
         let (reply, _) = tokio::join!(
@@ -258,21 +249,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn empty_slots_do_not_exhaust_capacity() {
+    async fn a_new_session_replaces_the_oldest_idle_one() {
         let sessions = Sessions::default();
-        let active = sessions
-            .slot(("user".into(), "active".into()))
-            .await
-            .unwrap();
-        for i in 0..20 {
-            sessions.slot(("user".into(), i.to_string())).await.unwrap();
+        let key = |i: usize| ("user".to_owned(), i.to_string());
+        let mut busy = vec![sessions.slot(key(0)).await.unwrap()];
+        for i in 1..20 {
+            sessions.slot(key(i)).await.unwrap();
         }
-        assert!(Arc::ptr_eq(
-            &active,
-            &sessions
-                .slot(("user".into(), "active".into()))
-                .await
-                .unwrap()
-        ));
+        assert!(Arc::ptr_eq(&busy[0], &sessions.slot(key(0)).await.unwrap()));
+        for i in 1..MAX_SESSIONS {
+            busy.push(sessions.slot(key(i)).await.unwrap());
+        }
+        assert!(sessions.slot(key(MAX_SESSIONS)).await.is_err());
     }
 }

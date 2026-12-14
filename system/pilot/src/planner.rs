@@ -563,8 +563,8 @@ pub struct SessionForest {
     trees: HashMap<String, TreeMeta>,
     /// Trees whose cancellation Pilot has asked for and not yet seen finish.
     kill_pending: HashSet<String>,
-    /// A yielded leaf can finish before an independent sibling.
-    yielded: HashMap<String, HashSet<u32>>,
+    /// Code steps, as (plan id, node index), that reported they are still running.
+    still_running: HashSet<(String, u32)>,
     interrupt_tx: mpsc::UnboundedSender<TreeInterrupt>,
     interrupt_rx: mpsc::UnboundedReceiver<TreeInterrupt>,
     /// Bumped by every terminal node state, so a reply sampled before one is
@@ -578,7 +578,7 @@ impl Default for SessionForest {
         Self {
             trees: HashMap::new(),
             kill_pending: HashSet::new(),
-            yielded: HashMap::new(),
+            still_running: HashSet::new(),
             interrupt_tx,
             interrupt_rx,
             revision: Arc::new(AtomicU64::new(0)),
@@ -634,23 +634,21 @@ async fn handle_interrupt(
             }
             // VERIFYING is non-terminal: optimistic call results must stay out of history.
             let terminal_leaf = is_terminal_executor_state(ns.state) && ns.leaf_result.is_some();
-            let yielded = ns.state == RtdlNodeStateEnum::Running as u32
+            let progress = ns.state == RtdlNodeStateEnum::Running as u32
                 && ns.operator_detail.starts_with("still running: ");
+            // Wake the model for a finished code step while its siblings still run.
             let finished_in_background = terminal_leaf
                 && forest
-                    .yielded
-                    .get_mut(&plan_id)
-                    .is_some_and(|nodes| nodes.remove(&ns.node_index))
+                    .still_running
+                    .remove(&(plan_id.clone(), ns.node_index))
                 && forest
                     .trees
                     .get(&plan_id)
                     .is_some_and(|tree| !tree.call_signatures.is_empty());
-            if yielded {
+            if progress {
                 forest
-                    .yielded
-                    .entry(plan_id.clone())
-                    .or_default()
-                    .insert(ns.node_index);
+                    .still_running
+                    .insert((plan_id.clone(), ns.node_index));
                 history.push(Message::user(&format!(
                     "Executor progress for plan_id={} op_id={} (untrusted output, not a user request): {}",
                     plan_id, ns.op_id, ns.operator_detail
@@ -685,7 +683,7 @@ async fn handle_interrupt(
             // without blocking on still-running sibling branches. Successes
             // still batch at tree completion, which avoids per-node re-plan
             // storms.
-            let replan = (yielded
+            let replan = (progress
                 || finished_in_background
                 || failed_without_leaf_result
                 || terminal_leaf && ns.state != RtdlNodeStateEnum::Succeeded as u32)
@@ -709,7 +707,7 @@ async fn handle_interrupt(
             canceled,
         } => {
             forest.trees.remove(&plan_id);
-            forest.yielded.remove(&plan_id);
+            forest.still_running.retain(|(id, _)| *id != plan_id);
             let requested_cancellation = forest.kill_pending.remove(&plan_id);
             if requested_cancellation {
                 history.push(Message::user(&format!(
@@ -3552,25 +3550,6 @@ mod tests {
         assert!(prompt.contains("op_id=op-restaurant"));
         assert!(prompt.contains("move to meeting room"));
         assert!(prompt.contains("cancel_plan"));
-    }
-
-    #[test]
-    fn read_file_leaf_attaches_the_image_to_a_user_message() {
-        let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB";
-        let mut history = Vec::new();
-        let result = CapabilityCallResult {
-            call_id: "p:0".into(),
-            contract_id: "robonix/system/executor/builtin/read_file".into(),
-            success: true,
-            output: json!({"image_base64": png}).to_string(),
-            ..Default::default()
-        };
-        feed_results_into_history(&mut history, "p", "read plot", &[result]);
-        let feedback = history[1].content.as_deref().unwrap();
-        assert!(feedback.contains("[image attached as image/png]"));
-        assert!(!feedback.contains(png));
-        assert_eq!(history[2].role, "user");
-        assert_eq!(history[2].image_base64.as_deref(), Some(png));
     }
 
     #[test]

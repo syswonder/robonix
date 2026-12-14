@@ -5,23 +5,21 @@
 
 mod progress;
 pub(crate) mod python;
-use crate::pb::executor::RtdlEvent;
-use crate::pb::pilot::rtdl_node_state::RtdlNodeStateEnum;
-use crate::rtdl_events::{self, NodeEventContext};
 pub(crate) use progress::Progress;
-use tokio::sync::mpsc::Sender;
-use tonic::Status;
 
+use crate::pb::executor::RtdlEvent;
 use crate::pb::pilot::CapabilityCallResult;
+use crate::pb::pilot::rtdl_node_state::RtdlNodeStateEnum;
 use crate::plan_runtime::PlanRuntime;
-use base64::prelude::{BASE64_STANDARD, Engine};
+use crate::rtdl_events::{self, NodeEventContext};
 use robonix_atlas::client::AtlasClient;
 use robonix_atlas::pb as atlas_pb;
 use serde::Deserialize;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use std::time::Duration;
+use tokio::sync::mpsc::Sender;
+use tonic::Status;
 
 /// Workspace root for file operations. All file paths are resolved relative to
 /// this directory, and path traversal beyond it is rejected.
@@ -81,12 +79,16 @@ fn safe_resolve_in(workspace: &Path, user_path: &str) -> anyhow::Result<PathBuf>
 
 use crate::pb::pilot::CapabilityCall;
 
+type Events = Sender<Result<RtdlEvent, Status>>;
+
+/// One in-process builtin (no network, runs in executor's own process).
+/// With `events`, a long code step reports once that it is still running.
 pub async fn execute(
     call: &CapabilityCall,
     runtime: &PlanRuntime,
     atlas: &mut AtlasClient,
     plan_id: &str,
-    events: Option<(&NodeEventContext, &Sender<Result<RtdlEvent, Status>>)>,
+    events: Option<(&NodeEventContext, &Events)>,
 ) -> CapabilityCallResult {
     let Some(op) = call
         .contract_id
@@ -109,47 +111,70 @@ pub async fn execute(
 
     let progress = Progress::default();
     let work = run(op, &call.args_json, runtime, plan_id, &progress);
-    tokio::pin!(work);
-    let result = if let Some((node, tx)) = events
-        && matches!(op, "run_python" | "run_command")
-    {
-        let window = match progress::window(&call.args_json) {
-            Ok(window) => window,
-            Err(error) => return super::error_result(call, error.to_string()),
-        };
-        // A yield is a RUNNING event. Dependent nodes still wait for the terminal result.
-        tokio::select! {
-            biased;
-            result = &mut work => result,
-            Ok(permit) = async {
-                tokio::time::sleep(window).await;
-                tx.reserve().await
-            } => {
-                let detail = format!("still running: {}", progress.take());
-                let event = rtdl_events::node_state(node, RtdlNodeStateEnum::Running as u32, detail, None);
-                permit.send(Ok(event));
-                runtime.set_progress(plan_id, &node.op_id, Some(progress.clone())).await;
-                let result = work.await;
-                runtime.set_progress(plan_id, &node.op_id, None).await;
-                result
+    let result = match events {
+        Some((node, tx)) if matches!(op, "run_python" | "run_command") => {
+            match progress::window(&call.args_json) {
+                Ok(window) => report_after(window, work, &progress, runtime, node, tx).await,
+                Err(error) => Err(error),
             }
         }
-    } else {
-        work.await
+        _ => work.await,
+    };
+    let mut out = CapabilityCallResult {
+        call_id: call.call_id.clone(),
+        provider_id: call.provider_id.clone(),
+        contract_id: call.contract_id.clone(),
+        ..Default::default()
     };
     match result {
-        Ok((output, error)) => CapabilityCallResult {
-            call_id: call.call_id.clone(),
-            provider_id: call.provider_id.clone(),
-            contract_id: call.contract_id.clone(),
-            success: error.is_empty(),
-            output,
-            error,
-        },
-        Err(e) => super::error_result(call, e.to_string()),
+        Ok((output, error)) => {
+            out.success = error.is_empty();
+            out.output = output;
+            out.error = error;
+        }
+        Err(e) => {
+            out.success = false;
+            out.error = e.to_string();
+        }
     }
+    out
 }
 
+/// Wait for `work`. If it outlasts `window`, send one RUNNING event with its
+/// output so far and let `get_plan_status` read the rest. Dependent nodes still
+/// wait for the result.
+async fn report_after<T>(
+    window: Duration,
+    work: impl Future<Output = T>,
+    progress: &Progress,
+    runtime: &PlanRuntime,
+    node: &NodeEventContext,
+    tx: &Events,
+) -> T {
+    tokio::pin!(work);
+    // A full or closed event queue must not delay the result.
+    tokio::select! {
+        biased;
+        result = &mut work => return result,
+        Ok(permit) = async {
+            tokio::time::sleep(window).await;
+            tx.reserve().await
+        } => {
+            let detail = format!("still running: {}", progress.take());
+            let running = RtdlNodeStateEnum::Running as u32;
+            permit.send(Ok(rtdl_events::node_state(node, running, detail, None)));
+        }
+    }
+    let (plan_id, op_id) = (&node.plan_id, &node.op_id);
+    runtime
+        .set_progress(plan_id, op_id, Some(progress.clone()))
+        .await;
+    let result = work.await;
+    runtime.set_progress(plan_id, op_id, None).await;
+    result
+}
+
+/// Returns the output and, for a Python step that raised, its error.
 async fn run(
     op: &str,
     args_json: &str,
@@ -159,27 +184,11 @@ async fn run(
 ) -> anyhow::Result<(String, String)> {
     let output = match op {
         "run_python" => return python::run(args_json, runtime, plan_id, progress).await,
-        "read_file" => {
-            let args: ReadArgs = serde_json::from_str(args_json)?;
-            tokio::task::spawn_blocking(move || read_file(&args.path)).await?
-        }
+        "read_file" => read_file(args_json),
         "write_file" => write_file(args_json),
         "patch_file" => patch_file(args_json),
         "list_dir" => list_dir(args_json),
-        "run_command" => {
-            let dir = crate::output_view::output_dir().map_err(|error| {
-                anyhow::anyhow!("command not started: the temporary directory is unusable: {error}")
-            })?;
-            run_command_in(
-                args_json,
-                runtime,
-                plan_id,
-                &dir,
-                crate::output_view::inline_bytes(),
-                progress,
-            )
-            .await
-        }
+        "run_command" => run_command(args_json, runtime, plan_id, progress).await,
         other => anyhow::bail!("unknown builtin: {}", other),
     }?;
     Ok((output, String::new()))
@@ -199,18 +208,18 @@ pub struct BuiltinSpec {
 pub const BUILTINS: &[BuiltinSpec] = &[
     BuiltinSpec {
         op: "read_file",
-        description: "Read text or attach a PNG, JPEG or WebP image from the workspace",
+        description: "Read a file and return its contents",
         input_schema_json: r#"{"type":"object","properties":{"path":{"type":"string","description":"Absolute or relative file path"}},"required":["path"]}"#,
     },
     BuiltinSpec {
         op: "write_file",
-        description: "Create a file or overwrite all of it. Use patch_file to change part of an existing file.",
+        description: "Write content to a file (creates or overwrites)",
         input_schema_json: r#"{"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"}},"required":["path","content"]}"#,
     },
     BuiltinSpec {
         op: "patch_file",
-        description: "Replace exact text in a file. Fails without writing if `old` is missing, or matches more than once and replace_all is false. Read the file first. A successful patch needs no reread.",
-        input_schema_json: r#"{"type":"object","properties":{"path":{"type":"string"},"old":{"type":"string","description":"Exact text including indentation, with enough surrounding lines to be unique"},"new":{"type":"string"},"replace_all":{"type":"boolean","default":false,"description":"Replace every match"}},"required":["path","old","new"]}"#,
+        description: "Replace the first occurrence of a string in a file",
+        input_schema_json: r#"{"type":"object","properties":{"path":{"type":"string"},"old":{"type":"string"},"new":{"type":"string"}},"required":["path","old","new"]}"#,
     },
     BuiltinSpec {
         op: "list_dir",
@@ -239,7 +248,7 @@ pub const BUILTINS: &[BuiltinSpec] = &[
     },
     BuiltinSpec {
         op: "get_plan_status",
-        description: "Read new stdout and stderr for still-running Python steps and shell commands in your session, with each op’s current state. Use the plan_id from the progress event. Completion arrives automatically. Only active plans can be read.",
+        description: "Read new stdout and stderr for still-running Python steps and shell commands in your session, with each op’s current state. Use the plan_id from the progress event. Completion arrives automatically. Errors if the plan is not active; get_all_plans lists running plans.",
         input_schema_json: r#"{"type":"object","properties":{"plan_id":{"type":"string","description":"RTDL Plan.plan_id to inspect"}},"required":["plan_id"]}"#,
     },
     BuiltinSpec {
@@ -352,7 +361,7 @@ fn render_provider_doc(provider: &atlas_pb::CapabilityProvider) -> String {
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
-/// JSON arguments for reading a workspace file.
+/// JSON arguments for reading a text file within the workspace.
 #[derive(Deserialize)]
 struct ReadArgs {
     /// File to read, resolved against and confined to the workspace root.
@@ -371,13 +380,10 @@ struct WriteArgs {
 struct PatchArgs {
     /// File to modify, resolved against and confined to the workspace root.
     path: String,
-    /// Exact text to replace.
+    /// Literal text whose first occurrence is replaced.
     old: String,
-    /// Replacement text.
+    /// Replacement text inserted in place of the matched occurrence.
     new: String,
-    /// Replace every match instead of requiring a unique one.
-    #[serde(default)]
-    replace_all: bool,
 }
 /// JSON arguments for listing entries in a workspace directory.
 #[derive(Deserialize)]
@@ -392,39 +398,18 @@ struct CmdArgs {
     command: String,
 }
 
-// Leave room for base64 expansion and event metadata under the 4 MiB gRPC limit.
-const MAX_IMAGE_BYTES: u64 = 2 * 1024 * 1024;
-
-fn read_file(path: &str) -> anyhow::Result<String> {
-    let path = safe_resolve(path)?;
-    let mut file = std::fs::File::open(&path)?;
-    let mut bytes = Vec::new();
-    file.by_ref().take(12).read_to_end(&mut bytes)?;
-    let image = bytes.starts_with(b"\x89PNG\r\n\x1a\n")
-        || bytes.starts_with(b"\xff\xd8\xff")
-        || (bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP"));
-    let limit = if image {
-        MAX_IMAGE_BYTES
-    } else {
-        crate::output_view::inline_bytes() as u64
-    };
-    let remaining = limit.saturating_add(1).saturating_sub(bytes.len() as u64);
-    file.take(remaining).read_to_end(&mut bytes)?;
-    if image {
-        anyhow::ensure!(
-            bytes.len() as u64 <= limit,
-            "Image exceeds {MAX_IMAGE_BYTES} bytes. Save a smaller image and read it again."
-        );
-        return Ok(serde_json::json!({"image_base64": BASE64_STANDARD.encode(bytes)}).to_string());
-    }
-    if bytes.len() as u64 > limit {
+fn read_file(args: &str) -> anyhow::Result<String> {
+    let a: ReadArgs = serde_json::from_str(args)?;
+    let path = safe_resolve(&a.path)?;
+    if std::fs::metadata(&path)?.len() > crate::output_view::inline_bytes() as u64 {
+        // Point at the file itself rather than copying it.
         let mut reference = crate::output_view::describe(&path)?;
         reference["note"] = "Too long to inline. Search this file with run_command (rg -n, or \
             grep -n -F), then read the matching lines with sed -n."
             .into();
         return Ok(reference.to_string());
     }
-    Ok(String::from_utf8(bytes)?)
+    Ok(std::fs::read_to_string(path)?)
 }
 
 fn write_file(args: &str) -> anyhow::Result<String> {
@@ -442,21 +427,15 @@ fn write_file(args: &str) -> anyhow::Result<String> {
 }
 
 fn patch_file(args: &str) -> anyhow::Result<String> {
+    // TODO: use standard tools like sed, awk, etc.
     let a: PatchArgs = serde_json::from_str(args)?;
     let path = safe_resolve(&a.path)?;
     let content = std::fs::read_to_string(&path)?;
-    anyhow::ensure!(!a.old.is_empty(), "`old` is empty");
-    let matches = content.matches(&a.old).count();
-    anyhow::ensure!(
-        matches > 0,
-        "`old` not found. Read the file again and copy the exact text."
-    );
-    anyhow::ensure!(
-        matches == 1 || a.replace_all,
-        "`old` matches {matches} places. Add surrounding lines to make it unique or set replace_all."
-    );
-    std::fs::write(&path, content.replace(&a.old, &a.new))?;
-    Ok(format!("patched {} ({matches} replaced)", path.display()))
+    if !content.contains(&a.old) {
+        anyhow::bail!("old string not found in file");
+    }
+    std::fs::write(&path, content.replacen(&a.old, &a.new, 1))?;
+    Ok(format!("patched {}", path.display()))
 }
 
 fn list_dir(args: &str) -> anyhow::Result<String> {
@@ -479,7 +458,7 @@ fn list_dir(args: &str) -> anyhow::Result<String> {
 
 /// Maximum command length to prevent abuse.
 const MAX_COMMAND_LEN: usize = 8192;
-
+/// Timeout of one shell command or Python step.
 pub(crate) static COMMAND_TIMEOUT: LazyLock<Duration> = LazyLock::new(|| {
     const DEFAULT: Duration = Duration::from_secs(120);
     const KEY: &str = "ROBONIX_EXECUTOR_COMMAND_TIMEOUT_SECS";
@@ -493,6 +472,29 @@ pub(crate) static COMMAND_TIMEOUT: LazyLock<Duration> = LazyLock::new(|| {
     Duration::from_secs(seconds.get())
 });
 
+async fn run_command(
+    args: &str,
+    runtime: &PlanRuntime,
+    plan_id: &str,
+    progress: &Progress,
+) -> anyhow::Result<String> {
+    let dir = crate::output_view::output_dir().map_err(|error| {
+        anyhow::anyhow!("command not started: the temporary directory is unusable: {error}")
+    })?;
+    run_command_in(
+        args,
+        runtime,
+        plan_id,
+        &dir,
+        crate::output_view::inline_bytes(),
+        progress,
+    )
+    .await
+}
+
+/// Run a shell command with stdout and stderr copied to files, so Executor
+/// holds almost none of its output in memory. Short output is read back
+/// inline; long output stays on disk and is described for searching.
 async fn run_command_in(
     args: &str,
     runtime: &PlanRuntime,
@@ -528,20 +530,11 @@ async fn run_command_in(
         .kill_on_drop(true)
         .process_group(0);
     // `python3 script.py` then finds the packages that run_python imports.
-    let interpreter = python::interpreter().map(PathBuf::from);
-    if let Some(bin) = interpreter
-        .as_deref()
-        .filter(|path| path.is_absolute())
-        .and_then(Path::parent)
-    {
+    let python = PathBuf::from(python::interpreter());
+    if let Some(bin) = python.parent().filter(|_| python.is_absolute()) {
         let path = std::env::var_os("PATH").unwrap_or_default();
-        let dirs = std::iter::once(bin.to_path_buf()).chain(std::env::split_paths(&path));
+        let dirs = std::iter::once(bin.into()).chain(std::env::split_paths(&path));
         command.env("PATH", std::env::join_paths(dirs)?);
-        if let Some(venv) = bin.parent()
-            && venv.join("pyvenv.cfg").is_file()
-        {
-            command.env("VIRTUAL_ENV", venv);
-        }
     }
     let mut child = match command.spawn() {
         Ok(child) => child,
@@ -566,14 +559,18 @@ async fn run_command_in(
     };
     tokio::pin!(output);
 
-    let reason = tokio::select! {
+    enum StopReason {
+        Canceled,
+        Timeout,
+    }
+    let stop_reason = tokio::select! {
         result = &mut output => {
             let (failure, status) =
                 result.map_err(|e| anyhow::anyhow!("failed to execute command: {e}"))?;
-            return Ok(command_result(&paths, status.code(), failure, inline, progress)?);
+            return Ok(command_result(&paths, status.code(), failure, inline)?);
         }
-        _ = runtime.wait_for_cancel(plan_id) => "command canceled".to_owned(),
-        _ = tokio::time::sleep(*COMMAND_TIMEOUT) => format!("command timed out after {}s", COMMAND_TIMEOUT.as_secs()),
+        _ = runtime.wait_for_cancel(plan_id) => StopReason::Canceled,
+        _ = tokio::time::sleep(*COMMAND_TIMEOUT) => StopReason::Timeout,
     };
 
     terminate_command_group(pgid, nix::sys::signal::Signal::SIGTERM);
@@ -585,14 +582,20 @@ async fn run_command_in(
             output.await
         }
     };
+    let reason = match stop_reason {
+        StopReason::Canceled => "command canceled".to_owned(),
+        StopReason::Timeout => format!("command timed out after {}s", COMMAND_TIMEOUT.as_secs()),
+    };
     let failure = finished.ok().and_then(|(failure, _)| failure);
     anyhow::bail!(
         "{reason}; output written before it stopped:\n{}",
-        command_result(&paths, None, failure, inline, progress)?
+        command_result(&paths, None, failure, inline)?
     )
 }
 
-/// Keep draining after a storage failure so a full disk cannot block the child.
+/// Copy a command stream to its file. A failed write, such as a full temporary
+/// directory, is returned and the rest is drained, so storing output never
+/// blocks or breaks the command.
 async fn spool(
     stream: Option<impl tokio::io::AsyncRead + Unpin>,
     file: std::fs::File,
@@ -618,21 +621,19 @@ async fn spool(
     Ok(failure.or(file.flush().await.err()))
 }
 
-/// Keep the files if any output would be lost from the bounded previews.
+/// Inline both streams when together they fit the inline limit (deleting the
+/// files); otherwise keep the non-empty files and describe them. A storage
+/// failure is always reported, because the files are then incomplete.
 fn command_result(
     paths: &[&Path; 2],
     code: Option<i32>,
     failure: Option<std::io::Error>,
     inline: usize,
-    progress: &Progress,
 ) -> std::io::Result<String> {
     let sizes = paths.map(|path| std::fs::metadata(path).map_or(0, |metadata| metadata.len()));
-    let [stdout, stderr] = progress.drain();
-    if failure.is_none()
-        && sizes.iter().sum::<u64>() <= inline as u64
-        && sizes.iter().all(|&size| size <= progress::LIMIT as u64)
-    {
-        let text = format_command_output(stdout, &stderr, code);
+    if failure.is_none() && sizes.iter().sum::<u64>() <= inline as u64 {
+        let text =
+            format_command_output(&std::fs::read(paths[0])?, &std::fs::read(paths[1])?, code);
         paths
             .iter()
             .for_each(|path| drop(std::fs::remove_file(path)));
@@ -648,15 +649,14 @@ fn command_result(
         reference["storage_error"] = error.to_string().into();
         reference["note"] = crate::output_view::STORAGE_NOTE.into();
     }
-    for (name, path, size, tail) in [
-        ("stdout", paths[0], sizes[0], stdout),
-        ("stderr", paths[1], sizes[1], stderr),
+    for (name, path, size) in [
+        ("stdout", paths[0], sizes[0]),
+        ("stderr", paths[1], sizes[1]),
     ] {
         if size == 0 {
             let _ = std::fs::remove_file(path);
         } else {
             reference[name] = crate::output_view::describe(path)?;
-            reference[name]["preview"] = tail.into();
         }
     }
     Ok(reference.to_string())
@@ -678,13 +678,14 @@ fn terminate_command_group(pgid: u32, signal: nix::sys::signal::Signal) {
 
 /// Stdout, then stderr, then the exit code, which search commands need: grep
 /// and rg exit 1 for no match and higher for errors.
-fn format_command_output(mut result: String, stderr: &str, code: Option<i32>) -> String {
+fn format_command_output(stdout: &[u8], stderr: &[u8], code: Option<i32>) -> String {
+    let mut result = String::from_utf8_lossy(stdout).into_owned();
     if !stderr.is_empty() {
         if !result.is_empty() && !result.ends_with('\n') {
             result.push('\n');
         }
         result.push_str("stderr: ");
-        result.push_str(stderr);
+        result.push_str(&String::from_utf8_lossy(stderr));
     }
     if !result.is_empty() && !result.ends_with('\n') {
         result.push('\n');
@@ -699,68 +700,8 @@ mod tests {
 
     async fn run(command: &str, dir: &Path, inline: usize) -> anyhow::Result<String> {
         let args = serde_json::json!({ "command": command }).to_string();
-        run_command_in(
-            &args,
-            &PlanRuntime::default(),
-            "test",
-            dir,
-            inline,
-            &Progress::default(),
-        )
-        .await
-    }
-
-    async fn yielding_command(tx: &Sender<Result<RtdlEvent, Status>>) -> String {
-        use robonix_atlas::service::{AtlasRegistry, serve_atlas};
-        let addr = std::net::TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap();
-        let server = tokio::spawn(serve_atlas(AtlasRegistry::default().into(), addr));
-        let mut atlas =
-            AtlasClient::connect_with_retry(addr.to_string(), 50, Duration::from_millis(10))
-                .await
-                .unwrap();
-        let call = CapabilityCall {
-            contract_id: "robonix/system/executor/builtin/run_command".into(),
-            args_json: r#"{"command":"echo only; sleep 1.5","wait_seconds":1}"#.into(),
-            ..Default::default()
-        };
-        let node = rtdl_events::node_event_context(
-            &crate::pb::pilot::Plan {
-                nodes: vec![Default::default()],
-                ..Default::default()
-            },
-            0,
-        );
-        let result = execute(
-            &call,
-            &PlanRuntime::default(),
-            &mut atlas,
-            "",
-            Some((&node, tx)),
-        )
-        .await;
-        server.abort();
-        assert!(result.success, "{}", result.error);
-        result.output
-    }
-
-    #[tokio::test]
-    async fn completion_overtakes_a_full_event_queue() {
-        let (tx, _rx) = tokio::sync::mpsc::channel(1);
-        tx.try_send(Ok(RtdlEvent::default())).unwrap();
-        let output = tokio::time::timeout(Duration::from_secs(5), yielding_command(&tx))
-            .await
-            .expect("completion blocked on the unread event");
-        assert_eq!(output, "only\nexit code: 0");
-    }
-
-    #[tokio::test]
-    async fn disconnected_yield_keeps_output_for_completion() {
-        let (tx, rx) = tokio::sync::mpsc::channel(1);
-        drop(rx);
-        assert_eq!(yielding_command(&tx).await, "only\nexit code: 0");
+        let runtime = PlanRuntime::default();
+        run_command_in(&args, &runtime, "test", dir, inline, &Progress::default()).await
     }
 
     #[tokio::test]
@@ -820,7 +761,6 @@ mod tests {
             Some(0),
             Some(std::io::Error::from_raw_os_error(28)),
             1024,
-            &Progress::default(),
         )
         .unwrap();
         let reference: serde_json::Value = serde_json::from_str(&text).unwrap();
@@ -844,13 +784,47 @@ mod tests {
             ])
             .env("RBNX_TEST_WORKSPACE_CASE", name)
             .env("ROBONIX_WORKSPACE", &workspace.0)
-            .env("ROBONIX_EXECUTOR_PYTHON", "python3")
-            .env("ROBONIX_OUTPUT_INLINE_BYTES", "1024")
             .env("ROBONIX_EXECUTOR_COMMAND_TIMEOUT_SECS", "1")
             .status()
             .unwrap();
         assert!(status.success(), "isolated workspace test failed: {name}");
         true
+    }
+
+    #[tokio::test]
+    async fn a_long_step_reports_progress_once_without_delaying_its_result() {
+        let node = rtdl_events::node_event_context(
+            &crate::pb::pilot::Plan {
+                nodes: vec![Default::default()],
+                ..Default::default()
+            },
+            0,
+        );
+        let (runtime, progress) = (PlanRuntime::default(), Progress::default());
+        let step = |tx: Events| {
+            let (node, runtime, progress) = (&node, &runtime, &progress);
+            progress.write(false, b"loading");
+            async move {
+                let work = tokio::time::sleep(Duration::from_millis(200));
+                let window = Duration::from_millis(20);
+                let step = report_after(window, work, progress, runtime, node, &tx);
+                let done = tokio::time::timeout(Duration::from_secs(5), step).await;
+                done.expect("an unread event delayed the result");
+            }
+        };
+        let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+        step(tx.clone()).await;
+        let event = format!("{:?}", rx.try_recv().unwrap().unwrap());
+        assert!(event.contains("still running") && event.contains("loading"));
+        assert!(rx.try_recv().is_err());
+
+        // The event cannot be delivered, so the output stays for the result.
+        tx.try_send(Ok(RtdlEvent::default())).unwrap();
+        step(tx.clone()).await;
+        assert_eq!(progress.take()["stdout"], "loading");
+        drop(rx);
+        step(tx).await;
+        assert_eq!(progress.take()["stdout"], "loading");
     }
 
     #[tokio::test]
@@ -860,85 +834,60 @@ mod tests {
         }
         let runtime = PlanRuntime::default();
         for (plan, session) in [("a", "first"), ("b", "first"), ("c", "other")] {
-            runtime
-                .register_plan(plan, Default::default())
-                .await
-                .unwrap();
-            runtime
-                .record_plan_ops(&crate::pb::pilot::Plan {
-                    plan_id: plan.into(),
-                    session_id: session.into(),
-                    ..Default::default()
-                })
-                .await;
+            let caller = Default::default();
+            runtime.register_plan(plan, caller).await.unwrap();
+            let plan = crate::pb::pilot::Plan {
+                plan_id: plan.into(),
+                session_id: session.into(),
+                ..Default::default()
+            };
+            runtime.record_plan_ops(&plan).await;
         }
-        let step = |code: &'static str, plan: &'static str| {
+        let call = |plan: &'static str, args: serde_json::Value| {
             let runtime = &runtime;
             async move {
-                let args = serde_json::json!({"code":code}).to_string();
-                let (out, error) = python::run(&args, runtime, plan, &Progress::default())
-                    .await
-                    .unwrap();
-                (
-                    serde_json::from_str::<serde_json::Value>(&out).unwrap(),
-                    error,
-                )
+                let progress = Progress::default();
+                let (out, error) = python::run(&args.to_string(), runtime, plan, &progress).await?;
+                anyhow::Ok((serde_json::from_str::<serde_json::Value>(&out)?, error))
             }
         };
-        let (out, error) = step("x=41; print('x'*100000); raise ValueError('failed')", "a").await;
-        assert!(error.contains("ValueError: failed"));
+        let step = |plan, code: &str| {
+            let reply = call(plan, serde_json::json!({ "code": code }));
+            async { reply.await.unwrap() }
+        };
+
+        // Variables survive an exception and a later plan, in their session only.
+        let (out, error) = step("a", "x=41; print('x'*100000); raise ValueError('bad')").await;
+        assert!(error.contains("ValueError: bad"));
         assert!(out["stdout"].as_str().unwrap().starts_with("[truncated]"));
         write_file(r#"{"path":"step.py","content":"x += 1; print(x)"}"#).unwrap();
-        let (out, error) =
-            python::run(r#"{"path":"step.py"}"#, &runtime, "b", &Progress::default())
-                .await
-                .unwrap();
-        assert!(error.is_empty());
-        assert_eq!(
-            serde_json::from_str::<serde_json::Value>(&out).unwrap()["stdout"],
-            "42\n"
-        );
-        assert!(step("print(x)", "c").await.1.contains("NameError"));
-        assert!(
-            python::run(
-                r#"{"path":"../step.py"}"#,
-                &runtime,
-                "b",
-                &Progress::default()
-            )
-            .await
-            .is_err()
-        );
-        assert!(
-            python::run(
-                r#"{"path":"step.py","code":"pass"}"#,
-                &runtime,
-                "b",
-                &Progress::default()
-            )
-            .await
-            .is_err()
-        );
-        assert!(
-            step("import time; time.sleep(20)", "b")
-                .await
-                .1
-                .contains("timed out")
-        );
-        let (result, _) = tokio::join!(step("time.sleep(20); x=0", "b"), async {
+        let script = serde_json::json!({"path": "step.py"});
+        assert_eq!(call("b", script).await.unwrap().0["stdout"], "42\n");
+        assert!(step("c", "print(x)").await.1.contains("NameError"));
+
+        for args in [
+            serde_json::json!({"path": "../step.py"}),
+            serde_json::json!({"path": "step.py", "code": "pass"}),
+            serde_json::json!({}),
+        ] {
+            assert!(call("b", args).await.is_err());
+        }
+
+        // A timeout and a cancellation stop the step but keep the variables.
+        let (_, error) = step("b", "import time; time.sleep(20)").await;
+        assert!(error.contains("timed out"));
+        let ((_, error), _) = tokio::join!(step("b", "time.sleep(20); x=0"), async {
             tokio::time::sleep(Duration::from_millis(150)).await;
-            runtime
-                .cancel_plan_control(&Default::default(), "b", 1)
-                .await
-                .unwrap()
+            let caller = Default::default();
+            runtime.cancel_plan_control(&caller, "b", 1).await.unwrap()
         });
-        assert!(result.1.contains("canceled"));
-        assert_eq!(step("print(x)", "a").await.0["stdout"], "42\n");
+        assert!(error.contains("canceled"));
+        assert_eq!(step("a", "print(x)").await.0["stdout"], "42\n");
     }
 
     #[tokio::test]
-    async fn commands_run_workspace_scripts_and_obey_timeout() {
-        if isolated_workspace_test("commands_run_workspace_scripts_and_obey_timeout") {
+    async fn commands_run_in_the_workspace_and_obey_the_timeout() {
+        if isolated_workspace_test("commands_run_in_the_workspace_and_obey_the_timeout") {
             return;
         }
         write_file(r#"{"path":"step.sh","content":"echo 42"}"#).unwrap();
@@ -947,76 +896,6 @@ mod tests {
         assert_eq!(output, "42\nexit code: 0");
         let error = run("sleep 5", &dir, 1024).await.unwrap_err();
         assert!(error.to_string().contains("timed out after 1s"));
-    }
-
-    #[tokio::test]
-    async fn read_file_identifies_images_before_applying_the_text_limit() {
-        if isolated_workspace_test("read_file_identifies_images_before_applying_the_text_limit") {
-            return;
-        }
-        let path = workspace_root().join("file.txt");
-        for header in [
-            b"\x89PNG\r\n\x1a\n".as_slice(),
-            b"\xff\xd8\xff",
-            b"RIFF1234WEBP",
-        ] {
-            let mut bytes = header.to_vec();
-            bytes.resize(2048, 0);
-            std::fs::write(&path, &bytes).unwrap();
-            let result = CapabilityCallResult {
-                output: read_file("file.txt").unwrap(),
-                success: true,
-                ..Default::default()
-            };
-            let view = crate::output_view::prepare(&result).await;
-            let output: serde_json::Value = serde_json::from_str(&view.output).unwrap();
-            assert_eq!(output["image_base64"], BASE64_STANDARD.encode(bytes));
-        }
-        let file = std::fs::File::options().write(true).open(path).unwrap();
-        file.set_len(MAX_IMAGE_BYTES).unwrap();
-        assert!(read_file("file.txt").is_ok());
-        file.set_len(MAX_IMAGE_BYTES + 1).unwrap();
-        let error = read_file("file.txt").unwrap_err();
-        assert!(error.to_string().contains("Save a smaller image"));
-    }
-
-    #[test]
-    fn patch_file_needs_a_unique_match_unless_told_otherwise() {
-        if isolated_workspace_test("patch_file_needs_a_unique_match_unless_told_otherwise") {
-            return;
-        }
-        let file = workspace_root().join("x.py");
-        let patch = |old: &str, new: &str, replace_all: bool| {
-            let args = serde_json::json!({
-                "path": "x.py", "old": old, "new": new, "replace_all": replace_all
-            });
-            patch_file(&args.to_string())
-        };
-        let text = "a = 1\nb = 1\n";
-        std::fs::write(&file, text).unwrap();
-        for old in ["1", "missing", ""] {
-            assert!(patch(old, "2", false).is_err());
-            assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
-        }
-        patch("a = 1", "a = 3", false).unwrap();
-        patch(" = ", "=", true).unwrap();
-        assert_eq!(std::fs::read_to_string(&file).unwrap(), "a=3\nb=1\n");
-    }
-
-    #[test]
-    fn read_file_keeps_text_and_large_file_references() {
-        if isolated_workspace_test("read_file_keeps_text_and_large_file_references") {
-            return;
-        }
-        let path = workspace_root().canonicalize().unwrap().join("text.png");
-        let text = "01234567890é\n";
-        std::fs::write(&path, text).unwrap();
-        assert_eq!(read_file("text.png").unwrap(), text);
-        std::fs::write(&path, "a".repeat(1023) + "é").unwrap();
-        let reference: serde_json::Value =
-            serde_json::from_str(&read_file("text.png").unwrap()).unwrap();
-        assert_eq!(reference["file"], serde_json::json!(path));
-        assert_eq!(reference["bytes"], 1025);
     }
 
     /// Check workspace path handling with an isolated process environment.

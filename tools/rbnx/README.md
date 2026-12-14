@@ -262,8 +262,8 @@ skill:
 The namespace comes from the skill's `name`, with `-` written as `_`:
 `motion-planning` is `robonix/skill/motion_planning`. `rbnx build` clones a
 shared repository once and writes nothing into the skill directory. It does not
-install the skill's dependencies. Put them in the environment of
-`ROBONIX_EXECUTOR_PYTHON`. Claude Code extensions such as `allowed-tools`,
+install the skill's dependencies. Put them in the Python environment that
+Executor uses. Claude Code extensions such as `allowed-tools`,
 `$ARGUMENTS`, hooks and `` !`command` `` have no effect.
 
 Package instance settings belong in the deployment manifest's nested

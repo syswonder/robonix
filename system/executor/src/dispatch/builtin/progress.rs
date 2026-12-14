@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-pub(super) const LIMIT: usize = 8192;
+const LIMIT: usize = 8192;
 
 /// Shared by the process reader and same-session progress queries.
 #[derive(Clone, Default)]
@@ -15,6 +15,7 @@ pub(crate) struct Progress {
     streams: Arc<Mutex<[Vec<u8>; 2]>>,
 }
 
+/// How long a step may run before it reports progress.
 pub(super) fn window(args: &str) -> Result<Duration> {
     let args: Value = serde_json::from_str(args)?;
     let seconds = args.get("wait_seconds").map_or(Some(15), Value::as_u64);
@@ -25,6 +26,7 @@ pub(super) fn window(args: &str) -> Result<Duration> {
 }
 
 impl Progress {
+    /// Append output, keeping only the last [`LIMIT`] bytes of each stream.
     pub(crate) fn write(&self, stderr: bool, bytes: &[u8]) {
         let mut streams = self.streams.lock().unwrap();
         let buf = &mut streams[usize::from(stderr)];
@@ -34,16 +36,14 @@ impl Progress {
         buf.extend_from_slice(bytes);
     }
 
-    pub(super) fn drain(&self) -> [String; 2] {
-        std::mem::take(&mut *self.streams.lock().unwrap()).map(|bytes| tail(&bytes))
-    }
-
+    /// Return the unread output and mark it as read.
     pub(crate) fn take(&self) -> Value {
-        let [stdout, stderr] = self.drain();
-        json!({"stdout":stdout, "stderr":stderr})
+        let [stdout, stderr] = std::mem::take(&mut *self.streams.lock().unwrap());
+        json!({"stdout": tail(&stdout), "stderr": tail(&stderr)})
     }
 }
 
+/// Last [`LIMIT`] bytes as text, with each progress bar reduced to its last state.
 fn tail(bytes: &[u8]) -> String {
     let mut text = String::new();
     if bytes.len() > LIMIT {

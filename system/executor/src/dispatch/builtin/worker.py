@@ -48,8 +48,7 @@ for line in requests:
     with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
         try:
             step = json.loads(line)
-            filename = step.get("path", "<run_python>")
-            exec(compile(step["code"], filename, "exec"), namespace, namespace)
+            exec(compile(step["code"], step["filename"], "exec"), namespace)
         except BaseException as exc:
             result["interrupted"] = isinstance(exc, KeyboardInterrupt)
             result["error"] = traceback.format_exc(limit=8)[-4096:]

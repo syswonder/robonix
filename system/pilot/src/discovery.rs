@@ -50,12 +50,16 @@ pub struct CapDoc {
     pub description: String,
 }
 
-/// Pull `description` from the YAML frontmatter of a CAPABILITY.md or SKILL.md.
+/// Pull `description` from a CAPABILITY.md or SKILL.md YAML frontmatter block.
 ///
-/// The provider *kind* is deliberately not read here: it comes from atlas's
-/// `CapabilityProvider.kind`, so a hand-written manual cannot drift from it.
-/// Returns an empty string without a usable description. The provider then
-/// still appears in the index.
+/// The package-level frontmatter is a leading `---` … `---` fence with a single
+/// `description:` key, which may span lines (see the CAPABILITY.md format spec). The
+/// provider *kind* is deliberately NOT read here — it comes from atlas's
+/// authoritative `CapabilityProvider.kind` (set at registration via
+/// `Primitive`/`Service`/`Skill`), so the hand-written markdown can never drift
+/// from it. Returns an empty string when there is no frontmatter or no
+/// `description:` key, which is non-fatal: the provider still appears in the
+/// index, just without a one-line description until its CAPABILITY.md is updated.
 fn parse_description(md: &str) -> String {
     let Some((yaml, _)) = md
         .trim_start()

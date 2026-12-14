@@ -164,9 +164,17 @@ fn image_result(call_id: &str, label: &str, image_base64: &str) -> ToolResultHis
     }
 }
 
-/// OpenAI-compatible APIs need a separate user message for images.
-/// Keep stdout and stderr in the tool reply beside the image note.
+/// Build history messages from one executor tool result.
+///
+/// Normal path: a single `Message` with `role: "tool"` and `tool_call_id = call_id`,
+/// carrying `output` (or a short placeholder) in `content`.
+///
+/// Image path: OpenAI-compatible APIs do not accept image payloads on `tool` messages.
+/// We still emit a `tool` line with a text placeholder, then add a synthetic `user`
+/// message with `image_base64` so `build_openai_messages` can attach a vision part.
 pub fn tool_result_to_messages(call_id: &str, output: &str) -> ToolResultHistory {
+    // One `tool` message in the typical case; image-shaped results add follow-up `user`
+    // vision messages (see doc above).
     let Ok(v) = serde_json::from_str::<serde_json::Value>(output) else {
         return ToolResultHistory {
             tool_messages: vec![Message::tool_result(call_id, output)],
@@ -177,6 +185,7 @@ pub fn tool_result_to_messages(call_id: &str, output: &str) -> ToolResultHistory
     if is_image_value(&v)
         && let Some(b64) = v.get("image_base64").and_then(|x| x.as_str())
     {
+        // A Python step returns its text beside the image.
         let mut result = image_result(call_id, "image", b64);
         let content = result.tool_messages[0].content.get_or_insert_default();
         for stream in ["stdout", "stderr"] {
