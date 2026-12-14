@@ -2,7 +2,6 @@
 """One private request pipe and namespace per Pilot session."""
 import base64
 import contextlib
-import importlib.util
 import io
 import json
 import os
@@ -42,23 +41,12 @@ def display(image):
     result["image_base64"] = base64.b64encode(data.getvalue()).decode("ascii")
 
 
-def new_namespace():
-    values = {"__name__": "__main__", "display": display}
-    if importlib.util.find_spec("code_tools"):
-        import code_tools
-        values.update(code_tools=code_tools, robot=code_tools.robot,
-                      image_editor=code_tools.image_editor)
-    return values
-
-
-namespace = None
+namespace = {"__name__": "__main__", "display": display}
 for line in requests:
     result = {}
     stdout, stderr = Capture("stdout"), Capture("stderr")
     with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
         try:
-            if namespace is None:
-                namespace = new_namespace()
             step = json.loads(line)
             filename = step.get("path", "<run_python>")
             exec(compile(step["code"], filename, "exec"), namespace, namespace)

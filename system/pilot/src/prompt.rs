@@ -181,7 +181,7 @@ pub(crate) fn render_capability_docs(docs: &[CapDoc]) -> String {
         return String::new();
     }
     let mut out = String::from(
-        "\n\n## Capability docs\nRead a `[skill]` provider's manual with `read_capability_doc` before its first call; primitive and service manuals are optional. Use only the listed provider id.\n",
+        "\n\n## Capability docs\nRead a `[skill]` provider's manual with `read_capability_doc` before its first use; primitive and service manuals are optional. Use only the listed provider id.\n",
     );
     for doc in docs {
         let skill = if doc.kind == "skill" { " [skill]" } else { "" };

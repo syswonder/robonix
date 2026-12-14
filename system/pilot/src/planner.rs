@@ -1547,7 +1547,10 @@ pub async fn run_turn(
         .await
         .map_err(|e| anyhow::anyhow!("atlas contract discovery failed: {e}"))?;
 
-    let soul = load_agent_soul();
+    // Build deployment-independent system instructions once per turn.
+    // Provider-specific semantics belong to the discovered capability catalog
+    // and lazily loaded provider documentation, not Pilot's standing prefix.
+    let standing_prompt = build_system_prompt(load_agent_soul().as_deref());
     // Pilot binds to the canonical contract_id, not the LLM-facing tool
     // name: the latter is just the contract_id leaf and a provider could
     // rename it freely. contract_id is the stable identity.
@@ -1726,7 +1729,6 @@ pub async fn run_turn(
                     .to_string()
             });
         let display_caps = build_display_capabilities(&cap_list, &non_llm_callable_contract_ids);
-        let standing_prompt = build_system_prompt(soul.as_deref(), &display_caps);
         let target_map = build_capability_target_map(&display_caps);
         // The RTDL protocol is part of the cacheable system prefix. Starting
         // with its compact form avoids the old full-on-round-zero rewrite that
@@ -1734,6 +1736,7 @@ pub async fn run_turn(
         let protocol_prompt = RTDL_PROTOCOL_REMINDER;
         let forest_block = build_forest_block(&forest.trees, &forest.kill_pending, tasks);
         let (executor_active_block, _) = fetch_executor_active_snapshot(executor).await;
+        // Only instructions that never change sit before history.
         let sections = [
             ("standing_system", standing_prompt.as_str()),
             ("rtdl_protocol", protocol_prompt),
@@ -2690,7 +2693,8 @@ fn load_agent_soul() -> Option<String> {
     None
 }
 
-fn build_system_prompt(soul: Option<&str>, catalog: &[DisplayCapability<'_>]) -> String {
+/// Prepend optional deployment instructions to the stable planning rules.
+fn build_system_prompt(soul: Option<&str>) -> String {
     let mut p = String::new();
     if let Some(s) = soul {
         let t = s.trim();
@@ -2807,56 +2811,27 @@ for a running plan. Concretely:
   update in `content` that says what is happening now. Do not repeat an unchanged
   update. When the task completes or needs clarification, use `content` for the
   concise final result or question.
+
+## Writing and running code
+Use code when the catalog lists `run_python` or `run_command` and the step needs
+arithmetic, geometry, frame transforms, sensor data processing or file work. Do not
+rebuild in code what a listed capability already does.
+- Check the Capability docs index first. If a `[skill]` covers the step, read its manual
+  and use the imports and functions it documents. Do not assume that any other package,
+  robot helper or preloaded variable exists.
+- Read a file before changing it. Change only what the task needs.
+- Put one observation-dependent step in each call. Print only the values the next
+  decision needs, then check the output, errors and images before planning on them.
+- On failure, fix the cause shown in the traceback or exit code. Do not rerun the same
+  code unchanged. Assignments made before a Python exception remain.
+- Run a script or its tests before reporting that it works. Report what you could not run.
+- A still running event is progress, not a result, and its dependent steps keep waiting.
+  Completion wakes you. Use `get_plan_status` only if you need newer output, and never
+  start the same call again to check on it.
+- Keep robot actions in RTDL so Executor can track and cancel them. Call a robot client
+  from code only for a short action that a skill manual documents.
 ",
     );
-    let has = |id: &str| catalog.iter().any(|entry| entry.cap.contract_id == id);
-    let python = has(RUN_PYTHON);
-    let command = has("robonix/system/executor/builtin/run_command");
-    if python || (command && has("robonix/system/executor/builtin/write_file")) {
-        p.push_str(
-            "
-## Computing with Python
-Use a code leaf for arithmetic, geometry, frame transforms or processing sensor data.
-Keep independent work in parallel RTDL branches. A running code leaf still blocks
-its sequence. For Python steps and shell commands, wait_seconds is 1–120 (default
-15). Use long waits for downloads and loads, short waits to watch closely. On a
-still running event, read only new output with get_plan_status(plan_id) if needed.
-Long streams show the latest lines. Completion wakes you automatically. Wait with
-an empty sequence and the task in progress or do independent work. Never repeat
-a running call to check progress.
-",
-        );
-        if python {
-            p.push_str(
-                "Pass exactly one of `code` or `path` to `run_python`:
-- `code` for a short inline computation or to inspect a previous result.
-- `path` for a reusable Python file in the workspace. Use `write_file` if available
-  to save a longer script first.
-Both share one Python namespace across plans in this Pilot session. Use `print()`
-for compact text or JSON and `display(image)` for a PIL image.
-The deployment may preload `code_tools`, `robot` and `image_editor`. Find the relevant
-skill in the Capability docs index. Use `read_capability_doc` with its listed
-`provider_id` for imports, function signatures and model instructions before use.
-Snippets in the same interpreter queue while a step runs.
-",
-            );
-        }
-        if command {
-            p.push_str(
-                "For isolation save a script with `write_file` when available, then use
-`run_command` to run `python3 <file>` in a fresh process. Inspect saved PNGs
-with `read_file` when available. Check the exit code.
-",
-            );
-        }
-        p.push_str(
-            "Limit each call to one observation-dependent step. Check stdout, stderr and
-returned images before planning the next physical action.
-Use RTDL for robot actions. A documented Python client may handle short actions,
-but keep long-running actions in RTDL so Executor can track and cancel them.
-",
-        );
-    }
     p
 }
 
@@ -3243,48 +3218,13 @@ mod tests {
     }
 
     #[test]
-    fn python_instructions_follow_visible_executor_builtins() {
-        let builtins = ["write_file", "run_command", "run_python"].map(|op| {
-            let mut entry = test_capability("custom_executor", op);
-            entry.1.contract_id = format!("robonix/system/executor/builtin/{op}");
-            entry
-        });
-        let prompt = |caps: &[_], hidden: &HashSet<String>| {
-            build_system_prompt(None, &build_display_capabilities(caps, hidden))
-        };
-        let visible = HashSet::new();
-        let base = prompt(&[], &visible);
-        assert!(!base.contains("python3 <file>"));
-        let all = prompt(&builtins, &visible);
-        assert!(all.contains("python3 <file>"));
-        assert!(all.contains("run_python"));
-        let session = prompt(&builtins[2..], &visible);
-        for text in [
-            "`code`",
-            "`path`",
-            "across plans",
-            "display(image)",
-            "get_plan_status(plan_id)",
-            "read_capability_doc",
-            "Use RTDL for robot actions",
-        ] {
-            assert!(session.contains(text), "{text}");
+    fn standing_prompt_guides_code_steps_without_naming_a_package() {
+        let prompt = build_system_prompt(None);
+        assert!(prompt.contains("## Writing and running code"));
+        assert!(prompt.contains("read its manual"));
+        for name in ["code_tools", "image_editor", "robonix/skill/"] {
+            assert!(!prompt.contains(name), "{name}");
         }
-        assert!(!session.contains("python3 <file>"));
-        let legacy = &builtins[..2];
-        let fallback = prompt(legacy, &visible);
-        assert!(fallback.contains("python3 <file>"));
-        assert!(!fallback.contains("run_python"));
-        let hidden = HashSet::from([builtins[2].1.contract_id.clone()]);
-        assert_eq!(prompt(&builtins, &hidden), fallback);
-        for builtin in legacy {
-            let hidden = HashSet::from([builtin.1.contract_id.clone()]);
-            assert_eq!(prompt(legacy, &hidden), base);
-            assert_eq!(prompt(std::slice::from_ref(builtin), &visible), base);
-        }
-        let services =
-            ["write_file", "run_command", "run_python"].map(|op| test_capability("executor", op));
-        assert_eq!(prompt(&services, &visible), base);
     }
 
     #[test]

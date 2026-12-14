@@ -204,13 +204,13 @@ pub const BUILTINS: &[BuiltinSpec] = &[
     },
     BuiltinSpec {
         op: "write_file",
-        description: "Write content to a file (creates or overwrites)",
+        description: "Create a file or overwrite all of it. Use patch_file to change part of an existing file.",
         input_schema_json: r#"{"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"}},"required":["path","content"]}"#,
     },
     BuiltinSpec {
         op: "patch_file",
-        description: "Replace the first occurrence of a string in a file",
-        input_schema_json: r#"{"type":"object","properties":{"path":{"type":"string"},"old":{"type":"string"},"new":{"type":"string"}},"required":["path","old","new"]}"#,
+        description: "Replace exact text in a file. Fails without writing if `old` is missing, or matches more than once and replace_all is false. Read the file first. A successful patch needs no reread.",
+        input_schema_json: r#"{"type":"object","properties":{"path":{"type":"string"},"old":{"type":"string","description":"Exact text including indentation, with enough surrounding lines to be unique"},"new":{"type":"string"},"replace_all":{"type":"boolean","default":false,"description":"Replace every match"}},"required":["path","old","new"]}"#,
     },
     BuiltinSpec {
         op: "list_dir",
@@ -219,13 +219,13 @@ pub const BUILTINS: &[BuiltinSpec] = &[
     },
     BuiltinSpec {
         op: "run_python",
-        description: "Execute Python code or a workspace file in this session's persistent namespace. Print results or display a PIL image.",
-        input_schema_json: r#"{"type":"object","properties":{"wait_seconds":{"type":"integer","minimum":1,"maximum":120,"default":15},"code":{"type":"string"},"path":{"type":"string"}},"oneOf":[{"required":["code"]},{"required":["path"]}],"additionalProperties":false}"#,
+        description: "Run Python in this session's persistent namespace. Imports, variables and loaded models survive across plans. Only print() text and the last display(image) come back. Calls in one session run one at a time.",
+        input_schema_json: r#"{"type":"object","properties":{"wait_seconds":{"type":"integer","minimum":1,"maximum":120,"default":15,"description":"Seconds to wait before a still-running call reports progress. Use long waits for downloads and model loads. The call keeps running afterwards"},"code":{"type":"string","description":"Inline source for a short step"},"path":{"type":"string","description":"Workspace Python file to run in the same namespace, for a longer script"}},"oneOf":[{"required":["code"]},{"required":["path"]}],"additionalProperties":false}"#,
     },
     BuiltinSpec {
         op: "run_command",
-        description: "Run a shell command in the workspace and return stdout/stderr",
-        input_schema_json: r#"{"type":"object","properties":{"wait_seconds":{"type":"integer","minimum":1,"maximum":120,"default":15},"command":{"type":"string"}},"required":["command"]}"#,
+        description: "Run a shell command in a fresh bash process in the workspace. Returns stdout, stderr and any nonzero exit code. Use it for installs, tests, CLI tools and scripts that need their own process.",
+        input_schema_json: r#"{"type":"object","properties":{"wait_seconds":{"type":"integer","minimum":1,"maximum":120,"default":15,"description":"Seconds to wait before a still-running call reports progress. Use long waits for downloads and model loads. The call keeps running afterwards"},"command":{"type":"string"}},"required":["command"]}"#,
     },
     BuiltinSpec {
         op: "cancel_plan",
@@ -358,10 +358,13 @@ struct WriteArgs {
 struct PatchArgs {
     /// File to modify, resolved against and confined to the workspace root.
     path: String,
-    /// Literal text whose first occurrence is replaced.
+    /// Exact text to replace.
     old: String,
-    /// Replacement text inserted in place of the matched occurrence.
+    /// Replacement text.
     new: String,
+    /// Replace every match instead of requiring a unique one.
+    #[serde(default)]
+    replace_all: bool,
 }
 /// JSON arguments for listing entries in a workspace directory.
 #[derive(Deserialize)]
@@ -426,15 +429,21 @@ fn write_file(args: &str) -> anyhow::Result<String> {
 }
 
 fn patch_file(args: &str) -> anyhow::Result<String> {
-    // TODO: use standard tools like sed, awk, etc.
     let a: PatchArgs = serde_json::from_str(args)?;
     let path = safe_resolve(&a.path)?;
     let content = std::fs::read_to_string(&path)?;
-    if !content.contains(&a.old) {
-        anyhow::bail!("old string not found in file");
-    }
-    std::fs::write(&path, content.replacen(&a.old, &a.new, 1))?;
-    Ok(format!("patched {}", path.display()))
+    anyhow::ensure!(!a.old.is_empty(), "`old` is empty");
+    let matches = content.matches(&a.old).count();
+    anyhow::ensure!(
+        matches > 0,
+        "`old` not found. Read the file again and copy the exact text."
+    );
+    anyhow::ensure!(
+        matches == 1 || a.replace_all,
+        "`old` matches {matches} places. Add surrounding lines to make it unique or set replace_all."
+    );
+    std::fs::write(&path, content.replace(&a.old, &a.new))?;
+    Ok(format!("patched {} ({matches} replaced)", path.display()))
 }
 
 fn list_dir(args: &str) -> anyhow::Result<String> {
@@ -940,6 +949,29 @@ mod tests {
         file.set_len(MAX_IMAGE_BYTES + 1).unwrap();
         let error = read_file("file.txt").unwrap_err();
         assert!(error.to_string().contains("Save a smaller image"));
+    }
+
+    #[test]
+    fn patch_file_needs_a_unique_match_unless_told_otherwise() {
+        if isolated_workspace_test("patch_file_needs_a_unique_match_unless_told_otherwise") {
+            return;
+        }
+        let file = workspace_root().join("x.py");
+        let patch = |old: &str, new: &str, replace_all: bool| {
+            let args = serde_json::json!({
+                "path": "x.py", "old": old, "new": new, "replace_all": replace_all
+            });
+            patch_file(&args.to_string())
+        };
+        let text = "a = 1\nb = 1\n";
+        std::fs::write(&file, text).unwrap();
+        for old in ["1", "missing", ""] {
+            assert!(patch(old, "2", false).is_err());
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+        }
+        patch("a = 1", "a = 3", false).unwrap();
+        patch(" = ", "=", true).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "a=3\nb=1\n");
     }
 
     #[test]

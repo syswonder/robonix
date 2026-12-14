@@ -182,6 +182,8 @@ Under `robonix/system/executor/builtin/`:
   `image_base64` field so Pilot can attach the image to a user message.
   Images over 2 MiB before base64 encoding return an error asking the model
   to save a smaller image.
+- `patch_file` replaces exact text. It writes nothing when `old` is missing, or when
+  `old` matches more than once and `replace_all` is false.
 - `run_command` starts `bash -c` in the workspace. For example, after
   `write_file` writes `step.py`, run `python3 step.py` from the same directory.
 - `read_capability_doc`: read a registered provider's documentation so Pilot can
@@ -275,7 +277,7 @@ A camera step can leave a depth array in memory for the next step to segment and
 
 Use `run_python` with `{"code":"x = 41"}` for a short step. For a longer script, use `write_file` and then `run_python` with `{"path":"step.py"}` in the same namespace. Use `run_command` for process isolation, installs, downloads and CLI tools. Each command starts a fresh shell in the workspace.
 
-For the four optional code skills, run `bash scripts/build.sh` in the skill package and export `ROBONIX_EXECUTOR_PYTHON="$PWD/.venv/bin/python"` there before boot. Supply the robot deployment's existing primitive client modules on `PYTHONPATH`. The worker preloads `code_tools`, `robot` and `image_editor` when installed. Pilot can read each skill independently with `read_capability_doc`. Shell commands inherit `PATH` separately.
+The namespace starts with only `display`. Executor imports no skill package and preloads no helper. A skill that ships Python modules installs them into an environment of its own, and the deployment points `ROBONIX_EXECUTOR_PYTHON` at that interpreter before boot. The skill's manual lists the imports, and Pilot reads it with `read_capability_doc`. Client modules from other packages go on `PYTHONPATH`. Shell commands inherit `PATH` separately.
 
 **Public deployments must disable both execution modes.** Both run arbitrary code as the Executor account. Unsetting `ROBONIX_EXECUTOR_PYTHON` disables only Python. Keep the shell builtin inaccessible to public callers. A workspace or a separate namespace provides no security boundary.
 
