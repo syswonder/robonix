@@ -50,30 +50,35 @@ pub struct CapDoc {
     pub description: String,
 }
 
-/// Pull `description` from a CAPABILITY.md YAML frontmatter block.
+/// Pull `description` from the YAML frontmatter of a CAPABILITY.md or SKILL.md.
 ///
-/// The package-level frontmatter is a leading `---` … `---` fence with a single
-/// `description: <one line>` key (see the CAPABILITY.md format spec). The
-/// provider *kind* is deliberately NOT read here — it comes from atlas's
-/// authoritative `CapabilityProvider.kind` (set at registration via
-/// `Primitive`/`Service`/`Skill`), so the hand-written markdown can never drift
-/// from it. Returns an empty string when there is no frontmatter or no
-/// `description:` key, which is non-fatal: the provider still appears in the
-/// index, just without a one-line description until its CAPABILITY.md is updated.
+/// The provider *kind* is deliberately not read here: it comes from atlas's
+/// `CapabilityProvider.kind`, so a hand-written manual cannot drift from it.
+/// Returns an empty string without a usable description. The provider then
+/// still appears in the index.
 fn parse_description(md: &str) -> String {
-    let t = md.trim_start();
-    let Some(rest) = t.strip_prefix("---") else {
+    let Some((yaml, _)) = md
+        .trim_start()
+        .strip_prefix("---")
+        .and_then(|rest| rest.split_once("\n---"))
+    else {
         return String::new();
     };
-    let Some(end) = rest.find("\n---") else {
-        return String::new();
+    let text = match serde_yaml::from_str::<serde_yaml::Value>(yaml) {
+        Ok(front) => front
+            .get("description")
+            .and_then(|value| value.as_str())
+            .map(str::to_string),
+        // An unquoted `: ` in a one-line description is not valid YAML.
+        Err(_) => yaml
+            .lines()
+            .find_map(|line| line.trim().strip_prefix("description:"))
+            .map(|value| value.trim().trim_matches('"').to_string()),
     };
-    for line in rest[..end].lines() {
-        if let Some(v) = line.trim().strip_prefix("description:") {
-            return v.trim().trim_matches('"').to_string();
-        }
-    }
-    String::new()
+    text.unwrap_or_default()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// Map atlas's `CapabilityProvider.kind` enum to the lowercase label the prompt
@@ -155,4 +160,28 @@ pub async fn non_llm_callable_contract_ids(atlas: &mut AtlasClient) -> Result<Ha
         .filter(|contract| contract.llm_callable == Some(false))
         .map(|contract| contract.id)
         .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_description;
+
+    #[test]
+    fn description_may_span_lines_or_hold_an_unquoted_colon() {
+        for (front, expected) in [
+            ("description: Plans paths.", "Plans paths."),
+            ("description: >-\n  Plans\n  paths.\nx: y", "Plans paths."),
+            ("description: Plans\n  paths.", "Plans paths."),
+            ("description: \"Plans paths.\"", "Plans paths."),
+            ("description: Planner: arms only", "Planner: arms only"),
+            ("name: x", ""),
+        ] {
+            assert_eq!(
+                parse_description(&format!("---\n{front}\n---\n# Body")),
+                expected,
+                "{front}"
+            );
+        }
+        assert_eq!(parse_description("# No frontmatter"), "");
+    }
 }

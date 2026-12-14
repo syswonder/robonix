@@ -278,7 +278,7 @@ A camera step can leave a depth array in memory for the next step to segment and
 
 Use `run_python` with `{"code":"x = 41"}` for a short step. For a longer script, use `write_file` and then `run_python` with `{"path":"step.py"}` in the same namespace. Use `run_command` for process isolation, installs, downloads and CLI tools. Each command starts a fresh shell in the workspace.
 
-The namespace starts with only `display`. Executor imports no skill package and preloads no helper. A skill that ships Python modules installs them into an environment of its own, and the deployment points `ROBONIX_EXECUTOR_PYTHON` at that interpreter before boot. The skill's manual lists the imports, and Pilot reads it with `read_capability_doc`. Client modules from other packages go on `PYTHONPATH`. Shell commands inherit `PATH` separately.
+The namespace starts with only `display`. Executor imports no skill package and preloads no helper. A skill that ships Python modules installs them into an environment of its own, and the deployment points `ROBONIX_EXECUTOR_PYTHON` at that interpreter before boot. The skill's manual lists the imports, and Pilot reads it with `read_capability_doc`. Client modules from other packages go on `PYTHONPATH`. `run_command` puts the interpreter's directory first on `PATH` when `ROBONIX_EXECUTOR_PYTHON` is an absolute path, so `python3 script.py` finds the same packages.
 
 **Public deployments must disable both execution modes.** Both run arbitrary code as the Executor account. Unsetting `ROBONIX_EXECUTOR_PYTHON` disables only Python. Keep the shell builtin inaccessible to public callers. A workspace or a separate namespace provides no security boundary.
 

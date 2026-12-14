@@ -27,6 +27,9 @@ use std::path::{Path, PathBuf};
 /// is also accepted by [`detect_manifest_path`].
 pub const MANIFEST_FILE: &str = "package_manifest.yaml";
 pub const LEGACY_MANIFEST_FILE: &str = "robonix_manifest.yaml";
+/// Manual of an [Agent Skill](https://agentskills.io/specification), the format
+/// of Claude Code and Codex. It also serves as the skill's package manifest.
+pub const SKILL_FILE: &str = "SKILL.md";
 pub const SHARED_LIFECYCLE_DRIVER_CONTRACT: &str = "robonix/lifecycle/driver";
 
 /// First-boot password passed only to the Keystone process.
@@ -494,7 +497,8 @@ struct LegacyNode {
 /// without changing the manifest schema itself. When set, the named file
 /// MUST exist (a typo'd target should fail loud, not silently fall back to
 /// the default manifest and build the wrong thing). When `None`, the
-/// default `package_manifest.yaml` (then legacy) is used as before.
+/// default `package_manifest.yaml` (then legacy) is used as before. A directory
+/// with neither is a package if it has a [`SKILL_FILE`].
 pub fn detect_manifest_path(package_root: &Path, override_name: Option<&str>) -> Result<PathBuf> {
     if let Some(name) = override_name {
         let p = package_root.join(name);
@@ -515,7 +519,66 @@ pub fn detect_manifest_path(package_root: &Path, override_name: Option<&str>) ->
     if legacy.exists() {
         return Ok(legacy);
     }
-    anyhow::bail!("Package does not have {MANIFEST_FILE} (or legacy {LEGACY_MANIFEST_FILE})")
+    let skill = package_root.join(SKILL_FILE);
+    if skill.is_file() {
+        return Ok(skill);
+    }
+    anyhow::bail!(
+        "{} has no {MANIFEST_FILE} (or legacy {LEGACY_MANIFEST_FILE}) and no {SKILL_FILE}",
+        package_root.display()
+    )
+}
+
+pub fn is_skill_file(manifest_path: &Path) -> bool {
+    manifest_path.file_name().is_some_and(|n| n == SKILL_FILE)
+}
+
+/// Manual of a skill without a process: the `SKILL.md` itself, or the
+/// `CAPABILITY.md` at the package root.
+pub fn skill_manual_path(package_root: &Path, manifest_path: &Path) -> PathBuf {
+    if is_skill_file(manifest_path) {
+        manifest_path.to_path_buf()
+    } else {
+        package_root.join("CAPABILITY.md")
+    }
+}
+
+/// Read the manifest fields of an Agent Skill from its frontmatter. The spec
+/// requires `name` and `description`; the rest is optional.
+fn parse_skill_file(content: &str) -> Result<Manifest> {
+    #[derive(Deserialize)]
+    struct Frontmatter {
+        name: String,
+        description: String,
+        license: Option<String>,
+    }
+    let yaml = content
+        .trim_start_matches('\u{feff}')
+        .strip_prefix("---")
+        .and_then(|rest| rest.split_once("\n---"))
+        .context("no YAML frontmatter between `---` lines")?
+        .0;
+    let skill: Frontmatter = serde_yaml::from_str(yaml)?;
+    anyhow::ensure!(
+        !skill.name.is_empty()
+            && skill
+                .name
+                .chars()
+                .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_')),
+        "skill name {:?} may only have letters, digits and hyphens",
+        skill.name
+    );
+    Ok(Manifest {
+        manifest_version: 1,
+        package: Package {
+            name: format!("robonix.skill.{}", skill.name.replace('-', "_")),
+            version: "0.0.0".into(),
+            description: skill.description,
+            license: skill.license.unwrap_or_else(|| "NOASSERTION".into()),
+            ..Default::default()
+        },
+        ..Default::default()
+    })
 }
 
 pub fn detect_and_load(
@@ -530,6 +593,10 @@ pub fn detect_and_load(
 pub fn load_from_path(manifest_path: &Path) -> Result<Manifest> {
     let content = std::fs::read_to_string(manifest_path)
         .with_context(|| format!("Failed to read manifest: {}", manifest_path.display()))?;
+    if is_skill_file(manifest_path) {
+        return parse_skill_file(&content)
+            .with_context(|| format!("Failed to parse skill: {}", manifest_path.display()));
+    }
     let raw: RawManifest = serde_yaml::from_str(&content)
         .with_context(|| format!("Failed to parse manifest: {}", manifest_path.display()))?;
     let manifest = normalize(raw, manifest_path);
@@ -962,6 +1029,43 @@ mod tests {
 
         manifest.package.name = "robonix.service.inspect".into();
         assert!(manifest.validate_and_summarize().is_err());
+    }
+
+    #[test]
+    fn an_agent_skill_is_a_package_without_a_manifest() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        assert!(detect_and_load(root, None).is_err());
+
+        std::fs::create_dir_all(root.join("skills/motion-planning")).unwrap();
+        let skill = "---\nname: motion-planning\ndescription: >-\n  Plans paths.\n  \
+                     Use for arms.\nallowed-tools: Bash Read\nmetadata:\n  publisher: acme\n---\n\n# Plan\n";
+        std::fs::write(root.join("skills/motion-planning/SKILL.md"), skill).unwrap();
+        let nested = "skills/motion-planning/SKILL.md";
+        for (dir, name) in [
+            (root.join("skills/motion-planning"), None),
+            (root.to_path_buf(), Some(nested)),
+        ] {
+            let detected = detect_and_load(&dir, name).unwrap();
+            detected.manifest.validate_and_summarize().unwrap();
+            assert_eq!(
+                detected.manifest.package.description,
+                "Plans paths. Use for arms."
+            );
+            assert_eq!(
+                detected.manifest.manual_skill_namespace().as_deref(),
+                Some("robonix/skill/motion_planning")
+            );
+            assert_eq!(skill_manual_path(&dir, &detected.path), root.join(nested));
+        }
+
+        for bad in [
+            "# No frontmatter",
+            "---\nname: a/b\ndescription: d\n---\n",
+            "---\nname: a\n---\n",
+        ] {
+            assert!(parse_skill_file(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

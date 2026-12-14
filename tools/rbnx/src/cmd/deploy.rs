@@ -1092,6 +1092,13 @@ sentinel_listen: 127.0.0.1:50061
     }
 }
 
+/// Whether a package lacks its build stamp. A `SKILL.md` has nothing to build.
+fn needs_build_first(pkg_path: &Path, manifest_override: Option<&str>) -> bool {
+    !super::build::build_stamp_path(pkg_path).exists()
+        && !robonix_cli::manifest::detect_manifest_path(pkg_path, manifest_override)
+            .is_ok_and(|path| robonix_cli::manifest::is_skill_file(&path))
+}
+
 /// Boot-time prerequisites check:
 ///   - any url-remote package whose cache dir doesn't exist → warn,
 ///     clone it inline (so the user isn't blocked) and tell them to
@@ -1144,8 +1151,7 @@ fn check_prerequisites(
             );
             continue;
         }
-        let stamp = pkg_path.join("rbnx-build").join(".rbnx-built");
-        if !stamp.exists() {
+        if needs_build_first(&pkg_path, entry.manifest.as_deref()) {
             needs_build.insert(name, (pkg_path, entry.manifest.clone()));
         }
     }
@@ -1186,10 +1192,12 @@ fn check_prerequisites(
         ));
         let dest = cache_root.join(repo_dir_name(url));
         std::fs::create_dir_all(cache_root)?;
-        super::run_package::git_clone_with_retry(url, branch.as_deref(), &dest)?;
+        // Several entries may use one repository.
+        if !dest.exists() {
+            super::run_package::git_clone_with_retry(url, branch.as_deref(), &dest)?;
+        }
         // Newly-cloned package needs a build too.
-        let stamp = dest.join("rbnx-build").join(".rbnx-built");
-        if !stamp.exists() {
+        if needs_build_first(&dest, manifest_ov.as_deref()) {
             needs_build.insert(name.clone(), (dest, manifest_ov.clone()));
         }
     }
@@ -3546,6 +3554,8 @@ fn load_transport_checks(
                 |path| robonix_cli::manifest::detect_and_load(&path, entry.manifest.as_deref()),
             );
             match manifest {
+                // A skill without a process serves no capability to compare.
+                Ok(detected) if detected.manifest.manual_skill_namespace().is_some() => None,
                 Ok(detected) => Some((
                     entry.name.clone(),
                     CapabilityTransportCheck::new(&entry.name, &detected.manifest),

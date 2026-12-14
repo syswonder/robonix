@@ -38,8 +38,8 @@
 // canonical shared selection. Only an exact legacy manifest may use a current
 // shared runtime Driver; a provider without exactly one Driver fails startup.
 //
-// A skill without `start` has no process. Soma registers its CAPABILITY.md,
-// sends its heartbeats and unregisters it on exit.
+// A skill without `start` has no process. Soma registers its CAPABILITY.md or
+// SKILL.md, sends its heartbeats and unregisters it on exit.
 
 use crate::deployment::{Deployment, PackageKind, PackageLaunchTarget};
 use crate::report::{PackageStartupCheck, PackageStartupStatus, StartupReport};
@@ -188,8 +188,15 @@ impl PackageLauncher {
                     .ok()
                     .and_then(|manifest| manifest.manual_skill_namespace())
         {
-            let command = "CAPABILITY.md (no process)".to_string();
-            return match self.register_manual_skill(target, namespace, atlas).await {
+            let manual = robonix_cli::manifest::skill_manual_path(
+                &target.package_dir,
+                &target.package_manifest_path,
+            );
+            let command = format!("{} (no process)", manual.display());
+            return match self
+                .register_manual_skill(&target.name, manual, namespace, atlas)
+                .await
+            {
                 Ok(()) => PackageStartupStatus::Spawned { command },
                 Err(error) => PackageStartupStatus::SpawnFailed {
                     command,
@@ -383,12 +390,12 @@ impl PackageLauncher {
     /// initialize, so it goes straight to the INACTIVE state skills boot into.
     async fn register_manual_skill(
         &mut self,
-        target: &PackageLaunchTarget,
+        id: &str,
+        path: PathBuf,
         namespace: String,
         atlas: &mut AtlasClient,
     ) -> Result<()> {
-        let id = target.name.clone();
-        let path = target.package_dir.join("CAPABILITY.md");
+        let id = id.to_string();
         let manual =
             std::fs::read_to_string(&path).with_context(|| format!("read {}", path.display()))?;
         anyhow::ensure!(!manual.trim().is_empty(), "{} is empty", path.display());

@@ -114,14 +114,8 @@ fn resolve_package_path(
         let canonical = p
             .canonicalize()
             .with_context(|| format!("Failed to canonicalize: {}", p.display()))?;
-        if canonical.join(manifest::MANIFEST_FILE).exists() {
-            return Ok(canonical);
-        }
-        anyhow::bail!(
-            "Path {} does not contain {}",
-            canonical.display(),
-            manifest::MANIFEST_FILE
-        );
+        manifest::detect_manifest_path(&canonical, None)?;
+        return Ok(canonical);
     }
 
     if let Some(name) = global {
@@ -142,9 +136,7 @@ fn resolve_package_path(
 /// Resolve package path for `start`: same `-p` rules as `build`, then system-installed name fallback.
 fn resolve_package_path_for_start(config: &Config, spec: &str) -> Result<PathBuf> {
     let path = resolve_local_path_for_filesystem(Path::new(spec))?;
-    if path.join(manifest::MANIFEST_FILE).is_file()
-        || path.join(manifest::LEGACY_MANIFEST_FILE).is_file()
-    {
+    if manifest::detect_manifest_path(&path, None).is_ok() {
         return path
             .canonicalize()
             .with_context(|| format!("Failed to canonicalize: {}", path.display()));
@@ -435,6 +427,9 @@ fn build_deploy_manifest(
         output::step("fetch", &format!("{} package(s)", to_clone.len()));
         std::fs::create_dir_all(&cache_root)?;
         for r in &to_clone {
+            if r.pkg_dir.exists() {
+                continue; // an earlier entry uses the same repository
+            }
             let (url, branch) = r.url_to_clone.as_ref().unwrap();
             output::sub_step(&format!("git clone {url} -> {}", r.pkg_dir.display()));
             git_clone_with_retry(url, branch.as_deref(), &r.pkg_dir)?;
@@ -454,27 +449,14 @@ fn build_deploy_manifest(
     let mut skipped: Vec<(&'static str, String, String)> = Vec::new(); // (section, name, reason)
     let mut failed: Vec<(&'static str, String, anyhow::Error)> = Vec::new();
 
-    fn read_pkg_meta(pkg_dir: &Path) -> (String, String) {
-        // Best-effort: parse package.name + package.version from manifest.
-        let manifest = pkg_dir.join("package_manifest.yaml");
-        let raw = match std::fs::read_to_string(&manifest) {
-            Ok(s) => s,
-            Err(_) => return (String::new(), String::new()),
-        };
-        let v: serde_yaml::Value = match serde_yaml::from_str(&raw) {
-            Ok(v) => v,
-            Err(_) => return (String::new(), String::new()),
-        };
-        let pkg = v.get("package");
-        let name = pkg
-            .and_then(|p| p.get("name").and_then(|n| n.as_str()))
-            .unwrap_or("")
-            .to_string();
-        let ver = pkg
-            .and_then(|p| p.get("version").and_then(|n| n.as_str()))
-            .unwrap_or("")
-            .to_string();
-        (name, ver)
+    fn read_pkg_meta(pkg_dir: &Path, manifest_override: Option<&str>) -> (String, String) {
+        // Best effort, for the summary only.
+        manifest::detect_and_load(pkg_dir, manifest_override)
+            .map(|detected| {
+                let package = detected.manifest.package;
+                (package.name, package.version)
+            })
+            .unwrap_or_default()
     }
 
     fn rel_to(_base: &Path, p: &Path) -> String {
@@ -484,8 +466,11 @@ fn build_deploy_manifest(
     }
 
     for r in &entries {
-        if !r.pkg_dir.join("package_manifest.yaml").is_file() {
-            let reason = format!("no package_manifest.yaml at {}", r.pkg_dir.display());
+        // A missing `manifest:` file is an error, reported by the build below.
+        if r.manifest_override.is_none()
+            && let Err(error) = manifest::detect_manifest_path(&r.pkg_dir, None)
+        {
+            let reason = error.to_string();
             output::warning(&format!("skipping {}/{}: {}", r.section, r.name, reason));
             skipped.push((r.section, r.name.clone(), reason));
             continue;
@@ -495,7 +480,7 @@ fn build_deploy_manifest(
             .canonicalize()
             .with_context(|| format!("canonicalize {}", r.pkg_dir.display()))?;
         output::step(r.section, &r.name);
-        let (pkg_name, version) = read_pkg_meta(&canon);
+        let (pkg_name, version) = read_pkg_meta(&canon, r.manifest_override.as_deref());
         let location = rel_to(&manifest_dir, &canon);
         match build::build_local_package(&canon, clean, r.manifest_override.as_deref()) {
             Ok(()) => built.push(Row {
@@ -682,7 +667,7 @@ pub async fn execute_start(
     manifest.validate_and_summarize()?;
     anyhow::ensure!(
         !manifest.start.trim().is_empty(),
-        "package '{}' has no process to start; `rbnx boot` registers its CAPABILITY.md",
+        "package '{}' has no process to start; `rbnx boot` registers its manual",
         manifest.package.name
     );
 

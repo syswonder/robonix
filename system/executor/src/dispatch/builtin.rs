@@ -331,7 +331,11 @@ fn render_provider_doc(provider: &atlas_pb::CapabilityProvider) -> String {
             && path.is_file()
             && let Some(dir) = path.parent()
         {
-            doc.push_str(&format!("Directory of this manual: {}\n\n", dir.display()));
+            doc.push_str(&format!(
+                "Directory of this manual: {}\nRelative paths in the manual start there. \
+                 Use run_command to read and run those files.\n\n",
+                dir.display()
+            ));
         }
         doc.push_str(manual);
         doc.push('\n');
@@ -523,6 +527,22 @@ async fn run_command_in(
         .stderr(Stdio::piped())
         .kill_on_drop(true)
         .process_group(0);
+    // `python3 script.py` then finds the packages that run_python imports.
+    let interpreter = python::interpreter().map(PathBuf::from);
+    if let Some(bin) = interpreter
+        .as_deref()
+        .filter(|path| path.is_absolute())
+        .and_then(Path::parent)
+    {
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let dirs = std::iter::once(bin.to_path_buf()).chain(std::env::split_paths(&path));
+        command.env("PATH", std::env::join_paths(dirs)?);
+        if let Some(venv) = bin.parent()
+            && venv.join("pyvenv.cfg").is_file()
+        {
+            command.env("VIRTUAL_ENV", venv);
+        }
+    }
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(error) => {
@@ -1032,10 +1052,12 @@ mod tests {
             capability_md_path: path.display().to_string(),
             ..Default::default()
         };
-        assert_eq!(
-            render_provider_doc(&provider),
-            format!("Directory of this manual: {}\n\n# Tools\n", dir.display())
+        let doc = render_provider_doc(&provider);
+        assert!(
+            doc.starts_with(&format!("Directory of this manual: {}\n", dir.display())),
+            "{doc}"
         );
+        assert!(doc.ends_with("\n\n# Tools\n"), "{doc}");
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(render_provider_doc(&provider), "# Tools\n");
     }

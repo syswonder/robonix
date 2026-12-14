@@ -245,6 +245,27 @@ registers the manual during `rbnx boot` and removes it on shutdown. The entry's
 `robonix.skill.code_tools` is `robonix/skill/code_tools`. `rbnx start` rejects
 such a package because it has nothing to run.
 
+An [Agent Skill](https://agentskills.io/specification), the `SKILL.md` format of
+Claude Code and Codex, installs unchanged. A directory with a `SKILL.md` and no
+`package_manifest.yaml` is such a package. Point `manifest` at the file when the
+repository holds several skills:
+
+```yaml
+skill:
+  - name: motion_planning
+    url: https://github.com/google-deepmind/robotics-antigravity-plugin
+    manifest: plugins/robotics/skills/motion-planning/SKILL.md
+  - name: my_skill
+    path: ${HOME}/.claude/skills/my-skill
+```
+
+The namespace comes from the skill's `name`, with `-` written as `_`:
+`motion-planning` is `robonix/skill/motion_planning`. `rbnx build` clones a
+shared repository once and writes nothing into the skill directory. It does not
+install the skill's dependencies. Put them in the environment of
+`ROBONIX_EXECUTOR_PYTHON`. Claude Code extensions such as `allowed-tools`,
+`$ARGUMENTS`, hooks and `` !`command` `` have no effect.
+
 Package instance settings belong in the deployment manifest's nested
 `config:` mapping. `rbnx boot` serializes that mapping and sends it to the
 provider through `Driver(CMD_INIT)`; it does not create a second package

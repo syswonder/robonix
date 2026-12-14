@@ -66,7 +66,7 @@ service, and skill sections. If the expected id is already live in Atlas,
 startup fails rather than taking over the existing provider.
 
 A skill package without `start` has no process. Soma registers its
-`CAPABILITY.md` under the entry's `name`, sends its heartbeats and unregisters
+`CAPABILITY.md` or `SKILL.md` under the entry's `name`, sends its heartbeats and unregisters
 it on shutdown. It has no Driver, stays `INACTIVE` and ignores entry `config`.
 
 Driver omission canonically selects `robonix/lifecycle/driver`. Soma verifies
