@@ -891,7 +891,9 @@ mod tests {
         assert!(step("a", "print(x)").await.1.contains("NameError"));
 
         let root = workspace_root();
-        let fifo = std::process::Command::new("mkfifo").arg(root.join("fifo")).status();
+        let fifo = std::process::Command::new("mkfifo")
+            .arg(root.join("fifo"))
+            .status();
         assert!(fifo.unwrap().success());
         std::fs::write(root.join("big.py"), vec![b'#'; 256 * 1024 + 1]).unwrap();
         for path in ["fifo", "big.py"] {
