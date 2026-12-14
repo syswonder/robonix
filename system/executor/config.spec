@@ -32,29 +32,13 @@ properties:
       advertised to Atlas as 127.0.0.1 on the same port. When absent, Executor
       reads ROBONIX_EXECUTOR_LISTEN, then binds 127.0.0.1:50061.
 
-  sentinel_listen:
-    type: string
-    default: 127.0.0.1:50062
-    description: >-
-      Loopback socket address the Sentinel rule-management services bind to.
-      The address must use 127.0.0.1. When absent, Executor uses its own port
-      incremented by one. ROBONIX_SENTINEL_LISTEN overrides this value.
-
-  sentinel_rules:
-    type: string
-    default: rbnx-boot/data/sentinel-rules.json
-    description: >-
-      Robot-local Sentinel rule file. When absent, Executor uses
-      $ROBONIX_DATA_DIR/sentinel-rules.json, or
-      rbnx-boot/data/sentinel-rules.json when that environment variable is
-      unset. ROBONIX_SENTINEL_RULES overrides this value.
-
-  sentinel_rules_seed:
+  sentinel_provider_id:
     type: string
     description: >-
-      Optional initial Sentinel rule file. Executor validates and copies it to
-      sentinel_rules only when the active rule file does not exist.
-      ROBONIX_SENTINEL_RULES_SEED overrides this value.
+      Enable robonix/system/sentinel/check_call with this Atlas ID.
+      If omitted, rbnx boot uses the ID of a declared system.sentinel.
+      Without either setting, Executor skips Sentinel checks.
+      ROBONIX_SENTINEL_PROVIDER_ID overrides the deployment value.
 
   atlas:
     type: string

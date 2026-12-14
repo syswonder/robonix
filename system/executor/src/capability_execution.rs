@@ -2,18 +2,21 @@
 // Author: wheatfox <wheatfox17@icloud.com>
 //! Execute one RTDL do node, including async polling and result verification.
 use crate::active_plans::PlanRuntime;
+use crate::dispatch::async_poll::AsyncPoll;
 use crate::dispatch::{self, async_poll};
 use crate::grpc_server::ExecutorServiceImpl;
 use crate::pb::executor::RtdlEvent;
 use crate::pb::pilot::rtdl_node_state::RtdlNodeStateEnum;
 use crate::pb::pilot::{CapabilityCall, CapabilityCallResult};
+use crate::pb::sentinel::dispatch_state::DispatchStateEnum;
 use crate::rtdl_events::{self, NodeEventContext};
-use crate::sentinel_runtime::{SENTINEL_PROVIDER_ID, SentinelIdentity};
+use crate::sentinel_runtime::SentinelIdentity;
 use crate::verification::{self, VerificationPolicy};
 use robonix_atlas::client::AtlasClient;
 use robonix_scribe::{info, warn};
 use std::sync::Arc;
 use tokio::sync::mpsc::Sender;
+use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 use tonic::Status;
 
@@ -68,17 +71,172 @@ struct OverlapVerifier {
     output_view: Option<String>,
 }
 
-/// Map a completed leaf call to its RTDL state. Cancellation wins over the
-/// provider result: a command terminated by cancel_plan normally returns
-/// success=false, but that is an expected CANCELED outcome, not a FAILED tool.
-fn leaf_terminal_state(success: bool, cancelled: bool) -> u32 {
-    if cancelled {
-        RtdlNodeStateEnum::Canceled as u32
-    } else if success {
+fn leaf_terminal_state(success: bool) -> u32 {
+    if success {
         RtdlNodeStateEnum::Succeeded as u32
     } else {
         RtdlNodeStateEnum::Failed as u32
     }
+}
+
+fn stopped(mut result: CapabilityCallResult, reason: &str) -> (CapabilityCallResult, u32) {
+    result.success = false;
+    result.output.clear();
+    let mut message = format!("Sentinel stopped plan: {reason}");
+    if !result.error.is_empty() {
+        message.push('\n');
+        message.push_str(&result.error);
+    }
+    result.error = message;
+    (result, RtdlNodeStateEnum::Canceled as u32)
+}
+
+async fn prepare_call(
+    executor: &mut ExecutorServiceImpl,
+    call: &CapabilityCall,
+    node: &NodeEventContext,
+) -> Result<Option<AsyncPoll>, String> {
+    let ExecutorServiceImpl {
+        atlas,
+        provider_id,
+        runtime,
+        verification,
+        ..
+    } = executor;
+    if runtime.is_cancelled(&node.plan_id).await {
+        return Err("plan canceled".into());
+    }
+    verification::capture_before(verification, call, node, provider_id, atlas, runtime)
+        .await
+        .map_err(|error| {
+            format!("result verification unavailable: capability was not dispatched. {error}")
+        })?;
+    if runtime.is_cancelled(&node.plan_id).await {
+        return Err("plan canceled".into());
+    }
+    if call.provider_id == *provider_id {
+        return Ok(None);
+    }
+    dispatch::connect_channel(call, provider_id, atlas)
+        .await
+        .map(|channel| Some(AsyncPoll::new(channel)))
+        .map_err(|error| format!("{error:#}"))
+}
+
+async fn run_prepared(
+    executor: &mut ExecutorServiceImpl,
+    call: &CapabilityCall,
+    node: &NodeEventContext,
+    poll: Option<&mut AsyncPoll>,
+    dispatch_state: &mut DispatchStateEnum,
+) -> (CapabilityCallResult, u32) {
+    let ExecutorServiceImpl {
+        atlas,
+        provider_id,
+        runtime,
+        ..
+    } = executor;
+    if runtime.is_cancelled(&node.plan_id).await {
+        if let Some(poll) = poll
+            && let Err(error) = poll.channel.close().await
+        {
+            warn!("undispatched channel cleanup failed: {error:#}");
+        }
+        return (
+            dispatch::error_result(call, "plan canceled".into()),
+            RtdlNodeStateEnum::Canceled as u32,
+        );
+    }
+    if let Some(poll) = poll {
+        return async_poll::run_until_terminal(call, poll, node, runtime, dispatch_state).await;
+    }
+    let result = dispatch::dispatch(call, provider_id, atlas, runtime, &node.plan_id).await;
+    *dispatch_state = DispatchStateEnum::TerminationConfirmed;
+    let state = leaf_terminal_state(result.success);
+    (result, state)
+}
+
+/// Keep the provider channel through AFTER so local failure and confirmed
+/// termination remain distinguishable even when a plan has been canceled.
+async fn run_checked(
+    executor: &mut ExecutorServiceImpl,
+    call: &CapabilityCall,
+    node: &NodeEventContext,
+    identity: &SentinelIdentity,
+    detail: &mut String,
+) -> (CapabilityCallResult, u32) {
+    let failed = |error| {
+        (
+            dispatch::error_result(call, error),
+            RtdlNodeStateEnum::Failed as u32,
+        )
+    };
+    let mut checks = match &executor.sentinel {
+        Some(client) => match client
+            .on_arrival(&node.plan_id, call, identity, detail)
+            .await
+        {
+            Ok(checks) => checks,
+            Err(error) => return failed(format!("{error:#}")),
+        },
+        None => None,
+    };
+    let runtime = executor.runtime.clone();
+    let cancel = async || {
+        if let Err(status) = runtime
+            .cancel_plan_control(identity, &node.plan_id, 0)
+            .await
+        {
+            warn!("Sentinel plan cancellation failed: {status}");
+        }
+    };
+    let mut dispatch_state = DispatchStateEnum::NotDispatched;
+    let mut poll = None;
+    let (mut result, mut state) = match prepare_call(executor, call, node).await {
+        Err(error) => failed(error),
+        Ok(prepared) => {
+            poll = prepared;
+            let execute = run_prepared(executor, call, node, poll.as_mut(), &mut dispatch_state);
+            tokio::pin!(execute);
+            if let Some(checks) = &mut checks
+                && !runtime.is_cancelled(&node.plan_id).await
+            {
+                tokio::select! {
+                    biased;
+                    Err(error) = checks.on_execution(detail) => {
+                        // Let the provider finish cancellation before reporting completion.
+                        let (_, (result, _)) = tokio::join!(biased; cancel(), execute);
+                        stopped(result, &format!("{error:#}"))
+                    }
+                    outcome = &mut execute => outcome,
+                }
+            } else {
+                execute.await
+            }
+        }
+    };
+    if runtime.is_cancelled(&node.plan_id).await {
+        state = RtdlNodeStateEnum::Canceled as u32;
+        result.success = false;
+    }
+    if let (Some(checks), Some(client)) = (checks, &executor.sentinel) {
+        let (stop, stopped_rx) = oneshot::channel();
+        let (messages, reason) = tokio::join!(
+            checks.on_complete(client, &result, state, dispatch_state, poll, stop),
+            async {
+                let reason = stopped_rx.await.ok()?;
+                cancel().await;
+                Some(reason)
+            }
+        );
+        if let Some(messages) = messages {
+            *detail = messages;
+        }
+        if let Some(reason) = reason {
+            return stopped(result, &reason);
+        }
+    }
+    (result, state)
 }
 
 /// Dispatch one RTDL `do` node and stream node_state events.
@@ -87,17 +245,9 @@ pub(crate) async fn execute_call(
     bind: &str,
     node: NodeEventContext,
     tx: Sender<Result<RtdlEvent, Status>>,
-    executor: ExecutorServiceImpl,
+    mut executor: ExecutorServiceImpl,
     identity: &SentinelIdentity,
 ) -> NodeExecution {
-    let ExecutorServiceImpl {
-        mut atlas,
-        provider_id,
-        runtime,
-        sentinel,
-        verification,
-        ..
-    } = executor;
     // Log the args too (bounded) so the log shows what each call requested —
     // useful for debugging capability calls. Truncated to keep large payloads
     // (images, file content) from bloating the log.
@@ -114,7 +264,8 @@ pub(crate) async fn execute_call(
 
     // Mark the op running so get_plan_status shows the in-flight node. Live
     // async states may replace it, then this function records one final state.
-    runtime
+    executor
+        .runtime
         .record_op_state(
             &node.plan_id,
             &node.op_id,
@@ -122,66 +273,16 @@ pub(crate) async fn execute_call(
         )
         .await;
 
-    let decision = sentinel
-        .check(
-            &atlas,
-            SENTINEL_PROVIDER_ID,
-            &call.contract_id,
-            &call.args_json,
-            identity,
-        )
-        .await;
-    let ready = if decision.allow {
-        verification::capture_before(
-            verification.as_ref(),
-            call,
-            &node,
-            &provider_id,
-            &mut atlas,
-            &runtime,
-        )
-        .await
-        .map_err(|error| {
-            format!("result verification unavailable: capability was not dispatched. {error}")
-        })
-    } else {
-        Err(format!(
-            "Sentinel denied capability call by rule '{}': {}",
-            decision.rule_id, decision.reason
-        ))
-    };
-    let external_channel = match ready {
-        Err(error) => Err(error),
-        Ok(()) if runtime.is_cancelled(&node.plan_id).await => Err("plan canceled".to_string()),
-        Ok(()) if call.provider_id == provider_id => Ok(None),
-        Ok(()) => dispatch::connect_channel(call, &provider_id, &mut atlas)
-            .await
-            .map(Some)
-            .map_err(|error| format!("{error:#}")),
-    };
-
-    let (mut result, mut state) = match external_channel {
-        Err(error) => {
-            let r = CapabilityCallResult {
-                call_id: call.call_id.clone(),
-                provider_id: call.provider_id.clone(),
-                contract_id: call.contract_id.clone(),
-                success: false,
-                output: String::new(),
-                error,
-            };
-            (r, RtdlNodeStateEnum::Failed as u32)
-        }
-        Ok(Some(channel)) => async_poll::run_until_terminal(call, &channel, &node, &runtime).await,
-        Ok(None) => {
-            let r =
-                crate::dispatch::dispatch(call, &provider_id, &mut atlas, &runtime, &node.plan_id)
-                    .await;
-            let cancelled = runtime.is_cancelled(&node.plan_id).await;
-            let state = leaf_terminal_state(r.success, cancelled);
-            (r, state)
-        }
-    };
+    let mut detail = String::new();
+    let (mut result, mut state) =
+        run_checked(&mut executor, call, &node, identity, &mut detail).await;
+    let ExecutorServiceImpl {
+        mut atlas,
+        provider_id,
+        runtime,
+        verification,
+        ..
+    } = executor;
 
     let eligible_for_verification = result.success
         && state == RtdlNodeStateEnum::Succeeded as u32
@@ -202,10 +303,11 @@ pub(crate) async fn execute_call(
         let view = crate::output_view::prepare(&result).await;
         let output_view = Some(view.output.clone());
         let _ = tx
-            .send(Ok(rtdl_events::node_state_from_result(
+            .send(Ok(rtdl_events::node_state(
                 &node,
-                view,
                 RtdlNodeStateEnum::Verifying as u32,
+                detail,
+                Some(view),
             )))
             .await;
         log_success(call, &result);
@@ -268,10 +370,11 @@ pub(crate) async fn execute_call(
         .record_op_state(&node.plan_id, &node.op_id, state)
         .await;
     let _ = tx
-        .send(Ok(rtdl_events::node_state_from_result(
+        .send(Ok(rtdl_events::node_state(
             &node,
-            crate::output_view::prepare(&result).await,
             state,
+            detail,
+            Some(crate::output_view::prepare(&result).await),
         )))
         .await;
     let failed = !result.success;
@@ -302,7 +405,7 @@ impl OverlapVerifier {
         // Entering VERIFYING means capability execution already completed.
         // A later plan cancellation therefore cannot replace this leaf's
         // verifier-owned SUCCEEDED/FAILED final state.
-        let state = leaf_terminal_state(verified.success, false);
+        let state = leaf_terminal_state(verified.success);
         self.runtime
             .record_op_state(&self.node.plan_id, &self.node.op_id, state)
             .await;
@@ -400,7 +503,7 @@ mod tests {
         let executor = ExecutorServiceImpl::new(
             atlas,
             "executor".into(),
-            crate::sentinel_runtime::SentinelRuntime::for_test(),
+            None,
             false,
             Arc::new(VerificationPolicy::new(
                 false,
@@ -568,17 +671,11 @@ mod tests {
     /// A canceled command reports cancellation even when its process exits unsuccessfully.
     #[test]
     fn canceled_leaf_is_not_reported_as_failed_provider_work() {
-        assert_eq!(
-            leaf_terminal_state(false, true),
-            RtdlNodeStateEnum::Canceled as u32
-        );
-        assert_eq!(
-            leaf_terminal_state(false, false),
-            RtdlNodeStateEnum::Failed as u32
-        );
-        assert_eq!(
-            leaf_terminal_state(true, false),
-            RtdlNodeStateEnum::Succeeded as u32
-        );
+        let failed = dispatch::error_result(&call("c"), "channel cleanup failed".into());
+        let (result, state) = stopped(failed, "stop test");
+        assert_eq!(state, RtdlNodeStateEnum::Canceled as u32);
+        assert!(!result.success);
+        assert!(result.error.contains("stop test"));
+        assert!(result.error.contains("channel cleanup failed"));
     }
 }

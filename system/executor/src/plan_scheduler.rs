@@ -637,7 +637,7 @@ mod scheduling_tests {
             let svc = ExecutorServiceImpl::new(
                 atlas.clone(),
                 "executor".into(),
-                crate::sentinel_runtime::SentinelRuntime::for_test(),
+                None,
                 required,
                 Arc::new(VerificationPolicy::new(false, vec![])),
             );
@@ -694,7 +694,7 @@ mod scheduling_tests {
         atlas_server.abort();
     }
 
-    /// Supplies authenticated account roles over Keystone's profile RPC.
+    /// Reject the expired session through Keystone's profile RPC.
     struct TestProfiles;
 
     #[tonic::async_trait]
@@ -703,28 +703,14 @@ mod scheduling_tests {
             &self,
             request: Request<crate::pb::keystone::GetProfileRequest>,
         ) -> Result<tonic::Response<crate::pb::keystone::GetProfileResponse>, Status> {
-            let token = request.into_inner().session_token;
-            let role = match token.as_str() {
-                "test-admin" => "admin",
-                "test-operator" => "user",
-                _ => return Err(Status::unauthenticated("invalid session")),
-            };
-            Ok(tonic::Response::new(crate::pb::keystone::GetProfileResponse {
-                user: Some(crate::pb::keystone::User {
-                    user_id: role.into(),
-                    roles: vec![role.into()],
-                    ..Default::default()
-                }),
-            }))
+            assert_eq!(request.into_inner().session_token, "test-expired");
+            Err(Status::unauthenticated("invalid session"))
         }
     }
 
     #[tokio::test]
-    async fn keystone_controls_executor_admission_and_sentinel_rule_replacement() {
+    async fn keystone_controls_executor_admission() {
         use crate::pb::contracts::robonix_system_keystone_get_profile_server::RobonixSystemKeystoneGetProfileServer;
-        use crate::pb::contracts::robonix_system_sentinel_replace_rules_server::RobonixSystemSentinelReplaceRules;
-        use crate::pb::sentinel::ReplaceRulesRequest;
-        use crate::sentinel_runtime::{SentinelRuntime, SentinelServiceImpl};
         use robonix_atlas::contract_registry::ContractRegistry;
 
         let addr = reserve_address();
@@ -766,17 +752,13 @@ mod scheduling_tests {
             .await
             .unwrap();
 
-        let path =
-            std::env::temp_dir().join(format!("executor-rules-{}.json", uuid::Uuid::new_v4()));
-        let policy = SentinelRuntime::load(path.clone()).unwrap();
         let executor = ExecutorServiceImpl::new(
-            atlas.clone(),
+            atlas,
             "executor".into(),
-            policy.clone(),
+            None,
             true,
             Arc::new(VerificationPolicy::new(false, vec![])),
         );
-        let sentinel = SentinelServiceImpl::new(atlas, policy);
         let plan = Plan {
             plan_id: "admission".into(),
             auth_session_token: "test-expired".into(),
@@ -789,31 +771,9 @@ mod scheduling_tests {
         };
         let status = executor.execute(Request::new(plan)).await.unwrap_err();
         assert_eq!(status.code(), tonic::Code::Unauthenticated, "{status}");
-        let rules_json = r#"[{"id":"maintenance","effect":"deny","conditions":{},"reason":"disabled during maintenance"}]"#;
-        let replace = |token: &str| {
-            Request::new(ReplaceRulesRequest {
-                session_token: token.into(),
-                rules_json: rules_json.into(),
-            })
-        };
-        for (token, code) in [
-            ("test-expired", tonic::Code::Unauthenticated),
-            ("test-operator", tonic::Code::PermissionDenied),
-        ] {
-            let status = sentinel.replace_rules(replace(token)).await.unwrap_err();
-            assert_eq!(status.code(), code);
-            assert!(!path.exists());
-        }
-        let accepted = sentinel
-            .replace_rules(replace("test-admin"))
-            .await
-            .unwrap()
-            .into_inner();
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), accepted.rules_json);
         let inspect: serde_json::Value =
             serde_json::from_str(&registry.inspect_json().await.unwrap()).unwrap();
         assert!(inspect["channels"].as_object().unwrap().is_empty());
-        std::fs::remove_file(path).unwrap();
         keystone.abort();
         atlas_server.abort();
     }
@@ -826,23 +786,10 @@ mod scheduling_tests {
             AtlasClient::connect_with_retry(addr.to_string(), 50, Duration::from_millis(10))
                 .await
                 .unwrap();
-        let path =
-            std::env::temp_dir().join(format!("sentinel-deny-{}.json", uuid::Uuid::new_v4()));
-        std::fs::write(
-            &path,
-            r#"[{
-            "id":"protect-plan","effect":"deny","reason":"matched protected plan",
-            "conditions":{"contract":"robonix/system/executor/builtin/cancel_plan",
-                "args":[{"path":"/plan_id","kind":"string","operator":"eq","value":"protected"}]}
-        }]"#,
-        )
-        .unwrap();
-        let sentinel = crate::sentinel_runtime::SentinelRuntime::load(path.clone()).unwrap();
-        std::fs::remove_file(path).unwrap();
         let executor = ExecutorServiceImpl::new(
             atlas,
             "executor".into(),
-            sentinel,
+            Some(crate::sentinel_runtime::test_client()),
             false,
             Arc::new(VerificationPolicy::new(false, vec![])),
         );
@@ -985,7 +932,7 @@ mod scheduling_tests {
             let svc = ExecutorServiceImpl::new(
                 atlas,
                 "executor".into(),
-                crate::sentinel_runtime::SentinelRuntime::for_test(),
+                None,
                 false,
                 Arc::new(VerificationPolicy::new(
                     overlap,
@@ -1202,7 +1149,7 @@ mod scheduling_tests {
         let service = ExecutorServiceImpl::new(
             atlas,
             "executor".into(),
-            crate::sentinel_runtime::SentinelRuntime::for_test(),
+            None,
             false,
             Arc::new(VerificationPolicy::new(
                 true,

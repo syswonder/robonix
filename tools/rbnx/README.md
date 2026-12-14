@@ -92,9 +92,11 @@ Next to the lock, `rbnx-boot/logs/` holds each component's log and `rbnx-boot/se
 
 ## Built-in system components
 
-`rbnx boot` launches each declared built-in component in dependency order: Atlas, Chronos, Executor, Keystone, Soma, Vitals, Pilot, then Liaison. Their `system.<name>` manifest blocks are translated into CLI flags and also passed through `--config-json`, without rbnx's own `status` key. Components not present in the manifest are not started, except that Soma is added automatically when the deployment contains primitives or skills.
+`rbnx boot` starts declared components in dependency order (Atlas, Chronos, Sentinel, Executor, Keystone, Soma, Vitals, Pilot, Liaison). Deployments with primitives or skills also start Soma. Boot passes each manifest block without `status` via `--config-json` and maps selected settings to CLI flags.
 
-Under `system.executor`, `rbnx boot` resolves relative paths for `sentinel_rules` and `sentinel_rules_seed` from the deployment manifest's directory.
+Declare `system.sentinel` to start the [JSON Sentinel](../../system/sentinel/README.md) and enable checks in Executor. Paths for `rules` and `rules_seed` are relative to the manifest. Boot migrates legacy `sentinel_listen`, `sentinel_rules` and `sentinel_rules_seed` settings. Setting `ROBONIX_SENTINEL_RULES` or `ROBONIX_SENTINEL_RULES_SEED` alone also enables the local service for Executor. Boot removes both variables from Executor's environment so that an explicit `system.sentinel.status: disabled` still works.
+
+For an external Sentinel, set `system.executor.sentinel_provider_id` to its Atlas ID and omit `system.sentinel`. If the ID is `sentinel`, explicitly set `system.sentinel.status` to `disabled` to prevent a local launch.
 
 Liaison discovers Pilot through Atlas when submitting a task.
 
