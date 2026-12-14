@@ -295,3 +295,42 @@ these tests do not control the physical arm.
 Physical acceptance remains operator-owned: test a correct grasp, an empty grasp,
 a wrong object, and an invisible target. The configured camera must see the
 final gripper/object state after the skill has finished.
+
+### Replay a red-block grasp with real models
+
+From this package directory, use the test environment above. Generate five
+static JPEGs with MuJoCo and Pillow in a separate simulation environment.
+The renderer requires a new output directory. For example, with the local
+MuJoCo bridge image and EGL:
+
+```bash
+mkdir -p rbnx-build/phase1
+docker run --rm --network none --user "$(id -u):$(id -g)" -e MUJOCO_GL=egl \
+  -v "$PWD/tests/render_grasps.py:/render.py:ro" \
+  -v "$PWD/rbnx-build/phase1:/data" --entrypoint python3 \
+  mujoco-robonix-bridge:humble /render.py /data/grasps
+```
+
+The same `before.jpg` pairs with `correct.jpg` (red block held),
+`empty.jpg` (empty jaws), `wrong.jpg` (blue block held), and
+`occluded.jpg` (view blocked). These static scenes test visual judgement.
+They do not test grasp physics or a physical robot.
+
+Export `JEV_URL`, `JEV_MODEL`, `JEV_API_KEY` for `--mode jev` and
+`VLM_BASE_URL`, `VLM_MODEL`, `VLM_API_KEY` for `--mode vlm`.
+Use `--mode both` to compare the same pairs. Each selected endpoint
+receives four potentially billable requests containing images and the
+same task description, arguments and claimed success. Only use approved
+images and endpoints.
+
+```bash
+rbnx-build/venv/bin/python tests/replay_grasps.py rbnx-build/phase1/grasps \
+  --mode both > rbnx-build/phase1/results.jsonl
+```
+
+Each line records the model, case, expected and actual decision, and elapsed
+milliseconds. A mismatch or request error exits 1 after all cases run.
+An explicit abstention is `uncertain`. A verifier deadline is `timeout`.
+Transport and parsing errors are `unavailable`. Replay uses `vlm.judge`
+directly. Use the smoke tests above to check Executor behavior, including
+that a failed target skips the model and retains its original failure.

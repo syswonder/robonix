@@ -91,7 +91,9 @@ async def check(entry, mcp_port, model, overlap=False, cameras=("wrist",)):
                         cleanup.callback(lambda: entry.CAMERAS.close())
                         async with grpc.aio.insecure_channel(executor_endpoint) as channel:
                             stub = contracts.RobonixSystemExecutorExecuteStub(channel)
-                            for mode in ("passed", "rejected", "unobservable", "malformed", "missing_camera"):
+                            for mode in ("passed", "rejected", "unobservable", "malformed",
+                                         "target_failed", "missing_camera"):
+                                verify_after = mode not in ("missing_camera", "target_failed")
                                 target_marker = Path(work)/f"{mode}-target"
                                 successor_marker = Path(work)/f"{mode}-successor"
                                 model.wait_for_marker = str(successor_marker) if overlap else None
@@ -105,14 +107,17 @@ async def check(entry, mcp_port, model, overlap=False, cameras=("wrist",)):
                                     for provider in cameras[1:]:
                                         await entry.CAMERAS.capture(provider)
                                     await atlas.Unregister(pb.UnregisterRequest(id="wrist"))
+                                command = f"printf reached > {shlex.quote(str(target_marker))}\nprintf original-marker"
+                                # Nonzero shell exit codes are successful calls with diagnostic output.
+                                args = {} if mode == "target_failed" else {"command": command}
                                 plan = pilot_pb2.Plan(
                                     plan_id=mode, session_id="vlm-smoke", root_index=0,
                                     nodes=[pilot_pb2.RtdlNode(node_kind=0, op_id="sequence", description="Verify before continuing", children=[1, 2]), pilot_pb2.RtdlNode(
                                         node_kind=2, op_id="pick", description="Pick up the red object",
                                         call=pilot_pb2.CapabilityCall(
-                                            call_id=mode+":pick", provider_id="executor",
+                                            call_id=f"{mode}:{overlap}:{len(cameras)}:pick", provider_id="executor",
                                             contract_id="robonix/system/executor/builtin/run_command",
-                                            args_json=json.dumps({"command": "# Record target execution.\nprintf reached > " + shlex.quote(str(target_marker)) + "\n# Return the original output.\nprintf original-marker"}),
+                                            args_json=json.dumps(args),
                                         )), pilot_pb2.RtdlNode(node_kind=2, op_id="successor", description="Record successor",
                                             call=pilot_pb2.CapabilityCall(call_id=mode+":successor", provider_id="executor",
                                                 contract_id="robonix/system/executor/builtin/write_file",
@@ -134,13 +139,15 @@ async def check(entry, mcp_port, model, overlap=False, cameras=("wrist",)):
                                 assert plan_failed is (mode != "passed")
                                 result = terminal[0].leaf_result
                                 assert result.success is (mode == "passed"), result
-                                assert target_marker.exists() is (mode != "missing_camera")
-                                assert bool(verifying) is (overlap and mode != "missing_camera")
-                                assert successor_marker.exists() is (mode == "passed" or (overlap and mode != "missing_camera"))
-                                assert model.calls - calls_before == (0 if mode == "missing_camera" else 1)
+                                assert target_marker.exists() is verify_after
+                                assert bool(verifying) is (overlap and verify_after)
+                                assert successor_marker.exists() is (mode == "passed" or (overlap and verify_after))
+                                assert model.calls - calls_before == int(verify_after)
                                 if mode == "missing_camera":
                                     assert not result.output, result
                                     assert "capability was not dispatched" in result.error, result
+                                elif mode == "target_failed":
+                                    assert "missing field" in result.error and "command" in result.error, result
                                 else:
                                     assert "original-marker" in result.output, result
                                 if mode == "rejected":
