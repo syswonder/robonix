@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: MulanPSL-2.0
+[contract]
+id = "robonix/primitive/chassis/diagnostics"
+version = "1"
+kind = "primitive"
+idl = "common_interfaces/std_msgs/msg/String.msg"
+description = "Measured fault snapshot as JSON with stamp_s and faults. No snapshot means unknown, not fault-free."
+llm_callable = false
+
+[mode]
+type = "topic_out"
