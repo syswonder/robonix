@@ -37,11 +37,15 @@
 // so soma and rbnx CAN'T drift on FSM semantics. Omitted Driver is the
 // canonical shared selection. Only an exact legacy manifest may use a current
 // shared runtime Driver; a provider without exactly one Driver fails startup.
+//
+// A skill without `start` has no process. Soma registers its CAPABILITY.md,
+// sends its heartbeats and unregisters it on exit.
 
 use crate::deployment::{Deployment, PackageKind, PackageLaunchTarget};
 use crate::report::{PackageStartupCheck, PackageStartupStatus, StartupReport};
 use anyhow::{Context, Result};
 use robonix_atlas::client::AtlasClient;
+use robonix_atlas::pb::{LifecycleState, RegisterRequest};
 use robonix_cli::launch::{
     CMD_ACTIVATE, CMD_INIT, PackageRuntimeRecord, call_driver_cmd, resolve_runtime_driver_contract,
     shutdown_package_runtime, snapshot_provider_ids, terminate_process_group,
@@ -63,6 +67,9 @@ use tokio::task::JoinHandle;
 /// deployment-tooling problem, not a soma runtime knob.
 const RBNX_BIN: &str = "rbnx";
 
+/// Atlas terminates a provider after 90 s without a heartbeat.
+const MANUAL_SKILL_HEARTBEAT: Duration = Duration::from_secs(20);
+
 pub struct PackageLauncher {
     manager: Arc<ProcessManager>,
     atlas_endpoint: String,
@@ -74,6 +81,8 @@ pub struct PackageLauncher {
     tasks: Vec<JoinHandle<()>>,
     /// Runtime records for `rbnx start -p` wrappers spawned directly by Soma.
     children: Vec<PackageRuntimeRecord>,
+    /// Skills without a process, registered by Soma itself.
+    manual_skills: Vec<String>,
 }
 
 impl PackageLauncher {
@@ -91,6 +100,7 @@ impl PackageLauncher {
             log_dir,
             tasks: Vec::new(),
             children: Vec::new(),
+            manual_skills: Vec::new(),
         })
     }
 
@@ -170,6 +180,22 @@ impl PackageLauncher {
         // url-remote package didn't get cloned.
         if !target.package_manifest_path.is_file() {
             return PackageStartupStatus::MissingManifest;
+        }
+
+        if target.kind == PackageKind::Skill
+            && let Some(namespace) =
+                robonix_cli::manifest::load_from_path(&target.package_manifest_path)
+                    .ok()
+                    .and_then(|manifest| manifest.manual_skill_namespace())
+        {
+            let command = "CAPABILITY.md (no process)".to_string();
+            return match self.register_manual_skill(target, namespace, atlas).await {
+                Ok(()) => PackageStartupStatus::Spawned { command },
+                Err(error) => PackageStartupStatus::SpawnFailed {
+                    command,
+                    error: format!("{error:#}"),
+                },
+            };
         }
 
         let command = self.command_line(target);
@@ -353,6 +379,52 @@ impl PackageLauncher {
         PackageStartupStatus::Spawned { command }
     }
 
+    /// Register a skill that is only a manual and scripts. It has no Driver to
+    /// initialize, so it goes straight to the INACTIVE state skills boot into.
+    async fn register_manual_skill(
+        &mut self,
+        target: &PackageLaunchTarget,
+        namespace: String,
+        atlas: &mut AtlasClient,
+    ) -> Result<()> {
+        let id = target.name.clone();
+        let path = target.package_dir.join("CAPABILITY.md");
+        let manual =
+            std::fs::read_to_string(&path).with_context(|| format!("read {}", path.display()))?;
+        anyhow::ensure!(!manual.trim().is_empty(), "{} is empty", path.display());
+        // Atlas lets a same-kind registration replace a live provider.
+        anyhow::ensure!(
+            !snapshot_provider_ids(atlas).await?.contains_key(&id),
+            "skill '{id}' is already registered"
+        );
+        atlas
+            .inner()
+            .register_skill(RegisterRequest {
+                id: id.clone(),
+                namespace,
+                capability_md_path: path.display().to_string(),
+                capability_md: manual,
+            })
+            .await
+            .with_context(|| format!("register skill '{id}'"))?;
+        self.manual_skills.push(id.clone());
+        atlas
+            .set_lifecycle_state(&id, LifecycleState::StateInactive, "")
+            .await?;
+        info!("skill/{id}: registered {}", path.display());
+
+        let mut atlas = atlas.clone();
+        self.tasks.push(tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(MANUAL_SKILL_HEARTBEAT).await;
+                if let Err(error) = atlas.heartbeat(&id).await {
+                    warn!("heartbeat for skill '{id}': {error:#}");
+                }
+            }
+        }));
+        Ok(())
+    }
+
     /// Spawn one `rbnx start -p <pkg> [--manifest <m>]` child and
     /// pipe its stdout/stderr into scribe. Returns the child PID
     /// and handle so the caller can detect early exit (child exits
@@ -493,6 +565,14 @@ impl PackageLauncher {
         for task in self.tasks.drain(..) {
             task.abort();
         }
+        if !self.manual_skills.is_empty() {
+            let mut atlas = AtlasClient::connect(&provider_atlas).await?;
+            for id in self.manual_skills.drain(..) {
+                if let Err(error) = atlas.unregister(&id).await {
+                    warn!("unregister skill '{id}': {error:#}");
+                }
+            }
+        }
         Ok(())
     }
 
@@ -577,6 +657,69 @@ mod tests {
                 .expect("launcher");
 
         assert_eq!(launcher.provider_soma_endpoint(), "127.0.0.1:50091");
+    }
+
+    #[tokio::test]
+    async fn skill_without_a_process_stays_registered_until_shutdown() {
+        use robonix_atlas::pb::{Transport, atlas_server::AtlasServer};
+        use robonix_atlas::service::{AtlasRegistry, AtlasService};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = listener.local_addr().unwrap().to_string();
+        let service = AtlasService::new(Arc::new(AtlasRegistry::default()));
+        tokio::spawn(
+            tonic::transport::Server::builder()
+                .add_service(AtlasServer::new(service))
+                .serve_with_incoming(tokio_stream::wrappers::TcpListenerStream::new(listener)),
+        );
+        let mut atlas = AtlasClient::connect(&endpoint).await.unwrap();
+
+        let tmp = tempfile::tempdir().unwrap();
+        let package_manifest_path = tmp.path().join("package_manifest.yaml");
+        std::fs::write(
+            &package_manifest_path,
+            "manifestVersion: 1\npackage: {name: robonix.skill.code_tools, version: 0.1.0, \
+             description: d, license: MulanPSL-2.0}\ncapabilities: []\n",
+        )
+        .unwrap();
+        let target = PackageLaunchTarget {
+            kind: PackageKind::Skill,
+            name: "tools".into(),
+            package_dir: tmp.path().into(),
+            package_manifest_path,
+            manifest_override: None,
+            config: serde_yaml::Value::Null,
+        };
+        let mut launcher =
+            PackageLauncher::new(tmp.path().join("logs"), &endpoint, "127.0.0.1:50091").unwrap();
+
+        let failure = |status| match status {
+            PackageStartupStatus::SpawnFailed { error, .. } => error,
+            other => panic!("expected a failure, got {other:?}"),
+        };
+        let error = failure(launcher.bring_up_one(&target, &mut atlas).await);
+        assert!(error.contains("CAPABILITY.md"), "{error}");
+
+        std::fs::write(tmp.path().join("CAPABILITY.md"), "# Tools").unwrap();
+        let status = launcher.bring_up_one(&target, &mut atlas).await;
+        assert!(
+            matches!(status, PackageStartupStatus::Spawned { .. }),
+            "{status:?}"
+        );
+        let skills = atlas
+            .query_capabilities("tools", "", Transport::Unspecified)
+            .await
+            .unwrap();
+        assert_eq!(skills.len(), 1);
+        assert_eq!(skills[0].namespace, "robonix/skill/code_tools");
+        assert_eq!(skills[0].capability_md, "# Tools");
+        assert_eq!(skills[0].state, LifecycleState::StateInactive as i32);
+
+        let error = failure(launcher.bring_up_one(&target, &mut atlas).await);
+        assert!(error.contains("already registered"), "{error}");
+
+        launcher.stop_all().await.unwrap();
+        assert!(snapshot_provider_ids(&mut atlas).await.unwrap().is_empty());
     }
 
     #[tokio::test]

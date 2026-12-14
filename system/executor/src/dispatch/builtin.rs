@@ -324,6 +324,15 @@ fn render_provider_doc(provider: &atlas_pb::CapabilityProvider) -> String {
     let mut doc = String::new();
     let manual = provider.capability_md.trim();
     if !manual.is_empty() {
+        // A manual may refer to scripts beside it. Its path means nothing here
+        // if the provider runs in a container or on another host.
+        let path = Path::new(&provider.capability_md_path);
+        if path.is_absolute()
+            && path.is_file()
+            && let Some(dir) = path.parent()
+        {
+            doc.push_str(&format!("Directory of this manual: {}\n\n", dir.display()));
+        }
         doc.push_str(manual);
         doc.push('\n');
     }
@@ -1010,6 +1019,25 @@ mod tests {
         let doc = render_provider_doc(&provider);
         assert!(doc.contains("robonix/service/memory/hybrid_search"));
         assert!(doc.contains("Request JSON: {...}"));
+    }
+
+    #[test]
+    fn provider_doc_gives_the_manual_directory_only_when_it_is_local() {
+        let dir = std::env::temp_dir().join(format!("rbnx-doc-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("CAPABILITY.md");
+        std::fs::write(&path, "# Tools").unwrap();
+        let provider = atlas_pb::CapabilityProvider {
+            capability_md: "# Tools".into(),
+            capability_md_path: path.display().to_string(),
+            ..Default::default()
+        };
+        assert_eq!(
+            render_provider_doc(&provider),
+            format!("Directory of this manual: {}\n\n# Tools\n", dir.display())
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(render_provider_doc(&provider), "# Tools\n");
     }
 
     #[test]

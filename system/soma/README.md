@@ -65,6 +65,10 @@ names must be non-empty, whitespace-normalized, and unique across primitive,
 service, and skill sections. If the expected id is already live in Atlas,
 startup fails rather than taking over the existing provider.
 
+A skill package without `start` has no process. Soma registers its
+`CAPABILITY.md` under the entry's `name`, sends its heartbeats and unregisters
+it on shutdown. It has no Driver, stays `INACTIVE` and ignores entry `config`.
+
 Driver omission canonically selects `robonix/lifecycle/driver`. Soma verifies
 the provider's runtime declaration, delivers entry `config` through
 Driver(CMD_INIT), and activates primitives (skills remain inactive until first

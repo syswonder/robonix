@@ -732,6 +732,17 @@ impl Manifest {
             .unwrap_or(SHARED_LIFECYCLE_DRIVER_CONTRACT))
     }
 
+    /// Namespace of a skill that is only a `CAPABILITY.md` and its scripts.
+    ///
+    /// Such a package has no `start` and declares no capability, so no process
+    /// states its namespace: `robonix.skill.code_tools` is
+    /// `robonix/skill/code_tools`. Returns `None` for every other package.
+    pub fn manual_skill_namespace(&self) -> Option<String> {
+        let name = self.package.name.strip_prefix("robonix.skill.")?;
+        (!name.is_empty() && self.start.trim().is_empty() && self.capabilities.is_empty())
+            .then(|| format!("robonix/skill/{}", name.replace('.', "/")))
+    }
+
     pub fn validate_and_summarize(&self) -> Result<PackageSummary> {
         if self.manifest_version == 0 {
             anyhow::bail!("Invalid 'manifestVersion': must be >= 1");
@@ -748,8 +759,9 @@ impl Manifest {
             }
         }
         // `build` remains optional — packages that ship pre-built binaries
-        // can omit it. `start` is required for `rbnx start` to do anything.
-        if self.start.trim().is_empty() {
+        // can omit it. `start` is required unless the package is a skill with
+        // nothing to run.
+        if self.start.trim().is_empty() && self.manual_skill_namespace().is_none() {
             anyhow::bail!(
                 "manifest.start is required (shell string, run at package root). \
                  If migrating from the legacy spec with `nodes: [...]`, either \
@@ -930,6 +942,26 @@ mod tests {
             }
         }
         load_transport_manifest("  - {name: test/contract, transport: mcp}", None).unwrap();
+    }
+
+    #[test]
+    fn only_a_skill_without_capabilities_may_omit_start() {
+        let mut manifest =
+            load_transport_manifest("  - {name: test/contract, transport: grpc}", Some("rpc"))
+                .unwrap();
+        manifest.start.clear();
+        manifest.package.name = "robonix.skill.acme.inspect".into();
+        assert!(manifest.validate_and_summarize().is_err());
+
+        manifest.capabilities.clear();
+        manifest.validate_and_summarize().unwrap();
+        assert_eq!(
+            manifest.manual_skill_namespace().as_deref(),
+            Some("robonix/skill/acme/inspect")
+        );
+
+        manifest.package.name = "robonix.service.inspect".into();
+        assert!(manifest.validate_and_summarize().is_err());
     }
 
     #[test]

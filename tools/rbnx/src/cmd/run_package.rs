@@ -680,6 +680,11 @@ pub async fn execute_start(
     let detected = manifest::detect_and_load(&package_root, manifest_override)?;
     let manifest = &detected.manifest;
     manifest.validate_and_summarize()?;
+    anyhow::ensure!(
+        !manifest.start.trim().is_empty(),
+        "package '{}' has no process to start; `rbnx boot` registers its CAPABILITY.md",
+        manifest.package.name
+    );
 
     let endpoint = registry_endpoint
         .map(String::from)

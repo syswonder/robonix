@@ -237,6 +237,14 @@ when selected, and the configuration source.
 - `ROBONIX_CHAT_VOICE_TTS` — set to `0`, `false`, `no`, or `off` to skip
   spoken replies.
 
+A skill that is only a manual and scripts needs no process. Put `CAPABILITY.md`
+beside `package_manifest.yaml`, leave out `start` and keep `capabilities: []`.
+List the package under `skill` in `robonix_manifest.yaml` as usual. Soma
+registers the manual during `rbnx boot` and removes it on shutdown. The entry's
+`name` is the provider id, and the namespace follows `package.name`:
+`robonix.skill.code_tools` is `robonix/skill/code_tools`. `rbnx start` rejects
+such a package because it has nothing to run.
+
 Package instance settings belong in the deployment manifest's nested
 `config:` mapping. `rbnx boot` serializes that mapping and sends it to the
 provider through `Driver(CMD_INIT)`; it does not create a second package

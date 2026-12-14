@@ -188,7 +188,8 @@ Under `robonix/system/executor/builtin/`:
   `write_file` writes `step.py`, run `python3 step.py` from the same directory.
 - `read_capability_doc`: read a registered provider's documentation so Pilot can
   inspect the abstract interface before use. Args: `provider_id` (required).
-  Returns the provider's `CAPABILITY.md` when it registered one, followed by the
+  Returns the provider's `CAPABILITY.md` when it registered one, preceded by the
+  manual's directory if it exists on this host, and followed by the
   full description of each capability it offers. The planning catalog prints
   only the opening paragraph of a description, so this is where the rest of a
   long one is read; serving descriptions as well as the manual means providers
