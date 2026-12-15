@@ -1,7 +1,16 @@
+# MoveJoints, MovePose and ExecuteTrajectory share these submission rules:
+# Require a nonempty request_id and finite speed_scale in (0, 1].
+# Before dispatch, require a finite Unix deadline in the next 300 seconds
+# and check any nonempty instance and configuration revision preconditions.
+# Reject a mismatch. Identical retries return the retained run; reject
+# changed parameters for a retained ID. Never dispatch an expired retry.
+# Acceptance does not establish arrival.
+#
 # Set exactly one of run_id or request_id. Lookup is read-only.
 # Clients generate unique request IDs. Providers issue unique run IDs.
 # Neither ID may be recycled across instances or operation families.
-# Retain active runs and keep their results through the request deadline.
+# Retain active runs. Keep results until the later of the dispatch
+# deadline and 60 seconds after completion.
 # After that, expired records may return known=false. Reject new work
 # when capacity is full rather than evicting unexpired requests.
 # known=false or INDETERMINATE is not permission to replay a command.

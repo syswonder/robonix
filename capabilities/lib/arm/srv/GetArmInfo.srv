@@ -1,5 +1,6 @@
 # Change instance_id on restart and configuration_revision when the frame,
-# joint set, limits or motion configuration changes. Names are unique.
+# joint set, limits or motion configuration changes.
+# Joint names must be unique within this arm.
 # Limits follow joint_names; an empty pair of arrays means unavailable.
 # Advertise only supported operations by leaf name (e.g. move_joints).
 # Each motion operation includes its matching status and cancel endpoints.

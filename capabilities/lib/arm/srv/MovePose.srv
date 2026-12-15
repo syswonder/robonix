@@ -2,13 +2,7 @@
 # Require finite x, y, z coordinates in metres and a unit xyzw quaternion. Reject
 # unsupported frames and path types; never substitute CONTROLLER_PTP
 # for CARTESIAN_LINEAR. A pose target does not fix a joint configuration.
-# Use a nonempty request_id. Identical retries return the same run;
-# reject changed parameters for an existing ID. Before dispatch, check
-# the Unix deadline and any nonempty instance and revision preconditions.
-# Never dispatch an expired retry, even if its record is gone. Reject
-# a mismatched instance or configuration revision before moving.
-# speed_scale is finite in (0, 1]. Acceptance does not establish arrival.
-# See Status for state and outcome semantics.
+# Follow the submission, retry and completion rules in MotionStatus.
 string request_id
 float64 deadline_unix_s
 string expected_instance_id

@@ -2,7 +2,7 @@
 id = "robonix/primitive/camera/capture"
 version = "1"
 kind = "primitive"
-idl = "camera_capture/srv/Capture.srv"
+idl = "camera/srv/Capture.srv"
 description = "Acquire a calibrated color image with optional registered depth from the same capture."
 
 [mode]

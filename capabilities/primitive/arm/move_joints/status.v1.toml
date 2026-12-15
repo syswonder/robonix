@@ -2,7 +2,7 @@
 id = "robonix/primitive/arm/move_joints/status"
 version = "1"
 kind = "primitive"
-idl = "arm_control/srv/Status.srv"
+idl = "arm/srv/MotionStatus.srv"
 description = "Look up a move_joints request or run without advancing execution."
 
 [mode]

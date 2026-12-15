@@ -2,7 +2,7 @@
 id = "robonix/primitive/arm/get_state"
 version = "1"
 kind = "primitive"
-idl = "arm_control/srv/State.srv"
+idl = "arm/srv/GetArmState.srv"
 description = "Read one measured arm state, including acquisition time and pose validity."
 
 [mode]

@@ -2,7 +2,7 @@
 id = "robonix/primitive/arm/stop"
 version = "1"
 kind = "primitive"
-idl = "arm_control/srv/Stop.srv"
+idl = "arm/srv/Stop.srv"
 description = "Stop arm motion and report standstill and queue clearance separately."
 
 [mode]

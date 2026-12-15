@@ -1,0 +1,21 @@
+# Capture a rectified color image with optional registered depth.
+# Return ok=false if any requested modality is unavailable. For RGB only,
+# leave images.depth empty and set depth_valid=false.
+bool require_depth
+---
+bool ok
+string message
+# The sensor and sample IDs identify the acquisition. Change the revision
+# when the image mode, calibration or rectification changes.
+string sensor_id
+string sample_id
+string calibration_revision
+# Both images use the color optical frame and the same Unix acquisition
+# stamp. Include clock uncertainty and any depth skew in the time bound.
+# Use rgb8, bgr8 or mono8 for color. Registered depth contains axial
+# distances in 32FC1 metres (nonfinite or nonpositive means invalid).
+camera/RGBD images
+bool depth_valid
+sensor_msgs/CameraInfo camera_info # Same header and dimensions as color.
+float64 timestamp_uncertainty_s
+float64 age_s # Sample age in seconds when the provider returned it.

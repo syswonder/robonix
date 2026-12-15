@@ -2,7 +2,7 @@
 id = "robonix/primitive/arm/info"
 version = "1"
 kind = "primitive"
-idl = "arm_control/srv/Info.srv"
+idl = "arm/srv/GetArmInfo.srv"
 description = "Report arm frames, joint limits, supported operations and control configuration."
 
 [mode]

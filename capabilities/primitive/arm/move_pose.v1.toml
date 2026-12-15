@@ -2,7 +2,7 @@
 id = "robonix/primitive/arm/move_pose"
 version = "1"
 kind = "primitive"
-idl = "arm_control/srv/MovePose.srv"
+idl = "arm/srv/MovePose.srv"
 description = "Submit a Cartesian target with a specified path type and return a run ID for completion checks."
 
 [mode]
