@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: MulanPSL-2.0
+[contract]
+id = "robonix/primitive/chassis/gait_in"
+version = "2"
+kind = "primitive"
+idl = "common_interfaces/std_msgs/msg/String.msg"
+description = "Request flat or stairs while stopped. Only fresh chassis status can confirm the switch."
+llm_callable = false
+
+[mode]
+type = "topic_in"

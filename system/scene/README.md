@@ -1000,7 +1000,7 @@ its same-route gait intervals, and displays readiness, task and gait feedback. A
 identity change invalidates previews. Cancellation remains pending until the navigation
 service reports a terminal state.
 
-Deployments may set `outdoor_navigation.chassis_script_path` to their local chassis control script. The outdoor Details panel exposes usage-mode and gait selectors and a separate stand button. Changing a selector invokes the script immediately; posture buttons stand or crouch. Page loads and service startup send no posture or gait commands. The script must accept `--mode 0|1`, `--gait flat|stairs`, `--stand`, or `--crouch`, plus `--timeout 8`, and return zero only after chassis feedback confirms the requested state. Active navigation tasks block these manual controls.
+Set `outdoor_navigation.chassis_provider_id` to the selected chassis primitive for manual controls. Details shows only supported actions with fresh feedback. Navigation and heading calibration exclude manual requests. The primitive verifies each operation; a timeout is not a confirmation.
 
 
 The navigation service stops before gait changes and waits for fresh confirmation;

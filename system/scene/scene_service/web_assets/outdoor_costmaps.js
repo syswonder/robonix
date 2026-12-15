@@ -22,7 +22,7 @@ window.createOutdoorCostmaps = function(container, tr, svgNode) {
     label.append(input,document.createTextNode(tr(key+'Layer')));controls.append(label);
   });
   function button(text,action){const b=document.createElement('button');b.textContent=text;b.onclick=action;controls.append(b);return b;}
-  const locate=button(tr('locateLynx'),()=>{follow=true;view.width=24;draw();});
+  const locate=button(tr('locateRobot'),()=>{follow=true;view.width=24;draw();});
   button(tr('wholeMap'),fit);
   const interaction=document.createElement('span');controls.append(interaction);
   const status=document.createElement('div');status.className='od-cost-status';status.setAttribute('role','status');

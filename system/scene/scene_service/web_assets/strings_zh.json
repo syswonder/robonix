@@ -328,7 +328,7 @@
   "outdoor.overlayCostmap": "叠加代价地图",
   "outdoor.globalLayer": "全局 · 紫色",
   "outdoor.localLayer": "局部 · 青色",
-  "outdoor.locateLynx": "定位山猫",
+  "outdoor.locateRobot": "定位机器人",
   "outdoor.wholeMap": "全图",
   "outdoor.following": "跟随中",
   "outdoor.freeBrowse": "自由浏览",

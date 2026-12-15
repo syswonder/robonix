@@ -40,9 +40,9 @@ def test_manual_chassis_control_requires_post_and_preserves_feedback():
         assert client.get('/outdoor').status_code == 200
         assert client.get('/api/outdoor/chassis').status_code == 405
         control.assert_not_called()
-        response = client.post('/api/outdoor/chassis', json={"action": "mode", "value": 0})
+        response = client.post('/api/outdoor/chassis', json={"action": "mode", "value": "regular"})
         assert response.status_code == 200
-        control.assert_called_once_with({"action": "mode", "value": 0})
+        control.assert_called_once_with({"action": "mode", "value": "regular"})
         control.return_value = {"ok": False, "detail": "no chassis feedback"}
         response = client.post('/api/outdoor/chassis', json={"action": "stand"})
         assert response.status_code == 409

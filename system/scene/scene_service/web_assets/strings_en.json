@@ -328,7 +328,7 @@
   "outdoor.overlayCostmap": "Overlaid costmaps",
   "outdoor.globalLayer": "Global · purple",
   "outdoor.localLayer": "Local · cyan",
-  "outdoor.locateLynx": "Locate Lynx",
+  "outdoor.locateRobot": "Locate robot",
   "outdoor.wholeMap": "Fit map",
   "outdoor.following": "Following",
   "outdoor.freeBrowse": "Free view",
