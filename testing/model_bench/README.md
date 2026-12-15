@@ -1,4 +1,5 @@
 <!-- SPDX-License-Identifier: MulanPSL-2.0 -->
+
 # Pilot model microbench
 
 Runs language models as Robonix's planner on a running Robonix whose world is mocked. Atlas, Executor, Pilot and Soma run as deployed (`rbnx boot`); Pilot plans with the model under test; Executor runs the plans; the world's providers answer from a fixed office floor. Executed calls are checked by program, and Pilot's answer is judged by a fixed judge model. Following SkVM (SOSP '26, arXiv 2604.03088), cases are grouped by capability (`dim`) and level, so a model gets a profile rather than a single number.
@@ -7,16 +8,16 @@ This directory holds the bench only. A result file records each case's calls, an
 
 ## Pieces
 
-| Path | Role |
-|---|---|
-| `world/make_deploy.py` | Writes the deployment: Atlas, Soma (the Webots TIAGo's `soma.yaml`), Executor, Pilot with its VLM pointed at the proxy, and one mock package per provider |
-| `world/mock_provider.py` | One provider, booted by `rbnx boot` like any package. It registers the contracts the Webots deployment had for it (`fixtures/catalog.json`: same ids, argument schemas and descriptions) and answers from the world. Every call is logged with its arguments and when it ran |
-| `world/scene.py`, `fixtures/scene.yaml` | The office floor (open office, meeting room, pantry; 22 objects, several of each class; `on_top_of`, `under`, `near`), answered in Scene's shapes (`list_objects`, `find`, `list_regions`, `list_relations`, `goal_near`, `goal_region`, ...) |
-| `proxy.py` | Pilot's VLM endpoint. Forwards each request, streamed, to the model under test; records the `response_format` Pilot sent, the status, the latency, whether the reply was empty, the token usage and whether it was Pilot's corrective retry |
-| `bench.py` | Gives each case to Pilot with `rbnx ask`, then checks executed calls from its events, the world's call log and the proxy's record |
-| `judge.py` | Judges Pilot's final answers against each case's assertions |
-| `bundle.py`, `provenance.py`, `runlog.py` | Scrub submission archives, record source/serving facts, and retain run logs |
-| `cases.yaml` | The cases and the judge's instructions |
+| Path                                      | Role                                                                                                                                                                                                                                                                         |
+| ----------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `world/make_deploy.py`                    | Writes the deployment: Atlas, Soma (the Webots TIAGo's `soma.yaml`), Executor, Pilot with its VLM pointed at the proxy, and one mock package per provider                                                                                                                    |
+| `world/mock_provider.py`                  | One provider, booted by `rbnx boot` like any package. It registers the contracts the Webots deployment had for it (`fixtures/catalog.json`: same ids, argument schemas and descriptions) and answers from the world. Every call is logged with its arguments and when it ran |
+| `world/scene.py`, `fixtures/scene.yaml`   | The office floor (open office, meeting room, pantry; 22 objects, several of each class; `on_top_of`, `under`, `near`), answered in Scene's shapes (`list_objects`, `find`, `list_regions`, `list_relations`, `goal_near`, `goal_region`, ...)                                |
+| `proxy.py`                                | Pilot's VLM endpoint. Forwards each request, streamed, to the model under test; records the `response_format` Pilot sent, the status, the latency, whether the reply was empty, the token usage and whether it was Pilot's corrective retry                                  |
+| `bench.py`                                | Gives each case to Pilot with `rbnx ask`, then checks executed calls from its events, the world's call log and the proxy's record                                                                                                                                            |
+| `judge.py`                                | Judges Pilot's final answers against each case's assertions                                                                                                                                                                                                                  |
+| `bundle.py`, `provenance.py`, `runlog.py` | Scrub submission archives, record source/serving facts, and retain run logs                                                                                                                                                                                                  |
+| `cases.yaml`                              | The cases and the judge's instructions                                                                                                                                                                                                                                       |
 
 The camera returns the case's image: COCO val2017, fetched at run time into `.images/` and not redistributed. The world can inject a failure into any contract, make navigation take a while, and send a second instruction into the same session while the first task runs (`rbnx ask --session`).
 
@@ -26,14 +27,14 @@ A case passes when Pilot gave a non-whitespace final answer, did not report the 
 
 `expect` is checked against plan leaves matched to the mock providers' execution log, ordered by their actual start times. Each mock response carries an opaque `_bench_execution_id`; an injected failure includes the same identifier in its error. The executor's leaf result links that invocation to its plan call, so Pilot's own context reads cannot be mistaken for planned executions. Executor builtin leaf results establish an attempt without mock-provider timing; they cannot satisfy ordering or overlap checks. Unexecuted plan leaves do not count. Provider calls that returned an error still count as attempts, so failure-handling cases can check them. Each submitted turn must reach Pilot's final-text event, including a turn with an empty answer.
 
-| Key | Holds when |
-|---|---|
-| `calls`, `no_calls`, `no_calls_at_all` | each listed contract ran (a list entry: any one of them), none of these ran, nothing ran |
-| `count`, `at_least`, `at_most` | how many times a contract ran |
-| `orders` | these contracts started in this order; others may come between |
-| `overlap` | these calls ran side by side in the world (their run times overlap) |
-| `args`, `args_seq`, `args_not` | some call, the i-th call, no call of a contract has these argument values (`approx` with `tol`, `contains`, `one_of`, or exact) |
-| `answered` | Pilot gave a final answer (required for every case) |
+| Key                                    | Holds when                                                                                                                      |
+| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `calls`, `no_calls`, `no_calls_at_all` | each listed contract ran (a list entry: any one of them), none of these ran, nothing ran                                        |
+| `count`, `at_least`, `at_most`         | how many times a contract ran                                                                                                   |
+| `orders`                               | these contracts started in this order; others may come between                                                                  |
+| `overlap`                              | these calls ran side by side in the world (their run times overlap)                                                             |
+| `args`, `args_seq`, `args_not`         | some call, the i-th call, no call of a contract has these argument values (`approx` with `tol`, `contains`, `one_of`, or exact) |
+| `answered`                             | Pilot gave a final answer (required for every case)                                                                             |
 
 `judge` covers what the answer says, which no keyword list checks reliably. As in tau2-bench's `nl_assertions`, the case gives the ground truth (`facts`: what the scene, the camera frame or an injected failure really was) and yes/no statements about the answer (`assert`). `judge.py` asks a fixed judge model, at temperature 0, to decide each statement from the task, the facts and Pilot's answer. The judge model is recorded with the results.
 
@@ -98,14 +99,14 @@ submission.zip
 
 Each result's `meta.provenance` contains:
 
-| Field | Meaning |
-|---|---|
-| `robonix.commit`, `robonix.dirty` | Full source SHA and whether the checkout has changes |
-| `bench.commit`, `bench.dirty`, `bench.cases_commit`, `bench.cases_dirty` | Last commits affecting the bench/cases and their working-tree status |
-| `board.id`, `board.cases_sha256` | Board identity and the exact cases file hash |
+| Field                                                                      | Meaning                                                                                                               |
+| -------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| `robonix.commit`, `robonix.dirty`                                          | Full source SHA and whether the checkout has changes                                                                  |
+| `bench.commit`, `bench.dirty`, `bench.cases_commit`, `bench.cases_dirty`   | Last commits affecting the bench/cases and their working-tree status                                                  |
+| `board.id`, `board.cases_sha256`                                           | Board identity and the exact cases file hash                                                                          |
 | `judge_model`, `planner.model`, `planner.endpoint_kind`, `planner.serving` | Declared judge (updated by `judge.py`), planner id, endpoint kind and supplied serving facts; no endpoint URL or host |
-| `system`, `versions` | OS, kernel, Python, rbnx/runtime versions and binary SHA256 identities; unsupported version probes are `null` |
-| `start`, `end`, `command`, `run_id`, `previous_runs` | Unix timestamps, scrubbed argv, log identity and provenance retained across resumed runs |
+| `system`, `versions`                                                       | OS, kernel, Python, rbnx/runtime versions and binary SHA256 identities; unsupported version probes are `null`         |
+| `start`, `end`, `command`, `run_id`, `previous_runs`                       | Unix timestamps, scrubbed argv, log identity and provenance retained across resumed runs                              |
 
 Serving facts describe the model server, independently of the bench machine:
 

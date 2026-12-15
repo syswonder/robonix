@@ -2,15 +2,9 @@
 
 # Piper health primitive
 
-This package exposes `robonix/primitive/health/state` and
-`robonix/primitive/health/stream` for the static Piper Vitals demo. It reports
-deterministic values for the body, arm, six joints, and parallel gripper
-actuator declared in `examples/piper_vitals/soma.yaml`. The deployment-level
-`health_demo.py` command can inject selected actuator faults at runtime.
+This package exposes `robonix/primitive/health/state` and `robonix/primitive/health/stream` for the static Piper Vitals demo. It reports deterministic values for the body, arm, six joints, and parallel gripper actuator declared in `examples/piper_vitals/soma.yaml`. The deployment-level `health_demo.py` command can inject selected actuator faults at runtime.
 
-The data is not read from physical hardware. `scenario: normal` is the stable
-entry point for future fault profiles; unsupported values fail lifecycle
-initialization instead of silently returning healthy data.
+The data is not read from physical hardware. `scenario: normal` is the stable entry point for future fault profiles; unsupported values fail lifecycle initialization instead of silently returning healthy data.
 
 Configuration:
 
@@ -22,9 +16,7 @@ config:
   control_file: ../../.runtime/piper_health.json
 ```
 
-The control file accepts `mode: normal`, or `mode: fault` with targets from
-`joint_1` through `joint_6` and `gripper`. The helper writes it atomically; a
-missing file means normal health.
+The control file accepts `mode: normal`, or `mode: fault` with targets from `joint_1` through `joint_6` and `gripper`. The helper writes it atomically; a missing file means normal health.
 
 Build and test from the deployment directory:
 

@@ -24,10 +24,10 @@ Audio driver -- Robonix primitive layer, automatically scans ALSA devices, provi
 
 ## gRPC Interfaces
 
-| Service | RPC | Mode | Contract ID | Data Flow |
-|---------|-----|------|-------------|-----------|
-| PrmAudioMic | Stream | Server-stream | `robonix/primitive/audio/mic` | Microphone -> Caller |
-| PrmAudioSpeaker | Stream | Client-stream | `robonix/primitive/audio/speaker` | Caller -> Speaker |
+| Service         | RPC    | Mode          | Contract ID                       | Data Flow            |
+| --------------- | ------ | ------------- | --------------------------------- | -------------------- |
+| PrmAudioMic     | Stream | Server-stream | `robonix/primitive/audio/mic`     | Microphone -> Caller |
+| PrmAudioSpeaker | Stream | Client-stream | `robonix/primitive/audio/speaker` | Caller -> Speaker    |
 
 ## Directory Structure
 
@@ -56,9 +56,7 @@ audio_driver/
 bash scripts/build.sh
 ```
 
-This creates `rbnx-build/venv`, installs dependencies, runs `rbnx codegen`
-with that interpreter, and verifies the generated imports. The host still
-needs `arecord` and `aplay` from `alsa-utils`.
+This creates `rbnx-build/venv`, installs dependencies, runs `rbnx codegen` with that interpreter, and verifies the generated imports. The host still needs `arecord` and `aplay` from `alsa-utils`.
 
 ### 2. Start the Driver
 
@@ -74,22 +72,22 @@ rbnx run com.robonix.example.audio_driver
 
 ## Environment Variables
 
-| Variable | Default | Description |
-|----------|---------|-------------|
-| `AUDIO_MIC_DEVICE` | Auto-detect | Microphone ALSA device (e.g. `hw:1,0`) |
-| `AUDIO_MIC_SAMPLE_RATE` | `16000` | Capture sample rate (Hz) |
-| `AUDIO_MIC_CHANNELS` | `1` | Capture channel count |
-| `AUDIO_MIC_BITS` | `16` | Capture bit depth |
-| `AUDIO_MIC_CHUNK_MS` | `100` | Chunk duration per read (milliseconds) |
-| `AUDIO_MIC_PORT` | `0` (auto-assign) | Mic gRPC port |
-| `AUDIO_SPEAKER_DEVICE` | Auto-detect | Speaker ALSA device |
-| `AUDIO_SPEAKER_SAMPLE_RATE` | `24000` | Playback sample rate (Hz) |
-| `AUDIO_SPEAKER_CHANNELS` | `1` | Playback channel count |
-| `AUDIO_SPEAKER_BITS` | `16` | Playback bit depth |
-| `AUDIO_SPEAKER_PORT` | `0` (auto-assign) | Speaker gRPC port |
-| `AUDIO_DRIVER_STANDALONE` | — | Set to `1` to skip Atlas registration |
-| `ROBONIX_ATLAS` | `localhost:50051` | Atlas control plane address |
-| `ROBONIX_NODE_ID` | `com.robonix.primitive.audio` | Atlas node ID |
+| Variable                    | Default                       | Description                            |
+| --------------------------- | ----------------------------- | -------------------------------------- |
+| `AUDIO_MIC_DEVICE`          | Auto-detect                   | Microphone ALSA device (e.g. `hw:1,0`) |
+| `AUDIO_MIC_SAMPLE_RATE`     | `16000`                       | Capture sample rate (Hz)               |
+| `AUDIO_MIC_CHANNELS`        | `1`                           | Capture channel count                  |
+| `AUDIO_MIC_BITS`            | `16`                          | Capture bit depth                      |
+| `AUDIO_MIC_CHUNK_MS`        | `100`                         | Chunk duration per read (milliseconds) |
+| `AUDIO_MIC_PORT`            | `0` (auto-assign)             | Mic gRPC port                          |
+| `AUDIO_SPEAKER_DEVICE`      | Auto-detect                   | Speaker ALSA device                    |
+| `AUDIO_SPEAKER_SAMPLE_RATE` | `24000`                       | Playback sample rate (Hz)              |
+| `AUDIO_SPEAKER_CHANNELS`    | `1`                           | Playback channel count                 |
+| `AUDIO_SPEAKER_BITS`        | `16`                          | Playback bit depth                     |
+| `AUDIO_SPEAKER_PORT`        | `0` (auto-assign)             | Speaker gRPC port                      |
+| `AUDIO_DRIVER_STANDALONE`   | —                             | Set to `1` to skip Atlas registration  |
+| `ROBONIX_ATLAS`             | `localhost:50051`             | Atlas control plane address            |
+| `ROBONIX_NODE_ID`           | `com.robonix.primitive.audio` | Atlas node ID                          |
 
 ## Automatic Device Discovery
 
@@ -123,6 +121,7 @@ register_driver(RespeakerDriver())
 ```
 
 Built-in drivers:
+
 - **DefaultAlsaDriver** -- Accepts all standard ALSA devices (registered by default)
 
 ## Module Descriptions
@@ -167,19 +166,17 @@ Startup sequence (following the tiago_bridge pattern):
 
 When creating a new primitive driver, copy this package and modify:
 
-| Replace | This Package | Your Package |
-|---------|-------------|-------------|
-| Proto message types | AudioConfig, AudioChunk | Your hardware data types |
-| gRPC services | PrmAudioMic, PrmAudioSpeaker | Your device interfaces |
-| Contract IDs | robonix/primitive/audio/* | robonix/primitive/your_device/* |
-| Scanning tools | arecord -l / aplay -l | Your device discovery method |
-| Driver classes | MicDriver, SpeakerDriver | Your device drivers |
-| Environment variable prefix | AUDIO_ | Your device prefix |
-| Manifest node ID | com.robonix.primitive.audio | com.robonix.primitive.your_device |
+| Replace                     | This Package                 | Your Package                      |
+| --------------------------- | ---------------------------- | --------------------------------- |
+| Proto message types         | AudioConfig, AudioChunk      | Your hardware data types          |
+| gRPC services               | PrmAudioMic, PrmAudioSpeaker | Your device interfaces            |
+| Contract IDs                | robonix/primitive/audio/\*   | robonix/primitive/your_device/\*  |
+| Scanning tools              | arecord -l / aplay -l        | Your device discovery method      |
+| Driver classes              | MicDriver, SpeakerDriver     | Your device drivers               |
+| Environment variable prefix | AUDIO\_                      | Your device prefix                |
+| Manifest node ID            | com.robonix.primitive.audio  | com.robonix.primitive.your_device |
 
-Keep the managed build contract unchanged: prepare the package venv before
-`rbnx codegen`, select its interpreter through both `PATH` and
-`RBNX_CODEGEN_PYTHON`, and import-test generated modules before runtime.
+Keep the managed build contract unchanged: prepare the package venv before `rbnx codegen`, select its interpreter through both `PATH` and `RBNX_CODEGEN_PYTHON`, and import-test generated modules before runtime.
 
 ## Atlas Integration
 

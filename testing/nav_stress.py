@@ -180,7 +180,7 @@ def main() -> int:
             contract_id=explore.contract_id, transport="mcp",
         ) as channel:
             r = channel.call({
-                "area_hint": "", "timeout_s": a.explore_s, "max_speed_m_s": 0.0,
+                "area_hint": "", "timeout_s": a.explore_s, "max_speed_m_s": 0.25,
             }, timeout=30).to_dict()
             log(f"explore: {r}")
             if not r.get("accepted"):
