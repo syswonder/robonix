@@ -2,7 +2,7 @@
 id = "robonix/primitive/clock/watch_status"
 version = "1"
 kind = "primitive"
-idl = "clock/srv/WatchClockStatus.srv"
+idl = "clock_msgs/srv/WatchClockStatus.srv"
 description = "Watch ordered hardware clock status updates after an initial snapshot."
 cross_namespace = true
 
