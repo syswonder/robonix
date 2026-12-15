@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MulanPSL-2.0
 // Author: wheatfox <wheatfox17@icloud.com>
 //
-// Embedded streaming model client. The catalog entry selects Chat Completions
-// or Responses; the planner consumes one protocol-neutral stream of text,
-// reasoning, tool calls and usage.
+// Embedded streaming model client. The catalog entry selects Chat
+// Completions, Responses, Anthropic Messages or Gemini generateContent; the
+// planner consumes one protocol-neutral stream of text, reasoning, tool calls
+// and usage.
 use crate::config::{Protocol, VlmConfig};
 use anyhow::{Context, Result, bail};
 use async_openai::types::chat::{
@@ -640,6 +641,14 @@ impl VlmClient {
                 matched_model_id: None,
             };
         }
+        if !self.protocol.uses_openai_model_list() {
+            return ContextWindowInfo {
+                tokens: None,
+                source: "unavailable",
+                matched_model_id: None,
+            };
+        }
+
         let Ok(list_url) = reqwest::Url::parse(&format!("{}/models", self.api_base)) else {
             return ContextWindowInfo {
                 tokens: None,
@@ -730,6 +739,28 @@ impl VlmClient {
             }
             Protocol::OpenAiResponses => {
                 self.chat_stream_openai_responses(
+                    messages,
+                    tools,
+                    prompt_cache_key,
+                    reply_shape,
+                    operation,
+                    open_timeout,
+                )
+                .await
+            }
+            Protocol::AnthropicMessages => {
+                self.chat_stream_anthropic(
+                    messages,
+                    tools,
+                    prompt_cache_key,
+                    reply_shape,
+                    operation,
+                    open_timeout,
+                )
+                .await
+            }
+            Protocol::GeminiGenerateContent => {
+                self.chat_stream_gemini(
                     messages,
                     tools,
                     prompt_cache_key,
@@ -1112,6 +1143,100 @@ impl VlmClient {
         ))
     }
 
+    async fn chat_stream_anthropic(
+        &self,
+        messages: &[Message],
+        tools: &[ToolDef],
+        _prompt_cache_key: Option<&str>,
+        reply_shape: ReplyShape,
+        operation: &str,
+        open_timeout: Option<Duration>,
+    ) -> Result<VlmStream> {
+        let (system, messages) = build_anthropic_messages(messages)?;
+        let system = match (system, json_instruction(reply_shape)) {
+            (None, None) => None,
+            (Some(system), None) => Some(system),
+            (None, Some(instruction)) => Some(instruction),
+            (Some(system), Some(instruction)) => Some(format!("{system}\n\n{instruction}")),
+        };
+        let mut body = serde_json::json!({
+            "model": self.model,
+            "max_tokens": ANTHROPIC_MAX_TOKENS,
+            "messages": messages,
+            "stream": true,
+        });
+        if let Some(system) = system {
+            body["system"] = Value::String(system);
+        }
+        if !tools.is_empty() {
+            body["tools"] = Value::Array(build_anthropic_tools(tools));
+        }
+        let url = format!("{}/messages", self.api_base);
+        let (response, call, status, timed_out) = self
+            .open_stream(
+                &url,
+                self.anthropic_headers(),
+                body,
+                operation,
+                open_timeout,
+                SchemaFallback::None,
+            )
+            .await?;
+        Ok(pump_sse(
+            response,
+            status,
+            call,
+            Box::new(AnthropicParser::default()),
+            timed_out,
+        ))
+    }
+
+    async fn chat_stream_gemini(
+        &self,
+        messages: &[Message],
+        tools: &[ToolDef],
+        _prompt_cache_key: Option<&str>,
+        reply_shape: ReplyShape,
+        operation: &str,
+        open_timeout: Option<Duration>,
+    ) -> Result<VlmStream> {
+        let (system, contents) = build_gemini_contents(messages)?;
+        let mut body = serde_json::json!({"contents": contents});
+        if let Some(system) = system {
+            body["systemInstruction"] = serde_json::json!({"parts": [{"text": system}]});
+        }
+        if !tools.is_empty() {
+            body["tools"] = serde_json::json!([{
+                "functionDeclarations": build_gemini_tools(tools),
+            }]);
+        }
+        if let Some(generation) = gemini_generation_config(reply_shape) {
+            body["generationConfig"] = generation;
+        }
+        let model = self.model.trim_start_matches("models/");
+        let url = format!(
+            "{}/models/{model}:streamGenerateContent?alt=sse",
+            self.api_base
+        );
+        let (response, call, status, timed_out) = self
+            .open_stream(
+                &url,
+                self.gemini_headers(),
+                body,
+                operation,
+                open_timeout,
+                SchemaFallback::GeminiSchema,
+            )
+            .await?;
+        Ok(pump_sse(
+            response,
+            status,
+            call,
+            Box::new(GeminiParser::default()),
+            timed_out,
+        ))
+    }
+
     fn bearer_headers(&self) -> Vec<(String, String)> {
         if self.api_key.is_empty() {
             Vec::new()
@@ -1120,6 +1245,25 @@ impl VlmClient {
                 "Authorization".to_string(),
                 format!("Bearer {}", self.api_key),
             )]
+        }
+    }
+
+    fn anthropic_headers(&self) -> Vec<(String, String)> {
+        let mut headers = vec![(
+            "anthropic-version".to_string(),
+            ANTHROPIC_VERSION.to_string(),
+        )];
+        if !self.api_key.is_empty() {
+            headers.push(("x-api-key".to_string(), self.api_key.clone()));
+        }
+        headers
+    }
+
+    fn gemini_headers(&self) -> Vec<(String, String)> {
+        if self.api_key.is_empty() {
+            Vec::new()
+        } else {
+            vec![("x-goog-api-key".to_string(), self.api_key.clone())]
         }
     }
 
@@ -1228,17 +1372,35 @@ impl VlmClient {
     }
 }
 
+/// Anthropic's Messages API requires an output cap; Pilot's planner request
+/// does not set one, so use a limit that leaves room for a full RTDL tree.
+const ANTHROPIC_MAX_TOKENS: u32 = 8192;
+
+/// Anthropic requires this header on every Messages request.
+const ANTHROPIC_VERSION: &str = "2023-06-01";
+
 /// Which structured-output field an adapter may drop when a provider rejects it.
 #[derive(Clone, Copy)]
 enum SchemaFallback {
+    /// No structured-output field to drop.
+    None,
     /// Responses: `text.format`.
     ResponsesText,
+    /// Gemini: `generationConfig.responseMimeType` / `responseSchema`.
+    GeminiSchema,
 }
 
 /// Remove a rejected structured-output field; returns what remains in force.
 fn downgrade_schema(body: &mut Value, fallback: SchemaFallback) -> Option<&'static str> {
     match fallback {
+        SchemaFallback::None => None,
         SchemaFallback::ResponsesText => body.as_object_mut()?.remove("text").map(|_| "none"),
+        SchemaFallback::GeminiSchema => {
+            let generation = body.get_mut("generationConfig")?.as_object_mut()?;
+            let removed_schema = generation.remove("responseSchema").is_some();
+            let removed_mime = generation.remove("responseMimeType").is_some();
+            (removed_schema || removed_mime).then_some("none")
+        }
     }
 }
 
@@ -1429,6 +1591,24 @@ fn take_tool_calls(calls: &mut BTreeMap<String, AccumulatedToolCall>) -> Vec<Vlm
         .collect()
 }
 
+/// Convert index-keyed accumulated function calls into planner items.
+fn take_indexed_tool_calls(calls: &mut BTreeMap<u64, AccumulatedToolCall>) -> Vec<VlmStreamItem> {
+    std::mem::take(calls)
+        .into_values()
+        .filter(|call| !(call.id.is_empty() && call.name.is_empty()))
+        .map(|call| {
+            VlmStreamItem::ToolCall(ToolCall {
+                id: call.id,
+                kind: "function".to_string(),
+                function: FnCall {
+                    name: call.name,
+                    arguments: call.arguments,
+                },
+            })
+        })
+        .collect()
+}
+
 /// OpenAI Responses stream events.
 #[derive(Default)]
 struct ResponsesParser {
@@ -1554,6 +1734,281 @@ impl EventParser for ResponsesParser {
     }
 }
 
+/// Anthropic Messages stream events.
+#[derive(Default)]
+struct AnthropicParser {
+    /// Tool-use blocks by content-block index.
+    calls: BTreeMap<u64, AccumulatedToolCall>,
+    /// Input tokens reported by `message_start`.
+    input_tokens: Option<u64>,
+    /// Output tokens reported by `message_delta`.
+    output_tokens: Option<u64>,
+    /// Cache-read input tokens reported by `message_start`.
+    cached_tokens: Option<u64>,
+    /// Model named by `message_start`.
+    model: Option<String>,
+    /// Usage was already forwarded.
+    usage_sent: bool,
+    /// `message_stop` arrived.
+    complete: bool,
+}
+
+impl AnthropicParser {
+    fn usage(&self) -> Option<VlmUsage> {
+        Some(VlmUsage {
+            // Anthropic reports cache reads outside input_tokens; a context
+            // estimate needs both.
+            prompt_tokens: self.input_tokens? + self.cached_tokens.unwrap_or(0),
+            completion_tokens: self.output_tokens?,
+            cached_tokens: self.cached_tokens,
+            model: self.model.clone(),
+        })
+    }
+}
+
+impl EventParser for AnthropicParser {
+    fn push_line(&mut self, line: &str, call: &mut Call) -> Result<ParseStep> {
+        let Some(data) = sse_data(line) else {
+            return Ok(ParseStep::default());
+        };
+        let value: Value = serde_json::from_str(data)
+            .with_context(|| format!("deserialize Anthropic stream chunk: {data}"))?;
+        call.observe(&value);
+        let mut items = Vec::new();
+        let mut done = false;
+        match value
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+        {
+            "message_start" => {
+                if let Some(message) = value.get("message") {
+                    self.model = message
+                        .get("model")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned);
+                    if let Some(usage) = message.get("usage") {
+                        self.input_tokens = usage.get("input_tokens").and_then(Value::as_u64);
+                        self.cached_tokens =
+                            usage.get("cache_read_input_tokens").and_then(Value::as_u64);
+                    }
+                }
+            }
+            "content_block_start" => {
+                if let Some(block) = value.get("content_block")
+                    && block.get("type").and_then(Value::as_str) == Some("tool_use")
+                {
+                    let index = value.get("index").and_then(Value::as_u64).unwrap_or(0);
+                    self.calls.insert(
+                        index,
+                        AccumulatedToolCall {
+                            id: block
+                                .get("id")
+                                .and_then(Value::as_str)
+                                .unwrap_or_default()
+                                .to_string(),
+                            name: block
+                                .get("name")
+                                .and_then(Value::as_str)
+                                .unwrap_or_default()
+                                .to_string(),
+                            arguments: String::new(),
+                        },
+                    );
+                }
+            }
+            "content_block_delta" => {
+                let index = value.get("index").and_then(Value::as_u64).unwrap_or(0);
+                if let Some(delta) = value.get("delta") {
+                    match delta.get("type").and_then(Value::as_str) {
+                        Some("text_delta") => {
+                            if let Some(text) = delta.get("text").and_then(Value::as_str)
+                                && !text.is_empty()
+                            {
+                                items.push(VlmStreamItem::TextDelta(text.to_string()));
+                            }
+                        }
+                        Some("thinking_delta") => {
+                            if let Some(text) = delta.get("thinking").and_then(Value::as_str)
+                                && !text.is_empty()
+                            {
+                                items.push(VlmStreamItem::ReasoningDelta(text.to_string()));
+                            }
+                        }
+                        Some("input_json_delta") => {
+                            if let Some(partial) = delta.get("partial_json").and_then(Value::as_str)
+                            {
+                                self.calls
+                                    .entry(index)
+                                    .or_default()
+                                    .arguments
+                                    .push_str(partial);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            "message_delta" => {
+                if let Some(usage) = value.get("usage") {
+                    self.output_tokens = usage.get("output_tokens").and_then(Value::as_u64);
+                }
+                if !self.usage_sent
+                    && let Some(usage) = self.usage()
+                {
+                    items.push(VlmStreamItem::Usage(usage));
+                    self.usage_sent = true;
+                }
+            }
+            "message_stop" => {
+                self.complete = true;
+                done = true;
+                if !self.usage_sent
+                    && let Some(usage) = self.usage()
+                {
+                    items.push(VlmStreamItem::Usage(usage));
+                    self.usage_sent = true;
+                }
+            }
+            "error" => {
+                let message = value
+                    .pointer("/error/message")
+                    .and_then(Value::as_str)
+                    .unwrap_or("provider error");
+                return Err(anyhow::anyhow!("VLM stream error: {message}"));
+            }
+            // `ping` and unknown events carry no planner-visible content.
+            _ => {}
+        }
+        Ok(ParseStep { items, done })
+    }
+
+    fn finish(&mut self) -> ParseFinish {
+        let mut items = take_indexed_tool_calls(&mut self.calls);
+        if !self.usage_sent
+            && let Some(usage) = self.usage()
+        {
+            items.push(VlmStreamItem::Usage(usage));
+        }
+        ParseFinish {
+            items,
+            complete: self.complete,
+        }
+    }
+}
+
+/// Gemini generateContent stream chunks.
+#[derive(Default)]
+struct GeminiParser {
+    /// Function calls are complete in one chunk, so no accumulation is needed.
+    calls: Vec<VlmStreamItem>,
+    /// The last chunk named a finish reason.
+    complete: bool,
+}
+
+impl EventParser for GeminiParser {
+    fn push_line(&mut self, line: &str, call: &mut Call) -> Result<ParseStep> {
+        let Some(data) = sse_data(line) else {
+            return Ok(ParseStep::default());
+        };
+        let value: Value = serde_json::from_str(data)
+            .with_context(|| format!("deserialize Gemini stream chunk: {data}"))?;
+        call.observe(&value);
+        if let Some(reason) = value
+            .pointer("/promptFeedback/blockReason")
+            .and_then(Value::as_str)
+        {
+            return Err(anyhow::anyhow!("VLM request blocked: {reason}"));
+        }
+        let mut items = Vec::new();
+        let mut done = false;
+        if let Some(parts) = value
+            .pointer("/candidates/0/content/parts")
+            .and_then(Value::as_array)
+        {
+            for part in parts {
+                if part.get("thought").and_then(Value::as_bool) == Some(true) {
+                    if let Some(text) = part.get("text").and_then(Value::as_str)
+                        && !text.is_empty()
+                    {
+                        items.push(VlmStreamItem::ReasoningDelta(text.to_string()));
+                    }
+                    continue;
+                }
+                if let Some(text) = part.get("text").and_then(Value::as_str)
+                    && !text.is_empty()
+                {
+                    items.push(VlmStreamItem::TextDelta(text.to_string()));
+                }
+                if let Some(call) = part.get("functionCall") {
+                    let name = call.get("name").and_then(Value::as_str).unwrap_or_default();
+                    let arguments = call
+                        .get("args")
+                        .map_or_else(|| "{}".to_string(), Value::to_string);
+                    self.calls.push(VlmStreamItem::ToolCall(ToolCall {
+                        id: Uuid::new_v4().to_string(),
+                        kind: "function".to_string(),
+                        function: FnCall {
+                            name: name.to_string(),
+                            arguments,
+                        },
+                    }));
+                }
+            }
+        }
+        if let Some(usage) = parse_usage(&value) {
+            items.push(VlmStreamItem::Usage(usage));
+        }
+        if value
+            .pointer("/candidates/0/finishReason")
+            .and_then(Value::as_str)
+            .is_some()
+        {
+            self.complete = true;
+            done = true;
+        }
+        Ok(ParseStep { items, done })
+    }
+
+    fn finish(&mut self) -> ParseFinish {
+        ParseFinish {
+            items: std::mem::take(&mut self.calls),
+            complete: self.complete,
+        }
+    }
+}
+
+/// Add a message to an Anthropic conversation, merging adjacent same-role
+/// turns; the API expects alternating roles.
+fn push_anthropic_message(out: &mut Vec<Value>, role: &str, blocks: Vec<Value>) {
+    if blocks.is_empty() {
+        return;
+    }
+    if let Some(last) = out.last_mut()
+        && last.get("role").and_then(Value::as_str) == Some(role)
+        && let Some(content) = last.get_mut("content").and_then(Value::as_array_mut)
+    {
+        content.extend(blocks);
+        return;
+    }
+    out.push(serde_json::json!({"role": role, "content": blocks}));
+}
+
+/// Add a turn to a Gemini conversation, merging adjacent same-role turns.
+fn push_gemini_content(out: &mut Vec<Value>, role: &str, parts: Vec<Value>) {
+    if parts.is_empty() {
+        return;
+    }
+    if let Some(last) = out.last_mut()
+        && last.get("role").and_then(Value::as_str) == Some(role)
+        && let Some(existing) = last.get_mut("parts").and_then(Value::as_array_mut)
+    {
+        existing.extend(parts);
+        return;
+    }
+    out.push(serde_json::json!({"role": role, "parts": parts}));
+}
+
 /// Convert Pilot's history into `(instructions, input items)` for Responses.
 fn build_responses_input(messages: &[Message]) -> Result<(Option<String>, Vec<Value>)> {
     let mut instructions = Vec::new();
@@ -1618,6 +2073,157 @@ fn build_responses_input(messages: &[Message]) -> Result<(Option<String>, Vec<Va
     Ok((instructions, input))
 }
 
+/// Convert Pilot's history into `(system, messages)` for Anthropic.
+fn build_anthropic_messages(messages: &[Message]) -> Result<(Option<String>, Vec<Value>)> {
+    let mut system = Vec::new();
+    let mut out = Vec::new();
+    for message in messages {
+        match message.role.as_str() {
+            "system" => {
+                if let Some(content) = &message.content
+                    && !content.is_empty()
+                {
+                    system.push(content.clone());
+                }
+            }
+            "user" => {
+                let mut blocks = Vec::new();
+                if let Some(text) = &message.content
+                    && !text.is_empty()
+                {
+                    blocks.push(serde_json::json!({"type": "text", "text": text}));
+                }
+                if let Some(image) = &message.image_base64 {
+                    let media_type =
+                        crate::history::image_media_type(image).unwrap_or("image/jpeg");
+                    blocks.push(serde_json::json!({
+                        "type": "image",
+                        "source": {
+                            "type": "base64",
+                            "media_type": media_type,
+                            "data": image,
+                        },
+                    }));
+                }
+                push_anthropic_message(&mut out, "user", blocks);
+            }
+            "assistant" => {
+                let mut blocks = Vec::new();
+                if let Some(text) = &message.content
+                    && !text.is_empty()
+                {
+                    blocks.push(serde_json::json!({"type": "text", "text": text}));
+                }
+                for call in message.tool_calls.iter().flatten() {
+                    let input = if call.function.arguments.trim().is_empty() {
+                        serde_json::json!({})
+                    } else {
+                        serde_json::from_str::<Value>(&call.function.arguments).with_context(
+                            || format!("tool call {} arguments are not JSON", call.id),
+                        )?
+                    };
+                    blocks.push(serde_json::json!({
+                        "type": "tool_use",
+                        "id": call.id,
+                        "name": call.function.name,
+                        "input": input,
+                    }));
+                }
+                push_anthropic_message(&mut out, "assistant", blocks);
+            }
+            "tool" => {
+                let block = serde_json::json!({
+                    "type": "tool_result",
+                    "tool_use_id": message.tool_call_id.clone().unwrap_or_default(),
+                    "content": message.content.clone().unwrap_or_default(),
+                });
+                push_anthropic_message(&mut out, "user", vec![block]);
+            }
+            other => bail!("unknown message role '{other}'"),
+        }
+    }
+    let system = (!system.is_empty()).then(|| system.join("\n\n"));
+    Ok((system, out))
+}
+
+/// Convert Pilot's history into `(system, contents)` for Gemini.
+fn build_gemini_contents(messages: &[Message]) -> Result<(Option<String>, Vec<Value>)> {
+    let mut names: BTreeMap<String, String> = BTreeMap::new();
+    for message in messages {
+        if message.role == "assistant" {
+            for call in message.tool_calls.iter().flatten() {
+                names.insert(call.id.clone(), call.function.name.clone());
+            }
+        }
+    }
+    let mut system = Vec::new();
+    let mut out = Vec::new();
+    for message in messages {
+        match message.role.as_str() {
+            "system" => {
+                if let Some(content) = &message.content
+                    && !content.is_empty()
+                {
+                    system.push(content.clone());
+                }
+            }
+            "user" => {
+                let mut parts = Vec::new();
+                if let Some(text) = &message.content
+                    && !text.is_empty()
+                {
+                    parts.push(serde_json::json!({"text": text}));
+                }
+                if let Some(image) = &message.image_base64 {
+                    let media_type =
+                        crate::history::image_media_type(image).unwrap_or("image/jpeg");
+                    parts.push(serde_json::json!({
+                        "inlineData": {"mimeType": media_type, "data": image},
+                    }));
+                }
+                push_gemini_content(&mut out, "user", parts);
+            }
+            "assistant" => {
+                let mut parts = Vec::new();
+                if let Some(text) = &message.content
+                    && !text.is_empty()
+                {
+                    parts.push(serde_json::json!({"text": text}));
+                }
+                for call in message.tool_calls.iter().flatten() {
+                    let args = if call.function.arguments.trim().is_empty() {
+                        serde_json::json!({})
+                    } else {
+                        serde_json::from_str::<Value>(&call.function.arguments).with_context(
+                            || format!("tool call {} arguments are not JSON", call.id),
+                        )?
+                    };
+                    parts.push(serde_json::json!({
+                        "functionCall": {"name": call.function.name, "args": args},
+                    }));
+                }
+                push_gemini_content(&mut out, "model", parts);
+            }
+            "tool" => {
+                let id = message.tool_call_id.clone().unwrap_or_default();
+                let name = names
+                    .get(&id)
+                    .with_context(|| format!("tool result references unknown tool call {id}"))?;
+                let content = message.content.clone().unwrap_or_default();
+                let response = serde_json::from_str::<Value>(&content)
+                    .unwrap_or_else(|_| serde_json::json!({"content": content}));
+                let block = serde_json::json!({
+                    "functionResponse": {"name": name, "response": response},
+                });
+                push_gemini_content(&mut out, "user", vec![block]);
+            }
+            other => bail!("unknown message role '{other}'"),
+        }
+    }
+    let system = (!system.is_empty()).then(|| system.join("\n\n"));
+    Ok((system, out))
+}
+
 /// Tool declarations for Responses: flat function tools.
 fn build_responses_tools(tools: &[ToolDef]) -> Vec<Value> {
     tools
@@ -1631,6 +2237,72 @@ fn build_responses_tools(tools: &[ToolDef]) -> Vec<Value> {
             })
         })
         .collect()
+}
+
+/// Tool declarations for Anthropic: `input_schema` instead of `parameters`.
+fn build_anthropic_tools(tools: &[ToolDef]) -> Vec<Value> {
+    tools
+        .iter()
+        .map(|tool| {
+            serde_json::json!({
+                "name": tool.function.name,
+                "description": tool.function.description,
+                "input_schema": tool.function.parameters,
+            })
+        })
+        .collect()
+}
+
+/// Tool declarations for Gemini: one `functionDeclarations` list.
+fn build_gemini_tools(tools: &[ToolDef]) -> Vec<Value> {
+    tools
+        .iter()
+        .map(|tool| {
+            serde_json::json!({
+                "name": tool.function.name,
+                "description": tool.function.description,
+                "parameters": sanitize_gemini_schema(tool.function.parameters.clone()),
+            })
+        })
+        .collect()
+}
+
+/// Gemini's responseSchema rejects several standard JSON Schema keywords.
+fn sanitize_gemini_schema(value: Value) -> Value {
+    match value {
+        Value::Object(map) => Value::Object(
+            map.into_iter()
+                .filter(|(key, _)| {
+                    !matches!(
+                        key.as_str(),
+                        "$schema"
+                            | "additionalProperties"
+                            | "strict"
+                            | "title"
+                            | "default"
+                            | "examples"
+                    )
+                })
+                .map(|(key, value)| (key, sanitize_gemini_schema(value)))
+                .collect(),
+        ),
+        Value::Array(values) => {
+            Value::Array(values.into_iter().map(sanitize_gemini_schema).collect())
+        }
+        other => other,
+    }
+}
+
+/// Anthropic has no response_format; describe the shape in the system prompt.
+fn json_instruction(shape: ReplyShape) -> Option<String> {
+    match shape {
+        ReplyShape::Text => None,
+        ReplyShape::RtdlJsonObject => Some("Return only a JSON object.".to_string()),
+        ReplyShape::RtdlEnvelope => Some(format!(
+            "Return only a JSON object matching this schema:\n{}",
+            rtdl_envelope_schema()
+        )),
+    }
 }
 
 /// Responses' `text.format` for a reply shape.
@@ -1647,6 +2319,20 @@ fn responses_text_format(shape: ReplyShape) -> Option<Value> {
         })),
         ReplyShape::RtdlJsonObject => Some(serde_json::json!({
             "format": {"type": "json_object"},
+        })),
+    }
+}
+
+/// Gemini's generationConfig for a reply shape.
+fn gemini_generation_config(shape: ReplyShape) -> Option<Value> {
+    match shape {
+        ReplyShape::Text => None,
+        ReplyShape::RtdlJsonObject => Some(serde_json::json!({
+            "responseMimeType": "application/json",
+        })),
+        ReplyShape::RtdlEnvelope => Some(serde_json::json!({
+            "responseMimeType": "application/json",
+            "responseSchema": sanitize_gemini_schema(rtdl_envelope_schema()),
         })),
     }
 }
@@ -2288,6 +2974,14 @@ mod tests {
             Protocol::parse("openai-responses").unwrap(),
             Protocol::OpenAiResponses
         );
+        assert_eq!(
+            Protocol::parse("anthropic-messages").unwrap(),
+            Protocol::AnthropicMessages
+        );
+        assert_eq!(
+            Protocol::parse("gemini-generate-content").unwrap(),
+            Protocol::GeminiGenerateContent
+        );
         assert!(Protocol::parse("openrouter-decisions").is_err());
     }
 
@@ -2307,6 +3001,64 @@ mod tests {
                 .as_str()
                 .unwrap()
                 .contains("data:image/jpeg;base64,QUJD")
+        );
+    }
+
+    #[test]
+    fn anthropic_messages_use_content_blocks_and_parsed_tool_input() {
+        let mut assistant = super::Message::assistant("");
+        assistant.tool_calls = Some(vec![super::ToolCall {
+            id: "call-1".into(),
+            kind: "function".into(),
+            function: super::FnCall {
+                name: "navigate".into(),
+                arguments: "{\"room\":\"kitchen\"}".into(),
+            },
+        }]);
+        let messages = vec![
+            super::Message::system("sys"),
+            super::Message::user("go"),
+            assistant,
+            super::Message::tool_result("call-1", "{\"ok\":true}"),
+        ];
+        let (system, out) = super::build_anthropic_messages(&messages).unwrap();
+        assert_eq!(system.as_deref(), Some("sys"));
+        assert_eq!(out[1]["role"], "assistant");
+        assert_eq!(out[1]["content"][0]["type"], "tool_use");
+        assert_eq!(out[1]["content"][0]["input"]["room"], "kitchen");
+        assert_eq!(out[2]["role"], "user");
+        assert_eq!(out[2]["content"][0]["type"], "tool_result");
+    }
+
+    #[test]
+    fn gemini_contents_map_tool_results_back_to_function_names() {
+        let mut assistant = super::Message::assistant("");
+        assistant.tool_calls = Some(vec![super::ToolCall {
+            id: "call-1".into(),
+            kind: "function".into(),
+            function: super::FnCall {
+                name: "navigate".into(),
+                arguments: "{\"room\":\"kitchen\"}".into(),
+            },
+        }]);
+        let messages = vec![
+            super::Message::system("sys"),
+            super::Message::user("go"),
+            assistant,
+            super::Message::tool_result("call-1", "{\"ok\":true}"),
+        ];
+        let (system, contents) = super::build_gemini_contents(&messages).unwrap();
+        assert_eq!(system.as_deref(), Some("sys"));
+        assert_eq!(contents[1]["role"], "model");
+        assert_eq!(contents[1]["parts"][0]["functionCall"]["name"], "navigate");
+        assert_eq!(contents[2]["role"], "user");
+        assert_eq!(
+            contents[2]["parts"][0]["functionResponse"]["name"],
+            "navigate"
+        );
+        assert_eq!(
+            contents[2]["parts"][0]["functionResponse"]["response"]["ok"],
+            true
         );
     }
 
@@ -2383,6 +3135,134 @@ mod tests {
                 if call.id == "call-1" && call.function.arguments == "{\"room\":\"kitchen\"}"
         ));
         assert!(finish.complete);
+    }
+
+    #[tokio::test]
+    async fn anthropic_parser_reads_text_usage_and_tool_use() {
+        let mut parser = super::AnthropicParser::default();
+        let mut call = Call::start(None, "test", "test", "", "", true);
+        let mut items = Vec::new();
+        for event in [
+            json!({
+                "type": "message_start",
+                "message": {
+                    "model": "claude",
+                    "usage": {
+                        "input_tokens": 10,
+                        "output_tokens": 1,
+                        "cache_read_input_tokens": 4,
+                    },
+                },
+            }),
+            json!({
+                "type": "content_block_start",
+                "index": 0,
+                "content_block": {"type": "text", "text": ""},
+            }),
+            json!({
+                "type": "content_block_delta",
+                "index": 0,
+                "delta": {"type": "text_delta", "text": "hi"},
+            }),
+            json!({
+                "type": "content_block_start",
+                "index": 1,
+                "content_block": {"type": "tool_use", "id": "call-1", "name": "navigate", "input": {}},
+            }),
+            json!({
+                "type": "content_block_delta",
+                "index": 1,
+                "delta": {"type": "input_json_delta", "partial_json": "{\"room\":\"kitchen\"}"},
+            }),
+            json!({
+                "type": "message_delta",
+                "delta": {"stop_reason": "tool_use"},
+                "usage": {"output_tokens": 2},
+            }),
+            json!({"type": "message_stop"}),
+        ] {
+            let step = parser
+                .push_line(&format!("data: {event}"), &mut call)
+                .unwrap();
+            if event.get("type") == Some(&json!("message_stop")) {
+                assert!(step.done);
+            }
+            items.extend(step.items);
+        }
+        let finish = parser.finish();
+        items.extend(finish.items);
+        assert!(finish.complete);
+        assert!(matches!(
+            &items[0],
+            VlmStreamItem::TextDelta(text) if text == "hi"
+        ));
+        assert!(matches!(
+            &items[1],
+            VlmStreamItem::Usage(usage)
+                if usage.prompt_tokens == 14
+                    && usage.completion_tokens == 2
+                    && usage.cached_tokens == Some(4)
+        ));
+        assert!(matches!(
+            &items[2],
+            VlmStreamItem::ToolCall(call)
+                if call.id == "call-1" && call.function.arguments == "{\"room\":\"kitchen\"}"
+        ));
+    }
+
+    #[tokio::test]
+    async fn gemini_parser_reads_text_usage_and_function_call() {
+        let mut parser = super::GeminiParser::default();
+        let mut call = Call::start(None, "test", "test", "", "", true);
+        let step = parser
+            .push_line(
+                &format!(
+                    "data: {}",
+                    json!({
+                        "modelVersion": "gemini",
+                        "candidates": [{
+                            "content": {"parts": [{"text": "hi"}]},
+                        }],
+                        "usageMetadata": {
+                            "promptTokenCount": 10,
+                            "candidatesTokenCount": 2,
+                        },
+                    })
+                ),
+                &mut call,
+            )
+            .unwrap();
+        assert!(matches!(&step.items[0], VlmStreamItem::TextDelta(text) if text == "hi"));
+        assert!(matches!(
+            &step.items[1],
+            VlmStreamItem::Usage(usage)
+                if usage.prompt_tokens == 10 && usage.completion_tokens == 2
+        ));
+        let step = parser
+            .push_line(
+                &format!(
+                    "data: {}",
+                    json!({
+                        "candidates": [{
+                            "content": {"parts": [{
+                                "functionCall": {"name": "navigate", "args": {"room": "kitchen"}},
+                            }]},
+                            "finishReason": "STOP",
+                        }],
+                    })
+                ),
+                &mut call,
+            )
+            .unwrap();
+        assert!(step.done);
+        let finish = parser.finish();
+        assert!(finish.complete);
+        assert!(matches!(
+            &finish.items[0],
+            VlmStreamItem::ToolCall(call)
+                if call.function.name == "navigate"
+                    && call.function.arguments.contains("\"room\":\"kitchen\"")
+        ));
     }
 
     #[tokio::test]
