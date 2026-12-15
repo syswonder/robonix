@@ -1031,3 +1031,13 @@ transform. The navigation service exports `robonix/service/navigation_outdoor/co
 the optional `navigation_outdoor/snapshot` capability for both layers and for the lidar cloud.
 
 Outdoor Details shows live IMU yaw, RTK solution and receiver accuracy, fused 2σ uncertainty, and X/Y in the loaded map frame. Stale or unavailable measurements appear as unknown. The map library can rename a map for display without changing its ID, version, or localization reference. Outdoor maps are saved from the capture/merge page.
+
+### Outdoor regression checks
+
+From the repository root, run the Scene checks with the Python test dependencies
+installed. Node.js 22 runs the map interaction and polling tests without hardware.
+
+```sh
+python3 -m pytest -q system/scene/tests/test_outdoor.py system/scene/tests/test_outdoor_navigation.py system/scene/tests/test_satellite.py system/scene/tests/test_web_live_views.py
+node --test system/scene/tests/outdoor*.test.cjs
+```
