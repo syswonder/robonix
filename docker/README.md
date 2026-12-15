@@ -65,6 +65,7 @@ export DOCKER_TAG=v1.0.0
 ### Using .env File
 
 1. Copy the template file:
+
 ```bash
 cd docker
 cp dotenv.template .env
@@ -81,10 +82,10 @@ DOCKER_PASSWORD=your_dockerhub_password_or_token
 DOCKER_PUSH=true
 ```
 
-**Important Notes:**
-For Docker Hub: Use your Docker Hub username and password (or access token). Create access token at: https://hub.docker.com/settings/security.
+**Important Notes:** For Docker Hub: Use your Docker Hub username and password (or access token). Create access token at: https://hub.docker.com/settings/security.
 
 3. Run the upload script:
+
 ```bash
 ./upload.sh
 ```
@@ -107,4 +108,3 @@ The script will automatically use values from `.env` if no command-line argument
 export ROBONIX_META_GRPC_ENDPOINT=192.168.1.10:50051
 ./run.sh -b
 ```
-
