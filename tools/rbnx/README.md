@@ -150,6 +150,8 @@ Each primitive, service, or skill entry's `name` is its Atlas provider id and mu
 
 Soma's package launcher shares the lifecycle Driver calls used by `rbnx start`, `rbnx boot`, and managed shutdown. These calls use Atlas `connect_channel`.
 
+If `rbnx shutdown` cannot confirm that a component stopped, it logs the component, its PGID and the failed check, keeps `rbnx-boot/state.json` and exits with an error. A process that exits while being inspected counts as stopped.
+
 Package authors normally omit Driver from `capabilities`; rbnx and current codegen automatically select and register `robonix/lifecycle/driver`. Explicit shared selection is accepted, and one explicitly selected namespace Driver remains compatible when it exactly matches `<provider namespace>/driver`. A legacy manifest may use a current shared runtime Driver while it is migrated; the reverse shared-to-legacy substitution is rejected. At runtime every provider must expose exactly one lifecycle Driver; missing, mismatched, unrelated, and dual registrations all fail startup before config is delivered.
 
 The compatibility handshake is fail-closed. For an omitted Driver, rbnx exports `ROBONIX_DRIVER_CONTRACT_ID=robonix/lifecycle/driver` and clears the compatibility marker. For an explicit legacy Driver, rbnx exports that exact ID plus `ROBONIX_DRIVER_ALLOW_OLD_ARTIFACT_FALLBACK=1`; despite its historical name, the marker permits only legacy-manifest to shared-runtime migration. The SDK uses a complete legacy service pair when present, or a complete shared pair when the legacy pair is wholly absent. Partial stubs, zero or multiple runtime Drivers, unrelated IDs, and shared-to-legacy fallback all fail startup, so config is never silently lost and no provider is promoted without a Driver.
