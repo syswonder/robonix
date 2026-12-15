@@ -4,28 +4,26 @@ Executes Pilot's RTDL plans: validates input, schedules `sequence` / `parallel` 
 
 ## Build and run
 
-From the repository root, with Atlas running:
+Start Atlas first, then run Executor from the repository root.
 
 ```sh
 cargo build -p robonix-executor
 ./target/debug/robonix-executor --atlas 127.0.0.1:50051 --listen 127.0.0.1:50061
 ```
 
-| Flag                    | Environment variable                | Default / purpose                                                                                                     |
-| ----------------------- | ----------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
-| `--atlas`               | `ROBONIX_ATLAS_ENDPOINT`            | Atlas at `127.0.0.1:50051`                                                                                            |
-| `--listen`              | `ROBONIX_EXECUTOR_LISTEN`           | gRPC on `127.0.0.1:50061`                                                                                             |
-| `--sentinel-listen`     | `ROBONIX_SENTINEL_LISTEN`           | Sentinel rule management must bind to `127.0.0.1`. The default port is the Executor port plus one (normally `50062`). |
-| `--sentinel-rules`      | `ROBONIX_SENTINEL_RULES`            | `$ROBONIX_DATA_DIR/sentinel-rules.json`, or `rbnx-boot/data/sentinel-rules.json` when the data directory is unset     |
-| `--sentinel-rules-seed` | `ROBONIX_SENTINEL_RULES_SEED`       | Optional seed file. Executor validates and copies it only when the active rules file is absent.                       |
-| `--require-keystone`    | `ROBONIX_EXECUTOR_REQUIRE_KEYSTONE` | Require a live Keystone session for plan execution and control. Defaults to `false`.                                  |
-| `--id`                  | `ROBONIX_EXECUTOR_PROVIDER_ID`      | Provider id `executor`                                                                                                |
-| `--config`              | `ROBONIX_CONFIG_PATH`               | Optional YAML file for connection, Sentinel, Keystone, and verification settings                                      |
-| `--config-json`         | —                                   | `system.executor` manifest block passed by `rbnx`                                                                     |
+| Flag                     | Environment variable                | Default / purpose                                                                    |
+| ------------------------ | ----------------------------------- | ------------------------------------------------------------------------------------ |
+| `--atlas`                | `ROBONIX_ATLAS_ENDPOINT`            | Atlas at `127.0.0.1:50051`                                                           |
+| `--listen`               | `ROBONIX_EXECUTOR_LISTEN`           | gRPC on `127.0.0.1:50061`                                                            |
+| `--sentinel-provider-id` | `ROBONIX_SENTINEL_PROVIDER_ID`      | Sentinel's Atlas ID. Checks are off by default.                                      |
+| `--require-keystone`     | `ROBONIX_EXECUTOR_REQUIRE_KEYSTONE` | Require a live Keystone session for plan execution and control. Defaults to `false`. |
+| `--id`                   | `ROBONIX_EXECUTOR_PROVIDER_ID`      | Provider id `executor`                                                               |
+| `--config`               | `ROBONIX_CONFIG_PATH`               | Optional YAML file for connection, Sentinel, Keystone, and verification settings     |
+| `--config-json`          | —                                   | `system.executor` manifest block passed by `rbnx`                                    |
 
 Connection settings use CLI > flag environment variable > YAML > default. `ROBONIX_ATLAS` is an additional fallback before YAML. Manifest verification settings override YAML verification settings.
 
-Executor sets `require_keystone` independently of Liaison and Pilot. For this setting and the three Sentinel settings, Executor uses the first value supplied by the CLI flag, its environment variable, the manifest, or the YAML file.
+Executor sets `require_keystone` independently of Liaison and Pilot. Both `require_keystone` and `sentinel_provider_id` use CLI > environment > manifest > YAML.
 
 Logging uses Scribe: `system.executor.log` (via `--config-json`) overrides `SCRIBE_FILE_LEVEL` (default `info`); `SCRIBE_CONSOLE_LEVEL` defaults to `warn`. The standalone `--log` flag is accepted but currently not applied.
 
@@ -88,9 +86,11 @@ Executor validates each supplied session token with the Atlas provider named by 
 
 A user can cancel their own plans through `control_plan` or the `cancel_plan` builtin. Administrators can cancel any plan or all plans. Anonymous callers can cancel anonymous plans, including a global cancellation when all active plans are anonymous.
 
-Before dispatching each `do` call, Executor checks its evaluated arguments against the active Sentinel rules using the plan's identity, local time, and any required state from Soma, Vitals, or Scene. A denied or indeterminate decision fails the node before its provider is called.
+Set `system.executor.sentinel_provider_id` or `--sentinel-provider-id` to enable [Sentinel checks](../sentinel/README.md). Executor skips checks without an explicit ID, even when `system.sentinel` is declared. If the selected service is unavailable, Executor fails startup.
 
-Executor loads the active rules file at startup. If both the file and a seed are absent, it starts with an empty rule set. On the separate Sentinel endpoint, Keystone administrators can list the rules with `robonix/system/sentinel/list_rules` or atomically replace them with `robonix/system/sentinel/replace_rules`. Replacement rules persist across restarts.
+Standalone Executor rejects `ROBONIX_SENTINEL_RULES` or `ROBONIX_SENTINEL_RULES_SEED` without a provider ID. Set these variables on `robonix-sentinel` and start it first.
+
+With checks enabled, each `do` call needs `ALLOW` within five seconds before dispatch. During monitoring, `STOP`, a disconnect or a timeout cancels the entire plan, including parallel branches. An `AFTER` error leaves the call result intact.
 
 ## Builtin capabilities
 
