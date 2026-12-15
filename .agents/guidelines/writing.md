@@ -24,6 +24,10 @@ Code, comments, commit messages, issues and PRs are in English. Translations liv
 
 In PR and issue bodies, write each paragraph on one line; GitHub reflows it. Source comments and commit messages are wrapped as usual.
 
+### no-hard-wrap-in-docs
+
+In Markdown files, write each paragraph and list item on one line, without manual wrapping. Keep code blocks, tables, front matter and explicit hard line breaks intact. Commit bodies stay wrapped at 72 columns. From the repository root, install with Python 3.13 or newer: `python -m pip install -r scripts/requirements-mdformat.txt`. Check with `git ls-files -z '*.md' | xargs -0 python -m mdformat --check`; fix with `git ls-files -z '*.md' | xargs -0 python -m mdformat`. Exclusions are in `.mdformat.toml`.
+
 ### human-authorship
 
 A commit's author and committer are human. Don't add `Co-Authored-By` or similar trailers naming an agent. Disclose material AI help only as `Assisted-by: AGENT_NAME:MODEL_VERSION`, as `CONTRIBUTING.md` describes; CI enforces this.

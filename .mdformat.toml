@@ -1,0 +1,13 @@
+wrap = "no"
+number = true
+extensions = ["gfm", "frontmatter", "gfm_alerts"]
+codeformatters = []
+exclude = [
+    "docs/**",
+    "capabilities/lib/**",
+    # Preserve upstream license notices verbatim.
+    "system/scene/scene_service/ingest/THIRD_PARTY_NOTICES.md",
+    # mdformat-frontmatter removes a blank line inside these YAML blocks.
+    ".github/ISSUE_TEMPLATE/bug_report.md",
+    ".github/ISSUE_TEMPLATE/feature_request.md",
+]
