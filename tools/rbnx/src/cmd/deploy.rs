@@ -513,93 +513,67 @@ listen: 127.0.0.1:50095
     }
 
     #[test]
-    fn legacy_rules_move_to_sentinel_and_resolve_next_to_manifest() {
-        let mut system = serde_yaml::from_str("executor: {sentinel_listen: '127.0.0.1:51062', sentinel_rules: data/rules.json, sentinel_rules_seed: seed.json}").unwrap();
-        configure_sentinel(&mut system, Path::new("/deploy"), false, None, false).unwrap();
+    fn sentinel_rules_resolve_next_to_manifest() {
+        let mut system = serde_yaml::from_str(
+            "sentinel: {listen: '127.0.0.1:51062', rules: data/rules.json, rules_seed: seed.json}",
+        )
+        .unwrap();
+        configure_sentinel(&mut system, Path::new("/deploy")).unwrap();
         let args = system_cli_args("sentinel", system.get("sentinel"), Some("127.0.0.1:51051"));
         let config: serde_json::Value = serde_json::from_str(&args[1]).unwrap();
         assert_eq!(config["rules"], "/deploy/data/rules.json");
         assert_eq!(config["rules_seed"], "/deploy/seed.json");
         assert_eq!(config["listen"], "127.0.0.1:51062");
         assert!(args.iter().any(|v| v == "127.0.0.1:51051"));
-        assert!(system["executor"].get("sentinel_rules").is_none());
-        assert_eq!(system["executor"]["sentinel_provider_id"], "sentinel");
+        assert!(!system.contains_key("executor"));
     }
 
     #[test]
-    fn legacy_rules_keep_the_adjacent_loopback_port() {
-        let mut system = serde_yaml::from_str(
-            "executor: {listen: '0.0.0.0:50062', sentinel_rules: data/rules.json}",
-        )
-        .unwrap();
-        configure_sentinel(&mut system, Path::new("/deploy"), false, None, false).unwrap();
-        assert_eq!(system["sentinel"]["listen"], "127.0.0.1:50063");
-    }
-
-    #[test]
-    fn sentinel_startup_follows_executor_selection() {
-        for (config, disabled, env, local) in [
-            ("executor: {}", false, None, false),
-            ("executor: {}\nsentinel: {}", false, None, true),
-            (
-                "executor: {sentinel_provider_id: sentinel}",
-                false,
-                None,
-                true,
-            ),
-            (
-                "executor: {sentinel_provider_id: other}",
-                false,
-                None,
-                false,
-            ),
-            ("executor: {}", false, Some("other"), false),
-            ("executor: {}", false, Some("sentinel"), true),
-            ("executor: {}", true, None, false),
-            ("sentinel: {}", false, None, true),
-            ("pilot: {}", false, None, false),
+    fn sentinel_startup_is_independent_of_executor_selection() {
+        for (declaration, local) in [
+            ("", false),
+            ("sentinel: {status: disabled}", false),
+            ("sentinel: {}", true),
+            ("sentinel: {id: local}", true),
         ] {
-            let mut system = serde_yaml::from_str(config).unwrap();
-            configure_sentinel(&mut system, Path::new("/deploy"), disabled, env, false).unwrap();
-            assert_eq!(system.contains_key("sentinel"), local, "{config}");
-            if config == "executor: {}" && env.is_none() {
-                assert!(system["executor"].get("sentinel_provider_id").is_none());
+            for provider in [None, Some("sentinel"), Some("local"), Some("external")] {
+                let executor = provider
+                    .map(|id| format!("sentinel_provider_id: {id}"))
+                    .unwrap_or_default();
+                let raw = format!("system:\n  executor: {{{executor}}}\n  {declaration}");
+                let mut root = serde_yaml::from_str(&raw).unwrap();
+                robonix_cli::manifest::drop_disabled(&mut root).unwrap();
+                let mut deploy: DeployManifest = serde_yaml::from_value(root).unwrap();
+                let configured = deploy.system["executor"].clone();
+                configure_sentinel(&mut deploy.system, Path::new("/deploy")).unwrap();
+                assert_eq!(deploy.system.contains_key("sentinel"), local, "{raw}");
+                assert_eq!(deploy.system["executor"], configured, "{raw}");
             }
         }
     }
 
     #[test]
-    fn rule_environment_respects_explicit_sentinel_selection() {
-        for (disabled, provider, local) in [
-            (false, None, true),
-            (true, None, false),
-            (false, Some("external"), false),
-        ] {
-            let mut system = serde_yaml::from_str("executor: {}").unwrap();
-            configure_sentinel(&mut system, Path::new("/deploy"), disabled, provider, true)
-                .unwrap();
-            assert_eq!(system.contains_key("sentinel"), local);
+    fn legacy_sentinel_settings_require_explicit_migration() {
+        for key in ["sentinel_listen", "sentinel_rules", "sentinel_rules_seed"] {
+            let mut system = serde_yaml::from_str(&format!("executor: {{{key}: old}}")).unwrap();
+            let error = configure_sentinel(&mut system, Path::new("/deploy")).unwrap_err();
+            assert!(error.to_string().contains("system.sentinel"));
+            assert!(!system.contains_key("sentinel"));
         }
-    }
-
-    #[test]
-    fn declared_sentinel_selects_its_id_for_executor() {
-        let mut system = serde_yaml::from_str("executor: {}\nsentinel: {id: local}").unwrap();
-        configure_sentinel(&mut system, Path::new("/deploy"), false, None, false).unwrap();
-        assert_eq!(system["executor"]["sentinel_provider_id"], "local");
     }
 
     #[test]
     fn invalid_sentinel_config_stops_boot() {
         for raw in [
-            "executor: {sentinel_provider_id: other, sentinel_rules: a}",
-            "executor: {sentinel_rules: a}\nsentinel: {rules: b}",
-            "executor: {sentinel_provider_id: other}\nsentinel: {}",
+            "executor: {sentinel_provider_id: null}",
             "executor: {sentinel_provider_id: ' '}",
+            "sentinel: {id: ' '}",
+            "sentinel: {rules: ''}",
+            "sentinel: {rules_seed: null}",
         ] {
             let mut system = serde_yaml::from_str(raw).unwrap();
             assert!(
-                configure_sentinel(&mut system, Path::new("/deploy"), false, None, false).is_err(),
+                configure_sentinel(&mut system, Path::new("/deploy")).is_err(),
                 "{raw}"
             );
         }
@@ -1437,91 +1411,40 @@ fn ensure_soma_defaults(
     }
 }
 
-/// Keep existing deployment rules active when upgrading to a separate process.
+/// A local service and Executor's selected provider may have different IDs.
 fn configure_sentinel(
     system: &mut HashMap<String, serde_yaml::Value>,
     manifest_dir: &Path,
-    disabled: bool,
-    env_provider: Option<&str>,
-    env_rules: bool,
 ) -> Result<()> {
     use serde_yaml::{Mapping, Value};
-    let mut legacy = Mapping::new();
-    let mut selected = None;
-    if let Some(executor) = system.get_mut("executor") {
-        if executor.is_null() {
-            *executor = Value::Mapping(Mapping::new());
-        }
-        let executor = executor
-            .as_mapping_mut()
-            .context("system.executor must be a mapping")?;
-        selected = env_provider
-            .or(executor
-                .get("sentinel_provider_id")
-                .map(|id| id.as_str().context("sentinel_provider_id must be a string"))
-                .transpose()?)
-            .map(|id| id.trim().to_owned());
-        anyhow::ensure!(
-            selected.as_deref() != Some(""),
-            "sentinel_provider_id must be nonempty"
-        );
-        for key in ["listen", "rules", "rules_seed"] {
-            if let Some(value) = executor.remove(format!("sentinel_{key}")) {
-                legacy.insert(Value::String(key.into()), value);
-            }
-        }
-    }
-    if !system.contains_key("sentinel") {
-        let local = match selected.as_deref() {
-            Some(id) => id == "sentinel",
-            None => env_rules && system.contains_key("executor"),
+    for (name, key) in [("executor", "sentinel_provider_id"), ("sentinel", "id")] {
+        let Some(config) = system.get_mut(name) else {
+            continue;
         };
-        if disabled || (!local && legacy.is_empty()) {
+        if config.is_null() {
+            *config = Value::Mapping(Mapping::new());
+        }
+        let config = config
+            .as_mapping()
+            .with_context(|| format!("system.{name} must be a mapping"))?;
+        if let Some(id) = config.get(key) {
             anyhow::ensure!(
-                legacy.is_empty(),
-                "local Sentinel settings require system.sentinel"
+                id.as_str().is_some_and(|id| !id.trim().is_empty()),
+                "system.{name}.{key} must be a nonempty string"
             );
-            return Ok(());
-        }
-        // Legacy manifests derived the management port from Executor's listener.
-        if !legacy.is_empty()
-            && !legacy.contains_key("listen")
-            && let Some(listen) = system["executor"]["listen"].as_str()
-        {
-            let socket: std::net::SocketAddr =
-                listen.parse().context("invalid Executor listen address")?;
-            let port = socket
-                .port()
-                .checked_add(1)
-                .context("cannot derive Sentinel port")?;
-            legacy.insert("listen".into(), Value::String(format!("127.0.0.1:{port}")));
         }
     }
-    let config = system.entry("sentinel".into()).or_default();
-    if config.is_null() {
-        *config = Value::Mapping(Mapping::new());
+    if let Some(executor) = system.get("executor") {
+        for key in ["listen", "rules", "rules_seed"] {
+            anyhow::ensure!(
+                executor.get(format!("sentinel_{key}")).is_none(),
+                "move system.executor.sentinel_{key} to system.sentinel.{key} and set system.executor.sentinel_provider_id to enable checks"
+            );
+        }
     }
-    let sentinel = config
-        .as_mapping_mut()
-        .context("system.sentinel must be a mapping")?;
-    let id = sentinel
-        .get("id")
-        .map(|id| id.as_str().context("system.sentinel.id must be a string"))
-        .transpose()?
-        .unwrap_or("sentinel")
-        .to_owned();
-    if let Some(selected) = selected {
-        anyhow::ensure!(
-            selected == id,
-            "system.sentinel.id must match system.executor.sentinel_provider_id"
-        );
-    }
-    for (key, value) in legacy {
-        anyhow::ensure!(
-            sentinel.insert(key, value).is_none(),
-            "duplicate Sentinel setting under system.executor and system.sentinel"
-        );
-    }
+    let Some(sentinel) = system.get_mut("sentinel") else {
+        return Ok(());
+    };
     for key in ["rules", "rules_seed"] {
         if let Some(value) = sentinel.get_mut(key) {
             let path = value
@@ -1531,9 +1454,6 @@ fn configure_sentinel(
                 .with_context(|| format!("system.sentinel.{key} requires a path"))?;
             *value = Value::String(manifest_dir.join(path).to_string_lossy().into_owned());
         }
-    }
-    if let Some(executor) = system.get_mut("executor") {
-        executor["sentinel_provider_id"] = Value::String(id);
     }
     Ok(())
 }
@@ -1650,7 +1570,7 @@ async fn spawn_system_binary(
     // also go through Scribe via the `log` facade auto-init.
     let mut cmd = Command::new(bin);
     if name == "executor" {
-        // Boot has already resolved the rule settings, including an explicit opt-out.
+        // Rule paths configure the JSON service independently of Executor.
         cmd.env_remove("ROBONIX_SENTINEL_RULES")
             .env_remove("ROBONIX_SENTINEL_RULES_SEED");
     }
@@ -2100,7 +2020,6 @@ pub async fn execute(
         .with_context(|| format!("failed to read {}", manifest_path.display()))?;
     let root: serde_yaml::Value = serde_yaml::from_str(&raw)
         .with_context(|| format!("failed to parse {}", manifest_path.display()))?;
-    let sentinel_disabled = root["system"]["sentinel"]["status"].as_str() == Some("disabled");
     let root = prepare_manifest(root, config.robonix_source_path.as_deref())
         .with_context(|| format!("failed to prepare {}", manifest_path.display()))?;
     let bootstrap_password = root["env"][KEYSTONE_BOOTSTRAP_PASSWORD_ENV]
@@ -2191,16 +2110,7 @@ pub async fn execute(
         ensure_soma_defaults(&mut deploy.system, &manifest_dir, &manifest_path);
     }
     if !skip_system {
-        configure_sentinel(
-            &mut deploy.system,
-            &manifest_dir,
-            sentinel_disabled,
-            std::env::var("ROBONIX_SENTINEL_PROVIDER_ID")
-                .ok()
-                .as_deref(),
-            std::env::var_os("ROBONIX_SENTINEL_RULES").is_some()
-                || std::env::var_os("ROBONIX_SENTINEL_RULES_SEED").is_some(),
-        )?;
+        configure_sentinel(&mut deploy.system, &manifest_dir)?;
         validate_system_listen_plan(&deploy).context("invalid system listen plan")?;
     }
 

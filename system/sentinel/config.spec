@@ -1,7 +1,7 @@
 specVersion: 1
 description: >-
-  Declare system.sentinel to start the JSON service before Executor and
-  check capability calls against its rules.
+  Declare system.sentinel to start the local JSON service.
+  Set system.executor.sentinel_provider_id separately to enable checks.
 properties:
   listen:
     type: string
@@ -10,7 +10,7 @@ properties:
   id:
     type: string
     default: sentinel
-    description: Atlas provider ID matching system.executor.sentinel_provider_id.
+    description: Atlas ID registered by the local JSON service.
   atlas:
     type: string
     description: Atlas endpoint inherited from system.atlas.listen by default.

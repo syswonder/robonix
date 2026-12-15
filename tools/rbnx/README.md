@@ -94,9 +94,20 @@ Next to the lock, `rbnx-boot/logs/` holds each component's log and `rbnx-boot/se
 
 `rbnx boot` starts declared components in dependency order (Atlas, Chronos, Sentinel, Executor, Keystone, Soma, Vitals, Pilot, Liaison). Deployments with primitives or skills also start Soma. Boot passes each manifest block without `status` via `--config-json` and maps selected settings to CLI flags.
 
-Declare `system.sentinel` to start the [JSON Sentinel](../../system/sentinel/README.md) and enable checks in Executor. Paths for `rules` and `rules_seed` are relative to the manifest. Boot migrates legacy `sentinel_listen`, `sentinel_rules` and `sentinel_rules_seed` settings. Setting `ROBONIX_SENTINEL_RULES` or `ROBONIX_SENTINEL_RULES_SEED` alone also enables the local service for Executor. Boot removes both variables from Executor's environment so that an explicit `system.sentinel.status: disabled` still works.
+Declare `system.sentinel` to start the local [JSON Sentinel](../../system/sentinel/README.md). Set `system.executor.sentinel_provider_id` to enable checks. Executor skips checks when no provider ID is set, even if Sentinel is running.
 
-For an external Sentinel, set `system.executor.sentinel_provider_id` to its Atlas ID and omit `system.sentinel`. If the ID is `sentinel`, explicitly set `system.sentinel.status` to `disabled` to prevent a local launch.
+To start and use the local service with its default Atlas ID, configure both entries.
+
+```yaml
+system:
+  sentinel: {}
+  executor:
+    sentinel_provider_id: sentinel
+```
+
+For an external Sentinel, omit `system.sentinel` and set the provider ID to its Atlas ID, even if that ID is `sentinel`. You can also run a local Sentinel under a different ID.
+
+Move legacy Executor settings `sentinel_listen`, `sentinel_rules` and `sentinel_rules_seed` to `system.sentinel` as `listen`, `rules` and `rules_seed`. Rule paths are relative to the manifest. Rule environment variables alone never start a service or enable checks.
 
 Liaison discovers Pilot through Atlas when submitting a task.
 

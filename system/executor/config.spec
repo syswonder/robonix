@@ -36,8 +36,8 @@ properties:
     type: string
     description: >-
       Enable robonix/system/sentinel/check_call with this Atlas ID.
-      If omitted, rbnx boot uses the ID of a declared system.sentinel.
-      Without either setting, Executor skips Sentinel checks.
+      There is no default. Executor skips checks when no ID is set.
+      This setting never starts a local Sentinel.
       ROBONIX_SENTINEL_PROVIDER_ID overrides the deployment value.
 
   atlas:

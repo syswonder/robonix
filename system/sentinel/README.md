@@ -10,7 +10,9 @@ See [the Webots demo](../../examples/webots/SENTINEL_DEMO.md) for policy setup.
 
 ## Running the JSON service
 
-Declare [`system.sentinel`](config.spec) for `rbnx boot`, or start both processes manually with Atlas running.
+For `rbnx boot`, declare [`system.sentinel`](config.spec) to start the service. To use it for checks, set `system.executor.sentinel_provider_id` to the service's Atlas ID (default `sentinel`).
+
+With Atlas running, you can also start both processes manually.
 
 ```sh
 cargo build -p robonix-sentinel -p robonix-executor

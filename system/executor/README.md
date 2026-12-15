@@ -86,7 +86,9 @@ Executor validates each supplied session token with the Atlas provider named by 
 
 A user can cancel their own plans through `control_plan` or the `cancel_plan` builtin. Administrators can cancel any plan or all plans. Anonymous callers can cancel anonymous plans, including a global cancellation when all active plans are anonymous.
 
-Set `system.executor.sentinel_provider_id` or `--sentinel-provider-id` to enable [Sentinel checks](../sentinel/README.md). Executor fails startup if the selected service is unavailable. Standalone Executor also rejects `ROBONIX_SENTINEL_RULES` or `ROBONIX_SENTINEL_RULES_SEED` without a provider ID. Set these variables on `robonix-sentinel` and start it first.
+Set `system.executor.sentinel_provider_id` or `--sentinel-provider-id` to enable [Sentinel checks](../sentinel/README.md). Executor skips checks without an explicit ID, even when `system.sentinel` is declared. If the selected service is unavailable, Executor fails startup.
+
+Standalone Executor rejects `ROBONIX_SENTINEL_RULES` or `ROBONIX_SENTINEL_RULES_SEED` without a provider ID. Set these variables on `robonix-sentinel` and start it first.
 
 With checks enabled, each `do` call needs `ALLOW` within five seconds before dispatch. During monitoring, `STOP`, a disconnect or a timeout cancels the entire plan, including parallel branches. An `AFTER` error leaves the call result intact.
 
