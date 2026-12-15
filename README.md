@@ -30,7 +30,7 @@
 
 **Robonix** is a general-purpose agentic operating system designed for embodied artificial intelligence. It employs large language models (LLMs) and vision-language models (VLMs) to convert natural-language tasks into Robot Task Description Language (RTDL) programs, which are then executed to complete the specified tasks. The primary advantages of Robonix include the following:
 
-- **(1) Hardware–software decoupling.** Robonix utilizes layered capability abstractions *(Task, Skill, Service, Primitive)*  to separate software functionality from robot-specific hardware. These abstractions establish standard interface definition language (IDL) interfaces, enabling the reuse of compatible primitives, services, and skills across different robotic platforms.
+- **(1) Hardware–software decoupling.** Robonix utilizes layered capability abstractions *(Task, Skill, Service, Primitive)* to separate software functionality from robot-specific hardware. These abstractions establish standard interface definition language (IDL) interfaces, enabling the reuse of compatible primitives, services, and skills across different robotic platforms.
 - **(2) Adaptability to diverse user tasks, robot capabilities, and environments.** Robonix leverages LLMs and VLMs to generate *RTDL programs* tailored to each user's task, the robot's capabilities, registered skills, environmental conditions, and body state. This approach enables Robonix to accommodate a wide range of natural language tasks, robotic hardware, and operational environments.
 - **(3) Observable and verifiable execution.** Robonix explicitly represents the model's program in RTDL, allowing for inspection of its structure. The system performs program validation prior to execution and can verify specified outcomes upon completion.
 
@@ -43,12 +43,12 @@
 
 Figure 1 illustrates the overall architecture of Robonix. The user interacts with **Liaison**, which verifies the user with **Keystone**. Liaison delegates the **task** to **Pilot**. The model orchestrates skills and services for the task by writing an **RTDL program**; Pilot checks it and forwards it to **Executor**. **Sentinel** monitors Executor, while **Scene** keeps the semantic map (objects and their relations) and the spatial map of the outer world. Custom services sit beside Scene: navigation, SLAM mapping, object detection, grasp-pose estimation, motion planning, memory, and more from the [package catalog](https://packages.robonix.ai/packages/). **Atlas**, **Nexus**, **Chronos**, **Scribe**, and **Vitals** provide the capability catalog, messaging, time, logging, and health that the rest build on. At the bottom, **Soma** is the body abstraction. A URDF gives the body's geometry and coordinate frames; a YAML body description gives its component tree (base, arm, gripper, camera) and the **primitive** capabilities each component provides. On the right, the **skill library** holds skills such as picking, handing over an item, pouring, and folding, often vision-language-action (VLA) models; skills can be learned in a simulator such as [Webots](https://cyberbotics.com/), [MuJoCo](https://mujoco.org/), or [Isaac Sim](https://developer.nvidia.com/isaac/sim) and then deployed to real robots through Robonix. Where it meets Soma sit the preset skills the vendor ships with the body, such as a dance or a backflip.
 
-| Abstraction   | Definition                                                   |
-| ------------- | ------------------------------------------------------------ |
-| **primitive** | A single hardware function — sensing or actuation — behind a software interface. |
+| Abstraction   | Definition                                                                                                            |
+| ------------- | --------------------------------------------------------------------------------------------------------------------- |
+| **primitive** | A single hardware function — sensing or actuation — behind a software interface.                                      |
 | **service**   | Reusable software that implements a Robonix interface, such as planning, execution, interaction and scene management. |
-| **skill**     | A learned model or an algorithmic procedure, packaged as a reusable executable unit. |
-| **task**      | A goal, its constraints, and the conditions that count as completion. |
+| **skill**     | A learned model or an algorithmic procedure, packaged as a reusable executable unit.                                  |
+| **task**      | A goal, its constraints, and the conditions that count as completion.                                                 |
 
 Each primitive, service, and skill specifies its offerings in a versioned contract and registers with [Atlas](system/atlas/) at startup. Callers bind to the contract rather than the underlying implementation, enabling task transfer to another body and allowing implementations to be replaced without modifying callers.
 
@@ -75,15 +75,18 @@ The installer installs Robonix and Robonix Console. It asks for the model that P
 #### Use Robonix Console
 
 1. In a browser on the robot computer, open `http://127.0.0.1:4880` and sign in with a [Robonix Hub](https://hub.robonix.ai/) account. From another computer, first run `ssh -N -L 4880:127.0.0.1:4880 USER@ROBOT_IP` there.
+
 2. On the **Overview** page of Robonix Console, click **Choose a robot configuration**, select **PAL Robotics TIAGo**, and click **Create deployment**.
+
 3. On the same page, click **Boot hooks**, enter the two commands below, and click **Save**:
 
-   | Field | Command |
-   |---|---|
+   | Field       | Command                      |
+   | ----------- | ---------------------------- |
    | Before boot | `bash sim/start.sh --detach` |
-   | After exit | `bash sim/stop.sh` |
+   | After exit  | `bash sim/stop.sh`           |
 
 4. On the same page, click **Allow other machines** and confirm, so that Robonix Client can connect from your computer or phone. Use this only on a trusted network.
+
 5. Click **Start**. The first start builds the simulator and takes several minutes; **View run logs** shows the progress.
 
 #### Use Robonix Client
@@ -126,13 +129,13 @@ Once the client reaches the robot, it shows **Connected**. Send `Turn left 90 de
 
 Install these from their own documentation first — Robonix does not provide or install them for you.
 
-| Tool | Why it is needed | Install |
-| --- | --- | --- |
-| **Rust** (stable) | Most components are Rust; `make install` builds them with cargo | [rustup.rs](https://rustup.rs/) |
-| **uv** | Resolves and runs the Python workspace — services and primitives | [docs.astral.sh/uv](https://docs.astral.sh/uv/getting-started/installation/) |
-| **Docker** | Runs the Webots simulator stack, and any capability provider you choose to containerise | [docs.docker.com](https://docs.docker.com/engine/install/) |
+| Tool                         | Why it is needed                                                                                                            | Install                                                                                                        |
+| ---------------------------- | --------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| **Rust** (stable)            | Most components are Rust; `make install` builds them with cargo                                                             | [rustup.rs](https://rustup.rs/)                                                                                |
+| **uv**                       | Resolves and runs the Python workspace — services and primitives                                                            | [docs.astral.sh/uv](https://docs.astral.sh/uv/getting-started/installation/)                                   |
+| **Docker**                   | Runs the Webots simulator stack, and any capability provider you choose to containerise                                     | [docs.docker.com](https://docs.docker.com/engine/install/)                                                     |
 | **NVIDIA Container Toolkit** | Only on a machine with an NVIDIA GPU: Scene then runs its detector in a container with `--gpus all`, which fails without it | [docs.nvidia.com](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html) |
-| **System packages** | A C toolchain, `pkg-config` and OpenSSL headers for the Rust build, and ALSA's `arecord`/`aplay` for the audio driver | `sudo apt install build-essential pkg-config libssl-dev git curl alsa-utils` |
+| **System packages**          | A C toolchain, `pkg-config` and OpenSSL headers for the Rust build, and ALSA's `arecord`/`aplay` for the audio driver       | `sudo apt install build-essential pkg-config libssl-dev git curl alsa-utils`                                   |
 
 Rust and uv install into your home directory, so put them on `PATH` before continuing:
 
@@ -224,26 +227,26 @@ Robot bodies published to the catalog, with more on the way: wheeled, tracked, a
 <details>
 <summary><b>Per-robot hardware and links</b></summary>
 
-| Robot | Hardware | Maintainer | Links |
-| --- | --- | --- | --- |
-| AgileX Ranger Mini v3 | Ranger Mini v3 chassis; Livox MID-360 lidar and IMU; RealSense D435i RGB-D; optional Piper arm; audio | syswonder | [repo](https://github.com/syswonder/robot-agilex-ranger_mini_v3) · [catalog](https://packages.robonix.ai/robots/robonix.robot.agilex.ranger_mini_v3/) |
-| DEEP Robotics Lite3 | Lite3 quadruped; Livox MID-360 lidar and IMU; Orbbec Gemini 330 RGB-D | [Bunnycxk](https://github.com/Bunnycxk) | [repo](https://github.com/syswonder/robot-deep_robotics-lite3) · [catalog](https://packages.robonix.ai/robots/robonix.robot.deep_robotics.lite3/) |
-| DEEP Robotics Lynx S10 | Lynx S10 wheeled-quadruped over UDP; Orbbec Gemini 336L RGB-D; InternVLA navigation | [1mujue](https://github.com/1mujue) | [repo](https://github.com/syswonder/robot-deep_robotics-lynx_s10) · [catalog](https://packages.robonix.ai/robots/robonix.robot.deep_robotics.lynx_s10/) |
-| Unitree Go2 | Go2 quadruped; onboard lidar, camera, IMU; audio bridge | [Origamii520](https://github.com/Origamii520) | [repo](https://github.com/syswonder/robot-unitree-go2) · [catalog](https://packages.robonix.ai/robots/robonix.robot.unitree.go2/) |
-| Yobotics Y20W | Y20W chassis and posture; Livox MID-360 lidar; RealSense D435i RGB-D; speech | [chenx1118](https://github.com/chenx1118) | [repo](https://github.com/chenx1118/robot-yobotics-y20w) · [catalog](https://packages.robonix.ai/robots/robonix.robot.yobotics.y20w/) |
-| MirrorMe BPX | BPX quadruped; odometry; guarded stand and sit posture control | [nonkr](https://github.com/nonkr) | [repo](https://github.com/mirrormerobotics/robot-mirrorme-bpx) · [catalog](https://packages.robonix.ai/robots/robonix.robot.mirrorme.bpx/) |
-| WHEELTEC R550 | R550 tracked chassis and IMU; LSLIDAR N10P; Orbbec Astra S RGB-D | [sherry-part](https://github.com/sherry-part) | [repo](https://github.com/syswonder/robot-wheeltec-r550) · [catalog](https://packages.robonix.ai/robots/robonix.robot.wheeltec.r550/) |
-| Yahboom ROSMASTER X3 | Mecanum chassis on Jetson TX2 NX; RPLidar; guarded ROS 1 navigation | [luoyg0831-a11y](https://github.com/luoyg0831-a11y) | [repo](https://github.com/luoyg0831-a11y/robot-yahboom-rosmaster-x3) · [catalog](https://packages.robonix.ai/robots/robonix.robot.yahboom.rosmaster_x3/) |
-| Hantewin Benben | Benben chassis; Livox MID-360 and LSLIDAR LakiBeam1; RealSense camera; audio | [Futaba19-c](https://github.com/Futaba19-c) | [repo](https://github.com/syswonder/robot-hantewin-benben) · [catalog](https://packages.robonix.ai/robots/robonix.robot.hantewin.benben/) |
-| BeingBeyond D1 | Fixed-base 6-DOF arm; 2-DOF head; five-finger hand; head RGB-D; pick, place, stack, sort | [Ciliphen](https://github.com/Ciliphen) | [repo](https://github.com/syswonder/robot-beingbeyond-d1) · [catalog](https://packages.robonix.ai/robots/robonix.robot.beingbeyond.d1/) |
-| AgileX Dual Piper | Two Piper arms and CAN grippers on separate buses; per-arm joint telemetry | syswonder | [repo](https://github.com/syswonder/robot-agilex-dual-piper) · [catalog](https://packages.robonix.ai/robots/robonix.robot.agilex.dual_piper/) |
-| WowRobo Roboarm | Five-axis LeRobot Koch arm; Orbbec Gemini 215 RGB-D; audio | [gaoyz1235](https://github.com/gaoyz1235) | [repo](https://github.com/syswonder/robot-wowrobo-roboarm) · [catalog](https://packages.robonix.ai/robots/robonix.robot.wowrobo.roboarm/) |
-| AUBO i5H | i5H six-axis collaborative arm over the official AUBO SDK; wave skill | [gaoyz1235](https://github.com/gaoyz1235) | [repo](https://github.com/syswonder/robot-aubo-i5h) · [catalog](https://packages.robonix.ai/robots/robonix.robot.aubo.i5h/) |
-| LinkerHand O6 | Standalone six-axis five-finger hand over CAN; gesture and finger-motion skills | [Ciliphen](https://github.com/Ciliphen) | [repo](https://github.com/syswonder/robot-linkerbot-linker_hand_o6) · [catalog](https://packages.robonix.ai/robots/robonix.robot.linkerbot.linker_hand_o6/) |
-| Webots TIAGo Lite (sim) | Simulated differential-drive base; head RGB-D; Hokuyo lidar; audio | syswonder | [repo](https://github.com/syswonder/robot-pal_robotics-tiago_webots) · [catalog](https://packages.robonix.ai/robots/robonix.robot.pal_robotics.tiago_webots/) |
-| Minecraft Bot (sim) | Minecraft player body; camera, chassis, world state, inventory, navigation | [ZZJJWarth](https://github.com/ZZJJWarth) | [repo](https://github.com/syswonder/robot-syswonder-minecraft_bot) · [catalog](https://packages.robonix.ai/robots/robonix.robot.syswonder.minecraft_bot/) |
-| Ranger + Piper (sim) | MuJoCo Ranger Mini v3 and Piper; web or native viewer; mapping, navigation, manipulation | syswonder | [repo](https://github.com/syswonder/robot-agilex-ranger_with_piper_mujoco) · [catalog](https://packages.robonix.ai/robots/robonix.robot.agilex.ranger_with_piper_mujoco/) |
-| Unitree Go2 (sim) | MuJoCo Go2 quadruped; web or native viewer; exploration and semantic navigation | syswonder | [repo](https://github.com/syswonder/robot-unitree-go2-mujoco) · [catalog](https://packages.robonix.ai/robots/robonix.robot.unitree.go2_mujoco/) |
+| Robot                   | Hardware                                                                                              | Maintainer                                          | Links                                                                                                                                                                     |
+| ----------------------- | ----------------------------------------------------------------------------------------------------- | --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| AgileX Ranger Mini v3   | Ranger Mini v3 chassis; Livox MID-360 lidar and IMU; RealSense D435i RGB-D; optional Piper arm; audio | syswonder                                           | [repo](https://github.com/syswonder/robot-agilex-ranger_mini_v3) · [catalog](https://packages.robonix.ai/robots/robonix.robot.agilex.ranger_mini_v3/)                     |
+| DEEP Robotics Lite3     | Lite3 quadruped; Livox MID-360 lidar and IMU; Orbbec Gemini 330 RGB-D                                 | [Bunnycxk](https://github.com/Bunnycxk)             | [repo](https://github.com/syswonder/robot-deep_robotics-lite3) · [catalog](https://packages.robonix.ai/robots/robonix.robot.deep_robotics.lite3/)                         |
+| DEEP Robotics Lynx S10  | Lynx S10 wheeled-quadruped over UDP; Orbbec Gemini 336L RGB-D; InternVLA navigation                   | [1mujue](https://github.com/1mujue)                 | [repo](https://github.com/syswonder/robot-deep_robotics-lynx_s10) · [catalog](https://packages.robonix.ai/robots/robonix.robot.deep_robotics.lynx_s10/)                   |
+| Unitree Go2             | Go2 quadruped; onboard lidar, camera, IMU; audio bridge                                               | [Origamii520](https://github.com/Origamii520)       | [repo](https://github.com/syswonder/robot-unitree-go2) · [catalog](https://packages.robonix.ai/robots/robonix.robot.unitree.go2/)                                         |
+| Yobotics Y20W           | Y20W chassis and posture; Livox MID-360 lidar; RealSense D435i RGB-D; speech                          | [chenx1118](https://github.com/chenx1118)           | [repo](https://github.com/chenx1118/robot-yobotics-y20w) · [catalog](https://packages.robonix.ai/robots/robonix.robot.yobotics.y20w/)                                     |
+| MirrorMe BPX            | BPX quadruped; odometry; guarded stand and sit posture control                                        | [nonkr](https://github.com/nonkr)                   | [repo](https://github.com/mirrormerobotics/robot-mirrorme-bpx) · [catalog](https://packages.robonix.ai/robots/robonix.robot.mirrorme.bpx/)                                |
+| WHEELTEC R550           | R550 tracked chassis and IMU; LSLIDAR N10P; Orbbec Astra S RGB-D                                      | [sherry-part](https://github.com/sherry-part)       | [repo](https://github.com/syswonder/robot-wheeltec-r550) · [catalog](https://packages.robonix.ai/robots/robonix.robot.wheeltec.r550/)                                     |
+| Yahboom ROSMASTER X3    | Mecanum chassis on Jetson TX2 NX; RPLidar; guarded ROS 1 navigation                                   | [luoyg0831-a11y](https://github.com/luoyg0831-a11y) | [repo](https://github.com/luoyg0831-a11y/robot-yahboom-rosmaster-x3) · [catalog](https://packages.robonix.ai/robots/robonix.robot.yahboom.rosmaster_x3/)                  |
+| Hantewin Benben         | Benben chassis; Livox MID-360 and LSLIDAR LakiBeam1; RealSense camera; audio                          | [Futaba19-c](https://github.com/Futaba19-c)         | [repo](https://github.com/syswonder/robot-hantewin-benben) · [catalog](https://packages.robonix.ai/robots/robonix.robot.hantewin.benben/)                                 |
+| BeingBeyond D1          | Fixed-base 6-DOF arm; 2-DOF head; five-finger hand; head RGB-D; pick, place, stack, sort              | [Ciliphen](https://github.com/Ciliphen)             | [repo](https://github.com/syswonder/robot-beingbeyond-d1) · [catalog](https://packages.robonix.ai/robots/robonix.robot.beingbeyond.d1/)                                   |
+| AgileX Dual Piper       | Two Piper arms and CAN grippers on separate buses; per-arm joint telemetry                            | syswonder                                           | [repo](https://github.com/syswonder/robot-agilex-dual-piper) · [catalog](https://packages.robonix.ai/robots/robonix.robot.agilex.dual_piper/)                             |
+| WowRobo Roboarm         | Five-axis LeRobot Koch arm; Orbbec Gemini 215 RGB-D; audio                                            | [gaoyz1235](https://github.com/gaoyz1235)           | [repo](https://github.com/syswonder/robot-wowrobo-roboarm) · [catalog](https://packages.robonix.ai/robots/robonix.robot.wowrobo.roboarm/)                                 |
+| AUBO i5H                | i5H six-axis collaborative arm over the official AUBO SDK; wave skill                                 | [gaoyz1235](https://github.com/gaoyz1235)           | [repo](https://github.com/syswonder/robot-aubo-i5h) · [catalog](https://packages.robonix.ai/robots/robonix.robot.aubo.i5h/)                                               |
+| LinkerHand O6           | Standalone six-axis five-finger hand over CAN; gesture and finger-motion skills                       | [Ciliphen](https://github.com/Ciliphen)             | [repo](https://github.com/syswonder/robot-linkerbot-linker_hand_o6) · [catalog](https://packages.robonix.ai/robots/robonix.robot.linkerbot.linker_hand_o6/)               |
+| Webots TIAGo Lite (sim) | Simulated differential-drive base; head RGB-D; Hokuyo lidar; audio                                    | syswonder                                           | [repo](https://github.com/syswonder/robot-pal_robotics-tiago_webots) · [catalog](https://packages.robonix.ai/robots/robonix.robot.pal_robotics.tiago_webots/)             |
+| Minecraft Bot (sim)     | Minecraft player body; camera, chassis, world state, inventory, navigation                            | [ZZJJWarth](https://github.com/ZZJJWarth)           | [repo](https://github.com/syswonder/robot-syswonder-minecraft_bot) · [catalog](https://packages.robonix.ai/robots/robonix.robot.syswonder.minecraft_bot/)                 |
+| Ranger + Piper (sim)    | MuJoCo Ranger Mini v3 and Piper; web or native viewer; mapping, navigation, manipulation              | syswonder                                           | [repo](https://github.com/syswonder/robot-agilex-ranger_with_piper_mujoco) · [catalog](https://packages.robonix.ai/robots/robonix.robot.agilex.ranger_with_piper_mujoco/) |
+| Unitree Go2 (sim)       | MuJoCo Go2 quadruped; web or native viewer; exploration and semantic navigation                       | syswonder                                           | [repo](https://github.com/syswonder/robot-unitree-go2-mujoco) · [catalog](https://packages.robonix.ai/robots/robonix.robot.unitree.go2_mujoco/)                           |
 
 </details>
 
@@ -261,15 +264,15 @@ Browse them in the [package catalog](https://packages.robonix.ai/packages/), or 
 
 The Rust components and the Python packages are written to stay portable across architectures; x86-64, arm64 (NVIDIA Jetson), and LoongArch64 are tested.
 
-| Arch    | OS / Distribution                                  | Status     |
-| ------- | -------------------------------------------------- | ---------- |
-| x86\_64 | Ubuntu 22.04                                       | ✅ Tested  |
-| x86\_64 | Debian 13                                          | ✅ Tested  |
-| arm64   | NVIDIA Jetson — JetPack 6.2 (L4T 36.4.3, Ubuntu 22.04) | ✅ Tested  |
-| LoongArch64 | Loongson 3A6000 + AMD Radeon 7900 XTX — Loong ArchLinux 2026.08.07 | ✅ Tested |
-| x86\_64 / arm64 | Ubuntu 24.04 and newer                     | 🚧 Planned |
+| Arch           | OS / Distribution                                                  | Status     |
+| -------------- | ------------------------------------------------------------------ | ---------- |
+| x86_64         | Ubuntu 22.04                                                       | ✅ Tested  |
+| x86_64         | Debian 13                                                          | ✅ Tested  |
+| arm64          | NVIDIA Jetson — JetPack 6.2 (L4T 36.4.3, Ubuntu 22.04)             | ✅ Tested  |
+| LoongArch64    | Loongson 3A6000 + AMD Radeon 7900 XTX — Loong ArchLinux 2026.08.07 | ✅ Tested  |
+| x86_64 / arm64 | Ubuntu 24.04 and newer                                             | 🚧 Planned |
 
-> **Note (LoongArch64):** Robonix itself runs on the Loongson 3A6000 host, while the simulation platform (Webots) runs on a separate x86\_64 machine with Ubuntu 22.04. The two machines are connected over Ethernet on the same local area network (LAN).
+> **Note (LoongArch64):** Robonix itself runs on the Loongson 3A6000 host, while the simulation platform (Webots) runs on a separate x86_64 machine with Ubuntu 22.04. The two machines are connected over Ethernet on the same local area network (LAN).
 
 "Tested" means the full Robonix pipeline runs end-to-end on that platform — in simulation or on a real robot: voice & interaction, task execution, body movement, scene & mapping (semantic map + spatial map), navigation, and skill execution. Other Linux distributions will likely work but are not regularly verified.
 
@@ -279,20 +282,20 @@ Capability providers that use ROS 2 are built and tested against [ROS 2 Humble](
 
 Robonix ships the components below. Deployments add custom services from the [package catalog](https://packages.robonix.ai/packages/), such as navigation, SLAM mapping, object detection, grasp-pose estimation, motion planning with MoveIt, and memory.
 
-| Component | Responsibility |
-| --- | --- |
-| **[liaison](system/liaison/)** | User input — text and voice |
-| **[keystone](system/keystone/)** | Identity, configuration, and access policy |
-| **[pilot](system/pilot/)** | Turns a task into an RTDL program with the model, and validates it |
-| **[executor](system/executor/)** | Runs the program, dispatching each call to its provider |
-| **[sentinel](system/sentinel/)** | Decides whether a capability call is allowed |
-| **[scene](system/scene/)** | The environment: a semantic map of objects and their relations, and a spatial map |
-| **[atlas](system/atlas/)** | Capability catalog — every running provider and its contract |
-| **[nexus](system/nexus/)** | Communication over gRPC, the Model Context Protocol (MCP), and ROS 2 |
-| **[chronos](system/chronos/)** | One time source across sensors, actuators, and components |
-| **[scribe](system/scribe/)** | Structured logging |
-| **[vitals](system/vitals/)** | Onboard health: temperatures, voltage, joint motors |
-| **[soma](system/soma/)** | Body abstraction — URDF for geometry and frames, a YAML component tree with each component's primitive capabilities, and the body's runtime state |
+| Component                        | Responsibility                                                                                                                                    |
+| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **[liaison](system/liaison/)**   | User input — text and voice                                                                                                                       |
+| **[keystone](system/keystone/)** | Identity, configuration, and access policy                                                                                                        |
+| **[pilot](system/pilot/)**       | Turns a task into an RTDL program with the model, and validates it                                                                                |
+| **[executor](system/executor/)** | Runs the program, dispatching each call to its provider                                                                                           |
+| **[sentinel](system/sentinel/)** | Decides whether a capability call is allowed                                                                                                      |
+| **[scene](system/scene/)**       | The environment: a semantic map of objects and their relations, and a spatial map                                                                 |
+| **[atlas](system/atlas/)**       | Capability catalog — every running provider and its contract                                                                                      |
+| **[nexus](system/nexus/)**       | Communication over gRPC, the Model Context Protocol (MCP), and ROS 2                                                                              |
+| **[chronos](system/chronos/)**   | One time source across sensors, actuators, and components                                                                                         |
+| **[scribe](system/scribe/)**     | Structured logging                                                                                                                                |
+| **[vitals](system/vitals/)**     | Onboard health: temperatures, voltage, joint motors                                                                                               |
+| **[soma](system/soma/)**         | Body abstraction — URDF for geometry and frames, a YAML component tree with each component's primitive capabilities, and the body's runtime state |
 
 Preset skills, such as a dance or a backflip, ship with a robot body. The skill library holds the rest, such as picking, pouring, and folding. Soma launches deployed skills, Pilot discovers them through Atlas, and Executor invokes them.
 
@@ -304,20 +307,20 @@ Full documentation lives at **[book.robonix.ai](https://book.robonix.ai/)**.
 
 **Getting started**
 
-* [Quickstart](https://book.robonix.ai/getting-started/quickstart) — the full version of the Webots walkthrough in this README
-* [Host Platforms](#host-platforms) — what is tested, and what is not
+- [Quickstart](https://book.robonix.ai/getting-started/quickstart) — the full version of the Webots walkthrough in this README
+- [Host Platforms](#host-platforms) — what is tested, and what is not
 
 **Understanding the system**
 
-* [Architecture overview](https://book.robonix.ai/architecture/components) — the control plane, and one full request end to end
-* [Namespaces & contracts](https://book.robonix.ai/architecture/namespace-and-contracts) — how `robonix/primitive/*`, `robonix/service/*`, `robonix/skill/*`, and `robonix/system/*` relate
-* [Interface catalog](https://book.robonix.ai/interface-catalog/) — every primitive and service contract, generated from `capabilities/`
+- [Architecture overview](https://book.robonix.ai/architecture/components) — the control plane, and one full request end to end
+- [Namespaces & contracts](https://book.robonix.ai/architecture/namespace-and-contracts) — how `robonix/primitive/*`, `robonix/service/*`, `robonix/skill/*`, and `robonix/system/*` relate
+- [Interface catalog](https://book.robonix.ai/interface-catalog/) — every primitive and service contract, generated from `capabilities/`
 
 **Building on it**
 
-* [Package integration guide](https://book.robonix.ai/integration-guide/package-catalog) — write a package and publish it to the catalog
-* [Package catalog](https://packages.robonix.ai/packages/) — every published package, browsable by kind
-* [Robot catalog](https://packages.robonix.ai/robots/) — every published deployment, with its full dependency tree
+- [Package integration guide](https://book.robonix.ai/integration-guide/package-catalog) — write a package and publish it to the catalog
+- [Package catalog](https://packages.robonix.ai/packages/) — every published package, browsable by kind
+- [Robot catalog](https://packages.robonix.ai/robots/) — every published deployment, with its full dependency tree
 
 ## Changelog
 
