@@ -90,17 +90,20 @@ properties:
       reasoning_effort:
         type: string
         description: >-
-          Optional reasoning effort sent to an OpenAI-compatible model API.
-          Set only when the selected model supports this field.
+          Optional reasoning effort sent to a Chat Completions or Responses
+          model API. Set only when the selected model supports this field.
 
       api_format:
         type: string
-        enum: [openai]
+        enum: [openai, openai-chat, openai-responses]
         default: openai
         description: >-
-          Request dialect. Only openai is implemented; any other value stops
-          Pilot at startup. When absent, Pilot reads ROBONIX_VLM_FORMAT, then
-          uses openai.
+          Request dialect. openai is an alias for openai-chat. When the
+          endpoint comes from a catalog entry, an explicit value must match
+          that entry's protocol; when absent, Pilot ranks across
+          openai-responses and openai-chat, preferring Responses for the same
+          provider/model/endpoint and then latency/price. An explicit endpoint
+          without a value uses openai-chat.
 
       context_window_tokens:
         type: integer
