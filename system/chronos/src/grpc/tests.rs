@@ -214,6 +214,109 @@ chronos:
     .unwrap()
 }
 
+#[test]
+/// Identity fields are all-or-none and field paths cannot contain expressions or whitespace.
+fn collector_configuration_is_strict() {
+    let mut config = test_config();
+    let binding = &mut config
+        .chronos
+        .core
+        .domains
+        .get_mut("device")
+        .unwrap()
+        .capabilities[0];
+    binding.session_id_field = Some("capture.session".into());
+    assert!(config.chronos.core.validate().is_err());
+    let binding = &mut config
+        .chronos
+        .core
+        .domains
+        .get_mut("device")
+        .unwrap()
+        .capabilities[0];
+    binding.device_generation_field = Some("capture.generation".into());
+    binding.sequence_id_field = Some("capture.sequence".into());
+    assert!(config.chronos.core.validate().is_ok());
+    for invalid in [
+        "",
+        "header..stamp",
+        "header.stamp()",
+        " header.stamp",
+        "1stamp",
+    ] {
+        config
+            .chronos
+            .core
+            .domains
+            .get_mut("device")
+            .unwrap()
+            .capabilities[0]
+            .timestamp_field = invalid.into();
+        assert!(config.chronos.core.validate().is_err(), "{invalid}");
+    }
+    assert!(
+        config::parse_manifest(r#"{"collect_observations":true}"#)
+            .unwrap()
+            .collect_observations
+            .unwrap()
+    );
+}
+
+#[test]
+fn minecraft_collection_example_is_valid() {
+    let config =
+        ChronosConfig::from_yaml(include_str!("../../examples/minecraft-camera.yaml")).unwrap();
+    assert!(config.chronos.collect_observations);
+    assert!(config.chronos.collect_ros_observations);
+    assert_eq!(
+        config.chronos.core.domains["minecraft_realsense"].capabilities[0].provider_id,
+        "minecraft_mod"
+    );
+}
+
+#[test]
+/// Manifest switches override YAML independently and survive a replacement core mapping.
+fn collection_switches_follow_configuration_precedence() {
+    use clap::Parser;
+    let file = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(file.path(), "chronos:\n  collect_observations: true\n  collect_ros_observations: true\n  core:\n    reference:\n      kind: linux_system\n").unwrap();
+    for (manifest, master, ros) in [
+        (
+            r#"{"core":{"reference":{"kind":"linux_system"}}}"#,
+            true,
+            true,
+        ),
+        (r#"{"collect_ros_observations":false}"#, true, false),
+        (r#"{"collect_observations":false}"#, false, true),
+        (
+            r#"{"collect_observations":false,"collect_ros_observations":false,"core":{"reference":{"kind":"linux_system"}}}"#,
+            false,
+            false,
+        ),
+    ] {
+        let args = config::Args::try_parse_from([
+            "robonix-chronos",
+            "--config",
+            file.path().to_str().unwrap(),
+            "--config-json",
+            manifest,
+        ])
+        .unwrap();
+        let resolved = config::resolve(args).unwrap();
+        assert_eq!(resolved.chronos.chronos.collect_observations, master);
+        assert_eq!(resolved.chronos.chronos.collect_ros_observations, ros);
+    }
+    let args = config::Args::try_parse_from([
+        "robonix-chronos",
+        "--config-json",
+        r#"{"collect_observations":true}"#,
+    ])
+    .unwrap();
+    let resolved = config::resolve(args).unwrap();
+    assert!(resolved.chronos.chronos.collect_observations);
+    assert!(!resolved.chronos.chronos.collect_ros_observations);
+}
+
 #[tokio::test]
 /// Real Atlas and tonic clients verify lifecycle, latest snapshots, and slow-reader isolation.
 async fn grpc_streams_reconnect_and_lifecycle_preserves_domain_identity() {

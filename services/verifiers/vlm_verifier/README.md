@@ -107,8 +107,8 @@ profile enables only `pick`, not `put_down`.
 3. The verifier parses the action description, arguments, output, and camera
    provider from the request.
 4. It queries Atlas for each exact provider's
-   `robonix/primitive/camera/rgb` capability on first use, keeps one shared ROS 2
-   subscription per camera provider, and reads its latest cached frame. There is
+   `robonix/primitive/camera/rgb` capability on first use. It keeps one Channel
+   and ROS 2 subscription per camera provider and reads its latest cached frame. There is
    no snapshot RPC, default-topic fallback, or camera substitution.
 5. It captures the configured cameras concurrently within the shared observation
    deadline, converts each image into JPEG, and saves the exact JPEG with private file

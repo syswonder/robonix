@@ -30,6 +30,7 @@ import logging
 import os
 import signal
 import threading
+import time
 from pathlib import Path
 from typing import Any, Callable
 
@@ -63,6 +64,11 @@ from .tool import mcp_contract
 log = logging.getLogger("robonix_api.capability")
 
 _INSTANCE_NAME_ENV = "RBNX_INSTANCE_NAME"
+
+_MCP_START_TIMEOUT_S = 10.0
+# Leave time for cancellation and FastMCP cleanup before the join times out.
+_MCP_DRAIN_TIMEOUT_S = 2
+_MCP_STOP_TIMEOUT_S = 5.0
 
 
 # Transport-ENUM <-> contract.mode compatibility matrix (best-effort
@@ -218,6 +224,8 @@ class _ProviderBase:
         self._publishers: dict[str, Any] = {}
 
         self._driver_server = None
+        self._mcp_server = None
+        self._mcp_socket = None
         self._mcp_server_thread: threading.Thread | None = None
         self._heartbeat_thread: threading.Thread | None = None
         self._stopping = threading.Event()
@@ -900,9 +908,18 @@ class _ProviderBase:
 
         # 4. FastMCP server
         if self._mcp_app is not None:
-            self._start_mcp_server()
-            if self._mcp_handlers:
-                self._declare_mcp_handlers()
+            try:
+                self._start_mcp_server()
+                if self._mcp_handlers:
+                    self._declare_mcp_handlers()
+            except Exception:
+                # A provider that cannot serve and declare its MCP tools must
+                # not stay half-started: release the port and the Driver.
+                self._stop_mcp_server()
+                if self._driver_server is not None:
+                    self._driver_server.stop(grace=0)
+                    self._driver_server = None
+                raise
 
         # 5. heartbeat — pass the provider's stop Event so the thread
         # exits on _teardown instead of pinging atlas after TERMINATED.
@@ -912,21 +929,81 @@ class _ProviderBase:
         import socket
         import uvicorn
 
+        if self._mcp_server_thread is not None:
+            raise RuntimeError(f"[{self.id}] previous MCP server still needs teardown")
+
         s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        s.bind((self._bind_host, 0))
-        self._mcp_port = s.getsockname()[1]
-        s.close()
+        # Keep the bound socket open and hand it directly to uvicorn so no
+        # other provider can claim this port before uvicorn starts listening.
+        self._mcp_socket = s
+        try:
+            s.bind((self._bind_host, 0))
+            self._mcp_port = s.getsockname()[1]
+            app = self._mcp_app.streamable_http_app()  # pyright: ignore[reportOptionalMemberAccess]
+        except Exception:
+            self._stop_mcp_server()
+            raise
         cfg = uvicorn.Config(
-            self._mcp_app.streamable_http_app(),  # pyright: ignore[reportOptionalMemberAccess]
+            app,
             host=self._bind_host,
             port=self._mcp_port,
             log_level="warning",
+            timeout_graceful_shutdown=_MCP_DRAIN_TIMEOUT_S,
         )
         server = uvicorn.Server(cfg)
-        thread = threading.Thread(target=server.run, name="robonix-mcp", daemon=True)
-        thread.start()
+        start_error: list[BaseException] = []
+
+        def _serve() -> None:
+            try:
+                server.run(sockets=[s])
+            except BaseException as exc:  # noqa: BLE001
+                start_error.append(exc)
+
+        thread = threading.Thread(
+            target=_serve,
+            name="robonix-mcp",
+            daemon=True,
+        )
+        self._mcp_server = server
         self._mcp_server_thread = thread
+        thread.start()
+
+        deadline = time.monotonic() + _MCP_START_TIMEOUT_S
+        while not server.started:
+            if not thread.is_alive():
+                self._stop_mcp_server()
+                cause = start_error[0] if start_error else None
+                raise RuntimeError(
+                    f"[{self.id}] MCP server on {self._bind_host}:{self._mcp_port} "
+                    "exited before it was ready"
+                ) from cause
+            if time.monotonic() >= deadline:
+                self._stop_mcp_server()
+                raise TimeoutError(
+                    f"[{self.id}] MCP server on {self._bind_host}:{self._mcp_port} "
+                    f"was not ready within {_MCP_START_TIMEOUT_S}s"
+                )
+            thread.join(0.05)
         log.info("MCP HTTP serving on %s:%d", self._bind_host, self._mcp_port)
+
+    def _stop_mcp_server(self) -> None:
+        server = self._mcp_server
+        thread = self._mcp_server_thread
+        sock = self._mcp_socket
+        if server is not None:
+            server.should_exit = True
+        if thread is not None:
+            thread.join(_MCP_STOP_TIMEOUT_S)
+            if thread.is_alive():
+                log.warning("[%s] MCP server thread did not exit in time", self.id)
+                return
+        if sock is not None:
+            # uvicorn closes the socket it was handed; this releases the port
+            # when startup failed before uvicorn took ownership of it.
+            sock.close()
+        self._mcp_server = None
+        self._mcp_server_thread = None
+        self._mcp_socket = None
 
     def _declare_mcp_handlers(self) -> None:
         endpoint = self.mcp_endpoint
@@ -944,10 +1021,13 @@ class _ProviderBase:
                 else {"type": "object", "properties": {}, "required": []}
             )
             for contract_id in (cid, *getattr(fn, "_robonix_mcp_aliases", ())):
-                try:
-                    self.declare_mcp(contract_id, endpoint, schema_json, description)
-                except Exception as e:  # noqa: BLE001
-                    log.warning("declare mcp %s failed: %s", contract_id, e)
+                self.declare_capability(
+                    contract_id=contract_id,
+                    endpoint=endpoint,
+                    transport=Transport.MCP,
+                    params=McpParams(input_schema_json=schema_json),
+                    description=description,
+                )
 
     def _shutdown_after_driver_response(self) -> None:
         """Stop the provider only after Driver(SHUTDOWN) has replied."""
@@ -966,6 +1046,7 @@ class _ProviderBase:
                 retained.append(ch)
         self._channels = retained
         self._spawn.shutdown_all()
+        self._stop_mcp_server()
         if self._driver_server is not None:
             try:
                 self._driver_server.stop(grace=2.0)

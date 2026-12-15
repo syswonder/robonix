@@ -4,15 +4,13 @@ use std::io::ErrorKind;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use robonix_atlas::client::AtlasClient;
+use robonix_atlas::client::{AtlasClient, channel::ChannelContract};
 use robonix_scribe::warn;
 use std::time::Duration;
 use tokio::sync::{Mutex, Notify, Semaphore};
 use tonic::{Request, Response, Status};
 
 use robonix_keystone::pb::contracts::{
-    robonix_service_voiceprint_delete_client::RobonixServiceVoiceprintDeleteClient,
-    robonix_service_voiceprint_enroll_client::RobonixServiceVoiceprintEnrollClient,
     robonix_system_keystone_admin_delete_user_server::RobonixSystemKeystoneAdminDeleteUser,
     robonix_system_keystone_admin_reset_voiceprint_server::RobonixSystemKeystoneAdminResetVoiceprint,
     robonix_system_keystone_admin_update_user_server::RobonixSystemKeystoneAdminUpdateUser,
@@ -41,7 +39,9 @@ use robonix_keystone::pb::keystone::{
     UpdateProfileRequest, UpdateProfileResponse, UpdateSystemConfigRequest,
     UpdateSystemConfigResponse, VerifyVoiceRequest, VerifyVoiceResponse,
 };
-use robonix_keystone::pb::voiceprint::{DeleteEnrolledRequest, EnrollRequest};
+use robonix_keystone::pb::voiceprint::{
+    DeleteEnrolledRequest, EnrollRequest, ServiceVoiceprintDelete, ServiceVoiceprintEnroll,
+};
 use robonix_keystone::{AuthSession, KeystoneError, KeystoneStore, User};
 
 /// Keystone gRPC handlers share the database and discover voiceprint services through Atlas.
@@ -107,60 +107,54 @@ impl KeystoneService {
             .await
     }
 
-    async fn voiceprint_rpc<I, T>(
+    async fn voiceprint_rpc<C: ChannelContract>(
         &self,
         provider: &str,
-        contract: &str,
-        input: I,
-        call: impl AsyncFnOnce(tonic::transport::Channel, Request<I>) -> Result<T, Status>,
-    ) -> Result<T, Status> {
+        input: C::Input,
+    ) -> Result<C::Output, Status> {
         if provider != self.voiceprint_provider {
             return Err(Status::failed_precondition(
                 "Voiceprint binding belongs to a different provider",
             ));
         }
-        let mut atlas = self.atlas.clone();
         let control_timeout = Duration::from_secs(2);
-        let (id, endpoint, _) = tokio::time::timeout(
+        let channel = tokio::time::timeout(
             control_timeout,
-            atlas.connect_capability(
-                "keystone",
-                provider,
-                contract,
-                robonix_atlas::pb::Transport::Grpc,
-            ),
+            self.atlas
+                .connect_channel::<C>("keystone", provider, C::ID, C::TRANSPORT),
         )
         .await
-        .map_err(|_| Status::deadline_exceeded("resolve Voiceprint timed out"))?
-        .map_err(|error| Status::unavailable(format!("resolve Voiceprint: {error:#}")))?;
-        let response = async {
-            let endpoint = if endpoint.contains("://") {
-                endpoint
-            } else {
-                format!("http://{endpoint}")
-            };
-            let channel = tonic::transport::Endpoint::from_shared(endpoint)
-                .map_err(|error| {
-                    Status::unavailable(format!("invalid Voiceprint endpoint: {error}"))
-                })?
-                .connect_timeout(control_timeout)
-                .connect()
-                .await
-                .map_err(|error| Status::unavailable(format!("connect Voiceprint: {error}")))?;
+        .map_err(|_| Status::deadline_exceeded("connect Voiceprint timed out"))?
+        .map_err(|error| Status::unavailable(format!("connect Voiceprint: {error:#}")))?;
+
+        // If the inbound RPC is cancelled, close the Channel while its call is active.
+        let (mut reply, response) = tokio::sync::oneshot::channel();
+        tokio::spawn(async move {
             let timeout = Duration::from_secs(15);
-            let mut request = Request::new(input);
+            let mut request = Request::new(());
             request.set_timeout(timeout);
-            tokio::time::timeout(timeout, call(channel, request))
-                .await
-                .map_err(|_| Status::deadline_exceeded("Voiceprint RPC timed out"))?
-        }
-        .await;
-        match tokio::time::timeout(control_timeout, atlas.disconnect_capability(&id)).await {
-            Ok(Ok(_)) => {}
-            Ok(Err(error)) => warn!("disconnect Voiceprint channel {id}: {error:#}"),
-            Err(_) => warn!("disconnect Voiceprint channel {id} timed out"),
-        }
+            let result = tokio::select! {
+                _ = reply.closed() => None,
+                result = tokio::time::timeout(
+                    timeout,
+                    channel.call_with_metadata(input, request.into_parts().0),
+                ) => Some(result),
+            };
+            if let Err(error) = channel.close_with_timeout(control_timeout).await {
+                warn!("close Voiceprint channel: {error:#}");
+            }
+            if let Some(result) = result {
+                let _ = reply.send(result);
+            }
+        });
         response
+            .await
+            .map_err(|error| Status::internal(format!("Voiceprint task failed: {error}")))?
+            .map_err(|_| Status::deadline_exceeded("Voiceprint RPC timed out"))?
+            .map_err(|error| match error.downcast::<Status>() {
+                Ok(status) => status,
+                Err(error) => Status::unavailable(format!("Voiceprint RPC failed: {error:#}")),
+            })
     }
 
     async fn enroll(
@@ -168,18 +162,8 @@ impl KeystoneService {
         provider: &str,
         input: EnrollRequest,
     ) -> Result<robonix_keystone::pb::voiceprint::EnrollResponse, Status> {
-        self.voiceprint_rpc(
-            provider,
-            "robonix/service/voiceprint/enroll",
-            input,
-            async move |channel, input| {
-                Ok(RobonixServiceVoiceprintEnrollClient::new(channel)
-                    .enroll(input)
-                    .await?
-                    .into_inner())
-            },
-        )
-        .await
+        self.voiceprint_rpc::<ServiceVoiceprintEnroll>(provider, input)
+            .await
     }
 
     async fn reconcile_voiceprints(&self) {
@@ -232,17 +216,7 @@ impl KeystoneService {
                 user_id: subject.clone(),
             };
             let response = self
-                .voiceprint_rpc(
-                    &provider,
-                    "robonix/service/voiceprint/delete",
-                    input,
-                    async move |channel, input| {
-                        Ok(RobonixServiceVoiceprintDeleteClient::new(channel)
-                            .delete_enrolled(input)
-                            .await?
-                            .into_inner())
-                    },
-                )
+                .voiceprint_rpc::<ServiceVoiceprintDelete>(&provider, input)
                 .await?;
             if !response.success {
                 return Err(Status::failed_precondition(response.error));
@@ -779,7 +753,11 @@ mod tests {
     async fn voiceprint_handlers_preserve_and_recover_committed_enrollments() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let endpoint = listener.local_addr().unwrap().to_string();
-        let registry = Arc::new(AtlasRegistry::default());
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../capabilities");
+        let contracts =
+            robonix_atlas::contract_registry::ContractRegistry::load_from_capabilities_dir(&root)
+                .expect("load test contracts");
+        let registry = Arc::new(AtlasRegistry::with_contracts(contracts));
         let provider = Voiceprint::default();
         let grpc = tokio::spawn(
             tonic::transport::Server::builder()
@@ -795,9 +773,17 @@ mod tests {
             .register_service("trusted", "robonix/service/voiceprint", "")
             .await
             .unwrap();
-        for contract in [
-            "robonix/service/voiceprint/enroll",
-            "robonix/service/voiceprint/delete",
+        for (contract, service, method) in [
+            (
+                ServiceVoiceprintEnroll::ID,
+                ServiceVoiceprintEnroll::SERVICE,
+                ServiceVoiceprintEnroll::METHOD,
+            ),
+            (
+                ServiceVoiceprintDelete::ID,
+                ServiceVoiceprintDelete::SERVICE,
+                ServiceVoiceprintDelete::METHOD,
+            ),
         ] {
             atlas
                 .declare_capability(
@@ -805,7 +791,7 @@ mod tests {
                     contract,
                     pb::Transport::Grpc,
                     &endpoint,
-                    robonix_atlas::client::grpc_params("", "", ""),
+                    robonix_atlas::client::grpc_params("", service, method),
                 )
                 .await
                 .unwrap();

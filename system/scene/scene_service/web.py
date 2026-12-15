@@ -30,7 +30,6 @@ from urllib.parse import quote
 from typing import Any, Optional
 
 from starlette.applications import Starlette
-from starlette.exceptions import HTTPException
 from starlette.staticfiles import StaticFiles
 from starlette.responses import (HTMLResponse, JSONResponse,
                                  PlainTextResponse, RedirectResponse,
@@ -51,19 +50,6 @@ from .state import ObjectRegistry
 
 # Page markup, styles and scripts, read once at import.
 _ASSET_DIR = Path(__file__).resolve().parent / "web_assets"
-
-
-class _ExtensionlessJs(StaticFiles):
-    """StaticFiles that also answers `foo` with `foo.js`: the rerun viewer
-    bundle imports `./re_viewer` without an extension, as bundlers allow."""
-
-    async def get_response(self, path: str, scope):
-        try:
-            return await super().get_response(path, scope)
-        except HTTPException as missing:
-            if missing.status_code != 404 or Path(path).suffix:
-                raise
-            return await super().get_response(path + ".js", scope)
 
 
 def _asset(name: str) -> str:
@@ -323,8 +309,29 @@ _MAP_OPS = ("list_maps", "save_map", "load_map", "delete_map",
 
 
 def _map_rpc(op: str, payload: Optional[dict] = None, timeout_s: float = 20.0) -> dict:
-    from .map_clients import call
-    return call("map", op, payload, timeout_s)
+    """Call one robonix/service/map operation through Atlas and gRPC; the
+    response's set fields as a dict, or {ok: False, detail}."""
+    import grpc  # lazy: web debug imports should not fail without grpc
+    assert op in _MAP_OPS, op
+    contract_id = f"robonix/service/map/{op}"
+    caps = ATLAS.find_capability(contract_id=contract_id, transport="grpc")
+    if not caps:
+        return {"ok": False, "detail": f"no provider for {contract_id}"}
+    cap = caps[0]
+    try:
+        with ATLAS.connect_channel(
+            consumer_id="scene",
+            provider_id=cap.provider_id,
+            contract_id=contract_id,
+            transport="grpc",
+        ) as channel:
+            resp = channel.call(payload or {}, timeout=timeout_s)
+        return {field.name: value for field, value in resp.ListFields()}
+    except grpc.RpcError as e:
+        return {"ok": False, "detail": f"{contract_id} rpc failed: {e.code().name}: {e.details()}"}
+    except Exception as e:  # noqa: BLE001
+        log.exception("scene map rpc %s failed", contract_id)
+        return {"ok": False, "detail": str(e)}
 
 
 def _maps_payload() -> dict:
@@ -1031,7 +1038,9 @@ def make_app(*, registry: ObjectRegistry,
         async with ops_lock:
             try:
                 kind = body.get("map_type")
-                if kind is None and map_providers:
+                if kind is None and not map_providers:
+                    kind = "indoor"
+                elif kind is None:
                     # Infer the map type from its actual registration: an
                     # untyped load of an outdoor map must not default to
                     # indoor, which misclassifies it as an ID collision.
@@ -1904,7 +1913,7 @@ def make_app(*, registry: ObjectRegistry,
               app=StaticFiles(directory=_ASSET_DIR, check_dir=False),
               name="web-assets"),
         Mount("/assets/rerun",
-              app=_ExtensionlessJs(directory=RERUN_VIEWER_DIR, check_dir=False),
+              app=StaticFiles(directory=RERUN_VIEWER_DIR, check_dir=False),
               name="rerun-assets"),
         Route("/", index, methods=["GET"]),
         Route("/cost", cost_page, methods=["GET"]),
@@ -2109,7 +2118,7 @@ def _cost_sample(detector):
 
 
 _COST_HTML = _asset("cost.html")
-_INDEX_CAM_HTML = _asset("camera.html").replace("__I18N_RUNTIME__", _i18n_js())
+_INDEX_CAM_HTML = _asset("camera.html")
 
 
 def _regions_html() -> str:
