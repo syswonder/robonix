@@ -8,7 +8,7 @@ The service takes the latest RGB images before and after a capability through an
 
 Add the service entry and verification rule to your deployment manifest. Merge these entries into the existing `service` list and `system.executor` mapping; do not create duplicate YAML keys or replace other providers.
 
-With `ROBONIX_LLM_CATALOG` set, omit `vlm` to select a vision model, or set only `vlm.model` to a catalog id. A complete explicit `vlm` block takes precedence. The package hook uses the [catalog launcher](../../../pylib/robonix-api/robonix_api/llm/README.md#deployment) to restrict inherited environment variables.
+With `ROBONIX_LLM_CATALOG` set, omit the endpoint fields to resolve a catalog target, or set only `vlm.model` to a catalog id. `vlm.mode` selects the wire protocol: `vlm` accepts any chat-shaped protocol (`openai-responses`, `openai-chat`, `anthropic-messages`, `gemini-generate-content`), preferring Responses for the same provider/model/endpoint and then ranking by latency/price; `jev` requires `protocol: openrouter-decisions`. A complete explicit `vlm` block (`base_url`, `api_key`, `model`) takes precedence over the catalog and speaks `openai-chat` in `vlm` mode. The package hook uses the [catalog launcher](../../../pylib/robonix-api/robonix_api/llm/README.md#deployment) to restrict inherited environment variables.
 
 ```yaml
 service:
@@ -33,19 +33,19 @@ system:
             camera_provider_ids: [orbbec_wrist_camera, head_camera]
 ```
 
-| Field                               | Meaning                                                                                             |
-| ----------------------------------- | --------------------------------------------------------------------------------------------------- |
-| `service[].name`                    | Provider ID used by `verifier_provider_id`.                                                         |
-| `service[].path`                    | Package directory containing `package_manifest.yaml`.                                               |
-| `config.vlm.base_url`               | API base URL for the selected mode.                                                                 |
-| `config.vlm.mode`                   | Defaults to `vlm`. Use `jev` in a complete explicit block to run Jev.                               |
-| `config.vlm.api_key`                | API credential. Required; sent as a Bearer token.                                                   |
-| `config.vlm.model`                  | Model ID supporting image_url data URIs. Required; no model default.                                |
-| `target_contract_id`                | Completed capability to verify. Required.                                                           |
-| `target_provider_id`                | Optional exact target provider filter. An exact rule takes precedence over a contract-only rule.    |
-| `verifier_provider_id`              | Exact verifier provider to invoke. Required.                                                        |
-| `verifier_args.camera_provider_ids` | Nonempty ordered list of distinct exact RGB camera providers for this rule.                         |
-| `verifier_args.camera_provider_id`  | Existing single-camera configuration, still supported. Supply exactly one of the two camera fields. |
+| Field                               | Meaning                                                                                                                                                                        |
+| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `service[].name`                    | Provider ID used by `verifier_provider_id`.                                                                                                                                    |
+| `service[].path`                    | Package directory containing `package_manifest.yaml`.                                                                                                                          |
+| `config.vlm.base_url`               | API base URL for an explicit block, without the protocol path the verifier appends. A catalog entry supplies its own base URL.                                                 |
+| `config.vlm.mode`                   | Defaults to `vlm`, which ranks the chat-shaped protocols, preferring Responses for the same provider/model/endpoint. `jev` uses OpenRouter Decisions (`openrouter-decisions`). |
+| `config.vlm.api_key`                | API credential for an explicit block; sent as a Bearer token in `vlm` mode. Catalog entries use their protocol's auth header.                                                  |
+| `config.vlm.model`                  | API model ID, or a catalog id when the block has no `base_url`/`api_key`. Required; no model default.                                                                          |
+| `target_contract_id`                | Completed capability to verify. Required.                                                                                                                                      |
+| `target_provider_id`                | Optional exact target provider filter. An exact rule takes precedence over a contract-only rule.                                                                               |
+| `verifier_provider_id`              | Exact verifier provider to invoke. Required.                                                                                                                                   |
+| `verifier_args.camera_provider_ids` | Nonempty ordered list of distinct exact RGB camera providers for this rule.                                                                                                    |
+| `verifier_args.camera_provider_id`  | Existing single-camera configuration, still supported. Supply exactly one of the two camera fields.                                                                            |
 
 The camera belongs in each Executor rule, not in the verifier service config. Different rules can use different cameras while sharing the same VLM Verifier. The service resolves the camera's ROS topic through Atlas; do not supply a topic name in either camera field. Whitespace is trimmed; duplicate or empty IDs are rejected. Every configured camera is required. A missing camera makes verification unavailable; the service does not silently drop a view. Cameras retain independent latest-frame caches, so the views are not guaranteed to be synchronized.
 
@@ -59,7 +59,32 @@ VLM_MODEL=your-vision-model-id
 
 These are placeholders. The Ranger deployment's `start.sh` already exports assignments from its `.env` file. The verifier receives the expanded values through lifecycle initialization; it does not read `.env` or Pilot config itself. Independent environment variable names may be used in the manifest if the verifier should use a different model or account.
 
-To use Jev for visual verification, put this block under the service's config:
+### Jev through the catalog
+
+To use Jev for visual verification, add an OpenRouter Decisions entry to the model catalog, then set only `mode: jev` (and optionally `model: <catalog id>`):
+
+```yaml
+# in the catalog file referenced by ROBONIX_LLM_CATALOG
+models:
+  - id: openrouter/jev-1.14
+    provider: openrouter
+    protocol: openrouter-decisions
+    base_url: https://openrouter.ai/api/alpha
+    model: typesafe/jev-1.14
+    api_key_env: OPENROUTER_API_KEY
+    features: {vision: true}
+    context: 262144
+
+# under the service's config
+vlm:
+  mode: jev
+```
+
+The catalog supplies the endpoint, model and key; `ROBONIX_LLM_CATALOG` is set by the deployment, and the launcher forwards `OPENROUTER_API_KEY` because it is the entry's `api_key_env`. `mode: jev` never selects a chat-shaped entry, and `vlm` mode never selects an `openrouter-decisions` entry; a mismatch is an initialization error. Other consumers try the chat-shaped protocols, so a Decisions entry cannot be selected for them.
+
+### Explicit Jev endpoint
+
+A complete explicit block bypasses the catalog:
 
 ```yaml
 vlm:
@@ -80,7 +105,7 @@ Deleting a verification rule disables verification for that target. Merely start
 3. The verifier parses the action description, arguments, output, and camera provider from the request.
 4. It queries Atlas for each exact provider's `robonix/primitive/camera/rgb` capability on first use. It keeps one Channel and ROS 2 subscription per camera provider and reads its latest cached frame. There is no snapshot RPC, default-topic fallback, or camera substitution.
 5. It captures the configured cameras concurrently within the shared observation deadline, converts each image into JPEG, and saves the exact JPEG with private file permissions under `$SCRIBE_LOG_DIR/vlm_verifier-frames/`, and sends those saved before and after images as separate images labelled by camera provider and execution phase, with the action context, to the configured model endpoint.
-6. In VLM mode the model must return exactly `observable` (boolean), `passed` (boolean), and a nonempty `detail`. A result with `observable=true` becomes the existing two-field Verify response. `observable=false` requires `passed=false` and raises a verifier error with the fixed reason `insufficient visual evidence`. The raw model explanation is not included in this error. In Jev mode, `success` passes, `failure` rejects with empty detail, and `uncertain` produces the same insufficient-evidence error.
+6. In VLM mode the model must return exactly `observable` (boolean), `passed` (boolean), and a nonempty `detail`. A result with `observable=true` becomes the existing two-field Verify response. `observable=false` requires `passed=false` and raises a verifier error with the fixed reason `insufficient visual evidence`. The raw model explanation is not included in this error. In Jev mode, `success` passes, `failure` rejects with empty detail, and `uncertain` produces the same insufficient-evidence error. Every judgment writes one `vlm_verifier`/`judge` record to `ROBONIX_LLM_METRICS_DIR`; OpenRouter's `input_tokens`, `output_tokens` and `input_tokens_details.cached_tokens` become the record's token counts.
 
 The existing `overlap` controls only the after request. When enabled, later actions may affect the cached image read by after and can execute before a rejection. Camera capture keeps its original latest-frame behavior.
 

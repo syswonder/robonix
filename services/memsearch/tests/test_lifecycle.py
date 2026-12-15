@@ -402,7 +402,9 @@ class MemoryLifecycleTest(unittest.TestCase):
             with patch.dict(os.environ, {metrics.DIRECTORY_ENV: tmp}), patch.dict(
                 sys.modules, {"httpx": httpx, "memsearch.compact": compact_module}
             ):
-                asyncio.run(module._compact("https://local.example/v1", "", "m"))
+                asyncio.run(
+                    module._compact("https://local.example/v1", "", "m", "openai-chat")
+                )
         self.assertEqual(Client.headers, {"Content-Type": "application/json"})
 
     def test_start_hook_does_not_kill_database_holders(self) -> None:
@@ -454,6 +456,7 @@ class CompactConfigTests(unittest.TestCase):
                 "base_url": "https://legacy.example.com/v1",
                 "api_key": "legacy",
                 "model": "legacy-model",
+                "protocol": "openai-chat",
                 "requires_key": True,
             },
         )
@@ -501,7 +504,8 @@ class CompactConfigTests(unittest.TestCase):
             config = self.config()
         self.assertEqual(config, {
             "base_url": "https://legacy.invalid/v1", "api_key": "legacy",
-            "model": "legacy-model", "requires_key": True,
+            "model": "legacy-model", "protocol": "openai-chat",
+            "requires_key": True,
         })
 
 

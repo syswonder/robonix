@@ -34,11 +34,31 @@ class ModelCatalogTests(unittest.TestCase):
 
     def test_load_example_yaml(self):
         catalog = ModelCatalog.load(LLM / "catalog.example.yaml")
-        self.assertEqual(len(catalog.models), 3)
+        self.assertEqual(len(catalog.models), 7)
         deepseek = catalog.model("deepseek/flash")
         self.assertEqual(deepseek.base_url, "https://api.deepseek.com")
         self.assertTrue(deepseek.supports("vision"))
         self.assertFalse(deepseek.supports("json_schema"))
+        responses = catalog.model("deepseek/flash-responses")
+        self.assertEqual(responses.protocol, "openai-responses")
+        self.assertEqual(responses.model, deepseek.model)
+        self.assertTrue(responses.supports("json_schema"))
+        anthropic = catalog.model("anthropic/claude-opus-5.5")
+        self.assertEqual(anthropic.protocol, "anthropic-messages")
+        self.assertFalse(anthropic.supports("json_object"))
+        gemini = catalog.model("google/gemini-3.8-flash")
+        self.assertEqual(gemini.protocol, "gemini-generate-content")
+        self.assertTrue(gemini.supports("json_schema"))
+        jev = catalog.model("openrouter/jev-1.14")
+        self.assertEqual(jev.protocol, "openrouter-decisions")
+        self.assertEqual(jev.base_url, "https://openrouter.ai/api/alpha")
+        self.assertTrue(jev.supports("vision"))
+
+    def test_rejects_unknown_protocols(self):
+        with self.assertRaisesRegex(ValueError, "not a supported protocol"):
+            ModelCatalog.from_dict(
+                {"models": [{**MODEL, "protocol": "openai-chat-typo"}]}
+            )
 
     def test_load_json(self):
         data = {"models": [{**MODEL, "api_key_env": "VLLM_API_KEY",

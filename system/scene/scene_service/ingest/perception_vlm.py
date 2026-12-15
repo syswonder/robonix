@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: MulanPSL-2.0
-"""VLM object detection: ask an OpenAI-compatible vision model (VLM_BASE_URL,
-VLM_API_KEY, VLM_MODEL) for the objects in an RGB frame and project them into
-the world frame. An unchanged frame reuses the last answer; failures back off
-exponentially.
+"""VLM object detection: ask a vision model for the objects in an RGB frame
+and project them into the world frame. The endpoint comes from the deployment
+catalog when configured, else VLM_BASE_URL / VLM_API_KEY / VLM_MODEL. An
+unchanged frame reuses the last answer; failures back off exponentially.
 """
 from __future__ import annotations
 
@@ -18,13 +18,15 @@ import time
 from dataclasses import dataclass
 from typing import Awaitable, Callable, Optional
 
-import httpx
 from robonix_api.llm import (
+    CompletionRequest,
+    Image,
+    ModelSpec,
     Requirements,
     api_key_for,
+    complete,
     explicit_env_set,
-    metrics,
-    resolve_from_env,
+    resolve_first_usable,
 )
 
 from ..state.data_assoc import Detection
@@ -137,7 +139,7 @@ class VLMObjectDetector:
         # supplies endpoint, key and model.
         target = None
         if not explicit_env_set("VLM_BASE_URL"):
-            target = resolve_from_env(
+            target = resolve_first_usable(
                 Requirements(
                     features=("vision",),
                     max_output_tokens=self.max_tokens,
@@ -148,10 +150,21 @@ class VLMObjectDetector:
             self.api_key = api_key_for(target)
             self.model = target.model
             self.requires_key = target.api_key_env is not None
+            self._target = target
             log.info(
-                "[scene-vlm] catalog target %s model=%s",
+                "[scene-vlm] catalog target %s model=%s protocol=%s",
                 target.id,
                 target.model,
+                target.protocol,
+            )
+        else:
+            # Explicit VLM_* deployment config keeps the historical chat
+            # dialect; non-chat protocols are selected by the catalog.
+            self._target = ModelSpec(
+                id="explicit",
+                provider="",
+                base_url=self.base_url,
+                model=self.model,
             )
 
         # Sent only when set; strict endpoints reject the unknown field.
@@ -316,44 +329,32 @@ class VLMObjectDetector:
         )
 
     async def _call_vlm(self, jpeg_b64: str) -> Optional[list[dict]]:
-        """One chat-completions call; the parsed ``detections`` list, or None."""
+        """One model call; the parsed ``detections`` list, or None."""
         if not self.base_url or (self.requires_key and not self.api_key):
             return None
-        url = f"{self.base_url}/chat/completions"
-        headers = {"Content-Type": "application/json"}
-        if self.api_key:
-            headers["Authorization"] = f"Bearer {self.api_key}"
-        body = {
-            "model": self.model,
-            "messages": [
-                {"role": "system", "content": "You produce only valid JSON."},
-                {
-                    "role": "user",
-                    "content": [
-                        {"type": "text", "text": _DETECTION_PROMPT},
-                        {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{jpeg_b64}"}},
-                    ],
-                },
-            ],
-            "temperature": 0.0,
+        request = CompletionRequest(
+            system="You produce only valid JSON.",
+            prompt=_DETECTION_PROMPT,
+            images=(Image(jpeg_b64, "image/jpeg"),),
+            temperature=0.0,
             # A detection reply is small; without a cap a reasoning model can
             # spend thousands of tokens on one frame (observed: 17k / 105 s).
-            "max_tokens": self.max_tokens,
-        }
-        if self.reasoning_effort:
-            body["reasoning_effort"] = self.reasoning_effort
-        with metrics.Call("scene", "perception", self.base_url, self.model) as call:
-            async with httpx.AsyncClient(timeout=30.0) as client:
-                r = await client.post(url, json=body, headers=headers)
-            call.finish(r)
-            if r.status_code >= 400:
-                log.warning("[scene-vlm] VLM HTTP %d: %s", r.status_code, r.text[:200])
-                return None
-            data = r.json()
-            try:
-                text = data["choices"][0]["message"]["content"]
-            except (KeyError, IndexError):
-                return None
+            max_output_tokens=self.max_tokens,
+            reasoning_effort=self.reasoning_effort or None,
+            timeout=30.0,
+        )
+        try:
+            completion = await complete(
+                self._target,
+                request,
+                consumer="scene",
+                operation="perception",
+                api_key=self.api_key,
+            )
+        except Exception as e:  # noqa: BLE001
+            log.warning("[scene-vlm] VLM call failed: %s: %s", type(e).__name__, e)
+            return None
+        text = completion.text
         # Strip markdown fences if the model added them despite the prompt.
         text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text.strip(), flags=re.MULTILINE)
         try:
