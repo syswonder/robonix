@@ -261,3 +261,24 @@ def test_library_renames_display_name_without_changing_map_identity(scene):
     assert not any(op in ('save_map', 'load_map', 'delete_map') for _, op, _, _ in calls)
     assert client.post('/api/maps/rename', json={'map_id': 'outside', 'name': ''}).status_code == 400
     assert client.post('/api/maps/rename', json={'map_id': 'missing', 'name': 'Unknown map'}).status_code == 404
+
+
+@pytest.mark.parametrize('state', [None, {}, {'ok':False, 'detail':'unavailable'},
+    {'ok':True, 'session':{'state':'recording'}}, {'ok':True,'session':{'state':'paused'}},
+    {'ok':True,'session':{'state':'unexpected'}}])
+def test_unconfirmed_capture_never_submits_even_after_preview(state):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from starlette.applications import Starlette
+    from scene_service.outdoor import OutdoorScene
+
+    route = dict(ok=True, map_id='field', version='a'*16, goal={'x':1., 'y':0.})
+    mapping = Mock(side_effect=lambda op,*args: state if op=='status' else route)
+    nav = SimpleNamespace(status=Mock(return_value={'ready':True,'pose':{'x':0.,'y':0.}}),
+                          submit_reference=Mock(return_value={'accepted':True}))
+    scene = OutdoorScene(SimpleNamespace(outdoor=mapping),{},None,None,None,asyncio.Lock(),{},nav)
+    with TestClient(Starlette(routes=scene.routes(lambda:''))) as client:
+        preview = client.post('/api/outdoor/plan_route',json={**route,'start':{'x':0.,'y':0.}}).json()
+        response = client.post('/api/outdoor/execute',json={'preview_id':preview['preview_id'],'request_id':'a'*32})
+        assert response.status_code == 400
+        nav.submit_reference.assert_not_called()

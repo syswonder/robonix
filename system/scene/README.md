@@ -976,7 +976,7 @@ The cam panel shows the same RGB + depth frames the perception pipeline consumes
 
 Outdoor geometry, raw recordings and planning belong to `service-map-outdoor-rbnx`. Scene stores regions and POIs and waits for matching route map ID/version, without requiring an occupancy grid. The page supports capture/pause/resume/finish, explicit junction and overlap review, immutable revisions, gait/quality layers and bidirectional route preview. Occupancy-based semantic goal tools reject outdoor maps.
 
-The map toolbar's satellite button fetches Esri World Imagery tiles for the route's bounding box (aligned via the map snapshot's WGS84 origin) and stitches them into a north-up JPEG. The first click downloads and caches the image beside the map sidecars (`<meta_dir>/satellite/<map_id>__<version>.json`); later clicks reuse the cache, and a re-recorded map (new version) fetches fresh tiles. Requires outbound internet access; free tiles are for demo use, not redistribution.
+The map toolbar's satellite button fetches Esri World Imagery tiles for the route's bounding box (aligned via the map snapshot's WGS84 origin) and stitches them into a north-up JPEG. The first click downloads and caches the image beside the map sidecars (`<meta_dir>/satellite/`, keyed by hashes of map ID and version); later clicks reuse the cache, and a re-recorded map (new version) fetches fresh tiles. Requires outbound internet access; free tiles are for demo use, not redistribution.
 
 Choose **Mark place**, click the map, and enter a name beside the point. Saved places display their names and persist with that map. In **View**, click a place to inspect its coordinates, rename or reposition it, delete it, or choose **Plan**. Editing uses the same name field; click the map to change the position before saving. In **Plan**, select a place on the map or under **Existing destinations**, then preview the route before confirming execution. Place destinations must be within 2 m of a surveyed road.
 
@@ -989,12 +989,13 @@ Camera and Logs are shared by the Indoor and Outdoor tabs. Their links preserve 
 
 ### Outdoor reference execution
 
-`outdoor_navigation` optionally configures the deployed `outdoor_nav.scene.SceneNavigation`
-consumer (run_dir, policy, execution_enabled and
-localization_config_path). The deployment supplies
-that Python module and includes the consumed navigation contracts in Scene's generated
-bindings. The default has no execution consumer. Read-only profiles set
-`execution_enabled: false`; browser requests cannot enable it.
+Set `outdoor_navigation.provider_id` to the Atlas ID of the navigation service.
+Scene uses the central `navigation_outdoor` contracts. It needs no provider
+Python package, scripts or private HTTP server. `execution_enabled` defaults
+to false. `run_dir` holds idempotency records and diagnostics. Configure
+`policy.fixed_arrival_m` and `policy.float_arrival_m` for the deployment.
+If Scene manages the localization reference, set `localization_config_path`
+and `localization_provider_id` to the deployment's Driver config and ID.
 
 New recorded maps follow confirmed road edges with ordered gait intervals; start and
 goal snap within 2 m of a measured road. Loading a map rebinds localization
@@ -1005,8 +1006,12 @@ its same-route gait intervals, and displays readiness, task and gait feedback. A
 identity change invalidates previews. Cancellation remains pending until the navigation
 service reports a terminal state.
 
-Deployments may set `outdoor_navigation.chassis_script_path` to their local chassis control script. The outdoor Details panel exposes usage-mode and gait selectors and a separate stand button. Changing a selector invokes the script immediately; posture buttons stand or crouch. Page loads and service startup send no posture or gait commands. The script must accept `--mode 0|1`, `--gait flat|stairs`, `--stand`, or `--crouch`, plus `--timeout 8`, and return zero only after chassis feedback confirms the requested state. Active navigation tasks block these manual controls.
-
+`chassis_provider_id` selects an optional operator interface. A control is
+shown only for fresh supported actions with a matching registered capability:
+`chassis/set_gait`, `chassis/set_mode` or `quadruped/posture`. The provider
+confirms the result. Navigation and heading calibration exclude manual control.
+Without a chassis provider, no manual controls appear. Heading calibration
+also requires the optional navigation `calibrate_heading` capability.
 
 The navigation service stops before gait changes and waits for fresh confirmation;
 timeouts appear as failed tasks in Scene. Stairs segments pause local avoidance
@@ -1020,9 +1025,9 @@ The outdoor page shows IMU sample and attitude ages, serial status, localization
 and up to 20 recent interruption or recovery events. The localization service holds these events in
 memory. A resumed input stream does not establish heading accuracy or change navigation readiness.
 
-The costmap tab overlays the global and local costmaps in `map` coordinates and refreshes once a second
+The costmap tab overlays the global and local costmaps in `map` coordinates and polls global/local layers at most 2/5 times per second
 while open. Scene marks data older than three seconds as stale and omits overlays that need a stale
 transform. The navigation service exports `robonix/service/navigation_outdoor/costmap`. Scene reads
-the snapshots through the configured `outdoor_navigation` integration.
+the optional `navigation_outdoor/snapshot` capability for both layers and for the lidar cloud.
 
 Outdoor Details shows live IMU yaw, RTK solution and receiver accuracy, fused 2σ uncertainty, and X/Y in the loaded map frame. Stale or unavailable measurements appear as unknown. The map library can rename a map for display without changing its ID, version, or localization reference. Outdoor maps are saved from the capture/merge page.

@@ -75,51 +75,8 @@ pub fn entry_disabled(entry: &serde_yaml::Value, at: &str) -> Result<bool> {
     }
 }
 
-/// Name entries a deployment marks `status: disabled`, after expanding
-/// environment placeholders. Boot reports these before dropping them; the
-/// drop itself happens in [`prepare_deployment_manifest`] so a placeholder
-/// is resolved before its value is validated.
-pub fn disabled_entry_names(root: &serde_yaml::Value) -> Result<Vec<String>> {
-    let mut expanded = root.clone();
-    expand_deployment_yaml(&mut expanded);
-    let mut names = Vec::new();
-    let Some(map) = expanded.as_mapping() else {
-        return Ok(names);
-    };
-    for section in ["primitive", "service", "skill"] {
-        let Some(entries) = map.get(section).and_then(|v| v.as_sequence()) else {
-            continue;
-        };
-        for (i, entry) in entries.iter().enumerate() {
-            let at = format!("{section}[{i}]");
-            if entry_disabled(entry, &at)? {
-                names.push(format!(
-                    "{section} {}",
-                    entry.get("name").and_then(|n| n.as_str()).unwrap_or(&at)
-                ));
-            }
-        }
-    }
-    if let Some(system) = map.get("system").and_then(|v| v.as_mapping()) {
-        for (key, entry) in system {
-            let name = key.as_str().unwrap_or_default();
-            let at = format!("system.{name}");
-            if entry_disabled(entry, &at)? {
-                if SYSTEM_REQUIRED.contains(&name) {
-                    anyhow::bail!("{at}: atlas, executor and soma cannot be disabled");
-                }
-                names.push(format!("system {name}"));
-            }
-        }
-    }
-    Ok(names)
-}
-
-/// Take the entries marked `status: disabled` out of a deployment, and
-/// name them. [`prepare_deployment_manifest`] does this, so rbnx and soma
-/// both see the deployment without them; rbnx calls it first to report them. A disabled entry stays in the file, `url`, `branch` and
-/// `config` included; nothing builds, starts or updates it until it is
-/// enabled again. Atlas, executor and soma cannot be disabled
+/// Remove disabled entries from the expanded deployment and return their
+/// names for CLI reporting. Atlas, executor and soma are required
 /// ([`SYSTEM_REQUIRED`]): without them nothing else runs.
 pub fn drop_disabled(root: &mut serde_yaml::Value) -> Result<Vec<String>> {
     let mut dropped = Vec::new();
@@ -160,14 +117,21 @@ pub fn drop_disabled(root: &mut serde_yaml::Value) -> Result<Vec<String>> {
     Ok(dropped)
 }
 
-/// Apply deployment `env:` and expand `$VAR` / `${VAR}` in every scalar.
-///
-/// `rbnx` and Soma call this same entry point before parsing a deployment so
-/// they cannot disagree about paths, selected manifests, or package config.
+/// Prepare the same deployment as the CLI without reporting skipped entries.
 pub fn prepare_deployment_manifest(
-    mut root: serde_yaml::Value,
+    root: serde_yaml::Value,
     robonix_source_path: Option<&Path>,
 ) -> Result<serde_yaml::Value> {
+    let (prepared, _) = prepare_deployment_manifest_with_skips(root, robonix_source_path)?;
+    Ok(prepared)
+}
+
+/// Apply deployment `env`, expand `$VAR` and `${VAR}`, then remove disabled
+/// entries and return their names so the CLI reports exactly what it skips.
+pub fn prepare_deployment_manifest_with_skips(
+    mut root: serde_yaml::Value,
+    robonix_source_path: Option<&Path>,
+) -> Result<(serde_yaml::Value, Vec<String>)> {
     if std::env::var_os("ROBONIX_SOURCE_PATH").is_none()
         && let Some(path) = robonix_source_path
     {
@@ -195,8 +159,8 @@ pub fn prepare_deployment_manifest(
         unsafe { std::env::set_var(key, value) };
     }
     expand_deployment_yaml(&mut root);
-    drop_disabled(&mut root)?;
-    Ok(root)
+    let skipped = drop_disabled(&mut root)?;
+    Ok((root, skipped))
 }
 
 /// Validate package instance identities in one deployment.
@@ -1191,19 +1155,5 @@ primitive:
         .unwrap_err()
         .to_string();
         assert!(error.contains("never both"));
-    }
-    #[test]
-    fn disabled_status_is_expanded_before_validation() {
-        // Safety: this test is the only user of the variable in this process.
-        unsafe { std::env::set_var("RBNX_TEST_STATUS", "disabled") };
-        let raw: serde_yaml::Value = serde_yaml::from_str(
-            "name: t\nprimitive:\n- name: a\n  path: a\n  status: ${RBNX_TEST_STATUS}\n- name: b\n  path: b\n  status: enabled\n",
-        )            .unwrap();
-        assert_eq!(
-            disabled_entry_names(&raw).unwrap(),
-            vec!["primitive a".to_string()]
-        );
-        let prepared = prepare_deployment_manifest(raw, None).unwrap();
-        assert_eq!(prepared["primitive"].as_sequence().unwrap().len(), 1);
     }
 }

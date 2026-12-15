@@ -1794,7 +1794,7 @@ async def _run_active(config: dict) -> None:
 
         navigation = None
         if config.get("outdoor_navigation"):
-            from outdoor_nav.scene import SceneNavigation
+            from .outdoor_navigation import SceneNavigation
             navigation = SceneNavigation(**config["outdoor_navigation"])
         outdoor_scene = OutdoorScene(MapClients(map_providers), live_binding, anno_store, map_meta,
                                      registry, map_ops_lock, semantic_hold, navigation)

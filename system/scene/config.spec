@@ -747,10 +747,13 @@ properties:
     default: null
     x-group: Outdoor navigation
     description: >-
-      Optional outdoor_nav.scene.SceneNavigation consumer config. run_dir is a
-      deployment-owned absolute path. localization_config_path
-      selects the localization runtime configuration for loaded-map Driver binding. execution_enabled defaults false; only a
-      motion-authorized deployment profile enables it. The deployment supplies the
-      navigation service Python package and consumed navigation/localization bindings.
-      navigation_http_url is the local navigation HTTP origin used for read-only
-      global/local costmap snapshots, including when execution is disabled.
+      Scene discovers navigation via navigation_outdoor contracts. The provider's
+      Python package is not required. Execution is disabled unless explicitly enabled.
+    properties:
+      provider_id: {type: string, default: outdoor_execution}
+      execution_enabled: {type: boolean, default: false}
+      chassis_provider_id: {type: string, description: Optional operator controls from the selected chassis.}
+      localization_provider_id: {type: string, default: localization_outdoor}
+      localization_config_path: {type: string, description: Optional local Driver config for map binding.}
+      run_dir: {type: string}
+      policy: {type: object}

@@ -57,14 +57,18 @@ class OutdoorScene:
             self.startup_map_loaded = True
             logging.getLogger(__name__).info("Loaded outdoor map at startup: %s", latest["map_id"])
 
-    async def idle(self):
+    async def check_recording(self):
         state = await asyncio.to_thread(self.clients.outdoor, "status")
-        if not state.get("ok"):
-            raise ValueError("Cannot confirm outdoor recording state: " + state.get("detail", "unavailable"))
+        if not isinstance(state, dict) or state.get("ok") is not True:
+            raise ValueError("Cannot confirm outdoor recording state")
+        session = state.get("session")
+        if session is not None and (not isinstance(session, dict) or session.get("state") not in
+                                    ("finished", "interrupted", "idle")):
+            raise ValueError("Finish outdoor recording before continuing")
+
+    async def idle(self):
+        await self.check_recording()
         await self.navigation_idle()
-        session = state.get("session") or {}
-        if session.get("state") in ("recording", "paused"):
-            raise ValueError("Finish outdoor recording before changing maps")
 
     async def navigation_idle(self):
         if self.navigation and self.navigation.execution_enabled:
@@ -274,9 +278,7 @@ class OutdoorScene:
                     if not self.navigation:
                         raise ValueError('Heading calibration is disabled in this deployment')
                     if body.get('action') in ('prepare', 'start'):
-                        mapping = await asyncio.to_thread(self.clients.outdoor, 'status')
-                        if not mapping.get('ok') or (mapping.get('session') or {}).get('state') in ('recording', 'paused'):
-                            raise ValueError('Finish map capture first')
+                        await self.check_recording()
                     result = await asyncio.to_thread(self.navigation.calibrate_heading, body)
                 elif op == "chassis":
                     if not self.navigation:
@@ -328,9 +330,7 @@ class OutdoorScene:
         if (not current.get("ok") or current["map_id"]!=planned["map_id"]
                 or current["version"]!=planned["version"]):
             raise ValueError("Loaded map changed; preview again")
-        state = await asyncio.to_thread(self.clients.outdoor,"status")
-        if (state.get("session") or {}).get("state") in ("recording","paused"):
-            raise ValueError("Finish recording before navigation")
+        await self.check_recording()
         nav = await asyncio.to_thread(self.navigation.status)
         if not nav.get("ready") or not nav.get("pose"):
             raise ValueError("Navigation is not ready: "+str(nav.get("not_ready_reasons",[])))

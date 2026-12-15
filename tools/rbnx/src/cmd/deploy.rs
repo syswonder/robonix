@@ -1366,8 +1366,8 @@ pub(super) fn prepare_manifest(
     root: serde_yaml::Value,
     robonix_source_path: Option<&Path>,
 ) -> Result<serde_yaml::Value> {
-    let skipped = robonix_cli::manifest::disabled_entry_names(&root)?;
-    let prepared = robonix_cli::manifest::prepare_deployment_manifest(root, robonix_source_path)?;
+    let (prepared, skipped) =
+        robonix_cli::manifest::prepare_deployment_manifest_with_skips(root, robonix_source_path)?;
     for entry in skipped {
         output::boot_skip(&entry, "disabled");
     }
@@ -2682,13 +2682,7 @@ pub async fn execute(
             &children,
         );
         let providers = component_records(&children);
-        let complete = teardown::teardown(
-            &state_path,
-            Some(&atlas_endpoint),
-            &providers,
-            Some(&boot_id),
-        )
-        .await;
+        let complete = teardown::teardown(Some(&atlas_endpoint), &providers, Some(&boot_id)).await;
         if !complete {
             anyhow::bail!(
                 "interrupted boot left identity-mismatched process groups; preserving {}",
@@ -2717,13 +2711,8 @@ pub async fn execute(
                 &children,
             );
             let providers = component_records(&children);
-            let complete = teardown::teardown(
-                &state_path,
-                Some(&atlas_endpoint),
-                &providers,
-                Some(&boot_id),
-            )
-            .await;
+            let complete =
+                teardown::teardown(Some(&atlas_endpoint), &providers, Some(&boot_id)).await;
             if complete {
                 let _ = std::fs::remove_file(&state_path);
             } else {
@@ -2787,13 +2776,7 @@ pub async fn execute(
         ),
     );
     let providers = component_records(&children);
-    let complete = teardown::teardown(
-        &state_path,
-        Some(&atlas_endpoint),
-        &providers,
-        Some(&boot_id),
-    )
-    .await;
+    let complete = teardown::teardown(Some(&atlas_endpoint), &providers, Some(&boot_id)).await;
     if !complete {
         anyhow::bail!(
             "shutdown refused identity-mismatched process groups; preserving {}",

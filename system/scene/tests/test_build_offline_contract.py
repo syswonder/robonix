@@ -90,6 +90,8 @@ class OfflineBuildContractTests(unittest.TestCase):
         (root / "scripts").mkdir(parents=True)
         shutil.copy2(SCENE_ROOT / "scripts" / "build.sh", scene / "scripts")
         (scene / "scene_service").mkdir()
+        # Resolve model paths in this fixture even if PYTHONPATH includes a live Scene.
+        (scene / "scene_service/__init__.py").touch()
         shutil.copy2(SCENE_ROOT / "scene_service/inference_config.py", scene / "scene_service")
         # The production build delegates exact-version Python generation to
         # this helper. These tests mock rbnx itself, so use a lightweight
@@ -296,6 +298,7 @@ printf 'downloaded-clip' > "$out"
                            check=True, capture_output=True, text=True)
             urls = (root / "curl.log").read_text()
             self.assertIn("apple/MobileCLIP-S2-OpenCLIP", urls)
+            self.assertIn("FastSAM-s.pt", urls)
             self.assertNotIn("sam_l.pt", urls)
             self.assertNotIn("CLIP-ViT-H-14", urls)
 

@@ -14,16 +14,16 @@ window.createOutdoorCostmaps = function(container, tr, svgNode) {
   let active=false,follow=true,view={x:0,y:0,width:24},aspect=1.6,drag=null,clock=null;
   const controls=document.createElement('div');controls.className='od-cost-controls';
   const heading=document.createElement('strong');heading.textContent=tr('overlayCostmap');controls.append(heading);
-  const enabled={global:true,local:true};
+  const enabled={global:true,local:true},gridLabels=[];
   keys.forEach(key=>{
     const label=document.createElement('label'),input=document.createElement('input');
     label.className='od-cost-'+key;input.type='checkbox';input.checked=true;
     input.onchange=()=>{enabled[key]=input.checked;draw();};
-    label.append(input,document.createTextNode(tr(key+'Layer')));controls.append(label);
+    label.append(input,document.createTextNode(tr(key+'Layer')));controls.append(label);gridLabels.push(label);
   });
   function button(text,action){const b=document.createElement('button');b.textContent=text;b.onclick=action;controls.append(b);return b;}
-  const locate=button(tr('locateLynx'),()=>{follow=true;view.width=24;draw();});
-  button(tr('wholeMap'),fit);
+  const locate=button(tr('locateRobot'),()=>{follow=true;view.width=24;draw();});
+  const wholeMap=button(tr('wholeMap'),fit);
   const interaction=document.createElement('span');controls.append(interaction);
   const status=document.createElement('div');status.className='od-cost-status';status.setAttribute('role','status');
   const svg=svgNode('svg',{class:'od-cost-canvas',role:'img','aria-label':tr('overlayCostmap')});
@@ -45,12 +45,12 @@ window.createOutdoorCostmaps = function(container, tr, svgNode) {
       width:Math.max(Math.abs(Math.cos(yaw)*w)+Math.abs(Math.sin(yaw)*h),aspect*(Math.abs(Math.sin(yaw)*w)+Math.abs(Math.cos(yaw)*h)))*1.1};draw();
   }
   function draw(){
-    if(!svg.clientWidth||!svg.clientHeight)return;
+    if(!showing2d()||!svg.clientWidth||!svg.clientHeight)return;
     aspect=svg.clientWidth/svg.clientHeight;
     const robotSource=robotLayer(),robot=robotSource?.data.robot,point=robot?mapPoint(robotSource.data,robot):null;
     if(follow&&point){view.x=point.x;view.y=-point.y;}
     interaction.textContent=tr(follow?'following':'freeBrowse')+' · '+tr('panZoom');locate.classList.toggle('primary',follow);
-    const problems=[];
+    const problems=cloudError?[cloudError]:[];
     keys.forEach(key=>{
       const layer=layers[key];if(!layer)return;
       if(layer.error)problems.push(tr(key+'Costmap')+': '+layer.error);
@@ -133,8 +133,17 @@ window.createOutdoorCostmaps = function(container, tr, svgNode) {
 
   // --- 3D lidar cloud view (three.js, deferred scripts from outdoor.html) ---
   let mode='2d', holder=null, canvas3d=null, renderer=null, scene3d=null, camera3d=null,
-      controls3d=null, points3d=null, cloudGeo=null, cloudTimer=null, raf=null, cloudError='';
-  const view3d=button(tr('view3dCloud'),()=>{mode=(mode==='2d')?'3d':'2d';update();});
+      controls3d=null, cloudGeo=null, cloudTimer=null, cloudRequest=null, raf=null, cloudError='';
+  const view3d=button(tr('view3dCloud'),()=>{
+    if(mode==='2d'&&!ensure3d()){
+      cloudError=tr('cloudUnavailable');
+      status.textContent=cloudError;
+      return;
+    }
+    cloudError='';
+    mode=mode==='2d'?'3d':'2d';
+    update();
+  });
   function ensure3d(){
     if(holder)return true;
     if(!window.THREE)return false;
@@ -153,10 +162,17 @@ window.createOutdoorCostmaps = function(container, tr, svgNode) {
       scene3d.add(new THREE.AxesHelper(1.2));
       cloudGeo=new THREE.BufferGeometry();
       const mat=new THREE.PointsMaterial({size:0.05,vertexColors:true,sizeAttenuation:true});
-      points3d=new THREE.Points(cloudGeo,mat);scene3d.add(points3d);
+      const points=new THREE.Points(cloudGeo,mat);
+      // base_link is Z-up; Three.js uses Y-up. Keep raw Z for height colours.
+      points.rotation.x=-Math.PI/2;
+      scene3d.add(points);
       container.insertBefore(holder,footer);
       new ResizeObserver(resize3d).observe(holder);
-    }catch(e){holder=null;return false;}
+    }catch(e){
+      controls3d?.dispose();renderer?.dispose();holder.remove();
+      controls3d=renderer=holder=null;
+      return false;
+    }
     return true;
   }
   function resize3d(){
@@ -165,7 +181,7 @@ window.createOutdoorCostmaps = function(container, tr, svgNode) {
     renderer.setSize(w,h,false);camera3d.aspect=w/h;camera3d.updateProjectionMatrix();
   }
   function frame3d(){
-    if(mode!=='3d'||!active)return;
+    if(!showing3d())return;
     controls3d.update();renderer.render(scene3d,camera3d);
     raf=requestAnimationFrame(frame3d);
   }
@@ -179,11 +195,18 @@ window.createOutdoorCostmaps = function(container, tr, svgNode) {
     }
     return colours;
   }
+  const showing3d=()=>active&&!document.hidden&&mode==='3d';
   async function poll3d(){
-    if(mode!=='3d'||!active||document.hidden)return;
+    cloudTimer=null;
+    if(!showing3d()||cloudRequest)return;
+    const controller=new AbortController();
+    cloudRequest=controller;
+    const timeout=setTimeout(()=>controller.abort(),2500);
     try{
-      const response=await fetch('/api/outdoor/clouds',{cache:'no-store'});
-      const data=await response.json();if(!response.ok)throw Error(data.detail||data.error||response.statusText);
+      const response=await fetch('/api/outdoor/clouds',{cache:'no-store',signal:controller.signal});
+      const data=await response.json();
+      if(cloudRequest!==controller)return;
+      if(!response.ok)throw Error(data.detail||data.error||response.statusText);
       const raw=atob(data.points_b64),bytes=new Uint8Array(raw.length);
       for(let i=0;i<raw.length;i++)bytes[i]=raw.charCodeAt(i);
       const xyz=new Float32Array(bytes.buffer,bytes.byteOffset,Math.floor(raw.length/4));
@@ -191,43 +214,50 @@ window.createOutdoorCostmaps = function(container, tr, svgNode) {
       const zs=new Float32Array(count);for(let i=0;i<count;i++)zs[i]=positions[i*3+2];
       cloudGeo.setAttribute('position',new THREE.BufferAttribute(positions,3));
       cloudGeo.setAttribute('color',new THREE.BufferAttribute(cloudColors(count,zs),3));
-      cloudGeo.computeBoundingSphere();cloudError='';
-    }catch(e){cloudError=tr('cloudUnavailable')+(e.name==='AbortError'?'':': '+e.message);}
-    if(mode==='3d'&&active&&!document.hidden)cloudTimer=setTimeout(poll3d,1000);
+      cloudGeo.computeBoundingSphere();
+      status.textContent=tr('view3dCloud')+' · '+count;
+    }catch(e){
+      if(cloudRequest===controller)status.textContent=tr('cloudUnavailable')+(e.name==='AbortError'?'':': '+e.message);
+    }finally{
+      clearTimeout(timeout);
+      if(cloudRequest===controller){
+        cloudRequest=null;
+        if(showing3d())cloudTimer=setTimeout(poll3d,1000);
+      }
+    }
   }
   function sync3d(){
-    if(!active){
-      if(raf){cancelAnimationFrame(raf);raf=null;}
-      if(cloudTimer){clearTimeout(cloudTimer);cloudTimer=null;}
+    const is3d=mode==='3d';
+    svg.toggleAttribute('hidden',is3d);
+    view3d.classList.toggle('primary',is3d);
+    if(holder)holder.hidden=!is3d;
+    for(const item of [...gridLabels,locate,wholeMap,interaction,footer])item.hidden=is3d;
+    heading.textContent=tr(is3d?'view3dCloud':'overlayCostmap');
+    view3d.textContent=tr(is3d?'overlayCostmap':'view3dCloud');
+    if(!showing3d()){
+      if(raf!==null)cancelAnimationFrame(raf);
+      clearTimeout(cloudTimer);
+      cloudRequest?.abort();
+      raf=cloudTimer=cloudRequest=null;
       return;
     }
-    const is3d=mode==='3d';
-    svg.hidden=is3d;
-    view3d.classList.toggle('primary',is3d);
-    view3d.disabled=is3d&&!ensure3d();
-    if(holder)holder.hidden=!is3d;
-    if(is3d&&!holder){view3d.title=tr('cloudUnavailable');}
-    if(is3d&&holder){
-      resize3d();
-      if(!raf)raf=requestAnimationFrame(frame3d);
-      if(!cloudTimer)poll3d();
-      status.textContent=cloudError||tr('cloudWaiting');
-    }else{
-      if(raf){cancelAnimationFrame(raf);raf=null;}
-      if(cloudTimer){clearTimeout(cloudTimer);cloudTimer=null;}
-      draw();
+    resize3d();
+    if(raf===null)raf=requestAnimationFrame(frame3d);
+    if(cloudTimer===null&&!cloudRequest){
+      status.textContent=tr('cloudWaiting');
+      poll3d();
     }
   }
 
   function update(){
     clearInterval(clock);
+    sync3d();
     keys.forEach(key=>{
       const l=layers[key];clearTimeout(l.timer);
       if(showing2d())l.poll();
       else{l.controller?.abort();l.controller=null;l.retryMs=0;}
     });
     if(showing2d()){clock=setInterval(draw,250);draw();}
-    sync3d();
   }
   document.addEventListener('visibilitychange',update);
   return {setActive(value){if(value===active)return;active=value;container.hidden=!value;update();}};

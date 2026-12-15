@@ -1,0 +1,6 @@
+# SPDX-License-Identifier: MulanPSL-2.0
+string request_json
+---
+bool ok
+string detail
+string result_json

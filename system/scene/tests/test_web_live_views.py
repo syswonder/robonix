@@ -118,7 +118,7 @@ def test_camera_requests_are_offloaded_single_flight_and_rate_limited(monkeypatc
         return {"rgb": {"stamp_ms": 1, "png_b64": "frame"}, "depth": None}
 
     monkeypatch.setattr(web, "_camera_payload", slow_payload)
-    monkeypatch.setattr(web, "_CAMERA_PREVIEW_MIN_INTERVAL_S", 0.2)
+    monkeypatch.setattr(web, "_CAMERA_PREVIEW_MIN_INTERVAL_S", 0.01)
     app = web.make_app(registry=object(), hub=hub)
 
     async def scenario():
@@ -139,7 +139,7 @@ def test_camera_requests_are_offloaded_single_flight_and_rate_limited(monkeypatc
             release.set()
             responses = await asyncio.gather(first, second)
             responses.append(await client.get("/api/camera"))
-            await asyncio.sleep(0.25)
+            await asyncio.sleep(0.02)
             responses.append(await client.get("/api/camera"))
             return responses
 
