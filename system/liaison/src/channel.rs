@@ -92,17 +92,39 @@ impl<C: ChannelContract> Drop for CapabilityChannel<C> {
     }
 }
 
+async fn connect_pilot(
+    atlas: &Mutex<AtlasClient>,
+    provider: Option<&str>,
+) -> Result<CapabilityChannel<SystemPilot>> {
+    let open = async || match provider {
+        Some(id) => connect_provider::<SystemPilot>(atlas, id).await,
+        None => connect::<SystemPilot>(atlas, "").await,
+    };
+    match open().await {
+        Err(error)
+            if error
+                .downcast_ref::<tonic::Status>()
+                .is_some_and(|s| s.code() == tonic::Code::Unavailable) =>
+        {
+            robonix_scribe::warn!("[liaison] retrying Pilot channel setup: {error:#}");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            open().await
+        }
+        result => result,
+    }
+}
+
 pub(crate) async fn submit_task(
     atlas: &Mutex<AtlasClient>,
     task: Task,
 ) -> Result<Pin<Box<dyn Stream<Item = Result<PilotEvent>> + Send>>> {
-    let channel = if task.auth_session_token.is_empty() {
-        connect::<SystemPilot>(atlas, "").await?
-    } else {
-        let provider =
-            std::env::var("ROBONIX_PILOT_PROVIDER_ID").unwrap_or_else(|_| "pilot".into());
-        connect_provider::<SystemPilot>(atlas, &provider).await?
-    };
+    let provider = (!task.auth_session_token.is_empty())
+        .then(|| std::env::var("ROBONIX_PILOT_PROVIDER_ID").unwrap_or_else(|_| "pilot".into()));
+    let channel = connect_pilot(atlas, provider.as_deref())
+        .await
+        .inspect_err(|error| {
+            robonix_scribe::warn!("[liaison] Pilot channel setup failed: {error:#}");
+        })?;
     let events = channel.call(task).await.context("Pilot SubmitTask")?;
     Ok(Box::pin(futures::stream::unfold(
         (events, channel),
@@ -126,7 +148,7 @@ mod tests {
     use tokio_stream::wrappers::TcpListenerStream;
 
     #[tokio::test]
-    async fn dropped_channel_is_released_after_disconnect_failure() -> Result<()> {
+    async fn pilot_channel_recovers_from_atlas_setup_and_disconnect_failures() -> Result<()> {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../capabilities");
         let contracts = ContractRegistry::load_from_capabilities_dir(&root)?;
         let service = AtlasService::new(Arc::new(AtlasRegistry::with_contracts(contracts)));
@@ -139,7 +161,7 @@ mod tests {
                 .add_service(AtlasServer::with_interceptor(service, move |request| {
                     if let Some(failed) = reject.lock().unwrap().take() {
                         let _ = failed.send(());
-                        return Err(tonic::Status::unavailable("transient disconnect failure"));
+                        return Err(tonic::Status::unavailable("transient Atlas failure"));
                     }
                     Ok(request)
                 }))
@@ -164,7 +186,11 @@ mod tests {
                 ),
             )
             .await?;
-        let channel = open_channel::<SystemPilot>(&atlas, provider).await?;
+        let (failed, failure) = oneshot::channel();
+        *fail_next.lock().unwrap() = Some(failed);
+        // A pinned task skips discovery, so the failure hits channel setup.
+        let channel = connect_pilot(&Mutex::new(atlas.clone()), Some(provider)).await?;
+        failure.await?;
         let channel_id = channel.channel_id.clone();
 
         // Dropping the guard sends the next Atlas RPC on this connection.

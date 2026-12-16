@@ -1,16 +1,11 @@
 # SPDX-License-Identifier: MulanPSL-2.0
-"""Unit tests for the map identity binding (scene_service.map_binding).
-
-The precedence rule is pure Python and always runs. The latched-read
-probe test exercises the graceful-degradation path: on a machine without
-rclpy / the generated `map` interface package it must return None (not
-raise); on a full ROS container it still returns None because nothing
-publishes the probe topic within the short timeout.
-"""
+"""Unit tests for Scene map binding and the lifecycle probe."""
 import ast
 import os
 import sys
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
@@ -53,13 +48,20 @@ def test_config_beats_env_then_env_then_default():
     print("  [PASS] test_config_beats_env_then_env_then_default")
 
 
+def test_probe_uses_the_first_subscription_sample():
+    channel = Mock()
+    first = SimpleNamespace(map_id="lab", mode="localization", generation=4)
+    second = SimpleNamespace(map_id="other", mode="mapping", generation=5)
+    channel.subscribe.side_effect = lambda receive, *, qos: (receive(first), receive(second))
+    assert read_latched_lifecycle(channel, timeout_s=0) == {
+        "map_id": "lab", "mode": "localization", "generation": 4,
+    }
+
+
 def test_probe_degrades_to_none_without_publisher():
-    # No rclpy / no `map` interface package → None with a warning;
-    # with ROS available → None after the (short) timeout since nothing
-    # publishes this probe-only topic. Either way: no exception.
-    assert read_latched_lifecycle("/robonix/test/map_binding_probe",
-                                  timeout_s=0.3) is None
-    print("  [PASS] test_probe_degrades_to_none_without_publisher")
+    channel = Mock()
+    assert read_latched_lifecycle(channel, timeout_s=0) is None
+    channel.subscribe.assert_called_once()
 
 
 def test_ephemeral_mapping_warnings_guide_save_then_localization():
@@ -91,6 +93,7 @@ if __name__ == "__main__":
     test_broadcast_wins_over_config_and_env()
     test_empty_broadcast_map_id_falls_through()
     test_config_beats_env_then_env_then_default()
+    test_probe_uses_the_first_subscription_sample()
     test_probe_degrades_to_none_without_publisher()
     test_ephemeral_mapping_warnings_guide_save_then_localization()
     print("test_map_binding: all tests passed")

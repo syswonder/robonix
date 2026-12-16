@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Characters of a saved file shown to the model next to its path.
-const PREVIEW_CHARS: usize = 512;
+pub(crate) const PREVIEW_CHARS: usize = 512;
 
 /// How the model should use a saved file instead of repeating the call.
 pub(crate) const SEARCH_NOTE: &str = "Preview only. Search the saved file with run_command \

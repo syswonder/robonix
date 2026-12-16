@@ -12,11 +12,11 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use clap::Parser;
 use rand::RngCore;
+use robonix_atlas::client::channel::{Channel, ChannelContract};
 use robonix_atlas::client::{self as atlas_client, AtlasClient};
 use robonix_atlas::pb as atlas_pb;
 use robonix_keystone::KeystoneStore;
 use robonix_keystone::pb::contracts::{
-    robonix_lifecycle_driver_client::RobonixLifecycleDriverClient,
     robonix_lifecycle_driver_server::{RobonixLifecycleDriver, RobonixLifecycleDriverServer},
     robonix_system_keystone_admin_delete_user_server::RobonixSystemKeystoneAdminDeleteUserServer,
     robonix_system_keystone_admin_reset_voiceprint_server::RobonixSystemKeystoneAdminResetVoiceprintServer,
@@ -35,14 +35,14 @@ use robonix_keystone::pb::contracts::{
     robonix_system_keystone_update_system_config_server::RobonixSystemKeystoneUpdateSystemConfigServer,
     robonix_system_keystone_verify_voice_server::RobonixSystemKeystoneVerifyVoiceServer,
 };
-use robonix_keystone::pb::lifecycle::{DriverRequest, DriverResponse};
+use robonix_keystone::pb::lifecycle::{DriverRequest, DriverResponse, LifecycleDriver};
 use robonix_scribe::{info, warn};
 use service::KeystoneService;
 use tonic::{Request, Response, Status};
 
 use crate::config::{Args, KEYSTONE_NAMESPACE, KeystoneConfig};
 
-const SHARED_DRIVER_CONTRACT: &str = "robonix/lifecycle/driver";
+const SHARED_DRIVER_CONTRACT: &str = LifecycleDriver::ID;
 const CMD_INIT: u32 = 0;
 const CMD_ACTIVATE: u32 = 1;
 const CMD_DEACTIVATE: u32 = 2;
@@ -137,41 +137,52 @@ fn startup_driver_endpoint(listen_addr: SocketAddr) -> String {
 }
 
 async fn connect_startup_driver(
+    atlas: &AtlasClient,
+    provider_id: &str,
     endpoint: &str,
-) -> Result<RobonixLifecycleDriverClient<tonic::transport::Channel>> {
-    let endpoint = if endpoint.starts_with("http") {
-        endpoint.to_string()
-    } else {
-        format!("http://{endpoint}")
-    };
+) -> Result<Channel<LifecycleDriver>> {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-    loop {
-        match RobonixLifecycleDriverClient::connect(endpoint.clone()).await {
-            Ok(client) => return Ok(client),
+    let channel = loop {
+        let result = tokio::time::timeout_at(
+            deadline,
+            atlas.connect_channel::<LifecycleDriver>(
+                provider_id,
+                provider_id,
+                LifecycleDriver::ID,
+                LifecycleDriver::TRANSPORT,
+            ),
+        )
+        .await
+        .context("connect startup lifecycle Driver timed out")?;
+        match result {
+            Ok(channel) => break channel,
             Err(_) if tokio::time::Instant::now() < deadline => {
                 tokio::time::sleep(Duration::from_millis(25)).await;
             }
             Err(error) => return Err(error).context("connect startup lifecycle Driver"),
         }
+    };
+    if channel.endpoint != endpoint {
+        if let Err(error) = channel.close().await {
+            warn!("close mismatched Keystone Driver channel: {error:#}");
+        }
+        anyhow::bail!("Atlas Driver endpoint differs from the advertised listener");
     }
+    Ok(channel)
 }
 
-async fn call_startup_driver(
-    client: &mut RobonixLifecycleDriverClient<tonic::transport::Channel>,
-    command: u32,
-) -> Result<String> {
-    let response = client
-        .driver(DriverRequest {
+async fn call_startup_driver(channel: &Channel<LifecycleDriver>, command: u32) -> Result<()> {
+    let response = channel
+        .call(DriverRequest {
             command,
             config_json: "{}".to_string(),
         })
         .await
-        .context("call startup lifecycle Driver")?
-        .into_inner();
+        .context("call startup lifecycle Driver")?;
     if !response.ok {
         anyhow::bail!("startup lifecycle Driver failed: {}", response.error);
     }
-    Ok(response.state)
+    Ok(())
 }
 
 struct CapabilityBinding {
@@ -336,21 +347,27 @@ async fn main() -> Result<()> {
             .await
     });
 
-    let mut startup_driver = tokio::select! {
-        client = connect_startup_driver(&advertised) => client?,
+    let startup_driver = tokio::select! {
+        client = connect_startup_driver(&atlas, &config.provider_id, &advertised) => client?,
         result = &mut server_task => {
             result.context("join Keystone gRPC server")?
                 .context("Keystone gRPC server failed before readiness")?;
             anyhow::bail!("Keystone gRPC server stopped before readiness");
         }
     };
-    call_startup_driver(&mut startup_driver, CMD_INIT)
-        .await
-        .context("initialize Keystone lifecycle")?;
-    call_startup_driver(&mut startup_driver, CMD_ACTIVATE)
-        .await
-        .context("activate Keystone lifecycle")?;
-    drop(startup_driver);
+    let startup_result = async {
+        call_startup_driver(&startup_driver, CMD_INIT)
+            .await
+            .context("initialize Keystone lifecycle")?;
+        call_startup_driver(&startup_driver, CMD_ACTIVATE)
+            .await
+            .context("activate Keystone lifecycle")
+    }
+    .await;
+    if let Err(error) = startup_driver.close().await {
+        warn!("close Keystone startup Driver channel: {error:#}");
+    }
+    startup_result?;
     tokio::spawn(async move { recovery.recover_voiceprints().await });
 
     spawn_heartbeat(atlas, config.provider_id.clone());

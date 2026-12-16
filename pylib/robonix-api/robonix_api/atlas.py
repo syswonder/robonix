@@ -286,10 +286,33 @@ class _Atlas:
             if e.code() == grpc.StatusCode.ALREADY_EXISTS:
                 if time_descriptor is not None:
                     raise
-                log.debug("declare %s/%s/%s already exists; ok",
-                          provider_id, contract_id, _resolve_transport(transport).name)
-                return endpoint
+                # Atlas uses ALREADY_EXISTS both for idempotent re-declares by
+                # the same provider and for endpoint collisions with another
+                # provider. Only treat it as ok when this provider already owns
+                # the capability in Atlas.
+                if self._provider_has_capability(provider_id, contract_id, transport):
+                    log.debug("declare %s/%s/%s already exists; ok",
+                              provider_id, contract_id, _resolve_transport(transport).name)
+                    return endpoint
             raise
+
+    def _provider_has_capability(
+        self,
+        provider_id: str,
+        contract_id: str,
+        transport: Transport | str | int,
+    ) -> bool:
+        if not provider_id:
+            return False
+        try:
+            matches = self.find_capability(
+                provider_id=provider_id,
+                contract_id=contract_id,
+                transport=transport,
+            )
+        except Exception:  # noqa: BLE001
+            return False
+        return any(cap.provider_id == provider_id for cap in matches)
 
     def _time_descriptor_to_pb(
         self, value: CapabilityTimeDescriptor
@@ -353,9 +376,13 @@ class _Atlas:
         contract_id: str = "",
         namespace_prefix: str = "",
         transport: Transport | str | int = Transport.UNSPECIFIED,
+        timeout: float | None = None,
+        raise_on_error: bool = False,
     ) -> list[CapabilityProvider]:
-        """Generic Query. Kind=UNSPECIFIED returns all kinds; each Record's
-        `kind` field carries the actual kind so callers can demultiplex."""
+        """Query providers across all kinds when kind is UNSPECIFIED.
+
+        Set raise_on_error to distinguish an RPC failure from no matches.
+        """
         import grpc
         try:
             resp = self._wire_stub.Query(self._wire_pb.QueryRequest(
@@ -364,8 +391,10 @@ class _Atlas:
                 contract_id=contract_id,
                 transport=self._transport_enum(transport),
                 namespace_prefix=namespace_prefix,
-            ))
+            ), timeout=timeout)
         except grpc.RpcError as e:
+            if raise_on_error:
+                raise
             log.warning("Query(kind=%r, id=%r, contract=%r): %s",
                         kind, id, contract_id, e)
             return []
@@ -486,13 +515,18 @@ class _Atlas:
             return None
         return from_pb_contract(resp.contract)
 
-    def list_contracts(self, namespace_prefix: str = "") -> list[ContractDescriptor]:
+    def list_contracts(
+        self, namespace_prefix: str = "", *, timeout: float | None = None, raise_on_error: bool = False
+    ) -> list[ContractDescriptor]:
+        """List contracts, optionally propagating RPC failures."""
         import grpc
         try:
             resp = self._wire_stub.ListContracts(
-                self._wire_pb.ListContractsRequest(namespace_prefix=namespace_prefix)
+                self._wire_pb.ListContractsRequest(namespace_prefix=namespace_prefix), timeout=timeout
             )
         except grpc.RpcError as e:
+            if raise_on_error:
+                raise
             log.warning("ListContracts(prefix=%r): %s", namespace_prefix, e)
             return []
         return [from_pb_contract(c) for c in resp.contracts]
@@ -503,7 +537,11 @@ class _Atlas:
         self, *, consumer_id: str, provider_id: str, contract_id: str,
         transport: Transport | str | int,
     ) -> Channel:
-        """Prepare communication for one execution; retain uncertain work."""
+        """Prepare communication for one execution; retain uncertain work.
+
+        If setup and cleanup both fail, the RuntimeError's channel attribute
+        identifies the retained channel for a later close retry.
+        """
         return self._channel_client.connect(
             consumer_id=consumer_id, provider_id=provider_id,
             contract_id=contract_id, transport=transport,

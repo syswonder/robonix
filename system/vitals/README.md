@@ -2,31 +2,20 @@
 
 Monitors robot onboard health (CPU/GPU/NVMe temperature, voltage) and body (joint motors), evaluates thresholds, and reports via gRPC.
 
-Vitals consumes the unified health stream (`SomaHealthSnapshot`) from Soma
-(real or mock). It keeps serving while it waits for Soma. By default, Vitals
-discovers Soma through Atlas and uses `connect_channel` for the stream. It
-closes the Channel when the stream ends or Vitals shuts down. Set
-`--soma-endpoint` to connect directly to a configured endpoint.
+Vitals consumes the unified health stream (`SomaHealthSnapshot`) from Soma (real or mock). It keeps serving while it waits for Soma. By default, Vitals discovers Soma through Atlas and uses `connect_channel` for the stream. It closes the Channel when the stream ends or Vitals shuts down. Set `--soma-endpoint` to connect directly to a configured endpoint.
 
-Vitals uses `connect_channel` for the startup Driver handshake and each
-module health poll of Pilot and Executor.
+Vitals uses `connect_channel` for the startup Driver handshake and each module health poll of Pilot and Executor.
 
-Time reads use the in-process `robonix-chronos-clock` library and need no Chronos
-daemon. Snapshot publication, module health, and mock Soma retain separate
-origins at their first read and publish elapsed monotonic nanoseconds. Module
-TTL rules and Tokio timers keep their existing behavior. A failed time read
-returns an error or is logged while skipping the affected update or stale check;
-cached health remains available. Mock Soma streams end with an error if a time
-read fails.
+Time reads use the in-process `robonix-chronos-clock` library and need no Chronos daemon. Snapshot publication, module health, and mock Soma retain separate origins at their first read and publish elapsed monotonic nanoseconds. Module TTL rules and Tokio timers keep their existing behavior. A failed time read returns an error or is logged while skipping the affected update or stale check; cached health remains available. Mock Soma streams end with an error if a time read fails.
 
 ## Architecture
 
 Two parallel data paths coexist:
 
-| Path | Use case | Flow |
-|---|---|---|
-| **Primitive → SOMA** (production) | Real SOMA manages the deployment | `health_piper` primitive → SOMA (aggregates + streams `SomaHealthSnapshot`) → Vitals |
-| **Mock SOMA** (development / testing) | No real SOMA needed | `--mock-soma` in-process gRPC server → Vitals |
+| Path                                  | Use case                         | Flow                                                                                 |
+| ------------------------------------- | -------------------------------- | ------------------------------------------------------------------------------------ |
+| **Primitive → SOMA** (production)     | Real SOMA manages the deployment | `health_piper` primitive → SOMA (aggregates + streams `SomaHealthSnapshot`) → Vitals |
+| **Mock SOMA** (development / testing) | No real SOMA needed              | `--mock-soma` in-process gRPC server → Vitals                                        |
 
 ### Primitive → SOMA path (real hardware)
 
@@ -40,23 +29,17 @@ Piper CAN0 → health_piper (Python Primitive, robonix_api)
         → Vitals (soma_ingest.rs — threshold evaluation + broadcasting)
 ```
 
-The `health_piper` primitive implements `robonix/primitive/health/stream` and
-wraps `piper_sdk`. It is **not** part of the Robonix source tree — create it in your
-deployment's `primitives/` directory following the [vendor onboarding guide](https://book.robonix.ai/integration-guide/vendor-onboarding.html).
+The `health_piper` primitive implements `robonix/primitive/health/stream` and wraps `piper_sdk`. It is **not** part of the Robonix source tree — create it in your deployment's `primitives/` directory following the [vendor onboarding guide](https://book.robonix.ai/integration-guide/vendor-onboarding.html).
 
 ### Mock SOMA path (no SOMA needed)
 
-The `--mock-soma` flag starts an embedded gRPC server inside the Vitals process that
-serves `robonix/system/soma/health` and `robonix/system/soma/get_health`. Vitals
-consumes it through the same `soma_ingest.rs` pipeline as production.
+The `--mock-soma` flag starts an embedded gRPC server inside the Vitals process that serves `robonix/system/soma/health` and `robonix/system/soma/get_health`. Vitals consumes it through the same `soma_ingest.rs` pipeline as production.
 
-Optionally, `--mock-soma-arm piper` spawns `scripts/piper_bridge.py` as a subprocess
-(stdin/stdout JSON) to merge real joint data into synthetic snapshots.
+Optionally, `--mock-soma-arm piper` spawns `scripts/piper_bridge.py` as a subprocess (stdin/stdout JSON) to merge real joint data into synthetic snapshots.
 
 ## Running
 
-For a screen-recording-friendly end-to-end health demo, see
-[`VITALS_HEALTH_DEMO.md`](VITALS_HEALTH_DEMO.md).
+For a screen-recording-friendly end-to-end health demo, see [`VITALS_HEALTH_DEMO.md`](VITALS_HEALTH_DEMO.md).
 
 ### With `rbnx boot` (recommended)
 
@@ -69,11 +52,7 @@ system:
     log: info
 ```
 
-`rbnx boot` starts `robonix-vitals`, supplies the Atlas endpoint from
-`system.atlas.listen`, and passes the complete Vitals block as manifest JSON.
-Fields without standalone CLI flags, including `expected_modules`, can be set
-in this block. Explicit CLI or environment values take precedence over the
-manifest, followed by an optional YAML config file and compiled defaults.
+`rbnx boot` starts `robonix-vitals`, supplies the Atlas endpoint from `system.atlas.listen`, and passes the complete Vitals block as manifest JSON. Fields without standalone CLI flags, including `expected_modules`, can be set in this block. Explicit CLI or environment values take precedence over the manifest, followed by an optional YAML config file and compiled defaults.
 
 ```bash
 rbnx boot -f /path/to/deploy/robonix_manifest.yaml
@@ -150,26 +129,26 @@ robonix-vitals --log info \
 
 ## CLI flags
 
-| Flag | Env var | Default |
-|------|---------|---------|
-| `--atlas` | `ROBONIX_ATLAS_ENDPOINT` | `127.0.0.1:50051` |
-| `--listen` | `ROBONIX_VITALS_LISTEN` | `127.0.0.1:50093` |
-| `--id` | `ROBONIX_VITALS_PROVIDER_ID` | `vitals` |
-| `--thresholds-path` | `ROBONIX_VITALS_THRESHOLDS_PATH` | `thresholds/example_thresholds.yaml` |
-| `--soma-endpoint` | `ROBONIX_SOMA_ENDPOINT` | — |
-| `--mock-soma` | `ROBONIX_VITALS_MOCK_SOMA` | `false` |
-| `--mock-soma-listen` | `ROBONIX_VITALS_MOCK_SOMA_LISTEN` | `127.0.0.1:50092` |
-| `--mock-soma-scenario` | `ROBONIX_VITALS_MOCK_SOMA_SCENARIO` | `normal` |
-| `--mock-soma-interval-ms` | `ROBONIX_VITALS_MOCK_SOMA_INTERVAL_MS` | `10000` |
-| `--mock-soma-arm` | `ROBONIX_VITALS_MOCK_SOMA_ARM` | `synthetic` |
-| `--mock-soma-piper-can` | `ROBONIX_VITALS_MOCK_SOMA_PIPER_CAN` | `can0` (when arm=piper) |
-| `--mock-soma-koch-port` | `ROBONIX_VITALS_MOCK_SOMA_KOCH_PORT` | `/dev/ttyUSB0` (when arm=koch) |
-| `--mock-soma-bridge-python` | `ROBONIX_VITALS_MOCK_SOMA_BRIDGE_PYTHON` | `python3` |
-| `--mock-soma-piper-script` | `ROBONIX_VITALS_MOCK_SOMA_PIPER_SCRIPT` | `<crate>/scripts/piper_bridge.py` |
-| `--mock-soma-koch-script` | `ROBONIX_VITALS_MOCK_SOMA_KOCH_SCRIPT` | `<crate>/scripts/koch_bridge.py` |
-| `--config` | `ROBONIX_CONFIG_PATH` | — |
-| `--config-json` | - | `system.vitals` block supplied by `rbnx boot` |
-| `--log` | `RUST_LOG` | `robonix_vitals=info` |
+| Flag                        | Env var                                  | Default                                       |
+| --------------------------- | ---------------------------------------- | --------------------------------------------- |
+| `--atlas`                   | `ROBONIX_ATLAS_ENDPOINT`                 | `127.0.0.1:50051`                             |
+| `--listen`                  | `ROBONIX_VITALS_LISTEN`                  | `127.0.0.1:50093`                             |
+| `--id`                      | `ROBONIX_VITALS_PROVIDER_ID`             | `vitals`                                      |
+| `--thresholds-path`         | `ROBONIX_VITALS_THRESHOLDS_PATH`         | `thresholds/example_thresholds.yaml`          |
+| `--soma-endpoint`           | `ROBONIX_SOMA_ENDPOINT`                  | —                                             |
+| `--mock-soma`               | `ROBONIX_VITALS_MOCK_SOMA`               | `false`                                       |
+| `--mock-soma-listen`        | `ROBONIX_VITALS_MOCK_SOMA_LISTEN`        | `127.0.0.1:50092`                             |
+| `--mock-soma-scenario`      | `ROBONIX_VITALS_MOCK_SOMA_SCENARIO`      | `normal`                                      |
+| `--mock-soma-interval-ms`   | `ROBONIX_VITALS_MOCK_SOMA_INTERVAL_MS`   | `10000`                                       |
+| `--mock-soma-arm`           | `ROBONIX_VITALS_MOCK_SOMA_ARM`           | `synthetic`                                   |
+| `--mock-soma-piper-can`     | `ROBONIX_VITALS_MOCK_SOMA_PIPER_CAN`     | `can0` (when arm=piper)                       |
+| `--mock-soma-koch-port`     | `ROBONIX_VITALS_MOCK_SOMA_KOCH_PORT`     | `/dev/ttyUSB0` (when arm=koch)                |
+| `--mock-soma-bridge-python` | `ROBONIX_VITALS_MOCK_SOMA_BRIDGE_PYTHON` | `python3`                                     |
+| `--mock-soma-piper-script`  | `ROBONIX_VITALS_MOCK_SOMA_PIPER_SCRIPT`  | `<crate>/scripts/piper_bridge.py`             |
+| `--mock-soma-koch-script`   | `ROBONIX_VITALS_MOCK_SOMA_KOCH_SCRIPT`   | `<crate>/scripts/koch_bridge.py`              |
+| `--config`                  | `ROBONIX_CONFIG_PATH`                    | —                                             |
+| `--config-json`             | -                                        | `system.vitals` block supplied by `rbnx boot` |
+| `--log`                     | `RUST_LOG`                               | `robonix_vitals=info`                         |
 
 ## Threshold format
 
@@ -200,9 +179,7 @@ cargo test --workspace --all-targets
 
 ### End-to-end test with real Piper arm (CAN0)
 
-Prerequisites: Piper arm connected via CAN0, `~/roboarm/.venv` with `piper-sdk>=0.6.1`,
-and a `health_piper` primitive package created in your deployment per the
-[vendor onboarding guide](https://book.robonix.ai/integration-guide/vendor-onboarding.html).
+Prerequisites: Piper arm connected via CAN0, `~/roboarm/.venv` with `piper-sdk>=0.6.1`, and a `health_piper` primitive package created in your deployment per the [vendor onboarding guide](https://book.robonix.ai/integration-guide/vendor-onboarding.html).
 
 **Step 1: Create the primitive** in your deployment directory (e.g. `~/roboarm/robonix/primitives/health_piper/`), then run `rbnx codegen -p .` inside it.
 
@@ -249,8 +226,7 @@ grpcurl -plaintext -d '{}' 127.0.0.1:50093 \
   robonix.contracts.RobonixSystemVitalsGet/GetVitals
 ```
 
-Expected: `GetVitals` returns a `VitalsSnapshot` with `bodies[0]` containing
-6 Piper arm joints with real motor temperatures read from CAN0.
+Expected: `GetVitals` returns a `VitalsSnapshot` with `bodies[0]` containing 6 Piper arm joints with real motor temperatures read from CAN0.
 
 ### gRPC verification (mock SOMA)
 
