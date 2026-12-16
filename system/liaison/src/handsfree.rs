@@ -367,16 +367,32 @@ impl HandsfreeController {
     }
 
     async fn wait_for_wake(&self, config: &HandsfreeConfig) -> Result<Option<String>> {
-        let mic =
-            channel::connect::<PrimitiveAudioMic>(&self.atlas, &config.handsfree_mic_provider_id)
-                .await?;
         let wake = channel::connect::<ServiceSpeechWakeWord>(
             &self.atlas,
             &config.handsfree_speech_provider_id,
         )
         .await?;
 
-        let mut mic_stream = mic.call(()).await.context("mic rpc failed")?;
+        // The previous capture or wake stream can still be releasing the
+        // exclusive microphone for a few tens of milliseconds. Retry briefly
+        // instead of failing the listener and leaving a one-second gap with
+        // no wake-word detection.
+        let mut tries = 0;
+        let (mic, mut mic_stream) = loop {
+            let mic = channel::connect::<PrimitiveAudioMic>(
+                &self.atlas,
+                &config.handsfree_mic_provider_id,
+            )
+            .await?;
+            match mic.call(()).await {
+                Ok(stream) => break (mic, stream),
+                Err(error) if channel::rejected_as_busy(&error) && tries < 10 => {
+                    tries += 1;
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+                Err(error) => return Err(error.context("mic rpc failed")),
+            }
+        };
         let (tx, rx) = mpsc::channel(64);
         let pump = tokio::spawn(async move {
             while let Some(item) = mic_stream.next().await {
@@ -417,10 +433,11 @@ impl HandsfreeController {
         // the turn, where the mic would pick up the robot still talking.
         silence_robot_on_steer(is_steer, &self.atlas, &config.handsfree_speech_provider_id).await;
         let ack = config.handsfree_ack_text.trim();
-        // A mid-task wake phrase is itself the acknowledgement.  Starting a
-        // second prompt here would queue behind the reply the user is trying
-        // to interrupt and delay capture by several seconds.
-        if !is_steer && !ack.is_empty() {
+        // Acknowledge every wake, including a steer wake, before opening the
+        // new turn: the user needs to hear that the robot noticed them even
+        // while it is busy with a long-running task, and the playback also
+        // gives the wake listener's exclusive mic stream time to release.
+        if !ack.is_empty() {
             session.set_state("acknowledging", None).await;
             if let Err(error) = voice::play_prompt(
                 &self.atlas,

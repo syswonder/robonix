@@ -141,6 +141,14 @@ async fn connect_pilot(
     }
 }
 
+/// True when a capability call failed because an exclusive server resource
+/// (the microphone) is still being released. The channel bindings flatten the
+/// gRPC status into error text, so the RESOURCE_EXHAUSTED description is
+/// matched there.
+pub(crate) fn rejected_as_busy(error: &anyhow::Error) -> bool {
+    format!("{error:#}").contains("Some resource has been exhausted")
+}
+
 pub(crate) async fn submit_task(
     atlas: &Mutex<AtlasClient>,
     task: Task,

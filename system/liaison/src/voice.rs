@@ -670,7 +670,6 @@ async fn stream_capture_and_recognize(
     barge_in: bool,
 ) -> Result<(Vec<u8>, String)> {
     let capture = CaptureRegistration::start(session_id, owner)?;
-    let mic = channel::connect::<PrimitiveAudioMic>(atlas, mic_pin).await?;
     let asr = channel::connect::<ServiceSpeechAsrStream>(atlas, asr_pin).await?;
 
     let mut metadata = MetadataMap::new();
@@ -680,10 +679,20 @@ async fn stream_capture_and_recognize(
             "true".parse().expect("static metadata value"),
         );
     }
-    let mut mic_stream = mic
-        .call_with_metadata((), metadata)
-        .await
-        .context("mic rpc failed")?;
+    // The previous stream may still be releasing the exclusive microphone;
+    // retry briefly instead of failing the turn with a busy device.
+    let mut tries = 0;
+    let (mic, mut mic_stream) = loop {
+        let mic = channel::connect::<PrimitiveAudioMic>(atlas, mic_pin).await?;
+        match mic.call_with_metadata((), metadata.clone()).await {
+            Ok(stream) => break (mic, stream),
+            Err(error) if channel::rejected_as_busy(&error) && tries < 10 => {
+                tries += 1;
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            Err(error) => return Err(error.context("mic rpc failed")),
+        }
+    };
 
     // Buffered hand-off: mic-pump task drops AsrAudioChunks onto the
     // mpsc; tonic forwards them up the bidi as the request stream.
@@ -1314,6 +1323,9 @@ pub(crate) async fn play_prompt(
     let (_run_id, channel) = start_speech_run(atlas, speech_pin, speaker_pin, text).await?;
     let (state, detail) = wait_for_terminal(&channel).await;
     let _ = channel.close().await;
+    if !state.eq_ignore_ascii_case("SUCCEEDED") {
+        anyhow::bail!("prompt {session_id} finished {state}: {detail}");
+    }
     info!("[liaison/voice] prompt {session_id} finished {state}: {detail}");
     Ok(())
 }
