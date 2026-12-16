@@ -153,7 +153,9 @@ class _ChannelClient:
             except Exception as cleanup:
                 with self.lock:
                     self.channels[ch.channel_id] = ch
-                raise RuntimeError(f"{transport.name} setup failed: {exc}; cleanup failed: {cleanup}") from exc
+                error = RuntimeError(f"{transport.name} setup failed: {exc}; cleanup failed: {cleanup}")
+                error.channel = ch
+                raise error from exc
             raise
         with self.lock:
             self.channels[ch.channel_id] = ch

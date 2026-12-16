@@ -62,6 +62,10 @@ class McpDecodeTest(unittest.TestCase):
                 self.assertEqual(value["ranges"][:2], [0.5, float("inf")])
                 self.assertNotEqual(value["ranges"][2], value["ranges"][2])
 
+    def test_non_object_response_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, "JSON object"):
+            self.decode("[1, 2, 3]")
+
 
 class ChannelLimitTest(unittest.TestCase):
     def limit(self, value):
@@ -732,10 +736,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             self.connect()
         self.assertEqual(len(self.atlas.inspect()["channels"]), before)
         with mock.patch.object(self.atlas._wire_stub, "DisconnectCapability", side_effect=RuntimeError("Atlas unavailable")):
-            with self.assertRaisesRegex(RuntimeError, "cleanup failed"):
+            with self.assertRaisesRegex(RuntimeError, "cleanup failed") as error:
                 self.connect(provider="offline")
         retained = [ch for ch in self.atlas._channel_client.channels.values() if ch.provider_id == "offline"]
         self.assertEqual(len(retained), 1)
+        self.assertIs(error.exception.channel, retained[0])
+        self.assertIs(self.atlas.get_channel(retained[0].channel_id), retained[0])
         self.assertTrue(self.channel_exists(retained[0]))
         retained[0].close()
         self.assertEqual(len(self.atlas.inspect()["channels"]), before)
