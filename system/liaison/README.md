@@ -2,6 +2,8 @@
 
 Liaison is the user-input gateway in front of Pilot. It exposes one text/API submission path and one push-to-talk voice path, normalises identity metadata, applies optional access policy, then forwards accepted tasks to Pilot.
 
+Liaison forwards Pilot gRPC statuses on text submissions and reports the Pilot error message on voice streams.
+
 Liaison does not implement ASR, TTS, microphone capture, speaker output, or voiceprint itself. Those are separate providers discovered through Atlas. Liaison opens gRPC Channels through Atlas for Pilot, speech, voiceprint, and audio. It closes the microphone subscription when capture or wake-word listening ends. If Atlas returns gRPC `UNAVAILABLE` during Pilot channel setup, Liaison logs the cause and retries setup once after 100 ms. Once submission starts, Liaison never replays the task.
 
 When Liaison drops a channel, it retries failed cleanup in the background with delays from one to thirty seconds. The channel counts against Atlas client capacity until cleanup succeeds.
