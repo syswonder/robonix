@@ -481,7 +481,7 @@ fn task_modality(task: &Task) -> Option<String> {
 
 fn response_mode(task: &Task) -> &'static str {
     if task_modality(task).as_deref() == Some("voice") {
-        "Response mode for this task only: voice. Keep user-facing replies brief, plain, and suitable for TTS (about 30 Chinese characters or 50 English words)."
+        "Response mode for this task only: voice. The voice session speaks your user-facing `content` aloud through TTS, so put the exact words the user should hear there and do NOT call a speech speak capability to answer — it would play the same words a second time on the speaker. Keep user-facing replies brief, plain, and suitable for TTS (about 30 Chinese characters or 50 English words)."
     } else {
         "Response mode for this task only: text. Earlier voice-only constraints no longer apply."
     }
