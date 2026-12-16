@@ -144,6 +144,21 @@ Explicit `system.pilot.vlm` config wins over the catalog. A `vlm` block with onl
 - `ROBONIX_CHAT_VOICE_LANG` — language hint passed to ASR.
 - `ROBONIX_CHAT_VOICE_TTS` — set to `0`, `false`, `no`, or `off` to skip spoken replies.
 
+A skill that is only a manual and scripts needs no process. Put `CAPABILITY.md` beside `package_manifest.yaml`, leave out `start` and keep `capabilities: []`. List the package under `skill` in `robonix_manifest.yaml` as usual. Soma registers the manual during `rbnx boot` and removes it on shutdown. The entry's `name` is the provider id, and the namespace follows `package.name`: `robonix.skill.code_tools` is `robonix/skill/code_tools`. `rbnx start` rejects such a package because it has nothing to run.
+
+An [Agent Skill](https://agentskills.io/specification), the `SKILL.md` format of Claude Code and Codex, installs unchanged. A directory with a `SKILL.md` and no `package_manifest.yaml` is such a package. Point `manifest` at the file when the repository holds several skills:
+
+```yaml
+skill:
+  - name: motion_planning
+    url: https://github.com/google-deepmind/robotics-antigravity-plugin
+    manifest: plugins/robotics/skills/motion-planning/SKILL.md
+  - name: my_skill
+    path: ${HOME}/.claude/skills/my-skill
+```
+
+The namespace comes from the skill's `name`, with `-` written as `_`: `motion-planning` is `robonix/skill/motion_planning`. `rbnx build` clones a shared repository once and writes nothing into the skill directory. It does not install the skill's dependencies. Put them in the Python environment that Executor uses. Claude Code extensions such as `allowed-tools`, `$ARGUMENTS`, hooks and `` !`command` `` have no effect.
+
 Package instance settings belong in the deployment manifest's nested `config:` mapping. `rbnx boot` serializes that mapping and sends it to the provider through `Driver(CMD_INIT)`; it does not create a second package configuration file.
 
 Each primitive, service, or skill entry's `name` is its Atlas provider id and must be non-empty, whitespace-normalized, and unique across those package sections. `rbnx boot` passes that identity to the package as `RBNX_INSTANCE_NAME`; the Python SDK uses it for registration, capability declaration, heartbeat, and lifecycle state while preserving the package's source-level id for standalone `rbnx start`. Startup waits up to 60 seconds (override with `ROBONIX_DRIVER_REGISTER_TIMEOUT_S`) for a fresh registration of that exact id, so unrelated providers that register concurrently cannot receive the instance's lifecycle config. If that id is already live in Atlas before spawn, startup fails rather than taking over the existing provider.

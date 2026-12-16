@@ -1092,6 +1092,13 @@ sentinel_listen: 127.0.0.1:50061
     }
 }
 
+/// Whether a package lacks its build stamp. A `SKILL.md` has nothing to build.
+fn needs_build_first(pkg_path: &Path, manifest_override: Option<&str>) -> bool {
+    !super::build::build_stamp_path(pkg_path).exists()
+        && !robonix_cli::manifest::detect_manifest_path(pkg_path, manifest_override)
+            .is_ok_and(|path| robonix_cli::manifest::is_skill_file(&path))
+}
+
 /// Boot-time prerequisites check:
 ///   - any url-remote package whose cache dir doesn't exist → warn,
 ///     clone it inline (so the user isn't blocked) and tell them to
@@ -1111,17 +1118,19 @@ fn check_prerequisites(
     robonix_source_path: Option<&Path>,
 ) -> Result<()> {
     use std::collections::BTreeMap;
+    let packages = || {
+        let packages = deploy.primitive.iter().chain(&deploy.service);
+        packages.chain(&deploy.skill)
+    };
+    robonix_cli::manifest::ensure_one_source_per_clone(
+        packages().filter_map(|e| Some((e.url.as_deref()?, e.branch.as_deref()))),
+    )?;
     // value: (url, branch, manifest_override)
     let mut needs_clone: BTreeMap<String, (String, Option<String>, Option<String>)> =
         BTreeMap::new();
     // value: (pkg_path, manifest_override)
     let mut needs_build: BTreeMap<String, (PathBuf, Option<String>)> = BTreeMap::new();
-    for entry in deploy
-        .primitive
-        .iter()
-        .chain(deploy.service.iter())
-        .chain(deploy.skill.iter())
-    {
+    for entry in packages() {
         let pkg_path = match resolve_entry_path(entry, cache_root, manifest_dir) {
             Ok(p) => p,
             Err(_) => continue, // bad manifest entry; later steps will surface it
@@ -1144,8 +1153,7 @@ fn check_prerequisites(
             );
             continue;
         }
-        let stamp = pkg_path.join("rbnx-build").join(".rbnx-built");
-        if !stamp.exists() {
+        if needs_build_first(&pkg_path, entry.manifest.as_deref()) {
             needs_build.insert(name, (pkg_path, entry.manifest.clone()));
         }
     }
@@ -1167,11 +1175,9 @@ fn check_prerequisites(
             if !pkg_path.exists() {
                 continue; // the later system-package loop reports optional packages
             }
-            let stamp = pkg_path.join("rbnx-build").join(".rbnx-built");
-            if !stamp.exists() {
-                let (manifest_override, _) =
-                    robonix_cli::manifest::split_system_package_config(value)
-                        .with_context(|| format!("parse system/{name} package selector"))?;
+            let (manifest_override, _) = robonix_cli::manifest::split_system_package_config(value)
+                .with_context(|| format!("parse system/{name} package selector"))?;
+            if needs_build_first(&pkg_path, manifest_override.as_deref()) {
                 needs_build.insert(name.clone(), (pkg_path, manifest_override));
             }
         }
@@ -1186,10 +1192,12 @@ fn check_prerequisites(
         ));
         let dest = cache_root.join(repo_dir_name(url));
         std::fs::create_dir_all(cache_root)?;
-        super::run_package::git_clone_with_retry(url, branch.as_deref(), &dest)?;
+        // Several entries may use one repository.
+        if !dest.exists() {
+            super::run_package::git_clone_with_retry(url, branch.as_deref(), &dest)?;
+        }
         // Newly-cloned package needs a build too.
-        let stamp = dest.join("rbnx-build").join(".rbnx-built");
-        if !stamp.exists() {
+        if needs_build_first(&dest, manifest_ov.as_deref()) {
             needs_build.insert(name.clone(), (dest, manifest_ov.clone()));
         }
     }
@@ -3546,6 +3554,8 @@ fn load_transport_checks(
                 |path| robonix_cli::manifest::detect_and_load(&path, entry.manifest.as_deref()),
             );
             match manifest {
+                // A skill without a process serves no capability to compare.
+                Ok(detected) if detected.manifest.manual_skill_namespace().is_some() => None,
                 Ok(detected) => Some((
                     entry.name.clone(),
                     CapabilityTransportCheck::new(&entry.name, &detected.manifest),

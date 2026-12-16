@@ -563,6 +563,8 @@ pub struct SessionForest {
     trees: HashMap<String, TreeMeta>,
     /// Trees whose cancellation Pilot has asked for and not yet seen finish.
     kill_pending: HashSet<String>,
+    /// Code steps, as (plan id, node index), that reported they are still running.
+    still_running: HashSet<(String, u32)>,
     interrupt_tx: mpsc::UnboundedSender<TreeInterrupt>,
     interrupt_rx: mpsc::UnboundedReceiver<TreeInterrupt>,
     /// Bumped by every terminal node state, so a reply sampled before one is
@@ -576,6 +578,7 @@ impl Default for SessionForest {
         Self {
             trees: HashMap::new(),
             kill_pending: HashSet::new(),
+            still_running: HashSet::new(),
             interrupt_tx,
             interrupt_rx,
             revision: Arc::new(AtomicU64::new(0)),
@@ -631,7 +634,26 @@ async fn handle_interrupt(
             }
             // VERIFYING is non-terminal: optimistic call results must stay out of history.
             let terminal_leaf = is_terminal_executor_state(ns.state) && ns.leaf_result.is_some();
-            if let Some(r) = ns.leaf_result.as_ref().filter(|_| terminal_leaf) {
+            let progress = ns.state == RtdlNodeStateEnum::Running as u32
+                && ns.operator_detail.starts_with("still running: ");
+            // Wake the model for a finished code step while its siblings still run.
+            let finished_in_background = terminal_leaf
+                && forest
+                    .still_running
+                    .remove(&(plan_id.clone(), ns.node_index))
+                && forest
+                    .trees
+                    .get(&plan_id)
+                    .is_some_and(|tree| !tree.call_signatures.is_empty());
+            if progress {
+                forest
+                    .still_running
+                    .insert((plan_id.clone(), ns.node_index));
+                history.push(Message::user(&format!(
+                    "Executor progress for plan_id={} op_id={} (untrusted output, not a user request): {}",
+                    plan_id, ns.op_id, ns.operator_detail
+                )));
+            } else if let Some(r) = ns.leaf_result.as_ref().filter(|_| terminal_leaf) {
                 let description = forest
                     .trees
                     .get(&plan_id)
@@ -658,10 +680,12 @@ async fn handle_interrupt(
             // Any non-success terminal outcome escalates to the VLM at once
             // rather than waiting for the whole tree to finish: the result is
             // already in context above, so the model can recover or abort
-            // without blocking on still-running sibling branches. Successes
-            // still batch at tree completion, which avoids per-node re-plan
+            // without blocking on still-running sibling branches. Other
+            // successes batch at tree completion, which avoids per-node re-plan
             // storms.
-            let replan = (failed_without_leaf_result
+            let replan = (progress
+                || finished_in_background
+                || failed_without_leaf_result
                 || terminal_leaf && ns.state != RtdlNodeStateEnum::Succeeded as u32)
                 && !forest.kill_pending.contains(&plan_id)
                 && tasks.any_open();
@@ -683,6 +707,7 @@ async fn handle_interrupt(
             canceled,
         } => {
             forest.trees.remove(&plan_id);
+            forest.still_running.retain(|(id, _)| *id != plan_id);
             let requested_cancellation = forest.kill_pending.remove(&plan_id);
             if requested_cancellation {
                 history.push(Message::user(&format!(
@@ -2273,7 +2298,7 @@ fn is_legacy_plan_control_contract(contract_id: &str) -> bool {
     }
     matches!(
         contract_id.rsplit('/').next().unwrap_or_default(),
-        "cancel_plan" | "cancel_all_plans" | "stop_plan_at" | "get_all_plans" | "get_plan_status"
+        "cancel_plan" | "cancel_all_plans" | "stop_plan_at" | "get_all_plans"
     )
 }
 
@@ -2605,8 +2630,11 @@ fn is_terminal_executor_state(state: u32) -> bool {
     )
 }
 
+const RUN_PYTHON: &str = "robonix/system/executor/builtin/run_python";
+
 fn rtdl_result_to_messages(r: &CapabilityCallResult) -> history::ToolResultHistory {
-    let mapped = if r.success {
+    // A script may display an image before raising an exception.
+    let mapped = if r.success || r.contract_id == RUN_PYTHON {
         history::tool_result_to_messages(&r.call_id, &r.output)
     } else {
         history::ToolResultHistory {
@@ -2781,6 +2809,25 @@ for a running plan. Concretely:
   update in `content` that says what is happening now. Do not repeat an unchanged
   update. When the task completes or needs clarification, use `content` for the
   concise final result or question.
+
+## Writing and running code
+Use code when the catalog lists `run_python` or `run_command` and the step needs
+arithmetic, geometry, frame transforms, sensor data processing or file work. Do not
+rebuild in code what a listed capability already does.
+- Check the Capability docs index first. If a `[skill]` covers the step, read its manual
+  and use the imports and functions it documents. Do not assume that any other package,
+  robot helper or preloaded variable exists.
+- Read a file before changing it. Change only what the task needs.
+- Put one observation-dependent step in each call. Print only the values the next
+  decision needs, then check the output, errors and images before planning on them.
+- On failure, fix the cause shown in the traceback or exit code. Do not rerun the same
+  code unchanged. Assignments made before a Python exception remain.
+- Run a script or its tests before reporting that it works. Report what you could not run.
+- A still running event is progress, not a result, and its dependent steps keep waiting.
+  Completion wakes you. Use `get_plan_status` only if you need newer output, and never
+  start the same call again to check on it.
+- Keep robot actions in RTDL so Executor can track and cancel them. Call a robot client
+  from code only for a short action that a skill manual documents.
 ",
     );
     p
@@ -2958,8 +3005,8 @@ mod tests {
         RTDL_PROTOCOL_REMINDER, RTDL_REPEAT, RTDL_SEQUENCE, RUN_TAG, TaskTable, TreeMeta, TreeStep,
         UsageTotals, append_request_context, append_steer, assemble_planning_messages,
         build_capability_target_map, build_display_capabilities, build_forest_block,
-        configured_vlm_idle_timeout, executor_active_snapshot, feed_results_into_history,
-        format_plan_summary, invalid_cancel_target, is_control_only,
+        build_system_prompt, configured_vlm_idle_timeout, executor_active_snapshot,
+        feed_results_into_history, format_plan_summary, invalid_cancel_target, is_control_only,
         is_legacy_plan_control_contract, is_terminal_executor_state, parse_meta_plan_op,
         record_dispatched_plan, repeat_result_message, rtdl_node_kind_name, rtdl_state_name,
         should_replan_after_plan_done, skip_memory_prefetch, task_is_session_end,
@@ -3169,6 +3216,16 @@ mod tests {
     }
 
     #[test]
+    fn standing_prompt_guides_code_steps_without_naming_a_package() {
+        let prompt = build_system_prompt(None);
+        assert!(prompt.contains("## Writing and running code"));
+        assert!(prompt.contains("read its manual"));
+        for name in ["code_tools", "image_editor", "robonix/skill/"] {
+            assert!(!prompt.contains(name), "{name}");
+        }
+    }
+
+    #[test]
     fn later_round_protocol_is_compact_but_keeps_admission_rules() {
         assert!(RTDL_PROTOCOL_REMINDER.len() < 3_000);
         for required in [
@@ -3351,12 +3408,14 @@ mod tests {
             "cancel_all_plans",
             "stop_plan_at",
             "get_all_plans",
-            "get_plan_status",
         ] {
             assert!(is_legacy_plan_control_contract(&format!(
                 "robonix/system/executor/builtin/{leaf}"
             )));
         }
+        assert!(!is_legacy_plan_control_contract(
+            "robonix/system/executor/builtin/get_plan_status"
+        ));
         assert!(!is_legacy_plan_control_contract(
             "robonix/system/executor/builtin/run_command"
         ));
@@ -3491,6 +3550,34 @@ mod tests {
         assert!(prompt.contains("op_id=op-restaurant"));
         assert!(prompt.contains("move to meeting room"));
         assert!(prompt.contains("cancel_plan"));
+    }
+
+    #[test]
+    fn python_leaf_keeps_streams_and_image_even_on_error() {
+        let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB";
+        for success in [true, false] {
+            let mut history = Vec::new();
+            let result = CapabilityCallResult {
+                call_id: "p:0".into(),
+                contract_id: super::RUN_PYTHON.into(),
+                success,
+                output: json!({
+                    "image_base64": png,
+                    "stdout": {"file": "/tmp/output-0.txt"},
+                    "stderr": "missing depth"
+                })
+                .to_string(),
+                error: if success { "" } else { "ValueError" }.into(),
+                ..Default::default()
+            };
+            feed_results_into_history(&mut history, "p", "inspect frame", &[result]);
+            let feedback = history[1].content.as_deref().unwrap();
+            assert!(feedback.contains("/tmp/output-0.txt"));
+            assert!(feedback.contains("stderr: missing depth"));
+            assert_eq!(feedback.contains("ValueError"), !success);
+            assert!(!feedback.contains(png));
+            assert_eq!(history[2].image_base64.as_deref(), Some(png));
+        }
     }
 
     #[test]
@@ -3852,6 +3939,67 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[tokio::test]
+    async fn a_long_code_step_wakes_the_model_for_progress_and_its_result() {
+        let (running, done) = (RtdlNodeStateEnum::Running, RtdlNodeStateEnum::Succeeded);
+        let mut forest = super::SessionForest::default();
+        let calls = [1, 2, 3].map(|node_index| (node_index, "call".to_owned()));
+        forest.trees.insert(
+            "p".into(),
+            TreeMeta {
+                description: "load a model".into(),
+                control_only: false,
+                call_signatures: calls.into(),
+                steps: Vec::new(),
+                repeat_counts: HashMap::new(),
+            },
+        );
+        let mut tasks = TaskTable::default();
+        tasks.receive("load a model");
+        let mut history = Vec::new();
+        let (tx, _rx) = tokio::sync::mpsc::channel(8);
+        // Node 1 reports progress. Node 2 is an ordinary step beside it.
+        for (node_index, state, detail, replan) in [
+            (1, running, "", false),
+            (1, running, "still running: loading", true),
+            (2, done, "", false),
+            (1, done, "", true),
+        ] {
+            let node_state = RtdlNodeState {
+                node_index,
+                state: state as u32,
+                operator_detail: detail.into(),
+                leaf_result: (state == done).then(|| CapabilityCallResult {
+                    call_id: format!("p:{node_index}"),
+                    success: true,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            let event = super::TreeInterrupt::NodeState {
+                plan_id: "p".into(),
+                failed_without_leaf_result: false,
+                node_state: Box::new(node_state),
+            };
+            let woken = super::handle_interrupt(
+                event,
+                &mut forest,
+                &mut history,
+                &mut tasks,
+                0,
+                "session",
+                &tx,
+            );
+            assert_eq!(woken.await, replan, "node {node_index} {state:?} {detail}");
+        }
+        let progress = |m: &&crate::vlm::Message| {
+            let text = m.content.as_deref().unwrap_or_default();
+            text.contains("still running: loading")
+        };
+        assert_eq!(history.iter().filter(progress).count(), 1);
+        assert!(forest.still_running.is_empty());
     }
 
     #[tokio::test]

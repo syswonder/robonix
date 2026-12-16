@@ -41,6 +41,8 @@ At startup Soma parses the robot YAML, loads the referenced URDF, spawns primiti
 
 For every launched package, Soma treats the deployment entry's `name` as the provider instance id and passes it through `RBNX_INSTANCE_NAME`. It accepts startup only after that exact id has a fresh Atlas registration; registrations from other concurrently starting providers are ignored. Deployment instance names must be non-empty, whitespace-normalized, and unique across primitive, service, and skill sections. If the expected id is already live in Atlas, startup fails rather than taking over the existing provider.
 
+A skill package without `start` has no process. Soma registers its `CAPABILITY.md` or `SKILL.md` under the entry's `name`, sends its heartbeats and unregisters it on shutdown. It has no Driver, stays `INACTIVE` and ignores entry `config`.
+
 Driver omission canonically selects `robonix/lifecycle/driver`. Soma verifies the provider's runtime declaration, delivers entry `config` through Driver(CMD_INIT), and activates primitives (skills remain inactive until first use). Explicit shared or namespace Driver selections remain valid and strict. For an omitted manifest only, an old generated artifact may fall back to its exact namespace Driver. If neither the shared nor exact legacy Driver exists, Soma records a startup failure with rebuild/migration guidance and reaps the package. Missing, mismatched, dual, and failed Driver declarations are fatal; If neither the shared binding nor the exact legacy binding exists, Soma fails the package startup and reports the rebuild/migration error.
 
 `--log` sets Soma's scribe file level (`debug`, `info`, `warn`, or `error`); package stdout/stderr is written through scribe under `$SCRIBE_LOG_DIR` or `./logs`.

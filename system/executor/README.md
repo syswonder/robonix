@@ -11,17 +11,20 @@ cargo build -p robonix-executor
 ./target/debug/robonix-executor --atlas 127.0.0.1:50051 --listen 127.0.0.1:50061
 ```
 
-| Flag                    | Environment variable                | Default / purpose                                                                                                     |
-| ----------------------- | ----------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
-| `--atlas`               | `ROBONIX_ATLAS_ENDPOINT`            | Atlas at `127.0.0.1:50051`                                                                                            |
-| `--listen`              | `ROBONIX_EXECUTOR_LISTEN`           | gRPC on `127.0.0.1:50061`                                                                                             |
-| `--sentinel-listen`     | `ROBONIX_SENTINEL_LISTEN`           | Sentinel rule management must bind to `127.0.0.1`. The default port is the Executor port plus one (normally `50062`). |
-| `--sentinel-rules`      | `ROBONIX_SENTINEL_RULES`            | `$ROBONIX_DATA_DIR/sentinel-rules.json`, or `rbnx-boot/data/sentinel-rules.json` when the data directory is unset     |
-| `--sentinel-rules-seed` | `ROBONIX_SENTINEL_RULES_SEED`       | Optional seed file. Executor validates and copies it only when the active rules file is absent.                       |
-| `--require-keystone`    | `ROBONIX_EXECUTOR_REQUIRE_KEYSTONE` | Require a live Keystone session for plan execution and control. Defaults to `false`.                                  |
-| `--id`                  | `ROBONIX_EXECUTOR_PROVIDER_ID`      | Provider id `executor`                                                                                                |
-| `--config`              | `ROBONIX_CONFIG_PATH`               | Optional YAML file for connection, Sentinel, Keystone, and verification settings                                      |
-| `--config-json`         | —                                   | `system.executor` manifest block passed by `rbnx`                                                                     |
+| Flag                    | Environment variable                    | Default / purpose                                                                                                     |
+| ----------------------- | --------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| `--atlas`               | `ROBONIX_ATLAS_ENDPOINT`                | Atlas at `127.0.0.1:50051`                                                                                            |
+| `--listen`              | `ROBONIX_EXECUTOR_LISTEN`               | gRPC on `127.0.0.1:50061`                                                                                             |
+| `--sentinel-listen`     | `ROBONIX_SENTINEL_LISTEN`               | Sentinel rule management must bind to `127.0.0.1`. The default port is the Executor port plus one (normally `50062`). |
+| `--sentinel-rules`      | `ROBONIX_SENTINEL_RULES`                | `$ROBONIX_DATA_DIR/sentinel-rules.json`, or `rbnx-boot/data/sentinel-rules.json` when the data directory is unset     |
+| `--sentinel-rules-seed` | `ROBONIX_SENTINEL_RULES_SEED`           | Optional seed file. Executor validates and copies it only when the active rules file is absent.                       |
+| `--require-keystone`    | `ROBONIX_EXECUTOR_REQUIRE_KEYSTONE`     | Require a live Keystone session for plan execution and control. Defaults to `false`.                                  |
+| `--id`                  | `ROBONIX_EXECUTOR_PROVIDER_ID`          | Provider id `executor`                                                                                                |
+| `--config`              | `ROBONIX_CONFIG_PATH`                   | Optional YAML file for connection, Sentinel, Keystone, and verification settings                                      |
+| `--config-json`         | —                                       | `system.executor` manifest block passed by `rbnx`                                                                     |
+| —                       | `ROBONIX_WORKSPACE`                     | Root for file operations and working directory for code steps. Defaults to Executor's current directory.              |
+| —                       | `ROBONIX_EXECUTOR_PYTHON`               | Interpreter for `run_python`. Defaults to `python3` on `PATH`.                                                        |
+| —                       | `ROBONIX_EXECUTOR_COMMAND_TIMEOUT_SECS` | Timeout of one `run_command` or `run_python` call in whole seconds. Defaults to 120.                                  |
 
 Connection settings use CLI > flag environment variable > YAML > default. `ROBONIX_ATLAS` is an additional fallback before YAML. Manifest verification settings override YAML verification settings.
 
@@ -96,8 +99,9 @@ Executor loads the active rules file at startup. If both the file and a seed are
 
 Under `robonix/system/executor/builtin/`:
 
-- `read_file`, `write_file`, `patch_file`, `list_dir`, `run_command`: workspace file and shell helpers.
-- `read_capability_doc`: read a registered provider's documentation so Pilot can inspect the abstract interface before use. Args: `provider_id` (required). Returns the provider's `CAPABILITY.md` when it registered one, followed by the full description of each capability it offers. The planning catalog prints only the opening paragraph of a description, so this is where the rest of a long one is read; serving descriptions as well as the manual means providers that never wrote a `CAPABILITY.md` still answer.
+- `read_file`, `write_file`, `patch_file`, `list_dir`, `run_command`: workspace file and shell helpers. Each command starts a new shell in the workspace.
+- `run_python`: run Python with state kept between steps. See [Persistent Python steps](#persistent-python-steps).
+- `read_capability_doc`: read a registered provider's documentation so Pilot can inspect the abstract interface before use. Args: `provider_id` (required). Returns the provider's `CAPABILITY.md` or `SKILL.md` when it registered one, with the manual's directory if it exists on this host, followed by the full description of each capability it offers. The planning catalog prints only the opening paragraph of a description, so this is where the rest of a long one is read; serving descriptions as well as the manual means providers that never wrote a `CAPABILITY.md` still answer.
 - `cancel_plan`: best-effort cancellation for an in-flight RTDL plan. Args: `plan_id` (required) and `wait_ms` (optional, default 5000). Async capability calls receive cancel requests through `<contract_id>/cancel`; synchronous calls already in progress are allowed to return naturally.
 - `get_all_plans`: list every in-flight RTDL plan (no args). Returns each `plan_id` with a short `description` of the task (the root node's description, which carries the model's `rtdl_description`), `op_count`, and `cancelled`. Discover running plans here, then drill in with `get_plan_status`.
 - `get_plan_status`: inspect an in-flight RTDL plan. Args: `plan_id` (required). Returns each op as JSON with `op_id`, `kind`, `description`, current `state` (`pending`/`running`/`verifying`/`succeeded`/`failed`/`canceled`/`timeout`/`paused`). Use it to inspect progress before issuing `cancel_plan`. Errors if the plan is not active (stale/wrong id or already finished) — it is a query, so "not found" is an error; use `get_all_plans` to check which plans are still running.
@@ -138,8 +142,26 @@ The cross-process test uses a local fake VLM, requires `grpcio` and `grpcio-tool
 
 A leaf result longer than `ROBONIX_OUTPUT_INLINE_BYTES` (UTF-8 bytes, default 32 KiB, read from the environment Executor starts with) is saved whole in a private directory under the system temporary directory (`TMPDIR`, usually `/tmp`). Pilot then receives a JSON reference with the file path, size, line count, completion time and a 512-character preview, and searches the file through `run_command` with `rg`, or `grep` and `sed` where `rg` is not installed. Verification and logs use the original result. Images are never saved.
 
-`run_command` copies the command's stdout and stderr to files in that directory, so Executor holds almost none of it in memory. Output that fits the inline limit is read back and the files are deleted. `read_file` returns a reference to a large file instead of its contents.
+`run_command` and `run_python` write stdout and stderr to files in that directory, so Executor holds almost none of it in memory. Output that fits the inline limit is read back and the files are deleted. `read_file` returns a reference to a large file instead of its contents.
 
 Executor sets no size limit and never deletes saved files: available space is whatever the temporary directory has, and the operating system clears it. If a write fails, for example because the directory is full, the command still runs to completion, Executor logs a warning, and the result carries `storage_error` so the model tells the user. A failed save does not change the call's success.
 
 The inline limit is per result. Pilot's history budget comes from the model's context window, and history compaction cuts any single kept message to 20% of the history room. Keep the inline limit at or below that cut (32 KiB is about 8,192 estimated tokens, so a room of at least 40,960 tokens) or compaction will drop the tail of results that were never saved. Without a declared context window Pilot does not compact at all.
+
+## Persistent Python steps
+
+`run_python` keeps one Python process per user and Pilot session, as in [MAESTRO](https://github.com/penn-pal-lab/maestro). Variables, imports and loaded models stay available to later steps and plans:
+
+```json
+{"code": "depth = camera.read()"}
+{"path": "segment.py"}
+```
+
+The second call runs a workspace file that can use `depth`. `print()` returns text and `display(image)` returns a PIL image. Output of subprocesses and native libraries is not collected: capture it in the step, or use `run_command`. Only `display` is defined at the start. Packages come from the interpreter's environment. If a skill has its own environment, set `ROBONIX_EXECUTOR_PYTHON` to that interpreter. When it is an absolute path, its directory comes first in the `PATH` of `run_command`.
+
+- **Order:** steps of one session run one at a time. Other sessions and other plan nodes run in parallel.
+- **Long steps:** `run_python` and `run_command` accept `wait_seconds` (1–120, default 15). A step still running after that sends one progress event and continues. The event and `get_plan_status` give the output files, their sizes and last 512 bytes. Only callers in the same session see them.
+- **Cancellation and timeout:** the step receives `KeyboardInterrupt` and the variables are kept. If it does not stop within five seconds, Executor kills the process and the session state is lost. A subprocess that ignores the interrupt keeps running with the session, so stop it in the step's own cleanup. Check the device state before continuing.
+- **Limits:** one image of up to 2 MiB per result. Long text follows [Large capability outputs](#large-capability-outputs). A session unused for 30 minutes loses its process when another session runs a step.
+
+`run_python` and `run_command` execute arbitrary code as the Executor account. Public deployments must deny access to both.
