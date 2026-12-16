@@ -839,6 +839,24 @@ mod tests {
             assert!(call("b", args).await.is_err());
         }
 
+        // Output of a background thread between two steps does not break the next one.
+        let late = "import sys, threading, time
+def late(out):
+    time.sleep(0.2)
+    out.write('late' * 12000)
+threading.Thread(target=late, args=(sys.stdout,)).start()";
+        assert_eq!(step("b", late).await.1, "");
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        let (out, error) = step("b", "print(x)").await;
+        assert_eq!(error, "");
+        let saved = std::fs::read_to_string(out["stdout"]["file"].as_str().unwrap()).unwrap();
+        assert_eq!(saved.replace("late", ""), "42\n");
+
+        // A long error is cut, and undecodable text does not end the session.
+        let (_, error) = step("b", "print('\\udcff'); raise ValueError('y' * 100000)").await;
+        assert!(error.starts_with("ValueError: y") && error.len() == 4096);
+        assert_eq!(step("b", "print(x)").await.0["stdout"], "42\n");
+
         // The traceback reaches the failing line of a deep call.
         let deep = "def f(n):\n  if n: f(n - 1)\n  else: 1 / 0\nf(30)";
         let (out, error) = step("b", deep).await;

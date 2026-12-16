@@ -15,6 +15,7 @@ with open(os.devnull, "r+b") as devnull:
     os.dup2(devnull.fileno(), 0)
     os.dup2(devnull.fileno(), 1)
 signal.signal(signal.SIGINT, signal.default_int_handler)
+FRAME_CHARS = 64 * 1024
 
 
 def send(message):
@@ -27,7 +28,11 @@ class Capture(io.TextIOBase):
         self.stream = stream
 
     def write(self, text):
-        send([self.stream, text])
+        # Executor holds one frame in memory, so a long text is sent in parts.
+        for start in range(0, len(text), FRAME_CHARS):
+            part = text[start : start + FRAME_CHARS]
+            # A lone surrogate, as in an undecodable file name, is not valid JSON.
+            send([self.stream, part.encode("utf-8", "backslashreplace").decode()])
         return len(text)
 
 
@@ -52,5 +57,7 @@ for line in requests:
         except BaseException as exc:
             result["interrupted"] = isinstance(exc, KeyboardInterrupt)
             traceback.print_exc(file=stderr)
-            result["error"] = "".join(traceback.format_exception_only(type(exc), exc)).strip()
+            error = "".join(traceback.format_exception_only(type(exc), exc)).strip()
+            # stderr has the whole message.
+            result["error"] = error[:4096].encode("utf-8", "backslashreplace").decode()
     send(result)

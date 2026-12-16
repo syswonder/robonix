@@ -157,7 +157,7 @@ The inline limit is per result. Pilot's history budget comes from the model's co
 {"path": "segment.py"}
 ```
 
-The second call runs a workspace file that can use `depth`. `print()` returns text and `display(image)` returns a PIL image. Only `display` is defined at the start. Packages come from the interpreter's environment. If a skill has its own environment, set `ROBONIX_EXECUTOR_PYTHON` to that interpreter. When it is an absolute path, its directory comes first in the `PATH` of `run_command`.
+The second call runs a workspace file that can use `depth`. `print()` returns text and `display(image)` returns a PIL image. Output of subprocesses and native libraries is not collected: capture it in the step, or use `run_command`. Only `display` is defined at the start. Packages come from the interpreter's environment. If a skill has its own environment, set `ROBONIX_EXECUTOR_PYTHON` to that interpreter. When it is an absolute path, its directory comes first in the `PATH` of `run_command`.
 
 - **Order:** steps of one session run one at a time. Other sessions and other plan nodes run in parallel.
 - **Long steps:** `run_python` and `run_command` accept `wait_seconds` (1–120, default 15). A step still running after that sends one progress event and continues. The event and `get_plan_status` give the output files, their sizes and last 512 bytes. Only callers in the same session see them.

@@ -418,7 +418,7 @@ fn build_deploy_manifest(
         }
     }
 
-    manifest::ensure_one_branch_per_repo(entries.iter().filter_map(|e| {
+    manifest::ensure_one_source_per_clone(entries.iter().filter_map(|e| {
         let (url, branch) = e.url_to_clone.as_ref()?;
         Some((url.as_str(), branch.as_deref()))
     }))?;

@@ -1122,7 +1122,7 @@ fn check_prerequisites(
         let packages = deploy.primitive.iter().chain(&deploy.service);
         packages.chain(&deploy.skill)
     };
-    robonix_cli::manifest::ensure_one_branch_per_repo(
+    robonix_cli::manifest::ensure_one_source_per_clone(
         packages().filter_map(|e| Some((e.url.as_deref()?, e.branch.as_deref()))),
     )?;
     // value: (url, branch, manifest_override)

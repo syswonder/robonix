@@ -14,8 +14,8 @@ use std::ffi::OsString;
 use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{Child, Command};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
+use tokio::process::{Child, ChildStdout, Command};
 use tokio::sync::Mutex;
 use tokio::time::{Instant, sleep, timeout};
 
@@ -38,6 +38,8 @@ pub(crate) struct Sessions {
 struct Worker {
     /// Kill the session process on eviction or Executor shutdown.
     child: Child,
+    /// Kept between steps: it may already hold output of a background thread.
+    frames: Lines<BufReader<ChildStdout>>,
 }
 
 /// `python3` from `PATH` unless the deployment selects another interpreter.
@@ -72,7 +74,7 @@ impl Drop for Worker {
 
 impl Worker {
     fn start(executable: OsString) -> Result<Self> {
-        let child = Command::new(executable)
+        let mut child = Command::new(executable)
             .args(["-u", "-c", include_str!("worker.py")])
             .current_dir(workspace_root())
             .stdin(Stdio::piped())
@@ -82,7 +84,9 @@ impl Worker {
             .kill_on_drop(true)
             .spawn()
             .context("cannot start Python interpreter")?;
-        Ok(Self { child })
+        let stdout = child.stdout.take().context("Python has no stdout")?;
+        let frames = BufReader::new(stdout).lines();
+        Ok(Self { child, frames })
     }
 
     /// Run one step, interrupting it on cancellation or at the deadline.
@@ -118,9 +122,8 @@ impl Worker {
         let input = self.child.stdin.as_mut().unwrap();
         input.write_all(request).await?;
         input.write_all(b"\n").await?;
-        let mut frames = BufReader::new(self.child.stdout.as_mut().unwrap()).lines();
         loop {
-            let line = frames.next_line().await?.context("Python exited")?;
+            let line = self.frames.next_line().await?.context("Python exited")?;
             let frame: Value = serde_json::from_str(&line)?;
             if frame.is_object() {
                 return Ok(frame);
@@ -194,7 +197,11 @@ pub(super) async fn run(
     };
     let [stdout, stderr] = files;
     let failure = stdout.finish().await.or(stderr.finish().await);
-    let mut output = step_output.finish(failure, crate::output_view::inline_bytes())?;
+    let finished = step_output.clone();
+    let mut output = tokio::task::spawn_blocking(move || {
+        finished.finish(failure, crate::output_view::inline_bytes())
+    })
+    .await??;
     if let Some(image) = image {
         output.insert("image_base64".into(), image);
     }

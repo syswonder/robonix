@@ -51,13 +51,20 @@ pub fn deploy_repo_dir_name(url: &str) -> String {
         .to_string()
 }
 
-/// Entries of one repository share its clone, so they must name the same branch.
-pub fn ensure_one_branch_per_repo<'a>(
+/// Entries with the same cache directory share its clone, so they must name the
+/// same repository and branch.
+pub fn ensure_one_source_per_clone<'a>(
     entries: impl IntoIterator<Item = (&'a str, Option<&'a str>)>,
 ) -> Result<()> {
-    let mut branches = HashMap::new();
+    let mut sources = HashMap::new();
     for (url, branch) in entries {
-        let first = *branches.entry(deploy_repo_dir_name(url)).or_insert(branch);
+        let repo = url.trim_end_matches('/').trim_end_matches(".git");
+        let dir = deploy_repo_dir_name(url);
+        let (first_repo, first) = *sources.entry(dir.clone()).or_insert((repo, branch));
+        anyhow::ensure!(
+            first_repo == repo,
+            "{first_repo} and {repo} would both be cloned to `{dir}`: clone one of them yourself and use `path`"
+        );
         anyhow::ensure!(
             first == branch,
             "entries that use {url} must all set the same `branch`: found {} and {}",
@@ -1090,11 +1097,12 @@ mod tests {
     }
 
     #[test]
-    fn entries_of_one_repository_use_one_branch() {
+    fn entries_sharing_a_clone_use_one_source() {
         let (a, a_git, b) = ("https://host/a", "https://host/a.git", "https://host/b");
-        ensure_one_branch_per_repo([(a, Some("x")), (a_git, Some("x")), (b, None)]).unwrap();
-        assert!(ensure_one_branch_per_repo([(a, Some("x")), (a_git, Some("y"))]).is_err());
-        assert!(ensure_one_branch_per_repo([(a, None), (a, Some("x"))]).is_err());
+        ensure_one_source_per_clone([(a, Some("x")), (a_git, Some("x")), (b, None)]).unwrap();
+        assert!(ensure_one_source_per_clone([(a, Some("x")), (a_git, Some("y"))]).is_err());
+        assert!(ensure_one_source_per_clone([(a, None), (a, Some("x"))]).is_err());
+        assert!(ensure_one_source_per_clone([(a, None), ("https://other/a", None)]).is_err());
     }
 
     #[test]
