@@ -1,0 +1,40 @@
+# SenseVoice ASR service — an alternative implementation of the speech ASR
+# contracts (`robonix/service/speech/asr` + `asr_stream`) backed by Alibaba's
+# SenseVoice-small through FunASR. Pure CPU (~1 GB RAM); output carries
+# punctuation. Runs alongside the speech service, which keeps TTS, wake word
+# and the speak broker; callers pin this provider by id (`sensevoice`) via the
+# voice session's `asr_node_id` or an Atlas pin — without a pin Atlas returns
+# whichever ASR provider registered first.
+#
+# Config schema consumed by the on_init handler (see sensevoice_service.service):
+#   model:  str — model dir or ModelScope ID (default: rbnx-build/models/
+#                 SenseVoiceSmall, falling back to iic/SenseVoiceSmall)
+#   device: str — torch device (default: cpu)
+manifestVersion: 1
+
+package:
+  name: robonix.service.sensevoice
+  version: 0.1.0
+  vendor: robonix
+  description: SenseVoice-small ASR (speech-to-text) provider for the speech contracts.
+  tags: [service, speech, asr, sensevoice]
+  license: MulanPSL-2.0
+
+build: bash scripts/build.sh
+
+start: |
+  export PYTHONPATH="$(pwd)/rbnx-build/codegen/proto_gen:$(pwd)/rbnx-build/codegen/robonix_mcp_types:${PYTHONPATH:-}"
+  # Don't redirect stdout/stderr — `rbnx boot` already captures both
+  # into rbnx-boot/logs/system_sensevoice.log.
+  exec rbnx-build/venv/bin/python -m sensevoice_service.service
+
+stop: |
+  pkill -TERM -f "[p]ython -m sensevoice_service.service" 2>/dev/null || true
+  sleep 1
+  pkill -KILL -f "[p]ython -m sensevoice_service.service" 2>/dev/null || true
+
+capabilities:
+  - name: robonix/service/speech/asr
+    transport: grpc
+  - name: robonix/service/speech/asr_stream
+    transport: grpc

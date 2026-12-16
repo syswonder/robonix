@@ -43,6 +43,7 @@ members = [
     "services/client_gateway",
     "services/memory",
     "services/memsearch",
+    "services/sensevoice",
     "services/speech",
     "services/voiceprint",
     "services/verifiers/*",
