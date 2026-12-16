@@ -45,6 +45,9 @@ fn rejects_optional_request_fields(status: reqwest::StatusCode, body: &str) -> b
         "include_usage",
         "prompt_cache_key",
         "prompt_cache_options",
+        // Some providers report the Pydantic model name (`PromptCacheOptions`)
+        // instead of the JSON key; accept that spelling too.
+        "promptcacheoptions",
         "response_format",
         "json_schema",
     ]
@@ -741,7 +744,10 @@ impl VlmClient {
             }
             body.insert(
                 "prompt_cache_options".to_string(),
-                serde_json::json!({"mode": "implicit", "ttl": "30m"}),
+                // 1h is accepted by both OpenAI and Aliyun DashScope; the
+                // compatibility fallback below drops the field entirely for
+                // providers that do not implement this extension.
+                serde_json::json!({"mode": "implicit", "ttl": "1h"}),
             );
         }
         add_claude_cache_breakpoints(&self.model, &mut request_body);
@@ -819,6 +825,7 @@ impl VlmClient {
                             ("stream_options", "include_usage"),
                             ("prompt_cache_key", "prompt_cache_key"),
                             ("prompt_cache_options", "prompt_cache_options"),
+                            ("prompt_cache_options", "promptcacheoptions"),
                         ] {
                             if lowered.contains(named) && body.remove(field).is_some() {
                                 dropped.push(field);
@@ -1242,6 +1249,15 @@ mod tests {
         assert!(!rejects_optional_request_fields(
             reqwest::StatusCode::UNAUTHORIZED,
             "prompt_cache_key"
+        ));
+    }
+
+    #[test]
+    fn optional_field_fallback_recognizes_camel_case_cache_option_errors() {
+        // Aliyun/DashScope reports the Pydantic model name, not the JSON key.
+        assert!(rejects_optional_request_fields(
+            reqwest::StatusCode::BAD_REQUEST,
+            "validation error for PromptCacheOptions: ttl must be 5m or 1h",
         ));
     }
 
