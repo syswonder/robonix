@@ -119,6 +119,12 @@ def test_generated_driver_metadata_uses_fully_qualified_grpc_route() -> None:
         "robonix.contracts.RobonixSystemSceneDriver",
         "/robonix.contracts.RobonixSystemSceneDriver/Driver",
     )
+    assert generated_grpc_metadata(
+        "RobonixPrimitiveChassisMove", "ExecuteMoveCommand"
+    ) == (
+        "robonix.contracts.RobonixPrimitiveChassisMove",
+        "/robonix.contracts.RobonixPrimitiveChassisMove/ExecuteMoveCommand",
+    )
 
 
 def test_explicit_shared_driver_with_empty_handlers_reaches_active(caplog) -> None:

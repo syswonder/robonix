@@ -1,23 +1,14 @@
 # VLM Verifier
 
-A generic visual result verification service. Provider ID: `vlm_verifier`.
-MCP contract: `robonix/service/verifier/verify`.
+A generic visual result verification service. Provider ID: `vlm_verifier`. MCP contract: `robonix/service/verifier/verify`.
 
-The service takes the latest RGB images before and after a capability through an Executor
-verification rule and asks a vision model whether the intended result is visible.
-It has no robot-specific grasp logic and does not move the robot.
+The service takes the latest RGB images before and after a capability through an Executor verification rule and asks a vision model whether the intended result is visible. It has no robot-specific grasp logic and does not move the robot.
 
 ## Deployment configuration
 
-Add the service entry and verification rule to your deployment manifest.
-Merge these entries into the existing `service` list and `system.executor`
-mapping; do not create duplicate YAML keys or replace other providers.
+Add the service entry and verification rule to your deployment manifest. Merge these entries into the existing `service` list and `system.executor` mapping; do not create duplicate YAML keys or replace other providers.
 
-With `ROBONIX_LLM_CATALOG` set, omit `vlm` to select a vision model, or set
-only `vlm.model` to a catalog id. A complete explicit `vlm` block takes
-precedence. The package hook uses the
-[catalog launcher](../../../pylib/robonix-api/robonix_api/llm/README.md#deployment)
-to restrict inherited environment variables.
+With `ROBONIX_LLM_CATALOG` set, omit `vlm` to select a vision model, or set only `vlm.model` to a catalog id. A complete explicit `vlm` block takes precedence. The package hook uses the [catalog launcher](../../../pylib/robonix-api/robonix_api/llm/README.md#deployment) to restrict inherited environment variables.
 
 ```yaml
 service:
@@ -42,27 +33,21 @@ system:
             camera_provider_ids: [orbbec_wrist_camera, head_camera]
 ```
 
-| Field | Meaning |
-| --- | --- |
-| `service[].name` | Provider ID used by `verifier_provider_id`. |
-| `service[].path` | Package directory containing `package_manifest.yaml`. |
-| `config.vlm.base_url` | API base URL for the selected mode. |
-| `config.vlm.mode` | Defaults to `vlm`. Use `jev` in a complete explicit block to run Jev. |
-| `config.vlm.api_key` | API credential. Required; sent as a Bearer token. |
-| `config.vlm.model` | Model ID supporting image_url data URIs. Required; no model default. |
-| `target_contract_id` | Completed capability to verify. Required. |
-| `target_provider_id` | Optional exact target provider filter. An exact rule takes precedence over a contract-only rule. |
-| `verifier_provider_id` | Exact verifier provider to invoke. Required. |
-| `verifier_args.camera_provider_ids` | Nonempty ordered list of distinct exact RGB camera providers for this rule. |
-| `verifier_args.camera_provider_id` | Existing single-camera configuration, still supported. Supply exactly one of the two camera fields. |
+| Field                               | Meaning                                                                                             |
+| ----------------------------------- | --------------------------------------------------------------------------------------------------- |
+| `service[].name`                    | Provider ID used by `verifier_provider_id`.                                                         |
+| `service[].path`                    | Package directory containing `package_manifest.yaml`.                                               |
+| `config.vlm.base_url`               | API base URL for the selected mode.                                                                 |
+| `config.vlm.mode`                   | Defaults to `vlm`. Use `jev` in a complete explicit block to run Jev.                               |
+| `config.vlm.api_key`                | API credential. Required; sent as a Bearer token.                                                   |
+| `config.vlm.model`                  | Model ID supporting image_url data URIs. Required; no model default.                                |
+| `target_contract_id`                | Completed capability to verify. Required.                                                           |
+| `target_provider_id`                | Optional exact target provider filter. An exact rule takes precedence over a contract-only rule.    |
+| `verifier_provider_id`              | Exact verifier provider to invoke. Required.                                                        |
+| `verifier_args.camera_provider_ids` | Nonempty ordered list of distinct exact RGB camera providers for this rule.                         |
+| `verifier_args.camera_provider_id`  | Existing single-camera configuration, still supported. Supply exactly one of the two camera fields. |
 
-The camera belongs in each Executor rule, not in the verifier service config.
-Different rules can use different cameras while sharing the same VLM Verifier.
-The service resolves the camera's ROS topic through Atlas; do not supply a topic
-name in either camera field. Whitespace is trimmed; duplicate or empty IDs are rejected.
-Every configured camera is required. A missing camera makes verification unavailable;
-the service does not silently drop a view. Cameras retain independent latest-frame
-caches, so the views are not guaranteed to be synchronized.
+The camera belongs in each Executor rule, not in the verifier service config. Different rules can use different cameras while sharing the same VLM Verifier. The service resolves the camera's ROS topic through Atlas; do not supply a topic name in either camera field. Whitespace is trimmed; duplicate or empty IDs are rejected. Every configured camera is required. A missing camera makes verification unavailable; the service does not silently drop a view. Cameras retain independent latest-frame caches, so the views are not guaranteed to be synchronized.
 
 Credentials can be supplied through the deployment's existing environment:
 
@@ -72,11 +57,7 @@ VLM_API_KEY=your-api-key
 VLM_MODEL=your-vision-model-id
 ```
 
-These are placeholders. The Ranger deployment's `start.sh` already exports
-assignments from its `.env` file. The verifier receives the expanded values
-through lifecycle initialization; it does not read `.env` or Pilot config itself.
-Independent environment variable names may be used in the manifest if the
-verifier should use a different model or account.
+These are placeholders. The Ranger deployment's `start.sh` already exports assignments from its `.env` file. The verifier receives the expanded values through lifecycle initialization; it does not read `.env` or Pilot config itself. Independent environment variable names may be used in the manifest if the verifier should use a different model or account.
 
 To use Jev for visual verification, put this block under the service's config:
 
@@ -88,52 +69,22 @@ vlm:
   model: ${JEV_MODEL}
 ```
 
-Export JEV_URL, JEV_MODEL, and JEV_API_KEY before launching Robonix.
-For OpenRouter, use https://openrouter.ai/api/alpha as the base URL and
-typesafe/jev-1.14 as the model. The verifier appends /decisions.
+Export JEV_URL, JEV_MODEL, and JEV_API_KEY before launching Robonix. For OpenRouter, use https://openrouter.ai/api/alpha as the base URL and typesafe/jev-1.14 as the model. The verifier appends /decisions.
 
-Deleting a verification rule disables verification for that target. Merely
-starting the service does not enable verification. The current Ranger arm-grasp
-profile enables only `pick`, not `put_down`.
+Deleting a verification rule disables verification for that target. Merely starting the service does not enable verification. The current Ranger arm-grasp profile enables only `pick`, not `put_down`.
 
 ## Runtime flow
 
-1. For provider ID `vlm_verifier`, Executor first invokes this interface with
-   `phase: "before"` and waits for capture acknowledgement before running the cap.
-   Executor then waits for the target capability to finish. A failed target returns
-   its original failure without invoking a verifier.
-2. After a successful target call, Executor matches a verification rule and
-   invokes the configured verifier over MCP with `phase: "after"` before emitting the final node state.
-3. The verifier parses the action description, arguments, output, and camera
-   provider from the request.
-4. It queries Atlas for each exact provider's
-   `robonix/primitive/camera/rgb` capability on first use, keeps one shared ROS 2
-   subscription per camera provider, and reads its latest cached frame. There is
-   no snapshot RPC, default-topic fallback, or camera substitution.
-5. It captures the configured cameras concurrently within the shared observation
-   deadline, converts each image into JPEG, and saves the exact JPEG with private file
-   permissions under `$SCRIBE_LOG_DIR/vlm_verifier-frames/`, and sends those
-   saved before and after images as separate images labelled by camera provider
-   and execution phase, with the action context, to the configured model endpoint.
-6. In VLM mode the model must return exactly `observable` (boolean), `passed` (boolean),
-   and a nonempty `detail`. A result with `observable=true` becomes the existing
-   two-field Verify response. `observable=false` requires `passed=false` and
-   raises a verifier error with the fixed reason `insufficient visual evidence`.
-   The raw model explanation is not included in this error. In Jev mode,
-   `success` passes, `failure` rejects with empty detail, and `uncertain`
-   produces the same insufficient-evidence error.
+1. For provider ID `vlm_verifier`, Executor first invokes this interface with `phase: "before"` and waits for capture acknowledgement before running the cap. Executor then waits for the target capability to finish. A failed target returns its original failure without invoking a verifier.
+2. After a successful target call, Executor matches a verification rule and invokes the configured verifier over MCP with `phase: "after"` before emitting the final node state.
+3. The verifier parses the action description, arguments, output, and camera provider from the request.
+4. It queries Atlas for each exact provider's `robonix/primitive/camera/rgb` capability on first use. It keeps one Channel and ROS 2 subscription per camera provider and reads its latest cached frame. There is no snapshot RPC, default-topic fallback, or camera substitution.
+5. It captures the configured cameras concurrently within the shared observation deadline, converts each image into JPEG, and saves the exact JPEG with private file permissions under `$SCRIBE_LOG_DIR/vlm_verifier-frames/`, and sends those saved before and after images as separate images labelled by camera provider and execution phase, with the action context, to the configured model endpoint.
+6. In VLM mode the model must return exactly `observable` (boolean), `passed` (boolean), and a nonempty `detail`. A result with `observable=true` becomes the existing two-field Verify response. `observable=false` requires `passed=false` and raises a verifier error with the fixed reason `insufficient visual evidence`. The raw model explanation is not included in this error. In Jev mode, `success` passes, `failure` rejects with empty detail, and `uncertain` produces the same insufficient-evidence error.
 
-The existing `overlap` controls only the after request. When enabled, later
-actions may affect the cached image read by after and can execute before a
-rejection. Camera capture keeps its original latest-frame behavior.
+The existing `overlap` controls only the after request. When enabled, later actions may affect the cached image read by after and can execute before a rejection. Camera capture keeps its original latest-frame behavior.
 
-Pending before images are limited to 64 calls and 64 MiB of JPEG data. Each
-capture removes entries older than one hour. A duplicate pending `call_id` is
-rejected without replacing its images. When either capacity limit is reached,
-the oldest entries are evicted; a single camera set larger than 64 MiB is
-rejected. An after request whose before images expired or were evicted makes
-verification unavailable. These limits also bound images left by failed or
-cancelled calls that never issue after; they do not change camera sampling.
+Pending before images are limited to 64 calls and 64 MiB of JPEG data. Each capture removes entries older than one hour. A duplicate pending `call_id` is rejected without replacing its images. When either capacity limit is reached, the oldest entries are evicted; a single camera set larger than 64 MiB is rejected. An after request whose before images expired or were evicted makes verification unavailable. These limits also bound images left by failed or cancelled calls that never issue after; they do not change camera sampling.
 
 A passing response looks like this:
 
@@ -144,40 +95,22 @@ A passing response looks like this:
 }
 ```
 
-The image must provide clear evidence. For picking, the specified object must
-visibly be held, not just touched or nearby. For placement, it must visibly be
-at the intended destination. Clear evidence of a wrong object, empty grasp, or
-wrong destination returns `passed=false`. An invisible target or insufficient
-evidence in all relevant after views makes verification unavailable. One occluded
-view does not invalidate sufficient evidence in another. Before images are
-context only and may show another view or no target. The intended result is
-defined jointly by `target_contract_id`, `target_description`, and `target_args`.
-The original capability's success flag is
-not visual proof. For a wrist-mounted camera, two opposing jaw tips visibly
-flanking or contacting the target can establish a grasp without the complete
-gripper body being in frame. Two snapshots cannot establish continuing grip
-stability.
+The image must provide clear evidence. For picking, the specified object must visibly be held, not just touched or nearby. For placement, it must visibly be at the intended destination. Clear evidence of a wrong object, empty grasp, or wrong destination returns `passed=false`. An invisible target or insufficient evidence in all relevant after views makes verification unavailable. One occluded view does not invalidate sufficient evidence in another. Before images are context only and may show another view or no target. The intended result is defined jointly by `target_contract_id`, `target_description`, and `target_args`. The original capability's success flag is not visual proof. For a wrist-mounted camera, two opposing jaw tips visibly flanking or contacting the target can establish a grasp without the complete gripper body being in frame. Two snapshots cannot establish continuing grip stability.
 
-| Outcome | Executor result |
-| --- | --- |
-| `passed=true` | Success with the original capability output. |
-| `passed=false` | Failure. The error states that the provider reported success and verification rejected the result. |
+| Outcome                                 | Executor result                                                                                                 |
+| --------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| `passed=true`                           | Success with the original capability output.                                                                    |
+| `passed=false`                          | Failure. The error states that the provider reported success and verification rejected the result.              |
 | Verification unavailable after dispatch | Failure. The error states that the provider reported success and gives the reason verification was unavailable. |
-| Before-image capture fails | Failure. The error states that the capability was not dispatched. |
+| Before-image capture fails              | Failure. The error states that the capability was not dispatched.                                               |
 
 After-dispatch rejection and unavailability preserve the original provider output.
 
-Concurrent requests share the latest image cached for their selected camera.
-ROS subscriptions and Atlas channels remain open until service shutdown. Logs
-correlate requests and saved frame paths with `call_id`; credentials and model
-responses are not logged. Frame files accumulate until the operator removes
-them. Under `rbnx boot`, `SCRIBE_LOG_DIR` defaults to the deployment's
-`rbnx-boot/logs` directory.
+Concurrent requests share the latest image cached for their selected camera. ROS subscriptions and Atlas channels remain open until service shutdown. Logs correlate requests and saved frame paths with `call_id`; credentials and model responses are not logged. Frame files accumulate until the operator removes them. Under `rbnx boot`, `SCRIBE_LOG_DIR` defaults to the deployment's `rbnx-boot/logs` directory.
 
 ## Request contract
 
-Executor constructs the request automatically; ordinary deployments do not need
-to write `args_json` by hand.
+Executor constructs the request automatically; ordinary deployments do not need to write `args_json` by hand.
 
 ```text
 string call_id
@@ -201,28 +134,16 @@ The decoded `args_json` envelope is:
 }
 ```
 
-`phase` must be `before` or `after`; before uses null for `target_output`.
-The description and provider/contract IDs must be nonempty strings.
-`target_args` and `target_output` are required and retain Executor's parsed JSON
-values or original strings.
+`phase` must be `before` or `after`; before uses null for `target_output`. The description and provider/contract IDs must be nonempty strings. `target_args` and `target_output` are required and retain Executor's parsed JSON values or original strings.
 
 ## Requirements and limits
 
-- Linux and ROS 2, defaulting to Humble; system Python with matching `rclpy`
-  and `sensor_msgs`. Pillow and the other Python dependencies are installed at build time.
-- `ROS_DISTRO` selects an installed ROS distribution. `RMW_IMPLEMENTATION`
-  and `ROS_DOMAIN_ID` must match the camera.
-- The first request for a camera waits for its first delivered frame; later
-  requests immediately use the latest frame held by the shared subscription.
-- Supported image encodings: `rgb8`, `bgr8`, `rgba8`, `bgra8`, and `mono8`.
-  Dimensions, row stride, and payload length are validated. Depth and camera
-  intrinsics are not required. Conversion does not depend on cv_bridge.
-- Fixed deadlines: 50 seconds overall, 5 seconds for observation, and 40 seconds
-  for VLM evaluation, below Executor's 60-second verification timeout.
-  These are implementation constants, not configurable YAML fields.
-- Two ordered images per configured camera and one model request per completed
-  verification, with `temperature: 0`. The model endpoint must support that setting.
-  No retries or multiple-view voting.
+- Linux and ROS 2, defaulting to Humble; system Python with matching `rclpy` and `sensor_msgs`. Pillow and the other Python dependencies are installed at build time.
+- `ROS_DISTRO` selects an installed ROS distribution. `RMW_IMPLEMENTATION` and `ROS_DOMAIN_ID` must match the camera.
+- The first request for a camera waits for its first delivered frame; later requests immediately use the latest frame held by the shared subscription.
+- Supported image encodings: `rgb8`, `bgr8`, `rgba8`, `bgra8`, and `mono8`. Dimensions, row stride, and payload length are validated. Depth and camera intrinsics are not required. Conversion does not depend on cv_bridge.
+- Fixed deadlines: 50 seconds overall, 5 seconds for observation, and 40 seconds for VLM evaluation, below Executor's 60-second verification timeout. These are implementation constants, not configurable YAML fields.
+- Two ordered images per configured camera and one model request per completed verification, with `temperature: 0`. The model endpoint must support that setting. No retries or multiple-view voting.
 
 ## Build and start
 
@@ -240,27 +161,18 @@ With `uv`, `rbnx`, and `robonix-codegen` on PATH, run from this package:
 bash scripts/build.sh
 ```
 
-The build uses system Python with system-site-packages for ROS compatibility.
-It generates interfaces from this checkout using an isolated CLI configuration
-under `rbnx-build/cli`, without changing global rbnx setup.
+The build uses system Python with system-site-packages for ROS compatibility. It generates interfaces from this checkout using an isolated CLI configuration under `rbnx-build/cli`, without changing global rbnx setup.
 
-Start the package through the deployment lifecycle. Its manifest runs
-`scripts/start.sh`; no dependencies are installed at runtime. Running that
-script alone does not provide the VLM configuration normally supplied by
-lifecycle initialization.
+Start the package through the deployment lifecycle. Its manifest runs `scripts/start.sh`; no dependencies are installed at runtime. Running that script alone does not provide the VLM configuration normally supplied by lifecycle initialization.
 
-The Ranger arm-grasp entry point selects `~/lgw/robonix` by default, configures
-a profile-local `ROBONIX_HOME`, and uses that checkout's debug Executor.
-Build it once from the repository root with:
+The Ranger arm-grasp entry point selects `~/lgw/robonix` by default, configures a profile-local `ROBONIX_HOME`, and uses that checkout's debug Executor. Build it once from the repository root with:
 
 ```bash
 # Build the Executor used by the deployment and integration test.
 cargo build -p robonix-executor
 ```
 
-`ROBONIX_ARM_GRASP_SOURCE_PATH` can select another built checkout.
-The current robot profile already contains the verifier service and pick rule.
-Its existing `start-arm-grasp.sh` starts the robot stack, including hardware.
+`ROBONIX_ARM_GRASP_SOURCE_PATH` can select another built checkout. The current robot profile already contains the verifier service and pick rule. Its existing `start-arm-grasp.sh` starts the robot stack, including hardware.
 
 ## Tests
 
@@ -285,13 +197,6 @@ VLM_TEST_EXECUTOR_BIN="$PWD/../../../target/debug/robonix-executor" \
   rbnx-build/venv/bin/python tests/smoke_mcp.py
 ```
 
-The smoke tests use a synthetic ROS camera, real MCP HTTP, and a simulated model
-endpoint. Set `VLM_TEST_DECISIONS=1` to exercise Jev mode. The Executor checks cover
-single and multiple cameras, synchronous and overlap verification, pass, rejection, insufficient evidence, malformed model
-results, and missing cameras. They assert one terminal state and preserved
-original output. Test processes are cleaned up;
-these tests do not control the physical arm.
+The smoke tests use a synthetic ROS camera, real MCP HTTP, and a simulated model endpoint. Set `VLM_TEST_DECISIONS=1` to exercise Jev mode. The Executor checks cover single and multiple cameras, synchronous and overlap verification, pass, rejection, insufficient evidence, malformed model results, and missing cameras. They assert one terminal state and preserved original output. Test processes are cleaned up; these tests do not control the physical arm.
 
-Physical acceptance remains operator-owned: test a correct grasp, an empty grasp,
-a wrong object, and an invisible target. The configured camera must see the
-final gripper/object state after the skill has finished.
+Physical acceptance remains operator-owned: test a correct grasp, an empty grasp, a wrong object, and an invisible target. The configured camera must see the final gripper/object state after the skill has finished.

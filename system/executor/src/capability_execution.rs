@@ -174,9 +174,14 @@ pub(crate) async fn execute_call(
         }
         Ok(Some(channel)) => async_poll::run_until_terminal(call, &channel, &node, &runtime).await,
         Ok(None) => {
-            let r =
-                crate::dispatch::dispatch(call, &provider_id, &mut atlas, &runtime, &node.plan_id)
-                    .await;
+            let r = dispatch::builtin::execute(
+                call,
+                &runtime,
+                &mut atlas,
+                &node.plan_id,
+                Some((&node, &tx)),
+            )
+            .await;
             let cancelled = runtime.is_cancelled(&node.plan_id).await;
             let state = leaf_terminal_state(r.success, cancelled);
             (r, state)

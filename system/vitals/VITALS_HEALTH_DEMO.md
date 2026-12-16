@@ -10,22 +10,19 @@ software health:
   vitals / executor / pilot -> ModuleHealthReport -> ModuleHealthSnapshot
 ```
 
-The demo does not depend on whether the Soma source is mock or real. The
-commands below use mock Soma by default because it is stable for recording and
-does not require hardware. If a real Soma deployment is available, replace only
-Terminal 4; the Vitals side stays the same.
+The demo does not depend on whether the Soma source is mock or real. The commands below use mock Soma by default because it is stable for recording and does not require hardware. If a real Soma deployment is available, replace only Terminal 4; the Vitals side stays the same.
 
 ## Ports
 
 Use one Atlas endpoint for every process:
 
-| Process | Address |
-|---|---|
-| Atlas | `127.0.0.1:50051` |
-| Executor | `127.0.0.1:50061` |
-| Pilot | `127.0.0.1:50071` |
+| Process            | Address           |
+| ------------------ | ----------------- |
+| Atlas              | `127.0.0.1:50051` |
+| Executor           | `127.0.0.1:50061` |
+| Pilot              | `127.0.0.1:50071` |
 | Soma health source | `127.0.0.1:50092` |
-| Vitals | `127.0.0.1:50093` |
+| Vitals             | `127.0.0.1:50093` |
 
 ## Build
 
@@ -81,8 +78,7 @@ cargo run -p robonix-pilot -- \
   --vlm-model dummy
 ```
 
-The dummy VLM settings are enough for this demo because no Pilot task is
-submitted. Only Pilot's `get_health` endpoint is exercised.
+The dummy VLM settings are enough for this demo because no Pilot task is submitted. Only Pilot's `get_health` endpoint is exercised.
 
 ### Terminal 4: Soma Health Source
 
@@ -118,9 +114,7 @@ cargo run -p robonix-soma -- \
   --listen 127.0.0.1:50092
 ```
 
-For real hardware data, the deployment directory must contain a valid
-`soma.yaml`, a matching `robonix_manifest.yaml`, and a health primitive that
-exposes `robonix/primitive/health/stream`.
+For real hardware data, the deployment directory must contain a valid `soma.yaml`, a matching `robonix_manifest.yaml`, and a health primitive that exposes `robonix/primitive/health/stream`.
 
 ### Terminal 5: Vitals
 
@@ -269,8 +263,6 @@ Restart Executor, and Vitals should log:
 
 - All processes must use the same Atlas endpoint.
 - Do not mix `50051` and `50251` unless every process is changed together.
-- The Soma source can be mock or real; Vitals consumes the same contract either
-  way.
+- The Soma source can be mock or real; Vitals consumes the same contract either way.
 - Real hardware data requires a health primitive in the deployment manifest.
-- Vitals can start before Soma is available and retries the Soma stream in the
-  background.
+- Vitals can start before Soma is available and retries the Soma stream in the background.

@@ -1,14 +1,8 @@
 # Vitals Soma Mock Demo
 
-Vitals' `--mock-soma` starts a full mock Soma gRPC server in-process, streaming
-`SomaHealthSnapshot`. Vitals consumes its StreamHealth via loopback gRPC —
-**the processing pipeline is identical to production mode**. No real hardware
-or real Soma needed for development and debugging.
+Vitals' `--mock-soma` starts a full mock Soma gRPC server in-process, streaming `SomaHealthSnapshot`. Vitals consumes its StreamHealth via loopback gRPC — **the processing pipeline is identical to production mode**. No real hardware or real Soma needed for development and debugging.
 
-Optionally, `--mock-soma-arm` selects a hardware backend: `synthetic` (default),
-`piper` (CAN bus via piper_sdk), or `koch` (Dynamixel serial via dynamixel_sdk).
-When a real backend is chosen, mock Soma spawns the corresponding bridge
-subprocess to read real joint data and merge it into the synthetic snapshot.
+Optionally, `--mock-soma-arm` selects a hardware backend: `synthetic` (default), `piper` (CAN bus via piper_sdk), or `koch` (Dynamixel serial via dynamixel_sdk). When a real backend is chosen, mock Soma spawns the corresponding bridge subprocess to read real joint data and merge it into the synthetic snapshot.
 
 ## Deployment topology
 
@@ -73,6 +67,7 @@ target/debug/robonix-vitals \
 ```
 
 When `--mock-soma-arm=piper`:
+
 - Spawns `piper_bridge.py` subprocess, reads real joint data via piper_sdk
 - Replaces matching ActuatorState by `joint_1..6` name on `body/arm`
 - `PiperData.state` → SafetyState.aggregate_state
@@ -91,6 +86,7 @@ target/debug/robonix-vitals \
 ```
 
 When `--mock-soma-arm=koch`:
+
 - Spawns `koch_bridge.py` subprocess, reads real joint data via dynamixel_sdk
 - Replaces matching ActuatorState by `joint_1..6` name on `body/arm`
 - `KochData.state` → SafetyState.aggregate_state (NORMAL=0, FAULT=1)
@@ -98,13 +94,13 @@ When `--mock-soma-arm=koch`:
 
 ## Mock scenarios
 
-| Scenario | Behavior |
-|----------|----------|
-| `normal` | All joint temps 36-41°C, communication OK, no faults |
-| `ramp` | joint_1 temp ramps linearly from 40°C to 88°C every 30s, crossing WARN(60°C)→ERROR(75°C) |
-| `fault` | joint_3 injected with overcurrent fault on 4 of every 8 cycles |
-| `toggle` | joint_6 torque_enabled toggles on 4 of every 8 cycles |
-| `mixed` | ramp + fault + toggle simultaneously |
+| Scenario | Behavior                                                                                 |
+| -------- | ---------------------------------------------------------------------------------------- |
+| `normal` | All joint temps 36-41°C, communication OK, no faults                                     |
+| `ramp`   | joint_1 temp ramps linearly from 40°C to 88°C every 30s, crossing WARN(60°C)→ERROR(75°C) |
+| `fault`  | joint_3 injected with overcurrent fault on 4 of every 8 cycles                           |
+| `toggle` | joint_6 torque_enabled toggles on 4 of every 8 cycles                                    |
+| `mixed`  | ramp + fault + toggle simultaneously                                                     |
 
 ## Simulated robot
 
@@ -120,10 +116,10 @@ body
   battery_main
 ```
 
-Each joint publishes actuator data (position/velocity/effort/motor_temp/driver_temp etc.),
-the battery publishes soc/voltage/current/temperature, and Jetson publishes cpu/gpu temps and fan_rpm.
+Each joint publishes actuator data (position/velocity/effort/motor_temp/driver_temp etc.), the battery publishes soc/voltage/current/temperature, and Jetson publishes cpu/gpu temps and fan_rpm.
 
 The arm component model depends on the selected backend:
+
 - `synthetic` → `mock_arm` / `mock_motor`
 - `piper` → `piper` / `piper_motor`
 - `koch` → `koch` / `dynamixel_motor`
@@ -194,24 +190,22 @@ rules:
   # ...
 ```
 
-`communication_ok = false`, `vendor_error_code != 0`, and active `fault_id` are
-not evaluated through YAML thresholds — they are converted to WARN/ERROR directly
-in `soma_ingest.rs`.
+`communication_ok = false`, `vendor_error_code != 0`, and active `fault_id` are not evaluated through YAML thresholds — they are converted to WARN/ERROR directly in `soma_ingest.rs`.
 
 ## CLI flags
 
-| Flag | Env var | Default |
-|------|---------|---------|
-| `--mock-soma` | `ROBONIX_VITALS_MOCK_SOMA` | `false` |
-| `--mock-soma-listen` | `ROBONIX_VITALS_MOCK_SOMA_LISTEN` | `127.0.0.1:50092` |
-| `--mock-soma-scenario` | `ROBONIX_VITALS_MOCK_SOMA_SCENARIO` | `normal` |
-| `--mock-soma-interval-ms` | `ROBONIX_VITALS_MOCK_SOMA_INTERVAL_MS` | `10000` |
-| `--mock-soma-arm` | `ROBONIX_VITALS_MOCK_SOMA_ARM` | `synthetic` |
-| `--mock-soma-piper-can` | `ROBONIX_VITALS_MOCK_SOMA_PIPER_CAN` | `can0` (when arm=piper) |
-| `--mock-soma-koch-port` | `ROBONIX_VITALS_MOCK_SOMA_KOCH_PORT` | `/dev/ttyUSB0` (when arm=koch) |
-| `--mock-soma-bridge-python` | `ROBONIX_VITALS_MOCK_SOMA_BRIDGE_PYTHON` | `python3` |
-| `--mock-soma-piper-script` | `ROBONIX_VITALS_MOCK_SOMA_PIPER_SCRIPT` | `<crate>/scripts/piper_bridge.py` |
-| `--mock-soma-koch-script` | `ROBONIX_VITALS_MOCK_SOMA_KOCH_SCRIPT` | `<crate>/scripts/koch_bridge.py` |
+| Flag                        | Env var                                  | Default                           |
+| --------------------------- | ---------------------------------------- | --------------------------------- |
+| `--mock-soma`               | `ROBONIX_VITALS_MOCK_SOMA`               | `false`                           |
+| `--mock-soma-listen`        | `ROBONIX_VITALS_MOCK_SOMA_LISTEN`        | `127.0.0.1:50092`                 |
+| `--mock-soma-scenario`      | `ROBONIX_VITALS_MOCK_SOMA_SCENARIO`      | `normal`                          |
+| `--mock-soma-interval-ms`   | `ROBONIX_VITALS_MOCK_SOMA_INTERVAL_MS`   | `10000`                           |
+| `--mock-soma-arm`           | `ROBONIX_VITALS_MOCK_SOMA_ARM`           | `synthetic`                       |
+| `--mock-soma-piper-can`     | `ROBONIX_VITALS_MOCK_SOMA_PIPER_CAN`     | `can0` (when arm=piper)           |
+| `--mock-soma-koch-port`     | `ROBONIX_VITALS_MOCK_SOMA_KOCH_PORT`     | `/dev/ttyUSB0` (when arm=koch)    |
+| `--mock-soma-bridge-python` | `ROBONIX_VITALS_MOCK_SOMA_BRIDGE_PYTHON` | `python3`                         |
+| `--mock-soma-piper-script`  | `ROBONIX_VITALS_MOCK_SOMA_PIPER_SCRIPT`  | `<crate>/scripts/piper_bridge.py` |
+| `--mock-soma-koch-script`   | `ROBONIX_VITALS_MOCK_SOMA_KOCH_SCRIPT`   | `<crate>/scripts/koch_bridge.py`  |
 
 ## Implementation files
 

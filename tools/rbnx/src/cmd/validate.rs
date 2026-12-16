@@ -27,6 +27,13 @@ pub async fn execute(path: Option<PathBuf>) -> Result<()> {
     output::check(&format!("Manifest: {}", detected.path.display()));
     output::check(&format!("Package: {} {}", summary.name, summary.version));
 
+    if let Some(namespace) = detected.manifest.manual_skill_namespace() {
+        anyhow::ensure!(
+            manifest::skill_manual_path(&detected.path).is_file(),
+            "a skill without `start` needs a CAPABILITY.md"
+        );
+        output::sub_step(&format!("Skill: {namespace}"));
+    }
     if !summary.capabilities.is_empty() {
         output::sub_step(&format!(
             "Capabilities: {}",
