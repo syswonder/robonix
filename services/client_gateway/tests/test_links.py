@@ -10,7 +10,6 @@ from unittest.mock import patch
 
 import httpx
 from fastapi.testclient import TestClient
-from pydantic import ValidationError
 from starlette.websockets import WebSocketDisconnect
 from websockets.exceptions import ConnectionClosed
 from websockets.sync.server import serve
@@ -21,13 +20,12 @@ from client_gateway.config import GatewayConfig
 
 
 class TestLinks(unittest.TestCase):
-    def test_listener_requires_token_away_from_loopback(self):
+    def test_listener_accepts_remote_clients_without_a_token_by_default(self):
         with patch.dict(os.environ, {}, clear=True):
-            self.assertEqual(GatewayConfig().host, "127.0.0.1")
-            self.assertIsNone(GatewayConfig(host="::1").authorization)
-            for host in ("0.0.0.0", "::", "192.0.2.5"):
-                with self.subTest(host=host), self.assertRaisesRegex(ValidationError, "requires ROBONIX_GATEWAY_TOKEN_FILE"):
-                    GatewayConfig(host=host)
+            config = GatewayConfig()
+            self.assertEqual(config.host, "0.0.0.0")
+            self.assertIsNone(config.authorization)
+            self.assertEqual(GatewayConfig(host="127.0.0.1").host, "127.0.0.1")
 
     def test_token_guards_http_and_websocket_without_reaching_panel_upstream(self):
         token = "a" * 64

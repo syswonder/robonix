@@ -117,7 +117,6 @@ def create_app(config: GatewayConfig, capabilities: Capabilities, *, panel_trans
                             await asyncio.to_thread(transforms.close)
 
     app = FastAPI(title="Robonix Client Gateway", lifespan=lifespan)
-    config.require_token_for_external_listener()
     if config.authorization is not None:
         app.add_middleware(GatewayAuthorization, authorization=config.authorization)
     @app.exception_handler(RequestValidationError)

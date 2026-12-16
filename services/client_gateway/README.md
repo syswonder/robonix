@@ -14,15 +14,15 @@ rbnx boot -f path/to/robonix_manifest.yaml
 
 The deployment manifest can reference `services/client_gateway` like any other service. Its default package scripts do not select a container, ROS distribution or robot model. Build with the Python interpreter used by the target ROS 2 installation. Set `ROBONIX_GATEWAY_PYTHON=/path/to/ros/python3` when that interpreter is not the default `python3`. The deployment is responsible for supplying ROS 2 and network connectivity.
 
-Gateway listens on `127.0.0.1:7870` by default. When Client runs on the same host, point its backend at that address:
+Gateway listens on port `7870` of every interface by default. Client derives the address from the robot host, so no extra flag is needed:
 
 ```bash
-robonix-client --robot-host ROBOT_IP --gateway-url http://127.0.0.1:7870
+robonix-client --robot-host ROBOT_IP
 ```
 
-A non-loopback listener requires `ROBONIX_GATEWAY_TOKEN_FILE`. When set, Gateway requires the token on HTTP requests and WebSocket handshakes, including loopback requests. Use an HTTPS proxy or an SSH tunnel for cross-host traffic. The current entry point requires ROS 2 even for gRPC-only use.
+Anyone who can reach this port can view the robot's data and drive the chassis listed under `controllers`, so run Gateway on a trusted network. Set `host: 127.0.0.1` in the service config to accept only local connections. The current entry point requires ROS 2 even for gRPC-only use.
 
-Generate the token with `(umask 077; set -C; openssl rand -hex 32 > gateway.token)`. Set `ROBONIX_GATEWAY_TOKEN_FILE` to a service-readable copy of that file in each backend, configure the Client Gateway URL explicitly, and restart both services after replacing the file. An HTTPS proxy must forward Authorization for HTTP and WebSockets. Protect a shared Client UI with its own access control.
+To require a token, generate one with `(umask 077; set -C; openssl rand -hex 32 > gateway.token)` and set `ROBONIX_GATEWAY_TOKEN_FILE` to a service-readable copy of that file in both the Gateway and Client backends. Gateway then requires it on every HTTP request and WebSocket handshake. Client sends the token only over HTTPS or to a loopback address, so cross-host use also needs `--gateway-url` with an HTTPS proxy or an SSH tunnel. The proxy must forward Authorization for HTTP and WebSockets. Restart both services after replacing the file, and protect a shared Client UI with its own access control.
 
 ## Studio Links
 

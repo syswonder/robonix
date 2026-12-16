@@ -5,10 +5,8 @@ description: >-
 properties:
   host:
     type: string
-    default: 127.0.0.1
-    description: >-
-      HTTP bind address. A non-loopback address requires
-      ROBONIX_GATEWAY_TOKEN_FILE in the Gateway process environment.
+    default: 0.0.0.0
+    description: HTTP bind address. Set 127.0.0.1 to accept only local connections.
   port: {type: integer}
   fixed_links:
     type: array

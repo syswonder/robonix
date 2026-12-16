@@ -1,6 +1,5 @@
 import os
 import re
-from ipaddress import ip_address
 from pathlib import Path
 from typing import Annotated
 
@@ -50,7 +49,7 @@ class FieldDisplayHint(BaseModel):
 class GatewayConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    host: str = "127.0.0.1"
+    host: str = "0.0.0.0"
     port: int = Field(default=7870, ge=1, le=65535)
     fixed_links: list[FixedLink] = Field(default_factory=list)
     field_display: dict[str, dict[str, FieldDisplayHint]] = Field(default_factory=dict)
@@ -91,16 +90,6 @@ class GatewayConfig(BaseModel):
     @property
     def authorization(self) -> bytes | None:
         return self._authorization
-
-    @model_validator(mode="after")
-    def require_token_for_external_listener(self):
-        try:
-            loopback = ip_address(self.host).is_loopback
-        except ValueError:
-            loopback = False
-        if not loopback and self.authorization is None:
-            raise ValueError("A non-loopback Gateway listener requires ROBONIX_GATEWAY_TOKEN_FILE")
-        return self
 
     @model_validator(mode="after")
     def unique_links(self):
