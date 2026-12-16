@@ -1,0 +1,10 @@
+# robonix/service/speech/set_volume — set the speech playback volume of a
+# speaker target. `volume_percent` is 0..100 (100 = full scale, 0 = silent)
+# and persists for later speak runs on that target. `target` is a speaker
+# provider_id from list_speakers; empty selects the configured default.
+int32 volume_percent
+string target
+---
+bool ok
+int32 volume_percent
+string detail

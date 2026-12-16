@@ -12,6 +12,17 @@ from unittest.mock import MagicMock, Mock, patch
 from speech_service import service as service_module
 
 
+def _call_with(thunk):
+    """A stand-in for the stream-unary RPC handle the pipeline awaits.
+
+    `result()` runs the wrapped consume; `cancel()` is the abort hook the
+    broker fires on cancel.
+    """
+    call = Mock()
+    call.result.side_effect = thunk
+    return call
+
+
 def speak_patches(backend, played_frames):
     """Patch Atlas, the TTS backend and the speaker primitive for `speak`.
 
@@ -25,7 +36,9 @@ def speak_patches(backend, played_frames):
         for frame in frames:
             played_frames.append(frame)
 
-    speaker_stub.Speaker.side_effect = consume
+    speaker_stub.Speaker.future.side_effect = (
+        lambda frames: _call_with(lambda: consume(frames))
+    )
     capability = SimpleNamespace(provider_id="test-speaker")
     connection = nullcontext(SimpleNamespace(endpoint="test-endpoint"))
     return (

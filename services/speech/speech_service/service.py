@@ -1121,6 +1121,7 @@ import json as _json  # noqa: E402
 from robonix_api import ATLAS, Transport  # noqa: E402
 from speech_mcp import (  # noqa: E402
     Speak_Request, Speak_Response,
+    SetVolume_Request, SetVolume_Response,
     ListSpeakers_Request, ListSpeakers_Response,
     GetSpeakStatus_Request, GetSpeakStatus_Response,
     CancelSpeak_Request, CancelSpeak_Response,
@@ -1129,13 +1130,23 @@ from speech_mcp import (  # noqa: E402
 _SPEAKER_CONTRACT = "robonix/primitive/audio/speaker"
 _speak_tts = None
 _default_speaker_provider_id = ""
+# Playback volume percent per speaker provider_id (default 100). Kept in
+# memory for the service lifetime; applied as software gain in playback.
+_speaker_volumes: dict[str, int] = {}
+_volume_guard = threading.Lock()
+
+
+def _speaker_volume(provider_id: str) -> int:
+    """Playback volume percent for `provider_id` (default 100)."""
+    with _volume_guard:
+        return _speaker_volumes.get(provider_id, 100)
 
 
 @speech.mcp("robonix/service/speech/list_speakers")
 def list_speakers(req: ListSpeakers_Request) -> ListSpeakers_Response:
     """List audio output devices (speaker primitives) registered in atlas, so
     you can pick a `target` for speak. Returns a JSON array of
-    {provider_id, namespace, description}."""
+    {provider_id, namespace, description, volume_percent}."""
     caps = ATLAS.find_capability(
         contract_id=_SPEAKER_CONTRACT,
         namespace_prefix=(req.namespace_prefix or ""),
@@ -1147,6 +1158,7 @@ def list_speakers(req: ListSpeakers_Request) -> ListSpeakers_Response:
             "provider_id": c.provider_id,
             "namespace": getattr(c, "namespace", ""),
             "description": getattr(c, "description", ""),
+            "volume_percent": _speaker_volume(c.provider_id),
         })
     return ListSpeakers_Response(
         speakers_json=_json.dumps(list(seen.values()), ensure_ascii=False)
@@ -1185,6 +1197,15 @@ def _speaker_capabilities(target: str):
     return caps
 
 
+def _resolve_speaker_provider(target: str) -> str:
+    """Provider id a speak/set_volume target resolves to; empty uses the default."""
+    target = (target or _default_speaker_provider_id).strip()
+    caps = _speaker_capabilities(target)
+    if not caps:
+        raise RuntimeError(f"no speaker provider (target={target!r})")
+    return caps[0].provider_id
+
+
 def _open_speaker(cap):
     """Open the speaker primitive's client stream for one run."""
 
@@ -1205,7 +1226,10 @@ def _play_run(run: Run) -> None:
     caps = _speaker_capabilities(run.target)
     if not caps:
         raise RuntimeError(f"no speaker provider (target={run.target!r})")
-    SpeakerPipeline(backend, lambda: _open_speaker(caps[0])).play(run)
+    provider_id = caps[0].provider_id
+    SpeakerPipeline(backend, lambda: _open_speaker(caps[0])).play(
+        run, _speaker_volume(provider_id)
+    )
 
 
 _broker = PlaybackBroker(_play_run)
@@ -1230,20 +1254,37 @@ async def speak(req: Speak_Request) -> Speak_Response:
     text = (req.text or "").strip()
     if not text:
         raise RuntimeError("empty text")
-    target = (req.target or _default_speaker_provider_id).strip()
-    caps = _speaker_capabilities(target)
-    if not caps:
-        raise RuntimeError(f"no speaker provider (target={target!r})")
+    provider_id = _resolve_speaker_provider(req.target)
     # Resolve the backend before registering the run: an unavailable backend
     # must fail the call itself, not surface later as an asynchronous failure.
     _tts_backend()
-    provider_id = caps[0].provider_id
     run = _broker.start(provider_id, text)
     return Speak_Response(
         accepted=True,
         run_id=run.run_id,
         detail=f"queued {len(text)} chars on {provider_id}",
         ok=True,
+    )
+
+
+@speech.mcp("robonix/service/speech/set_volume")
+async def set_volume(req: SetVolume_Request) -> SetVolume_Response:
+    """Set the playback volume percent (0..100) for a speaker target.
+
+    `target` follows speak: a speaker provider_id from list_speakers, or
+    empty for the configured default. The setting persists for later speak
+    runs on that speaker; 100 is full scale and 0 is silent.
+    """
+    volume = int(req.volume_percent)
+    if not 0 <= volume <= 100:
+        raise RuntimeError(f"volume_percent must be 0..100, got {volume}")
+    provider_id = _resolve_speaker_provider(req.target)
+    with _volume_guard:
+        _speaker_volumes[provider_id] = volume
+    return SetVolume_Response(
+        ok=True,
+        volume_percent=volume,
+        detail=f"volume {volume}% on {provider_id}",
     )
 
 

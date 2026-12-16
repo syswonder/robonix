@@ -12,7 +12,7 @@ from speech_service.playback import PlaybackBroker
 from speech_service.service import speak, speak_cancel, speak_status
 from speech_service.tts_runtime import tts_request_is_active
 
-from speak_fixture import speak_patches
+from speak_fixture import _call_with, speak_patches
 
 
 class _FakeBackend:
@@ -103,6 +103,41 @@ class SpeakRunTest(unittest.TestCase):
     def test_empty_text_is_rejected(self):
         with self.assertRaises(RuntimeError):
             asyncio.run(speak(SimpleNamespace(text="   ", target="test-speaker")))
+
+    def test_speaker_busy_retries_without_losing_frames(self):
+        stub = service_module.contracts_grpc.RobonixPrimitiveAudioSpeakerStub.return_value
+        original = stub.Speaker.future.side_effect
+        calls = []
+
+        def flaky(frames):
+            calls.append(1)
+            if len(calls) == 1:
+                class Busy(Exception):
+                    def code(self):
+                        return SimpleNamespace(name="RESOURCE_EXHAUSTED")
+
+                def fail():
+                    # Simulate the gRPC sender pulling a frame before the
+                    # server rejects the stream as busy.
+                    next(frames)
+                    raise Busy("speaker is already in use by another stream")
+
+                return _call_with(fail)
+            return original(frames)
+
+        stub.Speaker.future.side_effect = flaky
+        response = asyncio.run(
+            speak(SimpleNamespace(text="hello", target="test-speaker"))
+        )
+        self.assertTrue(self.broker.wait_for_terminal(response.run_id, 5.0))
+        known, state, _ = self.broker.status(response.run_id)
+        self.assertTrue(known)
+        self.assertEqual(state, "SUCCEEDED")
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(
+            [frame.data for frame in self.played],
+            [b"\x00\x01" * 32, b"\x02\x03" * 32],
+        )
 
 
 class EdgeLivenessTest(unittest.TestCase):

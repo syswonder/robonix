@@ -13,6 +13,7 @@ from unittest.mock import Mock
 
 from speech_service.playback import (
     MAX_TRACKED_RUNS,
+    WIRE_FRAME_BYTES,
     PlaybackBroker,
     Run,
     RunCancelled,
@@ -62,7 +63,7 @@ class FloodingBackend:
 
 
 def consume_into(played):
-    """Return a speaker stub side effect that appends each frame as it arrives.
+    """Return a consume side effect that appends each frame as it arrives.
 
     The frames are pulled one at a time, so a test can observe that the
     first chunk reached the speaker while the synthesis was still running.
@@ -73,6 +74,28 @@ def consume_into(played):
             played.append(frame)
 
     return _consume
+
+
+def speaker_stub(consume):
+    """A speaker stub shaped like the generated stream-unary one.
+
+    `stub.Speaker.future(frames)` returns a call whose `result()` runs the
+    consume side effect, mirroring the RPC handle the pipeline registers
+    so a cancel can abort the call itself.
+    """
+    stub = Mock()
+
+    def _future(frames):
+        call = Mock()
+
+        def _result():
+            consume(frames)
+
+        call.result.side_effect = _result
+        return call
+
+    stub.Speaker.future.side_effect = _future
+    return stub
 
 
 class BrokerTest(unittest.TestCase):
@@ -128,6 +151,30 @@ class BrokerTest(unittest.TestCase):
         known, state, _ = broker.status(run.run_id)
         self.assertTrue(known)
         self.assertEqual(state, "CANCELED")
+
+    def test_cancel_drops_the_in_flight_speaker_rpc(self):
+        # Frames already buffered inside the gRPC client cannot be recalled,
+        # so stopping frame production alone plays the utterance out in full;
+        # the broker must also fire the player's abort hook.
+        killed = threading.Event()
+
+        class HookedPlayer(FakePlayer):
+            def __call__(self, run):
+                run.kill = killed.set
+                super().__call__(run)
+
+        player = HookedPlayer()
+        broker = PlaybackBroker(player)
+        run = broker.start("speaker-a", "one")
+        self.assertTrue(player.started.wait(2.0))
+        accepted, _ = broker.cancel(run.run_id)
+        self.assertTrue(accepted)
+        self.assertTrue(
+            killed.wait(2.0),
+            "cancel must abort the in-flight speaker RPC",
+        )
+        self.assertTrue(broker.wait_for_terminal(run.run_id, 2.0))
+        self.assertEqual(broker.status(run.run_id)[1], "CANCELED")
 
     def test_cancel_with_empty_run_id_stops_playing_and_drops_queued(self):
         player = FakePlayer()
@@ -249,8 +296,7 @@ class PipelineTest(unittest.TestCase):
     def test_first_chunk_reaches_the_speaker_before_synthesis_finishes(self):
         backend = FakeBackend()
         played = []
-        stub = Mock()
-        stub.Speaker.side_effect = consume_into(played)
+        stub = speaker_stub(consume_into(played))
         pipeline = SpeakerPipeline(backend, lambda: nullcontext(stub))
         run = Run(run_id="speak-test", target="speaker-a", text="hello")
         worker = threading.Thread(target=pipeline.play, args=(run,))
@@ -267,8 +313,7 @@ class PipelineTest(unittest.TestCase):
 
     def test_cancel_raises_run_cancelled(self):
         backend = FakeBackend()
-        stub = Mock()
-        stub.Speaker.side_effect = consume_into([])
+        stub = speaker_stub(consume_into([]))
         pipeline = SpeakerPipeline(backend, lambda: nullcontext(stub))
         run = Run(run_id="speak-test", target="speaker-a", text="hello")
         run.cancel.set()
@@ -279,8 +324,10 @@ class PipelineTest(unittest.TestCase):
         # The backend never stops producing, so the synthesiser parks on a
         # full queue — the state that used to leak a spinning thread.
         backend = FloodingBackend()
-        stub = Mock()
-        stub.Speaker.side_effect = RuntimeError("speaker stream died")
+        def _die(frames):
+            raise RuntimeError("speaker stream died")
+
+        stub = speaker_stub(_die)
         pipeline = SpeakerPipeline(backend, lambda: nullcontext(stub))
         run = Run(run_id="speak-dead-speaker", target="speaker-a", text="hello")
         with self.assertRaises(RuntimeError):
@@ -311,7 +358,21 @@ class PipelineTest(unittest.TestCase):
         chunks = queue.Queue(maxsize=2)
         producer_done = threading.Event()
         producer_done.set()
-        self.assertEqual(list(pipeline._frames(run, chunks, producer_done)), [])
+        self.assertEqual(list(pipeline._frames(run, chunks, producer_done, [])), [])
+
+    def test_a_large_chunk_is_split_into_bounded_wire_frames(self):
+        pipeline = SpeakerPipeline(FakeBackend(), lambda: nullcontext(Mock()))
+        run = Run(run_id="speak-split", target="speaker-a", text="hello")
+        chunks = queue.Queue(maxsize=2)
+        chunks.put(b"x" * (WIRE_FRAME_BYTES * 2 + 10))
+        chunks.put(None)
+        producer_done = threading.Event()
+        producer_done.set()
+        frames = list(pipeline._frames(run, chunks, producer_done, []))
+        self.assertEqual(
+            [len(frame.data) for frame in frames],
+            [WIRE_FRAME_BYTES, WIRE_FRAME_BYTES, 10],
+        )
 
 
 class LivenessCallbackTest(unittest.TestCase):
@@ -334,13 +395,11 @@ class LivenessCallbackTest(unittest.TestCase):
                     time.sleep(0.01)
                 observed.append(True)
 
-        stub = Mock()
-
         def consume_then_die(frames):
             for _frame in frames:
                 raise RuntimeError("speaker stream died")
 
-        stub.Speaker.side_effect = consume_then_die
+        stub = speaker_stub(consume_then_die)
         pipeline = SpeakerPipeline(RecordingBackend(), lambda: nullcontext(stub))
         run = Run(run_id="speak-liveness", target="speaker-a", text="hello")
         with self.assertRaises(RuntimeError):
@@ -370,8 +429,7 @@ class LivenessCallbackTest(unittest.TestCase):
                 observed.append(True)
                 yield b"\x01" * 16
 
-        stub = Mock()
-        stub.Speaker.side_effect = lambda frames: list(frames)
+        stub = speaker_stub(lambda frames: list(frames))
         pipeline = SpeakerPipeline(RecordingBackend(), lambda: nullcontext(stub))
         run = Run(run_id="speak-liveness-cancel", target="speaker-a", text="hello")
 
@@ -405,8 +463,7 @@ class CancelledRunLoggingTest(unittest.TestCase):
                 raise RuntimeError("Edge TTS synthesis cancelled")
                 yield b""  # unreachable: marks this an async generator
 
-        stub = Mock()
-        stub.Speaker.side_effect = lambda frames: list(frames)
+        stub = speaker_stub(lambda frames: list(frames))
         pipeline = SpeakerPipeline(CancellingBackend(), lambda: nullcontext(stub))
         run = Run(run_id="speak-cancel-log", target="speaker-a", text="hello")
         outcome = []
