@@ -72,7 +72,7 @@ class MappingLoopTests(unittest.TestCase):
         self.assertEqual(world.count, 0)
 
     def test_preparation_requires_clear_space_and_no_collision(self):
-        for outcome in ("expanded", "budget", "uncleared", "collision", "timeout", "failure"):
+        for outcome in ("expanded", "budget", "uncleared", "collision", "timeout", "failure", "withdrawn"):
             with self.subTest(outcome=outcome):
                 world = SimpleNamespace(costmap=grid(30), count=0, collisions=[], close=Mock())
                 explore = channel()
@@ -81,6 +81,12 @@ class MappingLoopTests(unittest.TestCase):
                 def connect(*, contract_id, **kwargs):
                     if "/explore/" in contract_id:
                         return explore
+                    if contract_id == "robonix/service/map/get_mode":
+                        mode = channel()
+                        mode.call.return_value.to_dict.return_value = {
+                            "ok": True, "mode": "localization" if outcome == "withdrawn" else "mapping",
+                        }
+                        return mode
                     connection = channel()
                     navigation.append(connection)
                     return connection
@@ -88,11 +94,12 @@ class MappingLoopTests(unittest.TestCase):
                 def terminal(connection, timeout_s):
                     if connection is not explore:
                         return {"state": "SUCCEEDED"}
-                    if outcome in ("expanded", "budget", "collision", "failure"):
+                    if outcome in ("expanded", "budget", "collision", "failure", "withdrawn"):
                         world.costmap = grid()
                     if outcome == "collision":
                         world.count = 1
-                    states = {"budget": "TIMEOUT", "timeout": "TIMEOUT_LOCAL", "failure": "FAILED"}
+                    states = {"budget": "TIMEOUT", "timeout": "TIMEOUT_LOCAL", "failure": "FAILED",
+                              "withdrawn": "TIMEOUT"}
                     return {"state": states.get(outcome, "SUCCEEDED")}
 
                 atlas = Mock()
