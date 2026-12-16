@@ -12,9 +12,11 @@ queueing and cancel semantics unit-testable without the service scaffolding.
 
 from __future__ import annotations
 
+import array
 import asyncio
 import logging
 import queue
+import sys
 import threading
 import time
 import uuid
@@ -59,6 +61,18 @@ PRODUCER_JOIN_TIMEOUT_S = 1.0
 # queue keeps an unbounded utterance from ballooning memory.
 SYNTH_QUEUE_DEPTH = 8
 
+# How long playback waits for a just-cancelled speaker stream to release its
+# hardware lock before giving up on a new run.
+SPEAKER_BUSY_RETRY_S = 5.0
+# Delay between retries while the speaker primitive is still busy.
+SPEAKER_BUSY_BACKOFF_S = 0.1
+
+# 100 ms of 16 kHz mono s16le. TTS backends may hand over an entire utterance
+# as one chunk; splitting it on the wire lets the speaker primitive observe a
+# cancelled stream (and drop its playback buffer) within this frame instead of
+# playing the rest of the interrupted utterance.
+WIRE_FRAME_BYTES = 3200
+
 # How many finished runs stay addressable. A long-lived robot would
 # otherwise accumulate one registry entry per utterance forever; the
 # recent ones are the ones a caller still polls.
@@ -67,6 +81,45 @@ MAX_TRACKED_RUNS = 256
 
 class RunCancelled(Exception):
     """Raised inside the player when a run is cancelled mid-playback."""
+
+
+def _speaker_busy(error: BaseException) -> bool:
+    """True when the speaker primitive rejected a stream another holds."""
+    code = getattr(error, "code", None)
+    if not callable(code):
+        return False
+    try:
+        status = code()
+    except Exception:  # noqa: BLE001 - a malformed error is just not busy.
+        return False
+    return getattr(status, "name", "") == "RESOURCE_EXHAUSTED" and "already in use" in str(error)
+
+
+def _scale_volume(chunk: bytes, volume_percent: int) -> bytes:
+    """Scale s16le PCM by `volume_percent` (0..100) without touching hardware.
+
+    Software gain works on every speaker primitive (local audio driver and
+    reverse client bridge alike), where ALSA mixer controls do not exist.
+    """
+    if volume_percent >= 100:
+        return chunk
+    gain = max(0, volume_percent) / 100.0
+    even = len(chunk) // 2 * 2
+    samples = array.array("h")
+    samples.frombytes(chunk[:even])
+    if sys.byteorder != "little":
+        samples.byteswap()
+    if gain == 0:
+        scaled = bytes(even)
+    else:
+        out = array.array("h", (
+            max(-32768, min(32767, round(sample * gain))) for sample in samples
+        ))
+        if sys.byteorder != "little":
+            out.byteswap()
+        scaled = out.tobytes()
+    # Keep a stray odd trailing byte (malformed chunk) instead of dropping audio.
+    return scaled + chunk[even:]
 
 
 @dataclass
@@ -87,6 +140,11 @@ class Run:
     cancel: threading.Event = field(default_factory=threading.Event)
     # Set once the run has reached a terminal state.
     finished: threading.Event = field(default_factory=threading.Event)
+    # Abort hook the player registers once its speaker RPC is in flight.
+    # Cancelling via end-of-stream alone cannot overtake frames already
+    # buffered inside the gRPC client, so a mid-playback cancel must drop
+    # the RPC itself; None until the RPC exists and after it ends.
+    kill: Optional[Callable[[], None]] = None
 
 
 class PlaybackBroker:
@@ -161,7 +219,7 @@ class PlaybackBroker:
                     return False, f"no such run: {run_id}"
                 if run.state in TERMINAL_STATES:
                     return False, f"run {run_id} already {run.state}"
-                run.cancel.set()
+                self._abort(run)
                 targets = [run]
             else:
                 targets = list(self._active.values())
@@ -170,7 +228,7 @@ class PlaybackBroker:
                 if not targets:
                     return False, "no active run"
                 for run in targets:
-                    run.cancel.set()
+                    self._abort(run)
             # A run still queued on its target never reaches the player, so it
             # settles inline; only runs already claimed need a bounded wait.
             waiting = [run for run in targets if not self._settle_queued(run)]
@@ -183,6 +241,24 @@ class PlaybackBroker:
                     f"speech run {run.run_id} did not stop within {timeout:.0f}s"
                 )
         return True, "cancel requested"
+
+    def _abort(self, run: Run) -> None:
+        """Ask one run to stop and drop its in-flight speaker RPC.
+
+        `run.kill` (when the speaker RPC has started) tears the RPC down from
+        the client side so the speaker primitive stops draining buffered audio
+        instead of playing the run to its natural end. Cancel the RPC first:
+        setting `run.cancel` makes the frame generator return, which half-closes
+        the request stream cleanly, and a server that only sees end-of-stream
+        treats it as a normal finish and drains the speaker.
+        """
+        kill = run.kill
+        if kill is not None:
+            try:
+                kill()
+            except Exception:  # noqa: BLE001 - the wait below reports the outcome.
+                log.exception("abort hook failed for run %s", run.run_id)
+        run.cancel.set()
 
     def wait_for_terminal(self, run_id: str, timeout: float = 30.0) -> bool:
         """Block until the run is terminal. False when it times out."""
@@ -319,22 +395,59 @@ class SpeakerPipeline:
         self._open_speaker = open_speaker
         self._queue_depth = queue_depth
 
-    def play(self, run: Run) -> None:
-        """Play `run` to completion. Raises `RunCancelled` if it was cancelled."""
+    def play(self, run: Run, volume_percent: int = 100) -> None:
+        """Play `run` to completion, scaled to `volume_percent`. Raises
+        `RunCancelled` if it was cancelled."""
         chunks: "queue.Queue[Optional[bytes]]" = queue.Queue(maxsize=self._queue_depth)
         failure: List[BaseException] = []
         aborted = threading.Event()
         producer_done = threading.Event()
         producer = threading.Thread(
             target=self._produce,
-            args=(run, chunks, failure, aborted, producer_done),
+            args=(run, chunks, failure, aborted, producer_done, volume_percent),
             name=f"speech-synth-{run.run_id}",
             daemon=True,
         )
         producer.start()
+        sent: List[bytes] = []
+        deadline = time.monotonic() + SPEAKER_BUSY_RETRY_S
         try:
-            with self._open_speaker() as stub:
-                stub.Speaker(self._frames(run, chunks, producer_done))
+            while True:
+                frames = self._frames(run, chunks, producer_done, sent)
+                try:
+                    with self._open_speaker() as stub:
+                        # `future` hands the call object back before the response, so
+                        # the broker can cancel the RPC itself. A plain blocking
+                        # `stub.Speaker(...)` cannot be stopped by another thread, and
+                        # merely stopping frame production leaves every frame already
+                        # buffered in the gRPC client to play out in full.
+                        call = stub.Speaker.future(frames)
+                        run.kill = call.cancel
+                        try:
+                            call.result()
+                        except Exception as exc:  # noqa: BLE001 - RPC errors carry the state below.
+                            # A cancelled RPC surfaces here before end-of-stream is
+                            # observed; that is the requested stop, not a failure.
+                            if not run.cancel.is_set():
+                                raise
+                        finally:
+                            run.kill = None
+                    break
+                except Exception as exc:  # noqa: BLE001 - retried only when busy.
+                    try:
+                        frames.close()
+                    except Exception:  # noqa: BLE001 - the stream already ended.
+                        pass
+                    if run.cancel.is_set() or not _speaker_busy(exc):
+                        raise
+                    if time.monotonic() >= deadline:
+                        raise
+                    log.info(
+                        "speaker busy, retrying run %s in %.1fs",
+                        run.run_id,
+                        SPEAKER_BUSY_BACKOFF_S,
+                    )
+                    time.sleep(SPEAKER_BUSY_BACKOFF_S)
         finally:
             # The speaker stream can die before the run is cancelled. The
             # synthesiser would then block forever on a queue nobody drains,
@@ -356,6 +469,7 @@ class SpeakerPipeline:
         failure: List[BaseException],
         aborted: threading.Event,
         producer_done: threading.Event,
+        volume_percent: int,
     ) -> None:
         """Synthesise `run` into `chunks`; the sentinel ends the stream."""
         token = bind_tts_request_active(
@@ -372,6 +486,8 @@ class SpeakerPipeline:
                     chunk = loop.run_until_complete(generator.__anext__())
                 except StopAsyncIteration:
                     break
+                if volume_percent < 100:
+                    chunk = _scale_volume(chunk, volume_percent)
                 if not self._offer(chunks, chunk, run, aborted):
                     return
         except Exception as exc:  # noqa: BLE001 - reported on the run.
@@ -421,36 +537,47 @@ class SpeakerPipeline:
         run: Run,
         chunks: "queue.Queue[Optional[bytes]]",
         producer_done: threading.Event,
+        sent: List[bytes],
     ):
-        """Yield one wire frame per synthesised chunk until the run ends.
+        """Yield fixed-size wire frames until the run ends or is cancelled.
 
-        The frame is the backend's chunk, so a cancel truncates playback
-        within one chunk rather than within a fixed-size frame.
+        `sent` records chunks already pulled from the queue so a retry after a
+        rejected busy speaker stream can replay them.
         """
         import audio_pb2
 
         sequence = 0
+        replayed = 0
+        replay_until = len(sent)
         while True:
             if run.cancel.is_set():
                 return
-            try:
-                chunk = chunks.get(timeout=0.1)
-            except queue.Empty:
-                if producer_done.is_set():
-                    # The synthesiser is gone without a sentinel — nothing
-                    # more will arrive, so end the stream rather than wait.
+            if replayed < replay_until:
+                chunk = sent[replayed]
+                replayed += 1
+            else:
+                try:
+                    chunk = chunks.get(timeout=0.1)
+                except queue.Empty:
+                    if producer_done.is_set():
+                        # The synthesiser is gone without a sentinel — nothing
+                        # more will arrive, so end the stream rather than wait.
+                        return
+                    continue
+                if chunk is None:
                     return
-                continue
-            if chunk is None:
-                return
-            if run.cancel.is_set():
-                # The cancel landed while this chunk was waiting. Drop it, so
-                # no audio reaches the speaker after the cancel was asked for.
-                return
-            sequence += 1
-            yield audio_pb2.AudioChunk(
-                data=chunk,
-                timestamp_ns=0,
-                sequence=sequence,
-                duration_s=0.0,
-            )
+                if run.cancel.is_set():
+                    # The cancel landed while this chunk was waiting. Drop it, so
+                    # no audio reaches the speaker after the cancel was asked for.
+                    return
+                sent.append(chunk)
+            for offset in range(0, len(chunk), WIRE_FRAME_BYTES):
+                if run.cancel.is_set():
+                    return
+                sequence += 1
+                yield audio_pb2.AudioChunk(
+                    data=chunk[offset : offset + WIRE_FRAME_BYTES],
+                    timestamp_ns=0,
+                    sequence=sequence,
+                    duration_s=0.0,
+                )
