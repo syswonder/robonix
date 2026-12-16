@@ -188,9 +188,13 @@ pub fn tool_result_to_messages(call_id: &str, output: &str) -> ToolResultHistory
         // A Python step returns its text beside the image.
         let mut result = image_result(call_id, "image", b64);
         let content = result.tool_messages[0].content.get_or_insert_default();
-        for stream in ["stdout", "stderr"] {
-            if let Some(text) = v[stream].as_str().filter(|s| !s.is_empty()) {
-                content.push_str(&format!("\n{stream}: {text}"));
+        for key in ["stdout", "stderr", "storage_error", "note"] {
+            match &v[key] {
+                serde_json::Value::Null => {}
+                serde_json::Value::String(text) if text.is_empty() => {}
+                serde_json::Value::String(text) => content.push_str(&format!("\n{key}: {text}")),
+                // Long output is a reference to a saved file.
+                reference => content.push_str(&format!("\n{key}: {reference}")),
             }
         }
         return result;

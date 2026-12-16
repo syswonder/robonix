@@ -248,7 +248,7 @@ searches the file through `run_command` with `rg`, or `grep` and `sed` where `rg
 is not installed. Verification and logs use the original result. Images are never
 saved.
 
-`run_command` copies the command's stdout and stderr to files in that directory,
+`run_command` and `run_python` write stdout and stderr to files in that directory,
 so Executor holds almost none of it in memory. Output that fits the inline limit
 is read back and the files are deleted. `read_file` returns a reference to a large
 file instead of its contents.
@@ -287,14 +287,15 @@ its directory comes first in the `PATH` of `run_command`.
   nodes run in parallel.
 - **Long steps:** `run_python` and `run_command` accept `wait_seconds` (1–120, default
   15). A step still running after that sends one progress event and continues.
-  `get_plan_status` returns its new output to callers in the same session.
+  The event and `get_plan_status` give the output files, their sizes and last
+  512 bytes. Only callers in the same session see them.
 - **Cancellation and timeout:** the step receives `KeyboardInterrupt` and the variables
   are kept. If it does not stop within five seconds, Executor kills the process and the
   session state is lost. A subprocess that ignores the interrupt keeps running with the
   session, so stop it in the step's own cleanup. Check the device state before continuing.
-- **Limits:** 256 KiB of source, the last 8 KiB of each output stream and one image of
-  up to 2 MiB per result. Executor keeps 16 sessions. A new one replaces those unused for
-  30 minutes, or else the least recently used one that is not running a step.
+- **Limits:** one image of up to 2 MiB per result. Long text follows
+  [Large capability outputs](#large-capability-outputs). A session unused for 30 minutes
+  loses its process when another session runs a step.
 
 `run_python` and `run_command` execute arbitrary code as the Executor account. Public
 deployments must deny access to both.

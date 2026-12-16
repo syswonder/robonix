@@ -27,8 +27,7 @@ class Capture(io.TextIOBase):
         self.stream = stream
 
     def write(self, text):
-        for offset in range(0, len(text), 8192):
-            send([self.stream, text[offset:offset + 8192]])
+        send([self.stream, text])
         return len(text)
 
 
@@ -36,6 +35,7 @@ def display(image):
     """Attach the last displayed PIL image to this step."""
     data = io.BytesIO()
     image.save(data, format="PNG")
+    # Base64 adds a third, and gRPC accepts 4 MiB per message by default.
     if data.tell() > 2 * 1024 * 1024:
         raise ValueError("Image exceeds 2 MiB. Resize before display.")
     result["image_base64"] = base64.b64encode(data.getvalue()).decode("ascii")
@@ -51,5 +51,6 @@ for line in requests:
             exec(compile(step["code"], step["filename"], "exec"), namespace)
         except BaseException as exc:
             result["interrupted"] = isinstance(exc, KeyboardInterrupt)
-            result["error"] = traceback.format_exc(limit=8)[-4096:]
+            traceback.print_exc(file=stderr)
+            result["error"] = "".join(traceback.format_exception_only(type(exc), exc)).strip()
     send(result)

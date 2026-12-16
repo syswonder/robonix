@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MulanPSL-2.0
 //! Active RTDL plans: registration, state snapshots, async calls, and cancellation.
 
-use crate::dispatch::builtin::Progress;
+use crate::dispatch::builtin::StepOutput;
 use crate::pb::pilot::rtdl_node_state::RtdlNodeStateEnum;
 use crate::pb::pilot::{CapabilityCall, CapabilityCallResult, Plan, RtdlNode};
 use crate::sentinel_runtime::SentinelIdentity;
@@ -59,7 +59,7 @@ struct PlanRun {
     /// op has not started yet (reported as `pending`).
     op_state: HashMap<String, u32>,
     /// op_id → output of a code step that has reported it is still running.
-    progress: HashMap<String, Progress>,
+    progress: HashMap<String, StepOutput>,
 }
 
 /// One op's static identity, snapshotted from the plan arena at register time.
@@ -210,7 +210,7 @@ impl PlanRuntime {
     }
 
     /// Expose the output of a running code step, or withdraw it with `None`.
-    pub async fn set_progress(&self, plan_id: &str, op_id: &str, output: Option<Progress>) {
+    pub async fn set_progress(&self, plan_id: &str, op_id: &str, output: Option<StepOutput>) {
         if let Some(run) = self.inner.lock().await.get_mut(plan_id) {
             if let Some(output) = output {
                 run.progress.insert(op_id.to_owned(), output);
@@ -254,7 +254,7 @@ impl PlanRuntime {
 
     /// Apply the `get_plan_status` builtin: return the plan's ops as JSON, each
     /// with `op_id`, `kind`, `description`, and current `state`. Callers in the
-    /// plan's session also get the unread output of its running code steps.
+    /// plan's session also get the output files of its running code steps.
     /// Errors when the plan is not in the active table (stale/wrong id, or
     /// already finished) — it is a query,
     /// so "not found" is an error; use `get_all_plans` to check liveness.
@@ -310,7 +310,7 @@ impl PlanRuntime {
                     "state": state,
                 });
                 if same_session && let Some(output) = run.progress.get(&op.op_id) {
-                    value["output"] = output.take();
+                    value["output"] = output.progress();
                 }
                 value
             })
@@ -836,8 +836,8 @@ mod tests {
         runtime
             .record_op_state("p", "2", RtdlNodeStateEnum::Running as u32)
             .await;
-        let progress = Progress::default();
-        progress.write(false, b"chunk");
+        let dir = crate::output_view::tests::TempDir::new();
+        let progress = StepOutput::printed(&dir.0, "chunk").await;
         runtime.set_progress("p", "2", Some(progress)).await;
         let query = status_call(r#"{"plan_id":"p"}"#);
         runtime
@@ -858,7 +858,7 @@ mod tests {
         assert!(first.output.contains("chunk"));
         let r = runtime.get_plan_status_builtin(&query, "p").await;
         assert!(r.success, "{}", r.error);
-        assert!(!r.output.contains("chunk"));
+        assert!(r.output.contains("chunk"));
         // op 2 is running; op 1 has not started (pending).
         assert!(r.output.contains(r#""op_id":"2""#));
         assert!(r.output.contains(r#""state":"running""#));
@@ -884,13 +884,12 @@ mod tests {
             };
             runtime.record_plan_ops(&plan).await;
         }
-        let progress = Progress::default();
-        progress.write(false, b"private");
-        runtime.set_progress("p", "1", Some(progress.clone())).await;
+        let dir = crate::output_view::tests::TempDir::new();
+        let progress = StepOutput::printed(&dir.0, "private").await;
+        runtime.set_progress("p", "1", Some(progress)).await;
         let query = status_call(r#"{"plan_id":"p"}"#);
         let status = runtime.get_plan_status_builtin(&query, "q").await;
         assert!(status.success && !status.output.contains("private"));
-        assert_eq!(progress.take()["stdout"], "private");
     }
 
     #[tokio::test]

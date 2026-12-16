@@ -2,7 +2,8 @@
 //! Serialize code steps within a Pilot session while other RTDL leaves run independently.
 
 use super::{
-    COMMAND_TIMEOUT, PlanRuntime, Progress, safe_resolve, terminate_command_group, workspace_root,
+    COMMAND_TIMEOUT, PlanRuntime, StepOutput, Writer, output_dir, safe_resolve,
+    terminate_command_group, workspace_root,
 };
 use anyhow::{Context, Result, bail, ensure};
 use nix::sys::signal::Signal;
@@ -13,14 +14,14 @@ use std::ffi::OsString;
 use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, Command};
 use tokio::sync::Mutex;
 use tokio::time::{Instant, sleep, timeout};
 
-const MAX_SESSIONS: usize = 16;
-const IDLE: Duration = Duration::from_secs(1800);
-const MAX_SOURCE: u64 = 256 * 1024;
+/// Executor is not told when a Pilot session ends, so a process unused for this
+/// long is stopped when another session runs a step.
+const IDLE: Duration = Duration::from_secs(30 * 60);
 
 type Slot = Arc<Mutex<Option<Worker>>>;
 type SessionKey = (String, String);
@@ -47,26 +48,16 @@ pub(super) fn interpreter() -> OsString {
 }
 
 impl Sessions {
-    /// The session's slot. Other sessions unused for [`IDLE`] are dropped, and
-    /// so is the least recently used one when [`MAX_SESSIONS`] exist.
-    async fn slot(&self, key: SessionKey) -> Result<Slot> {
+    /// The session's slot. Other sessions unused for [`IDLE`] are dropped.
+    async fn slot(&self, key: SessionKey) -> Slot {
         let mut workers = self.workers.lock().await;
         let busy = |slot: &Slot| Arc::strong_count(slot) > 1;
         workers.retain(|k, (last, slot)| *k == key || last.elapsed() < IDLE || busy(slot));
-        if !workers.contains_key(&key) && workers.len() >= MAX_SESSIONS {
-            let oldest = workers
-                .iter()
-                .filter(|(_, (_, slot))| !busy(slot))
-                .min_by_key(|(_, (last, _))| *last)
-                .map(|(key, _)| key.clone())
-                .with_context(|| format!("all {MAX_SESSIONS} Python sessions are busy"))?;
-            workers.remove(&oldest);
-        }
         let (last, slot) = workers
             .entry(key)
             .or_insert_with(|| (Instant::now(), Slot::default()));
         *last = Instant::now();
-        Ok(slot.clone())
+        slot.clone()
     }
 }
 
@@ -98,13 +89,13 @@ impl Worker {
     async fn step(
         &mut self,
         request: &[u8],
-        progress: &Progress,
+        output: &mut [Writer; 2],
         runtime: &PlanRuntime,
         plan_id: &str,
         deadline: std::pin::Pin<&mut tokio::time::Sleep>,
     ) -> Result<Value> {
         let pid = self.child.id().context("Python exited")?;
-        let exchange = self.exchange(request, progress);
+        let exchange = self.exchange(request, output);
         tokio::pin!(exchange);
         let reason = tokio::select! {
             result = &mut exchange => return result.context("Python session reset"),
@@ -122,34 +113,21 @@ impl Worker {
         Ok(reply)
     }
 
-    /// Send one step and collect its output frames until the final result object.
-    async fn exchange(&mut self, request: &[u8], progress: &Progress) -> Result<Value> {
+    /// Send one step and store its output frames until the final result object.
+    async fn exchange(&mut self, request: &[u8], output: &mut [Writer; 2]) -> Result<Value> {
         let input = self.child.stdin.as_mut().unwrap();
         input.write_all(request).await?;
         input.write_all(b"\n").await?;
-        let output = self.child.stdout.as_mut().unwrap();
-        let mut reader = BufReader::new(output);
-        let mut line = Vec::new();
+        let mut frames = BufReader::new(self.child.stdout.as_mut().unwrap()).lines();
         loop {
-            line.clear();
-            (&mut reader)
-                .take(4 * 1024 * 1024)
-                .read_until(b'\n', &mut line)
-                .await?;
-            ensure!(
-                line.last() == Some(&b'\n'),
-                "Python exited or exceeded the response limit"
-            );
-            let mut frame: Value = serde_json::from_slice(&line)?;
+            let line = frames.next_line().await?.context("Python exited")?;
+            let frame: Value = serde_json::from_str(&line)?;
             if frame.is_object() {
-                let mut unread = progress.take();
-                for stream in ["stdout", "stderr"] {
-                    frame[stream] = unread[stream].take();
-                }
                 return Ok(frame);
             }
             let [stream, text]: [String; 2] = serde_json::from_value(frame)?;
-            progress.write(stream == "stderr", text.as_bytes());
+            let writer = &mut output[usize::from(stream == "stderr")];
+            writer.write(text.as_bytes()).await;
         }
     }
 }
@@ -169,15 +147,10 @@ async fn request(args: &str) -> Result<Vec<u8>> {
             // Reading a FIFO would block without reacting to a cancellation.
             let metadata = tokio::fs::metadata(&file).await?;
             ensure!(metadata.is_file(), "{path} is not a regular file");
-            ensure!(metadata.len() <= MAX_SOURCE, "{path} exceeds 256 KiB");
             (tokio::fs::read_to_string(file).await?, path)
         }
         _ => bail!("provide exactly one of code or path"),
     };
-    ensure!(
-        code.len() as u64 <= MAX_SOURCE,
-        "Python source exceeds 256 KiB"
-    );
     Ok(serde_json::to_vec(
         &json!({"code": code, "filename": filename}),
     )?)
@@ -189,11 +162,11 @@ pub(super) async fn run(
     args: &str,
     runtime: &PlanRuntime,
     plan_id: &str,
-    progress: &Progress,
+    step_output: &StepOutput,
 ) -> Result<(String, String)> {
     let key = runtime.python_session(plan_id).await?;
     let request = request(args).await?;
-    let slot = runtime.python.slot(key).await?;
+    let slot = runtime.python.slot(key).await;
     let deadline = sleep(*COMMAND_TIMEOUT);
     tokio::pin!(deadline);
     let mut guard = tokio::select! {
@@ -206,20 +179,26 @@ pub(super) async fn run(
         Some(worker) => worker,
         None => Worker::start(interpreter())?,
     };
-    let step = worker.step(&request, progress, runtime, plan_id, deadline);
-    let mut result = match step.await {
-        Ok(result) => result,
+    let mut files = step_output.open(&output_dir()?)?;
+    let reply = worker
+        .step(&request, &mut files, runtime, plan_id, deadline)
+        .await;
+    let (image, error) = match reply {
+        Ok(mut reply) => {
+            *guard = Some(worker);
+            let error = reply["error"].as_str().unwrap_or_default().to_owned();
+            (reply.get_mut("image_base64").map(Value::take), error)
+        }
         // The session is lost, but its last output may explain why.
-        Err(error) => return Ok((progress.take().to_string(), format!("{error:#}"))),
+        Err(error) => (None, format!("{error:#}")),
     };
-    *guard = Some(worker);
-    let fields = result.as_object_mut().context("invalid Python response")?;
-    fields.remove("interrupted");
-    let error = match fields.remove("error") {
-        Some(Value::String(message)) => message,
-        _ => String::new(),
-    };
-    Ok((result.to_string(), error))
+    let [stdout, stderr] = files;
+    let failure = stdout.finish().await.or(stderr.finish().await);
+    let mut output = step_output.finish(failure, crate::output_view::inline_bytes())?;
+    if let Some(image) = image {
+        output.insert("image_base64".into(), image);
+    }
+    Ok((Value::Object(output).to_string(), error))
 }
 
 #[cfg(test)]
@@ -234,15 +213,17 @@ mod tests {
             .await
             .unwrap();
         let mut worker = Worker::start("python3".into()).unwrap();
-        let progress = Progress::default();
+        let dir = crate::output_view::tests::TempDir::new();
+        let output = StepOutput::default();
+        let mut files = output.open(&dir.0).unwrap();
         let request = br#"{"filename":"step","code":"import time\ntry:\n print('ready')\n time.sleep(20)\nfinally:\n raise RuntimeError('cleanup failed')"}"#;
         let deadline = sleep(Duration::from_secs(10));
         tokio::pin!(deadline);
         let (reply, _) = tokio::join!(
-            worker.step(request, &progress, &runtime, "p", deadline),
+            worker.step(request, &mut files, &runtime, "p", deadline),
             async {
                 timeout(Duration::from_secs(5), async {
-                    while progress.take()["stdout"] == "" {
+                    while output.progress().get("stdout").is_none() {
                         sleep(Duration::from_millis(10)).await;
                     }
                 })
@@ -255,25 +236,12 @@ mod tests {
             }
         );
         let reply = reply.unwrap();
-        let error = reply["error"].as_str().unwrap();
-        assert!(
-            error.contains("Traceback") && error.contains("RuntimeError: cleanup failed"),
-            "{error}"
-        );
-    }
-
-    #[tokio::test]
-    async fn a_new_session_replaces_the_oldest_idle_one() {
-        let sessions = Sessions::default();
-        let key = |i: usize| ("user".to_owned(), i.to_string());
-        let mut busy = vec![sessions.slot(key(0)).await.unwrap()];
-        for i in 1..20 {
-            sessions.slot(key(i)).await.unwrap();
-        }
-        assert!(Arc::ptr_eq(&busy[0], &sessions.slot(key(0)).await.unwrap()));
-        for i in 1..MAX_SESSIONS {
-            busy.push(sessions.slot(key(i)).await.unwrap());
-        }
-        assert!(sessions.slot(key(MAX_SESSIONS)).await.is_err());
+        assert_eq!(reply["error"], "RuntimeError: cleanup failed");
+        assert_eq!(reply["interrupted"], false);
+        let [stdout, stderr] = files;
+        assert!(stdout.finish().await.or(stderr.finish().await).is_none());
+        let streams = output.finish(None, 1 << 20).unwrap();
+        let traceback = streams["stderr"].as_str().unwrap();
+        assert!(traceback.contains("KeyboardInterrupt") && traceback.contains("cleanup failed"));
     }
 }

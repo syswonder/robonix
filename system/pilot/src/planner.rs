@@ -3562,7 +3562,9 @@ mod tests {
                 contract_id: super::RUN_PYTHON.into(),
                 success,
                 output: json!({
-                    "image_base64": png, "stdout": "x = 3", "stderr": "missing depth"
+                    "image_base64": png,
+                    "stdout": {"file": "/tmp/output-0.txt"},
+                    "stderr": "missing depth"
                 })
                 .to_string(),
                 error: if success { "" } else { "ValueError" }.into(),
@@ -3570,7 +3572,7 @@ mod tests {
             };
             feed_results_into_history(&mut history, "p", "inspect frame", &[result]);
             let feedback = history[1].content.as_deref().unwrap();
-            assert!(feedback.contains("stdout: x = 3"));
+            assert!(feedback.contains("/tmp/output-0.txt"));
             assert!(feedback.contains("stderr: missing depth"));
             assert_eq!(feedback.contains("ValueError"), !success);
             assert!(!feedback.contains(png));
