@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MulanPSL-2.0
 //! Active RTDL plans: registration, state snapshots, async calls, and cancellation.
 
+use crate::dispatch::builtin::StepOutput;
 use crate::pb::pilot::rtdl_node_state::RtdlNodeStateEnum;
 use crate::pb::pilot::{CapabilityCall, CapabilityCallResult, Plan, RtdlNode};
 use crate::sentinel_runtime::SentinelIdentity;
@@ -19,6 +20,8 @@ pub(crate) const DEFAULT_CANCEL_WAIT_MS: u64 = 5_000;
 pub struct PlanRuntime {
     /// Active executions keyed by plan ID, shared across RPC handlers and tasks.
     inner: Arc<Mutex<HashMap<String, PlanRun>>>,
+    /// Python workers outlive a plan and are scoped to its caller and Pilot session.
+    pub(crate) python: crate::dispatch::builtin::python::Sessions,
     /// Lifecycle admission flag, updated under the plan lock and observed by idle RPCs.
     admission_closed: tokio::sync::watch::Sender<bool>,
     /// Wakes waiters when cancellation is requested or a completed plan is removed.
@@ -38,6 +41,8 @@ pub struct RunningAsyncCall {
 struct PlanRun {
     /// Keystone identity that submitted the plan, used to authorize its controls.
     owner: SentinelIdentity,
+    /// Pilot session shared by successive RTDL rounds.
+    session_id: String,
     /// Variables bound during execution.
     context: crate::execution_context::ExecutionContext,
     /// Whether cancellation has been requested, even if calls are still draining.
@@ -53,6 +58,8 @@ struct PlanRun {
     /// op_id → latest RTDL node state observed during execution. Absent = the
     /// op has not started yet (reported as `pending`).
     op_state: HashMap<String, u32>,
+    /// op_id → output of a code step that has reported it is still running.
+    progress: HashMap<String, StepOutput>,
 }
 
 /// One op's static identity, snapshotted from the plan arena at register time.
@@ -156,12 +163,14 @@ impl PlanRuntime {
             plan_id.into(),
             PlanRun {
                 owner,
+                session_id: String::new(),
                 context: Default::default(),
                 cancelled: false,
                 running_async: HashMap::new(),
                 description: String::new(),
                 ops: Vec::new(),
                 op_state: HashMap::new(),
+                progress: HashMap::new(),
             },
         );
         Ok(())
@@ -194,9 +203,34 @@ impl PlanRuntime {
             .map(|n| n.description.clone())
             .unwrap_or_default();
         if let Some(run) = self.inner.lock().await.get_mut(&plan.plan_id) {
+            run.session_id.clone_from(&plan.session_id);
             run.ops = ops;
             run.description = description;
         }
+    }
+
+    /// Expose the output of a running code step, or withdraw it with `None`.
+    pub async fn set_progress(&self, plan_id: &str, op_id: &str, output: Option<StepOutput>) {
+        if let Some(run) = self.inner.lock().await.get_mut(plan_id) {
+            if let Some(output) = output {
+                run.progress.insert(op_id.to_owned(), output);
+            } else {
+                run.progress.remove(op_id);
+            }
+        }
+    }
+
+    /// Key of the Python session that a plan's steps share: its user and Pilot session.
+    pub async fn python_session(&self, plan_id: &str) -> anyhow::Result<(String, String)> {
+        let plans = self.inner.lock().await;
+        let run = plans
+            .get(plan_id)
+            .ok_or_else(|| anyhow::anyhow!("inactive plan"))?;
+        anyhow::ensure!(
+            !run.session_id.trim().is_empty(),
+            "run_python requires a Pilot session"
+        );
+        Ok((run.owner.user_id.clone(), run.session_id.clone()))
     }
 
     pub async fn context(&self, plan_id: &str) -> crate::execution_context::ExecutionContext {
@@ -219,11 +253,16 @@ impl PlanRuntime {
     }
 
     /// Apply the `get_plan_status` builtin: return the plan's ops as JSON, each
-    /// with `op_id`, `kind`, `description`, and current `state`.
+    /// with `op_id`, `kind`, `description`, and current `state`. Callers in the
+    /// plan's session also get the output files of its running code steps.
     /// Errors when the plan is not in the active table (stale/wrong id, or
     /// already finished) — it is a query,
     /// so "not found" is an error; use `get_all_plans` to check liveness.
-    pub async fn get_plan_status_builtin(&self, call: &CapabilityCall) -> CapabilityCallResult {
+    pub async fn get_plan_status_builtin(
+        &self,
+        call: &CapabilityCall,
+        caller: &str,
+    ) -> CapabilityCallResult {
         /// JSON arguments selecting the active plan whose progress is requested.
         #[derive(Deserialize)]
         struct Args {
@@ -248,6 +287,11 @@ impl PlanRuntime {
                 ),
             );
         };
+        let same_session = plans.get(caller).is_some_and(|source| {
+            !run.session_id.trim().is_empty()
+                && source.owner.user_id == run.owner.user_id
+                && source.session_id == run.session_id
+        });
         let ops: Vec<serde_json::Value> = run
             .ops
             .iter()
@@ -257,14 +301,18 @@ impl PlanRuntime {
                     .get(&op.op_id)
                     .map(|s| state_label(*s))
                     .unwrap_or("pending");
-                serde_json::json!({
+                let mut value = serde_json::json!({
                     "op_id": op.op_id,
                     "kind": kind_label(op.node_kind),
                     "description": op.description,
                     "provider_id": op.provider_id,
                     "contract_id": op.contract_id,
                     "state": state,
-                })
+                });
+                if same_session && let Some(output) = run.progress.get(&op.op_id) {
+                    value["output"] = output.progress();
+                }
+                value
             })
             .collect();
         ok_result(
@@ -335,6 +383,17 @@ impl PlanRuntime {
             .await
             .get(plan_id)
             .is_some_and(|run| run.cancelled)
+    }
+
+    /// Return once the plan is cancelled.
+    pub async fn wait_for_cancel(&self, plan_id: &str) {
+        loop {
+            let changed = self.changed.notified();
+            if self.is_cancelled(plan_id).await {
+                return;
+            }
+            changed.await;
+        }
     }
 
     /// Add one async capability call to the plan's cancellation set, or cancel
@@ -777,10 +836,29 @@ mod tests {
         runtime
             .record_op_state("p", "2", RtdlNodeStateEnum::Running as u32)
             .await;
-        let r = runtime
-            .get_plan_status_builtin(&status_call(r#"{"plan_id":"p"}"#))
-            .await;
+        let dir = crate::output_view::tests::TempDir::new();
+        let progress = StepOutput::printed(&dir.0, "chunk").await;
+        runtime.set_progress("p", "2", Some(progress)).await;
+        let query = status_call(r#"{"plan_id":"p"}"#);
+        runtime
+            .register_plan("q", Default::default())
+            .await
+            .unwrap();
+        let mut caller = Plan {
+            plan_id: "q".into(),
+            session_id: "other".into(),
+            ..Default::default()
+        };
+        runtime.record_plan_ops(&caller).await;
+        let other = runtime.get_plan_status_builtin(&query, "q").await;
+        assert!(other.success && !other.output.contains("chunk"));
+        caller.session_id = plan.session_id;
+        runtime.record_plan_ops(&caller).await;
+        let first = runtime.get_plan_status_builtin(&query, "q").await;
+        assert!(first.output.contains("chunk"));
+        let r = runtime.get_plan_status_builtin(&query, "p").await;
         assert!(r.success, "{}", r.error);
+        assert!(r.output.contains("chunk"));
         // op 2 is running; op 1 has not started (pending).
         assert!(r.output.contains(r#""op_id":"2""#));
         assert!(r.output.contains(r#""state":"running""#));
@@ -788,6 +866,30 @@ mod tests {
         assert!(r.output.contains(r#""running":true"#));
         assert!(r.output.contains("realsense_camera"));
         assert!(r.output.contains("robonix/primitive/camera/capture"));
+    }
+
+    #[tokio::test]
+    async fn plans_without_a_session_do_not_share_output() {
+        let runtime = PlanRuntime::default();
+        for plan_id in ["p", "q"] {
+            let caller = Default::default();
+            runtime.register_plan(plan_id, caller).await.unwrap();
+            let plan = crate::pb::pilot::Plan {
+                plan_id: plan_id.into(),
+                nodes: vec![crate::pb::pilot::RtdlNode {
+                    op_id: "1".into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            };
+            runtime.record_plan_ops(&plan).await;
+        }
+        let dir = crate::output_view::tests::TempDir::new();
+        let progress = StepOutput::printed(&dir.0, "private").await;
+        runtime.set_progress("p", "1", Some(progress)).await;
+        let query = status_call(r#"{"plan_id":"p"}"#);
+        let status = runtime.get_plan_status_builtin(&query, "q").await;
+        assert!(status.success && !status.output.contains("private"));
     }
 
     #[tokio::test]
@@ -839,7 +941,7 @@ mod tests {
     async fn get_plan_status_unknown_plan_errors() {
         let runtime = PlanRuntime::default();
         let r = runtime
-            .get_plan_status_builtin(&status_call(r#"{"plan_id":"missing"}"#))
+            .get_plan_status_builtin(&status_call(r#"{"plan_id":"missing"}"#), "p")
             .await;
         assert!(!r.success);
         assert!(r.error.contains("no active RTDL plan"));

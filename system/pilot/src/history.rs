@@ -185,7 +185,19 @@ pub fn tool_result_to_messages(call_id: &str, output: &str) -> ToolResultHistory
     if is_image_value(&v)
         && let Some(b64) = v.get("image_base64").and_then(|x| x.as_str())
     {
-        return image_result(call_id, "image", b64);
+        // A Python step returns its text beside the image.
+        let mut result = image_result(call_id, "image", b64);
+        let content = result.tool_messages[0].content.get_or_insert_default();
+        for key in ["stdout", "stderr", "storage_error", "note"] {
+            match &v[key] {
+                serde_json::Value::Null => {}
+                serde_json::Value::String(text) if text.is_empty() => {}
+                serde_json::Value::String(text) => content.push_str(&format!("\n{key}: {text}")),
+                // Long output is a reference to a saved file.
+                reference => content.push_str(&format!("\n{key}: {reference}")),
+            }
+        }
+        return result;
     }
 
     // sensor_msgs/msg/Image — matches camera_snapshot / camera_depth_snapshot.

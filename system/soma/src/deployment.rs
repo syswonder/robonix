@@ -48,7 +48,7 @@ pub struct PackageLaunchTarget {
     /// launcher right before spawn so we don't fail boot just because
     /// `rbnx build` hasn't created the cache dir yet).
     pub package_dir: PathBuf,
-    /// `<package_dir>/<manifest_override or package_manifest.yaml>`,
+    /// `<package_dir>/<manifest_override, package_manifest.yaml or SKILL.md>`,
     /// kept around mostly so the startup report can name it.
     pub package_manifest_path: PathBuf,
     /// Optional per-deployment manifest selector (`manifest:` in the
@@ -210,8 +210,13 @@ fn resolve_entry(
             return Err("package entry has neither `path` nor `url`".into());
         }
     };
-    let manifest_file = entry.manifest.as_deref().unwrap_or("package_manifest.yaml");
-    let package_manifest_path = package_dir.join(manifest_file);
+    let package_manifest_path =
+        robonix_cli::manifest::detect_manifest_path(&package_dir, entry.manifest.as_deref())
+            .unwrap_or_else(|_| {
+                // Keep the missing path: the launcher reports it.
+                let file = entry.manifest.as_deref();
+                package_dir.join(file.unwrap_or(robonix_cli::manifest::MANIFEST_FILE))
+            });
     Ok(PackageLaunchTarget {
         kind,
         name: entry.name.clone(),
@@ -299,6 +304,28 @@ mod tests {
             "got {}",
             target.package_manifest_path.display()
         );
+    }
+
+    #[test]
+    fn agent_skills_load_from_a_directory_or_a_shared_repository() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let skill = tmp.path().join("skills/plan");
+        std::fs::create_dir_all(&skill).unwrap();
+        std::fs::write(skill.join("SKILL.md"), "---\nname: plan\n---\n").unwrap();
+        std::fs::write(
+            tmp.path().join("robonix_manifest.yaml"),
+            "skill:\n  - {name: local, path: skills/plan}\n  \
+             - {name: repo, path: ., manifest: skills/plan/SKILL.md}\n",
+        )
+        .unwrap();
+        let deployment = Deployment::load(tmp.path()).expect("load");
+        assert_eq!(deployment.skills.len(), 2);
+        for target in &deployment.skills {
+            assert_eq!(
+                target.package_manifest_path.canonicalize().unwrap(),
+                skill.join("SKILL.md").canonicalize().unwrap()
+            );
+        }
     }
 
     #[test]
