@@ -153,6 +153,29 @@ class SpeakerDriver:
                         process.wait(timeout=1)
                 log.info("Speaker playback stopped")
 
+    def abort(self) -> None:
+        """Stop playback immediately, discarding audio still buffered in aplay.
+
+        A cancelled stream (barge-in) must not keep playing pipe/ALSA buffers
+        after the client asked for silence, and must release the speaker
+        promptly for the next stream.
+        """
+        with self._lock:
+            process = self._process
+            self._process = None
+            if process:
+                try:
+                    process.terminate()
+                    process.wait(timeout=1)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait(timeout=1)
+                try:
+                    process.stdin.close()
+                except Exception:
+                    pass
+                log.info("Speaker playback aborted")
+
     @property
     def is_running(self) -> bool:
         """True if aplay subprocess is alive and ready for audio."""

@@ -123,13 +123,25 @@ def speaker_stream(request_iterator, context):
             return std_msgs_pb2.Empty()
         log.info("speaker stream client connected")
         for chunk in request_iterator:
+            # A client cancel (barge-in) leaves already-queued frames flowing
+            # through the iterator; stop feeding aplay and drop its buffer
+            # instead of continuing to play the interrupted utterance.
+            if not context.is_active():
+                break
             if chunk.data:
                 driver.play_chunk(bytes(chunk.data))
     finally:
         try:
             if driver is not None:
-                driver.stop()
-                log.info("speaker stream client disconnected")
+                # A cancelled iterator raises RpcError and jumps straight here,
+                # so the RPC state decides between dropping buffered audio
+                # (cancel) and letting aplay drain what was fully sent.
+                if context.is_active():
+                    driver.stop()
+                    log.info("speaker stream client disconnected")
+                else:
+                    driver.abort()
+                    log.info("speaker stream client cancelled")
         finally:
             _speaker_stream_lock.release()
     return std_msgs_pb2.Empty()
