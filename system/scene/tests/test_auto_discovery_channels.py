@@ -56,3 +56,14 @@ def test_explicit_custom_contract_does_not_require_message_type():
     find.assert_called_once_with(
         contract_id=contract_id, transport=Transport.ROS2, provider_id=""
     )
+
+
+def test_unpinned_cameras_keep_first_provider_and_explicit_id_is_respected():
+    def find(**kwargs):
+        return [SimpleNamespace(provider_id=name) for name in ('front','rear')
+                if not kwargs['provider_id'] or name==kwargs['provider_id']]
+    with patch.object(service.ATLAS,'find_capability',side_effect=find):
+        resolve = service._resolve_one_contract
+        assert resolve(Transport.ROS2,'rgb','robonix/primitive/camera/rgb').provider_id=='front'
+        assert resolve(Transport.ROS2,'rgb','robonix/primitive/camera/rgb',provider_id='rear').provider_id=='rear'
+        assert resolve(Transport.ROS2,'rgb','robonix/primitive/camera/rgb',provider_id='missing') is None

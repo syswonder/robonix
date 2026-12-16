@@ -610,14 +610,19 @@ class _ProviderBase:
 
     # -- Layer 2: provides_mcp decorator -----------------------------------
 
-    def provides_mcp(self, contract_id: str, *, description: str = ""):
+    def provides_mcp(self, contract_id: str, *, description: str = "", aliases: tuple[str, ...] = ()):
         """Register an MCP tool bound to `contract_id`. The MCP-server-
         side tool name is the contract_id's leaf segment — same value
         executor's dispatch derives — so there is no overridable
         `name=`. The natural-language description is taken from the
         wrapped function's docstring unless `description=` is passed
-        explicitly."""
+        explicitly. Aliases declare the same tool and input schema under other
+        contract IDs with the same MCP leaf."""
+        if any(alias.rsplit("/", 1)[-1] != contract_id.rsplit("/", 1)[-1] for alias in aliases):
+            raise ValueError("MCP aliases must have the same tool name")
         self._check_mode("mcp", contract_id)
+        for alias in aliases:
+            self._check_mode("mcp", alias)
         self._ensure_mcp_app()
 
         def decorator(fn):
@@ -631,6 +636,7 @@ class _ProviderBase:
             # else empty (consumer falls back to contract default).
             desc = description.strip() or (fn.__doc__ or "").strip()
             fn._robonix_description = desc  # type: ignore[attr-defined]
+            fn._robonix_mcp_aliases = aliases  # type: ignore[attr-defined]
             self._mcp_handlers.append(fn)
             return fn
 
@@ -1014,13 +1020,14 @@ class _ProviderBase:
                 if input_cls is not None
                 else {"type": "object", "properties": {}, "required": []}
             )
-            self.declare_capability(
-                contract_id=cid,
-                endpoint=endpoint,
-                transport=Transport.MCP,
-                params=McpParams(input_schema_json=schema_json),
-                description=description,
-            )
+            for contract_id in (cid, *getattr(fn, "_robonix_mcp_aliases", ())):
+                self.declare_capability(
+                    contract_id=contract_id,
+                    endpoint=endpoint,
+                    transport=Transport.MCP,
+                    params=McpParams(input_schema_json=schema_json),
+                    description=description,
+                )
 
     def _shutdown_after_driver_response(self) -> None:
         """Stop the provider only after Driver(SHUTDOWN) has replied."""

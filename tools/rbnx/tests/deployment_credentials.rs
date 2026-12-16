@@ -60,3 +60,52 @@ service: [{name: probe, path: .}]
     );
     assert!(root.join("rbnx-build/.rbnx-built").exists());
 }
+
+#[test]
+fn build_expands_manifest_env_before_checking_status() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(
+        root.join("config.yaml"),
+        "robonix_source_path: .\npackage_storage_path: packages\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("robonix_manifest.yaml"),
+        r#"
+name: env-disabled-check
+env:
+  FEATURE_STATE: disabled
+system:
+  scene:
+    status: ${FEATURE_STATE}
+primitive:
+  - name: probe
+    path: probe
+    status: $FEATURE_STATE
+"#,
+    )
+    .unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_rbnx"))
+        .current_dir(root)
+        .env("ROBONIX_HOME", root)
+        .env_remove("FEATURE_STATE")
+        .env("NO_COLOR", "1")
+        .args(["build", "--no-update-check", "-f", "robonix_manifest.yaml"])
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&result.stdout);
+    for entry in ["system scene", "primitive probe"] {
+        assert!(
+            stdout
+                .lines()
+                .any(|line| line.contains(entry) && line.ends_with("disabled")),
+            "{stdout}"
+        );
+    }
+}

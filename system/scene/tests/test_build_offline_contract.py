@@ -90,6 +90,8 @@ class OfflineBuildContractTests(unittest.TestCase):
         (root / "scripts").mkdir(parents=True)
         shutil.copy2(SCENE_ROOT / "scripts" / "build.sh", scene / "scripts")
         (scene / "scene_service").mkdir()
+        # Resolve model paths in this fixture even if PYTHONPATH includes a live Scene.
+        (scene / "scene_service/__init__.py").touch()
         shutil.copy2(SCENE_ROOT / "scene_service/inference_config.py", scene / "scene_service")
         # The production build delegates exact-version Python generation to
         # this helper. These tests mock rbnx itself, so use a lightweight

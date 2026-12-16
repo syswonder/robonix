@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: MulanPSL-2.0
+[contract]
+id = "robonix/service/navigation_outdoor/snapshot"
+version = "1"
+kind = "service"
+idl = "outdoor_execution/srv/Snapshot.srv"
+description = "Read the latest global or local costmap, or the base-frame cloud. No motion."
+llm_callable = false
+
+[mode]
+type = "rpc"
