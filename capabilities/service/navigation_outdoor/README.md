@@ -4,17 +4,17 @@
 
 The outdoor service follows an ordered reference path provided by a caller. It uses `robonix/service/navigation_outdoor`. The indoor navigation namespace and wire types are independent.
 
-| Capability | Type | Operation |
-| --- | --- | --- |
-| `follow_reference` | `outdoor_execution/srv/FollowReference` | Submit a reference path and request ID with optional map identity |
-| `follow_reference/status` | `outdoor_execution/srv/FollowReferenceStatus` | Poll the accepted run for a terminal state |
-| `follow_reference/cancel` | `outdoor_execution/srv/Cancel` | Request cancellation of the accepted run |
-| `status` | `outdoor_execution/srv/Status` | Read a run or the provider's current state |
-| `cancel` | `outdoor_execution/srv/Cancel` | Cancel the identified run |
-| `stop` | `outdoor_execution/srv/Stop` | Stop the execution service |
-| `costmap` | `nav_msgs/msg/OccupancyGrid` | Publish the execution costmap in its declared frame |
-| `snapshot` | `outdoor_execution/srv/Snapshot` | Optional, read-only: `layer` is `global`, `local` or `cloud` |
-| `calibrate_heading` | `outdoor_execution/srv/CalibrateHeading` | Optional operator calibration: `prepare`, token-confirmed `start`, `cancel` |
+| Capability                | Type                                          | Operation                                                                   |
+| ------------------------- | --------------------------------------------- | --------------------------------------------------------------------------- |
+| `follow_reference`        | `outdoor_execution/srv/FollowReference`       | Submit a reference path and request ID with optional map identity           |
+| `follow_reference/status` | `outdoor_execution/srv/FollowReferenceStatus` | Poll the accepted run for a terminal state                                  |
+| `follow_reference/cancel` | `outdoor_execution/srv/Cancel`                | Request cancellation of the accepted run                                    |
+| `status`                  | `outdoor_execution/srv/Status`                | Read a run or the provider's current state                                  |
+| `cancel`                  | `outdoor_execution/srv/Cancel`                | Cancel the identified run                                                   |
+| `stop`                    | `outdoor_execution/srv/Stop`                  | Stop the execution service                                                  |
+| `costmap`                 | `nav_msgs/msg/OccupancyGrid`                  | Publish the execution costmap in its declared frame                         |
+| `snapshot`                | `outdoor_execution/srv/Snapshot`              | Optional, read-only: `layer` is `global`, `local` or `cloud`                |
+| `calibrate_heading`       | `outdoor_execution/srv/CalibrateHeading`      | Optional operator calibration: `prepare`, token-confirmed `start`, `cancel` |
 
 The two optional RPCs are gRPC only and return `ok`, `detail` and `result_json`. Grid snapshots include frame, origin, dimensions, resolution, age, map transform and a PNG data URI. Cloud snapshots include `frame_id`, `count` and `points_b64` (little-endian float32 XYZ in `base_link`). An unavailable snapshot affects only its own layer. Heading requests use `request_json`; never start on a preparation call.
 

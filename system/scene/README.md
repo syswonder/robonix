@@ -4,23 +4,13 @@ Robonix system service that maintains the **current best estimate** of what's in
 
 Scene maintains current environment state from observations. Memory services handle long-term recall; hardware services control the robot. Scene does not send robot commands.
 
-The native annotation profile uses `OUTDOOR_SERVICE_PYTHON` for build and runtime
-when supplied by an outdoor deployment; otherwise it creates its own annotation venv.
+The native annotation profile uses `OUTDOOR_SERVICE_PYTHON` for build and runtime when supplied by an outdoor deployment; otherwise it creates its own annotation venv.
 
-For outdoor deployments, Scene loads the most recently saved sampled map at startup,
-using each map’s `updated` timestamp. Saved maps without recordings are fallbacks.
-It retries while providers start and stops selecting automatically after a successful
-load or a manual map selection; an active indoor selection is preserved.
+For outdoor deployments, Scene loads the most recently saved sampled map at startup, using each map’s `updated` timestamp. Saved maps without recordings are fallbacks. It retries while providers start and stops selecting automatically after a successful load or a manual map selection; an active indoor selection is preserved.
 
-Outdoor details show raw IMU yaw, the fused map heading, and the bearing from
-the current position to the executor's next tracking waypoint. Map angles use
-east 0° and north 90°; raw yaw uses the IMU frame. Waypoint bearings appear only
-during an active task with a fresh pose in the loaded map.
+Outdoor details show raw IMU yaw, the fused map heading, and the bearing from the current position to the executor's next tracking waypoint. Map angles use east 0° and north 90°; raw yaw uses the IMU frame. Waypoint bearings appear only during an active task with a fresh pose in the loaded map.
 
-Outdoor tabs share the top status bar. A collapsible map overlay shows navigation
-activity, path blockage, the first blocked point, path update causes and counts,
-heading error, waypoint distance, route deviation, and time waiting for a path.
-Stale data and stairs sections with obstacle avoidance disabled are labelled.
+Outdoor tabs share the top status bar. A collapsible map overlay shows navigation activity, path blockage, the first blocked point, path update causes and counts, heading error, waypoint distance, route deviation, and time waiting for a path. Stale data and stairs sections with obstacle avoidance disabled are labelled.
 
 ## What's inside
 
@@ -634,7 +624,6 @@ The cam panel shows the same RGB + depth frames the perception pipeline consumes
 - **No direct motion control.** `goal_near` returns an approach pose; navigation is performed by `robonix/service/navigation/navigate`.
 - **No browser-side URDF renderer.** The 3D view uses Soma's navigation footprint rather than loading deployment mesh assets into the generic Scene container.
 
-
 ## Outdoor route maps
 
 `/outdoor` shares the Scene host and port with the indoor viewer. The upper-left Indoor/Outdoor tabs change pages and library filters; loading a map remains explicit. Configure `map_providers.indoor` and `map_providers.outdoor` with the exact Atlas provider IDs of running services. Maps must have unique IDs across those providers; ambiguous ownership is rejected before modifying annotations.
@@ -649,58 +638,29 @@ Temporary start and goal markers and route previews appear only in **Plan**. Swi
 
 For native ROS manual annotation without perception models, build with `bash scripts/build_annotate.sh` and select `package_manifest.annotate-native.yaml` in the deployment. Set `ROS_SETUP` for a nonstandard ROS installation. Keep `rbnx-build/data` persistent. The default web host is loopback; use SSH forwarding for access from a laptop. This profile uses `web_viewer: off` and the outdoor SVG page; the existing indoor Rerun deployment remains available.
 
-
 Camera and Logs are shared by the Indoor and Outdoor tabs. Their links preserve `map_type` across navigation and editor frames; Outdoor hides the indoor 3D/2D viewer links. Switching pages never loads a map.
 
 ### Outdoor reference execution
 
-Set `outdoor_navigation.provider_id` to the Atlas ID of the navigation service.
-Scene uses the central `navigation_outdoor` contracts. It needs no provider
-Python package, scripts or private HTTP server. `execution_enabled` defaults
-to false. `run_dir` holds idempotency records and diagnostics. Configure
-`policy.fixed_arrival_m` and `policy.float_arrival_m` for the deployment.
-If Scene manages the localization reference, set `localization_config_path`
-and `localization_provider_id` to the deployment's Driver config and ID.
+Set `outdoor_navigation.provider_id` to the Atlas ID of the navigation service. Scene uses the central `navigation_outdoor` contracts. It needs no provider Python package, scripts or private HTTP server. `execution_enabled` defaults to false. `run_dir` holds idempotency records and diagnostics. Configure `policy.fixed_arrival_m` and `policy.float_arrival_m` for the deployment. If Scene manages the localization reference, set `localization_config_path` and `localization_provider_id` to the deployment's Driver config and ID.
 
-New recorded maps follow confirmed road edges with ordered gait intervals; start and
-goal snap within 2 m of a measured road. Loading a map rebinds localization
-through its existing Driver using the saved origin, map ID and content version.
-Execution is blocked until the live reference matches. Execution
-replans from the fresh localized robot position, forwards the complete reference and
-its same-route gait intervals, and displays readiness, task and gait feedback. A map
-identity change invalidates previews. Cancellation remains pending until the navigation
-service reports a terminal state.
+New recorded maps follow confirmed road edges with ordered gait intervals; start and goal snap within 2 m of a measured road. Loading a map rebinds localization through its existing Driver using the saved origin, map ID and content version. Execution is blocked until the live reference matches. Execution replans from the fresh localized robot position, forwards the complete reference and its same-route gait intervals, and displays readiness, task and gait feedback. A map identity change invalidates previews. Cancellation remains pending until the navigation service reports a terminal state.
 
-`chassis_provider_id` selects an optional operator interface. A control is
-shown only for fresh supported actions with a matching registered capability:
-`chassis/set_gait`, `chassis/set_mode` or `quadruped/posture`. The provider
-confirms the result. Navigation and heading calibration exclude manual control.
-Without a chassis provider, no manual controls appear. Heading calibration
-also requires the optional navigation `calibrate_heading` capability.
+`chassis_provider_id` selects an optional operator interface. A control is shown only for fresh supported actions with a matching registered capability: `chassis/set_gait`, `chassis/set_mode` or `quadruped/posture`. The provider confirms the result. Navigation and heading calibration exclude manual control. Without a chassis provider, no manual controls appear. Heading calibration also requires the optional navigation `calibrate_heading` capability.
 
-The navigation service stops before gait changes and waits for fresh confirmation;
-timeouts appear as failed tasks in Scene. Stairs segments pause local avoidance
-under the deployment policy, then restore it on flat sections. Capture and resume
-are refused during active navigation. These integrations require field validation.
-
+The navigation service stops before gait changes and waits for fresh confirmation; timeouts appear as failed tasks in Scene. Stairs segments pause local avoidance under the deployment policy, then restore it on flat sections. Capture and resume are refused during active navigation. These integrations require field validation.
 
 ### Outdoor localization and costmaps
 
-The outdoor page shows IMU sample and attitude ages, serial status, localization and heading sources,
-and up to 20 recent interruption or recovery events. The localization service holds these events in
-memory. A resumed input stream does not establish heading accuracy or change navigation readiness.
+The outdoor page shows IMU sample and attitude ages, serial status, localization and heading sources, and up to 20 recent interruption or recovery events. The localization service holds these events in memory. A resumed input stream does not establish heading accuracy or change navigation readiness.
 
-The costmap tab overlays the global and local costmaps in `map` coordinates and polls global/local layers at most 2/5 times per second
-while open. Scene marks data older than three seconds as stale and omits overlays that need a stale
-transform. The navigation service exports `robonix/service/navigation_outdoor/costmap`. Scene reads
-the optional `navigation_outdoor/snapshot` capability for both layers and for the lidar cloud.
+The costmap tab overlays the global and local costmaps in `map` coordinates and polls global/local layers at most 2/5 times per second while open. Scene marks data older than three seconds as stale and omits overlays that need a stale transform. The navigation service exports `robonix/service/navigation_outdoor/costmap`. Scene reads the optional `navigation_outdoor/snapshot` capability for both layers and for the lidar cloud.
 
 Outdoor Details shows live IMU yaw, RTK solution and receiver accuracy, fused 2σ uncertainty, and X/Y in the loaded map frame. Stale or unavailable measurements appear as unknown. The map library can rename a map for display without changing its ID, version, or localization reference. Outdoor maps are saved from the capture/merge page.
 
 ### Outdoor regression checks
 
-From the repository root, run the Scene checks with the Python test dependencies
-installed. Node.js 22 runs the map interaction and polling tests without hardware.
+From the repository root, run the Scene checks with the Python test dependencies installed. Node.js 22 runs the map interaction and polling tests without hardware.
 
 ```sh
 python3 -m pytest -q system/scene/tests/test_outdoor.py system/scene/tests/test_outdoor_navigation.py system/scene/tests/test_satellite.py system/scene/tests/test_web_live_views.py
