@@ -968,6 +968,9 @@ jobs:
           echo "sim atlas: ${sim_atlas_host}:${ATLAS_PORT}"
           echo "sim zenoh router: tcp/${zenoh_router_host}:7447"
 
+      - name: Build Client Gateway in the simulator
+        run: bash examples/webots/scripts/client_gateway/prepare.sh
+
       - name: Start deterministic VLM planner
         working-directory: examples/webots
         run: |

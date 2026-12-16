@@ -12,7 +12,7 @@ NO_PROXY_VALUE="$(append_no_proxy_hosts "${NO_PROXY:-localhost,127.0.0.1}" "${AT
 if [[ ! -f "$PKG/rbnx-build/webots-runtime.ready" ||
       ! -x "$PKG/rbnx-build/webots-venv/bin/python" ||
       ! -f "$PKG/rbnx-build/codegen/ros2_idl/install/setup.bash" ]]; then
-    bash "$ROOT/examples/webots/scripts/client_gateway/build.sh"
+    bash "$ROOT/examples/webots/scripts/client_gateway/prepare.sh"
 fi
 exec docker exec \
     -e ROBONIX_ATLAS="$ATLAS" \
