@@ -96,6 +96,7 @@ if [[ "$TARGET" == "jetson-native" ]]; then
     export PATH="$(dirname "$SCENE_NATIVE_PYTHON"):$PATH"
     export RBNX_CODEGEN_PYTHON="$SCENE_NATIVE_PYTHON"
     PIP_IDX="${PIP_INDEX_URL:-https://pypi.tuna.tsinghua.edu.cn/simple}"
+    "$SCENE_NATIVE_PYTHON" -m pip install --no-deps --index-url "$PIP_IDX" -e "$REPO_ROOT/pylib/robonix-api"
     for req in scene-base scene-perception-native; do
         "$SCENE_NATIVE_PYTHON" -m pip install -r "docker/requirements/${req}.txt" --index-url "$PIP_IDX"
     done
