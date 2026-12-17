@@ -701,6 +701,9 @@ fn turn_error_to_status(error: &anyhow::Error) -> Status {
         }
     }
     let detail = format!("{error:#}").to_ascii_lowercase();
+    if detail.contains("truncated json response") || detail.contains("vlm stream chunk error") {
+        return Status::unavailable("VLM response incomplete");
+    }
     if let Some((_, rest)) = detail.split_once("no response within ")
         && let Some((seconds, _)) = rest.split_once('s')
         && seconds.len() <= 12
@@ -948,6 +951,24 @@ mod tests {
             .expect_err("expected status");
         assert_eq!(status.code(), tonic::Code::DeadlineExceeded);
         assert!(status.message().contains("no response within 30.0s"));
+    }
+
+    fn assert_incomplete_response(error: anyhow::Error) {
+        let status = super::turn_error_to_status(&error);
+        assert_eq!(status.code(), tonic::Code::Unavailable);
+        assert_eq!(status.message(), "VLM response incomplete");
+    }
+
+    #[test]
+    fn turn_error_to_status_reports_truncated_json() {
+        let error = anyhow::anyhow!("truncated JSON response").context("after 2 retries");
+        assert_incomplete_response(error);
+    }
+
+    #[test]
+    fn turn_error_to_status_reports_interrupted_stream() {
+        let error = anyhow::anyhow!("VLM stream chunk error: private connection details");
+        assert_incomplete_response(error);
     }
 
     #[test]
