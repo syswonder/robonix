@@ -1,0 +1,11 @@
+manifestVersion: 1
+package:
+  name: robonix.primitive.unitree.a2.chassis
+  version: 0.1.0
+  description: Read-only Unitree A2 SDK2 state monitor scaffold
+  license: Apache-2.0 AND BSD-3-Clause
+  tags: [primitive, chassis, unitree, a2, quadruped, sdk2]
+build: bash scripts/build.sh
+start: bash scripts/start_readonly.sh ${A2_NETWORK_INTERFACE}
+capabilities:
+  - name: robonix/primitive/chassis/state_readonly

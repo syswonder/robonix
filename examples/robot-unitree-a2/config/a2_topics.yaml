@@ -1,0 +1,6 @@
+# Provisional values from Unitree's SDK2 A2 state example. Confirm on hardware.
+state_dds_topic: rt/lf/sportmodestate
+state_type: unitree_go::msg::dds_::SportModeState_
+# Not configured until the external navigation service is delivered.
+nav_cmd_topic: ""
+ros_domain_id: null

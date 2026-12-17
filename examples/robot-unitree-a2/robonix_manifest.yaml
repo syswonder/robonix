@@ -1,0 +1,12 @@
+manifestVersion: 1
+name: robonix-unitree-a2-bootstrap
+catalog:
+  name: robonix.robot.unitree.a2
+  version: 0.1.0
+  description: Initial local Robonix deployment scaffold for Unitree A2.
+  license: Apache-2.0 AND BSD-3-Clause
+  tags: [robot, unitree, a2, quadruped, sdk2]
+env:
+  ROBONIX_DEPLOY_DIR: /data/robonix-new/robonix/examples/robot-unitree-a2
+system: {}
+primitive: []

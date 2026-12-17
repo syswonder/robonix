@@ -1,0 +1,8 @@
+manifestVersion: 1
+package:
+  name: robonix.primitive.unitree.a2.description
+  version: 0.1.0
+  description: Unitree A2 URDF and meshes sourced from Unitree ROS repository
+  license: BSD-3-Clause
+  tags: [primitive, unitree, a2, description, urdf, ros2]
+capabilities: []
