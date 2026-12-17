@@ -257,6 +257,9 @@ fn max_tool_rounds() -> usize {
         .unwrap_or(64)
 }
 
+/// Times one planning step starts over after the model connection drops mid-reply.
+const MAX_CONNECTION_RETRIES: usize = 3;
+
 fn vlm_idle_timeout() -> Duration {
     configured_vlm_idle_timeout(
         std::env::var("ROBONIX_PILOT_VLM_IDLE_TIMEOUT_SECS")
@@ -1346,7 +1349,8 @@ async fn collect_vlm_text(vlm: &VlmClient, messages: &[Message]) -> Option<VlmTe
             // reasoning into the summary.
             VlmStreamItem::ReasoningDelta(_)
             | VlmStreamItem::ToolCall(_)
-            | VlmStreamItem::Finish => {}
+            | VlmStreamItem::Finish
+            | VlmStreamItem::CutOff => {}
         }
     }
     Some(VlmTextCompletion { text, usage })
@@ -1635,6 +1639,7 @@ pub async fn run_turn(
     // replan without limit; this bounds every path by the same cap.
     let mut requests = 0usize;
     let mut output_retries = 0usize;
+    let mut connection_retries = 0usize;
     let mut reply_shape = ReplyShape::RtdlEnvelope;
 
     'supervisor: loop {
@@ -1862,24 +1867,26 @@ pub async fn run_turn(
             round,
         );
         let mut streamed_task: Option<(Option<String>, Option<String>)> = None;
-        // Opening cannot dispatch RTDL nodes, so one retry is safe here.
-        let mut open_retried = false;
+        // Opening cannot dispatch RTDL nodes, so retries are safe here.
+        let mut open_retries = 0usize;
         let mut stream = loop {
-            match vlm
-                .chat_stream(
+            let opened = tokio::select! {
+                biased;
+                _ = term_signal.changed() => return_interrupted!(&forest.trees),
+                opened = vlm.chat_stream(
                     &messages,
                     &[],
                     Some(vlm.prompt_cache_key()),
                     reply_shape,
                     "plan",
                     Some(vlm_idle_timeout()),
-                )
-                .await
-            {
+                ) => opened,
+            };
+            match opened {
                 Ok(stream) => break stream,
-                Err(error) if !open_retried => {
-                    warn!("[pilot/vlm] opening stream failed; retrying once: {error:#}");
-                    open_retried = true;
+                Err(error) if open_retries < 2 => {
+                    open_retries += 1;
+                    warn!("[pilot/vlm] opening stream failed; retry {open_retries}/2: {error:#}");
                 }
                 Err(error) => return Err(error),
             }
@@ -1899,6 +1906,8 @@ pub async fn run_turn(
         let mut stream_error: Option<anyhow::Error> = None;
         let mut execution_failed = false;
         let mut invalid_output = false;
+        let mut connection_lost = false;
+        let mut cut_off = false;
         let mut reasoning_bytes = 0_usize;
         let idle = tokio::time::sleep(vlm_idle_timeout());
         tokio::pin!(idle);
@@ -1935,7 +1944,7 @@ pub async fn run_turn(
                         Err(error) => { live.transport_failed = true; stream_error = Some(error); break; }
                     }
                 }
-                () = &mut idle => { stream.mark_timed_out(); stream_error = Some(anyhow::anyhow!("VLM stream idle timeout")); break; }
+                () = &mut idle => { stream.mark_timed_out(); connection_lost = true; stream_error = Some(anyhow::anyhow!("VLM stream idle timeout")); break; }
                 item = stream.next() => {
                     idle.as_mut().reset(tokio::time::Instant::now() + vlm_idle_timeout());
                     match item {
@@ -1987,8 +1996,9 @@ pub async fn run_turn(
                             "[pilot/prompt] {}",
                             usage_totals.record(round, cache_epoch, &usage)
                         ),
-                        Some(Ok(_)) => {},
-                        Some(Err(error)) => { live.transport_failed = true; stream_error = Some(error); break; }
+                        Some(Ok(VlmStreamItem::CutOff)) => cut_off = true,
+                        Some(Ok(VlmStreamItem::Finish)) => {},
+                        Some(Err(error)) => { connection_lost = true; stream_error = Some(error); break; }
                         None => break,
                     }
                 }
@@ -2032,7 +2042,10 @@ pub async fn run_turn(
                 return Err(error);
             }
             debug!("[pilot/rtdl/raw] raw_content={}", parser.text());
-            let parsed = parser.finish().inspect_err(|_| invalid_output = true)?;
+            let parsed = parser.finish().inspect_err(|_| {
+                connection_lost = cut_off;
+                invalid_output = !cut_off;
+            })?;
             if let Some(op) = &parsed.1
                 && let Some(problem) = meta_op_problem(op, &forest.trees, &forest.kill_pending)
             {
@@ -2050,12 +2063,35 @@ pub async fn run_turn(
             Ok(parsed) => parsed,
             Err(error) => {
                 let cleanup = live.cancel(executor).await;
-                let retry = invalid_output
-                    && cleanup.is_ok()
-                    && (live.plan.plan_id.is_empty() || (live.complete && !live.transport_failed))
-                    && output_retries < 2
+                let dispatched = !live.plan.plan_id.is_empty();
+                let replan_safe = cleanup.is_ok()
+                    && (!dispatched || (live.complete && !live.transport_failed))
                     && requests < max_rounds;
+                let retry = invalid_output && replan_safe && output_retries < 2;
                 publish_stream(live, forest, history, tx, &session_id).await;
+                if connection_lost && replan_safe && connection_retries < MAX_CONNECTION_RETRIES {
+                    let delay = crate::vlm::backoff(connection_retries);
+                    connection_retries += 1;
+                    warn!(
+                        "[pilot/vlm] reply interrupted; retry {connection_retries}/{MAX_CONNECTION_RETRIES} in {:.1}s: {error:#}",
+                        delay.as_secs_f64()
+                    );
+                    if dispatched {
+                        history.push(Message::user(
+                            "The model connection dropped before your reply finished. \
+                             This attempt's plan has ended; completed actions were not undone. \
+                             Use the recorded execution results and current state to replan \
+                             the remaining work.",
+                        ));
+                    }
+                    tokio::select! {
+                        biased;
+                        _ = term_signal.changed() => return_interrupted!(&forest.trees),
+                        () = tokio::time::sleep(delay) => {}
+                    }
+                    should_plan = true;
+                    continue 'supervisor;
+                }
                 if retry {
                     output_retries += 1;
                     if parser.text().trim().is_empty() {
@@ -2067,7 +2103,10 @@ pub async fn run_turn(
                          Use the recorded execution results and current state to replan \
                          the remaining work in valid RTDL."
                     )));
-                    warn!("[pilot/rtdl] output correction {output_retries}/2: {error:#}");
+                    let reply_start: String = parser.text().chars().take(120).collect();
+                    warn!(
+                        "[pilot/rtdl] output correction {output_retries}/2: {error:#}; reply starts with {reply_start:?}"
+                    );
                     should_plan = true;
                     continue 'supervisor;
                 }
@@ -2083,6 +2122,7 @@ pub async fn run_turn(
             }
         };
         output_retries = 0;
+        connection_retries = 0;
         reply_shape = ReplyShape::RtdlEnvelope;
         if live.plan.nodes.is_empty()
             && forest.revision.load(Ordering::Acquire) != planning_revision
@@ -3728,9 +3768,11 @@ mod tests {
     /// the task. `in_flight` is a read already running in an earlier tree, which
     /// finishes while the first reply streams. Returns the model requests, the
     /// arguments Executor received, and the events the client saw.
+    /// `drop_first` closes the first model connection instead of holding it open.
     async fn turn_against_fakes(
         first_reply: &'static str,
         in_flight: Option<&str>,
+        drop_first: bool,
     ) -> (Vec<String>, Vec<String>, Vec<super::PilotEvent>) {
         use crate::channel::test_support::{declare_executor, executor_conn, executor_registry};
         use crate::pb::executor::{SystemExecutorControlPlan, SystemExecutorExecuteStream};
@@ -3827,7 +3869,10 @@ mod tests {
                     let event = format!("data: {}\n\n", json!({"choices":[{"delta":{"content":content}}]}));
                     socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n").await.unwrap();
                     socket.write_all(format!("{:x}\r\n{}\r\n",event.len(),event).as_bytes()).await.unwrap();
-                    if index == 0 { std::future::pending::<()>().await; }
+                    if index == 0 {
+                        if drop_first { return; }
+                        std::future::pending::<()>().await;
+                    }
                     let end = "data: [DONE]\n\n";
                     socket.write_all(format!("{:x}\r\n{}\r\n0\r\n\r\n",end.len(),end).as_bytes()).await.unwrap();
                 });
@@ -3904,6 +3949,7 @@ mod tests {
         let (requests, calls, events) = turn_against_fakes(
             r#"{"content":"","rtdl_description":"recover file access","message_updates":[],"rtdl_parent_task_id":"T1","task_updates":[],"rtdl":{"op":"sequence","description":"recover file access","children":[{"op":"do","cap":"executor.builtin_read_file","args":{"path":"completed"}},{"op":"do","cap":"executor.builtin_read_file","args":{"path":"missing"}}"#,
             None,
+            false,
         )
         .await;
         assert!(requests[1].contains("No such file or directory"));
@@ -3930,10 +3976,29 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_dropped_model_connection_replans_from_recorded_results() {
+        let (requests, calls, _) = turn_against_fakes(
+            r#"{"content":"","rtdl_description":"read one","message_updates":[],"rtdl_parent_task_id":"T1","task_updates":[],"rtdl":{"op":"sequence","description":"read one","children":[{"op":"do","cap":"executor.builtin_read_file","args":{"path":"first"}},"#,
+            None,
+            true,
+        )
+        .await;
+        assert_eq!(
+            calls.len(),
+            1,
+            "the completed call must not be redispatched"
+        );
+        assert!(requests[1].contains("model connection dropped"));
+        assert!(requests[1].contains("completed action"));
+        assert!(!requests[1].contains("rejected your RTDL"));
+    }
+
+    #[tokio::test]
     async fn repeating_a_call_in_flight_is_corrected_without_ending_the_turn() {
         let (requests, calls, _) = turn_against_fakes(
             r#"{"content":"","rtdl_description":"read both","message_updates":[],"rtdl_parent_task_id":"T1","task_updates":[],"rtdl":{"op":"sequence","description":"read both","children":[{"op":"do","cap":"executor.builtin_read_file","args":{"path":"new"}},{"op":"do","cap":"executor.builtin_read_file","args":{"path":"busy"}}"#,
             Some("busy"),
+            false,
         )
         .await;
         assert_eq!(calls.len(), 1, "the repeated call must not be dispatched");

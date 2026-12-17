@@ -99,8 +99,23 @@ fn open_retry_delay(
     let server_seconds = retry_after
         .and_then(|value| value.trim().parse::<u64>().ok())
         .map(|seconds| seconds.clamp(1, 10));
-    let seconds = server_seconds.unwrap_or_else(|| 1_u64 << retry_index.min(3));
-    Some(Duration::from_secs(seconds))
+    Some(server_seconds.map_or_else(|| backoff(retry_index), Duration::from_secs))
+}
+
+/// Wait before retry `retry_index`: 1, 2, 4, then 8 seconds.
+pub(crate) fn backoff(retry_index: usize) -> Duration {
+    Duration::from_secs(1 << retry_index.min(3))
+}
+
+/// HTTP client for a link that can stall: a dead connection must fail early
+/// enough to retry on a new one before the request's own time limit.
+fn http_client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(10))
+        .http2_keep_alive_interval(Duration::from_secs(5))
+        .http2_keep_alive_timeout(Duration::from_secs(10))
+        .build()
+        .expect("build the VLM HTTP client")
 }
 
 /// One message in an OpenAI Chat Completions conversation.
@@ -261,6 +276,8 @@ pub enum VlmStreamItem {
     /// not surfaced to consumers yet — add a field here when the planner or
     /// downstream PilotEvent grows a use for it.
     Finish,
+    /// The connection ended without a finish marker, so the reply may be partial.
+    CutOff,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -596,7 +613,7 @@ fn response_format_for(shape: ReplyShape) -> Option<ResponseFormat> {
 impl VlmClient {
     pub fn new(cfg: &VlmConfig) -> Self {
         Self {
-            inner: reqwest::Client::new(),
+            inner: http_client(),
             api_base: cfg.upstream.trim_end_matches('/').to_string(),
             api_key: cfg.api_key.clone(),
             model: cfg.model.clone(),
@@ -781,7 +798,21 @@ impl VlmClient {
                     Ok(response) => response,
                     Err(error) => {
                         call.finish(Status::TransportError, None);
-                        return Err(error).context("open VLM chat stream");
+                        if retry_index >= MAX_OPEN_RETRIES || error.is_builder() {
+                            return Err(error).context("open VLM chat stream");
+                        }
+                        let delay = backoff(retry_index);
+                        robonix_scribe::warn!(
+                            "[pilot/vlm] open stream failed; retry {}/{} in {:.1}s: {:#}",
+                            retry_index + 1,
+                            MAX_OPEN_RETRIES,
+                            delay.as_secs_f64(),
+                            anyhow::Error::from(error)
+                        );
+                        tokio::time::sleep(delay).await;
+                        retry_index += 1;
+                        call.retry();
+                        continue;
                     }
                 };
                 let status = response.status();
@@ -1011,7 +1042,12 @@ impl VlmClient {
                     return;
                 }
             }
-            let _ = tx.send(Ok(VlmStreamItem::Finish)).await;
+            let end = if complete {
+                VlmStreamItem::Finish
+            } else {
+                VlmStreamItem::CutOff
+            };
+            let _ = tx.send(Ok(end)).await;
         });
 
         Ok(VlmStream {
@@ -1450,7 +1486,7 @@ mod tests {
         .await;
         assert_eq!(items.len(), 2);
         assert!(matches!(&items[0], Ok(VlmStreamItem::TextDelta(value)) if value == "中文")); // i18n-ok: multibyte UTF-8 test fixture
-        assert!(matches!(&items[1], Ok(VlmStreamItem::Finish)));
+        assert!(matches!(&items[1], Ok(VlmStreamItem::CutOff)));
     }
 
     /// Answer one request with a canned HTTP reply, holding the socket open
@@ -1570,7 +1606,8 @@ mod tests {
         let cut = "data: {\"choices\":[{\"delta\":{\"content\":\"h\"}}]}\n\n";
         let (base, server) = canned(chat_response("200 OK", cut), false).await;
         let stream = open(&base, dir, "cut", None).await.unwrap();
-        let _: Vec<_> = stream.collect().await;
+        let items: Vec<_> = stream.collect().await;
+        assert!(matches!(items.last(), Some(Ok(VlmStreamItem::CutOff))));
         server.await.unwrap();
         let [record] = records(dir, "cut", true).await.try_into().unwrap();
         assert_eq!(
@@ -1635,6 +1672,31 @@ mod tests {
         let _: Vec<_> = stream.collect().await;
         server.await.unwrap();
         let [record] = records(dir, "fallback", true).await.try_into().unwrap();
+        assert_eq!(
+            (record["status"].as_str(), record["attempts"].as_u64()),
+            (Some("ok"), Some(2))
+        );
+
+        // The first connection closes before any response; the next one answers.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let reply = chat_response("200 OK", &complete);
+        let server = tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            drop(listener.accept().await.unwrap());
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            let mut buf = [0; 4096];
+            while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+                let count = socket.read(&mut buf).await.unwrap();
+                request.extend_from_slice(&buf[..count]);
+            }
+            socket.write_all(&reply).await.unwrap();
+        });
+        let stream = open(&base, dir, "reconnect", None).await.unwrap();
+        let _: Vec<_> = stream.collect().await;
+        server.await.unwrap();
+        let [record] = records(dir, "reconnect", true).await.try_into().unwrap();
         assert_eq!(
             (record["status"].as_str(), record["attempts"].as_u64()),
             (Some("ok"), Some(2))
