@@ -83,14 +83,17 @@ is about to record. `accepted=false` in the reply ("nothing was playing") is
 a normal answer, and a failed cancel is logged without aborting the turn —
 the user's speech matters more than the cancel.
 
-Every wake — idle or steer — then speaks `handsfree_ack_text` (default
-`我在`) before opening the new voice turn. The acknowledgement tells the
-user the robot noticed them even while a long-running turn is still
-thinking, and its playback gives the wake listener's exclusive microphone
-stream time to release before capture opens the microphone again. Opening the
-microphone retries briefly while the previous stream is still releasing it
-(`RESOURCE_EXHAUSTED`), so the wake listener reconnects without a listening
-gap after a capture ends.
+Once the user finishes speaking the command and ASR emits its final
+transcript, hands-free speaks a random non-blank phrase from
+`handsfree_ack_text` (default `我在`, `我想想`, `等我想一下`; a single string
+is accepted too) while the turn is reasoning in the background. The
+acknowledgement tells the user the command was heard even when thinking takes
+a while, and it goes through the same speak broker as the reply so the reply
+queues behind it. The default phrases match the speech service's
+`tts_warm_phrases` so they play from the TTS cache warmed at boot instead of
+waiting for synthesis. Opening the microphone retries briefly while the
+previous stream is still releasing it (`RESOURCE_EXHAUSTED`), so the wake
+listener reconnects without a listening gap after a capture ends.
 
 Two limits of that gesture, both properties of the broker rather than of the
 wake path:

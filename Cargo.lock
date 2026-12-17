@@ -3426,6 +3426,7 @@ dependencies = [
  "futures",
  "prost",
  "protoc-bin-vendored",
+ "rand 0.9.4",
  "rmcp",
  "robonix-atlas",
  "robonix-chronos-clock",

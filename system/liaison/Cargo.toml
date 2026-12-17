@@ -25,6 +25,7 @@ path = "examples/mock_audio.rs"
 robonix-chronos-clock.workspace = true
 tokio.workspace = true
 tokio-stream = "0.1"
+rand.workspace = true
 tonic.workspace = true
 tonic-prost.workspace = true
 prost.workspace = true

@@ -4,6 +4,7 @@
 // identifies the speaker, and Liaison only connects those capabilities.
 
 use anyhow::{Context, Result, anyhow};
+use rand::Rng;
 use robonix_atlas::client::AtlasClient;
 use robonix_scribe::{info, warn};
 use serde::Deserialize;
@@ -22,14 +23,54 @@ use crate::pb::liaison::{GetHandsfreeStatusResponse, StartVoiceSessionRequest, V
 use crate::pb::speech::ServiceSpeechWakeWord;
 use crate::voice::{self, KIND_ASR_FINAL};
 
+/// Default acknowledgement phrases spoken after the user finishes a command.
+///
+/// Kept in sync with the speech service's `tts_warm_phrases` default so the
+/// phrases are synthesized once at boot and played from cache immediately.
+fn default_ack_text() -> Vec<String> {
+    vec![
+        "\u{6211}\u{5728}".to_string(),
+        "\u{6211}\u{60f3}\u{60f3}".to_string(),
+        "\u{7b49}\u{6211}\u{60f3}\u{4e00}\u{4e0b}".to_string(),
+    ]
+}
+
+/// Accept either a single acknowledgement string or a list of phrases.
+fn deserialize_ack_phrases<'de, D>(deserializer: D) -> std::result::Result<Vec<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    use serde::de::Error as _;
+
+    match serde_json::Value::deserialize(deserializer)? {
+        serde_json::Value::String(text) => Ok(vec![text]),
+        serde_json::Value::Array(items) => items
+            .into_iter()
+            .map(|item| match item {
+                serde_json::Value::String(text) => Ok(text),
+                _ => Err(D::Error::custom("acknowledgement phrases must be strings")),
+            })
+            .collect(),
+        _ => Err(D::Error::custom(
+            "handsfree_ack_text must be a string or a list of strings",
+        )),
+    }
+}
+
 /// Wake-word configuration and the session used for the next captured turn.
 #[derive(Clone, Deserialize)]
 #[serde(default)]
 pub struct HandsfreeConfig {
     /// Start listening at boot when the deployment permits anonymous voice.
     pub handsfree_enabled: bool,
-    /// Spoken after a wake word and before opening a new turn.
-    pub handsfree_ack_text: String,
+    /// Phrases spoken once the user's utterance is transcribed and before the
+    /// assistant's reply; one is chosen at random for each turn. A single
+    /// string is accepted too.
+    #[serde(
+        default = "default_ack_text",
+        deserialize_with = "deserialize_ack_phrases"
+    )]
+    pub handsfree_ack_text: Vec<String>,
     /// Audio primitive selected for wake-word input and voice capture.
     pub handsfree_mic_provider_id: String,
     /// Speech service used for recognition and synthesis.
@@ -54,7 +95,7 @@ impl Default for HandsfreeConfig {
     fn default() -> Self {
         Self {
             handsfree_enabled: false,
-            handsfree_ack_text: "\u{6211}\u{5728}".to_string(),
+            handsfree_ack_text: default_ack_text(),
             handsfree_mic_provider_id: String::new(),
             handsfree_speech_provider_id: "speech".to_string(),
             handsfree_voiceprint_provider_id: "voiceprint".to_string(),
@@ -114,6 +155,21 @@ impl HandsfreeConfig {
             Some(owner) => format!("{}-{owner}", self.handsfree_session_id),
             None => self.handsfree_session_id.clone(),
         }
+    }
+
+    /// Pick one non-blank acknowledgement phrase for this turn.
+    fn ack_phrase(&self) -> Option<&str> {
+        let phrases: Vec<&str> = self
+            .handsfree_ack_text
+            .iter()
+            .map(|phrase| phrase.trim())
+            .filter(|phrase| !phrase.is_empty())
+            .collect();
+        if phrases.is_empty() {
+            return None;
+        }
+        let index = rand::rng().random_range(0..phrases.len());
+        Some(phrases[index])
     }
 }
 
@@ -432,27 +488,6 @@ impl HandsfreeController {
         // happens here — before the new recording starts — and not later in
         // the turn, where the mic would pick up the robot still talking.
         silence_robot_on_steer(is_steer, &self.atlas, &config.handsfree_speech_provider_id).await;
-        let ack = config.handsfree_ack_text.trim();
-        // Acknowledge every wake, including a steer wake, before opening the
-        // new turn: the user needs to hear that the robot noticed them even
-        // while it is busy with a long-running task, and the playback also
-        // gives the wake listener's exclusive mic stream time to release.
-        if !ack.is_empty() {
-            session.set_state("acknowledging", None).await;
-            if let Err(error) = voice::play_prompt(
-                &self.atlas,
-                &config.handsfree_speech_provider_id,
-                &config.handsfree_speaker_provider_id,
-                ack,
-                &session_id,
-            )
-            .await
-            {
-                let message = format!("wake acknowledgement failed: {error:#}");
-                warn!("[liaison/handsfree] {message}");
-                session.state.lock().await.last_error = message;
-            }
-        }
         session.set_state("in_voice", None).await;
         let request = StartVoiceSessionRequest {
             session_id: session_id.clone(),
@@ -497,6 +532,33 @@ impl HandsfreeController {
                 let mut turns = session.active_turns.lock().await;
                 if *session.retired.borrow() {
                     return Ok(());
+                }
+                // The user has finished the command; acknowledge before the
+                // turn's slow reasoning and reply so they know it was heard.
+                // The phrase goes through the same speak broker as the reply,
+                // so the reply queues behind it instead of racing it.
+                if let Some(ack) = config.ack_phrase().map(str::to_owned) {
+                    let atlas = Arc::clone(&self.atlas);
+                    let speech_pin = config.handsfree_speech_provider_id.clone();
+                    let speaker_pin = config.handsfree_speaker_provider_id.clone();
+                    let ack_session_id = session_id.clone();
+                    let ack_session = Arc::clone(session);
+                    let handle = tokio::spawn(async move {
+                        if let Err(error) = voice::play_prompt(
+                            &atlas,
+                            &speech_pin,
+                            &speaker_pin,
+                            &ack,
+                            &ack_session_id,
+                        )
+                        .await
+                        {
+                            let message = format!("turn acknowledgement failed: {error:#}");
+                            warn!("[liaison/handsfree] {message}");
+                            ack_session.state.lock().await.last_error = message;
+                        }
+                    });
+                    turns.push(handle);
                 }
                 let session = Arc::clone(session);
                 let handle = tokio::spawn(async move {
@@ -754,5 +816,29 @@ mod tests {
         );
         assert!(controller.snapshot(Some("alice")).await.is_err());
         server.abort();
+    }
+    #[test]
+    fn acknowledgement_text_accepts_a_string_or_a_phrase_list() {
+        let single: HandsfreeConfig =
+            serde_json::from_str(r#"{"handsfree_ack_text":"我在"}"#).unwrap();
+        assert_eq!(single.handsfree_ack_text, vec!["我在"]);
+        let many: HandsfreeConfig =
+            serde_json::from_str(r#"{"handsfree_ack_text":["我在","我想想"]}"#).unwrap();
+        assert_eq!(many.handsfree_ack_text, vec!["我在", "我想想"]);
+        assert!(HandsfreeConfig::default().handsfree_ack_text.len() > 1);
+        assert!(serde_json::from_str::<HandsfreeConfig>(r#"{"handsfree_ack_text":7}"#).is_err());
+    }
+
+    #[test]
+    fn acknowledgement_selection_skips_blank_phrases() {
+        let mut config = HandsfreeConfig::default();
+        assert!(config.ack_phrase().is_some());
+        config.handsfree_ack_text = vec![" ".into(), String::new()];
+        assert!(config.ack_phrase().is_none());
+        config.handsfree_ack_text = vec!["我在".into(), "我想想".into()];
+        for _ in 0..50 {
+            let phrase = config.ack_phrase().unwrap();
+            assert!(phrase == "我在" || phrase == "我想想");
+        }
     }
 }
