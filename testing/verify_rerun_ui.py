@@ -148,16 +148,20 @@ WebViewer.prototype.start = function (...args) {
   return originalStart.apply(this, args);
 };
 """
-STATE = """() => {
+STATE = """async () => {
   const s = window.__sceneUITest;
   if (!s?.viewer?.ready) return null;
-  const id = s.viewer.get_active_recording_id();
-  const range = id && s.viewer.get_time_range(id, 'scene');
+  const {parseStoreId} = await import('/assets/rerun/index.js');
+  const {activeStoreId, recordings} = await s.viewer.getState();
+  const id = activeStoreId ? parseStoreId(activeStoreId).recordingId : null;
+  const active = recordings.find(r => r.storeId === activeStoreId);
+  const scene = active?.timelines.find(t => t.name === 'scene')?.timeRange;
+  const range = scene ? {min: Number(scene.start), max: Number(scene.end)} : null;
   return {token: s.token, starts: s.starts, id, range, events: s.events, source: s.source,
           omitted_events: s.omittedEvents};
 }"""
 EXPORT = """async () => {
-  const stream = window.__sceneUITest.viewer.save_recording();
+  const stream = window.__sceneUITest.viewer.saveRecording();
   const reader = stream.getReader();
   const chunks = [];
   let size = 0;
@@ -201,7 +205,7 @@ def validate_pixels(path: Path, object_color: tuple | None = None) -> dict:
 
 
 def validate_recording(path: Path, view: str, recording_id: str, objects: list) -> dict:
-    from rerun.experimental import RrdReader
+    from rerun.chunk import RrdReader
 
     recording = RrdReader(path)
     stores = recording.recordings()
@@ -253,7 +257,7 @@ def recovered(before: dict, after: dict) -> bool:
     if before["page_token"] != after["page_token"]:
         raise RuntimeError("Scene page document restarted during lifecycle")
     return bool(after["id"] and after["id"] != before["id"]
-                and any(e["recording_id"] == after["id"] for e in after["events"]))
+                and any(e["recordingId"] == after["id"] for e in after["events"]))
 
 
 def expected_outage_error(text: str, phase: str, source: str, location_url: str) -> bool:
@@ -464,8 +468,7 @@ async def run(args) -> int:
         if not after and not any(".wasm" in r["url"] for r in entries):
             raise RuntimeError(f"No successful real WASM load for {view}")
         if not after:
-            for paths in (("/assets/rerun/index.js",),
-                          ("/assets/rerun/re_viewer.js", "/assets/rerun/re_viewer")):
+            for paths in (("/assets/rerun/index.js",), ("/assets/rerun/re_viewer.js",)):
                 if not any(urlsplit(r["url"]).path in paths for r in entries):
                     raise RuntimeError(f"No successful real JavaScript load for {view}: {paths}")
 

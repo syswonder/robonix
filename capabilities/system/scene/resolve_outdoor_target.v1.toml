@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: MulanPSL-2.0
+[contract]
+id = "robonix/system/scene/resolve_outdoor_target"
+version = "1"
+kind = "service"
+idl = "outdoor_semantics/srv/ResolveOutdoorTarget.srv"
+description = "Plan to a selected outdoor map target and return the prepared request for navigation_outdoor/follow_reference. Use the request JSON unchanged."
+
+[mode]
+type = "rpc"

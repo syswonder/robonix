@@ -32,6 +32,8 @@ import os
 import re
 import subprocess
 import sys
+from contextlib import closing
+from functools import partial
 from pathlib import Path
 
 LOG_DIR = Path(__file__).resolve().parent / "logs"
@@ -194,10 +196,6 @@ def generated_proto_dir(
     )
 
 
-# Kept as a descriptive alias for the audio-specific callers below.
-audio_proto_dir = generated_proto_dir
-
-
 def sh(cmd: list[str], log_name: str, timeout: int = 120) -> tuple[str, int]:
     """Run a command, tee stdout+stderr to logs/<log_name>, return (stdout, rc)."""
     proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
@@ -278,187 +276,86 @@ def check_pilot(rbnx: str, server: str) -> list[str]:
     return fails
 
 
+def interface_atlas(server: str):
+    """Use the checkout SDK and the selected deployment's generated bindings."""
+    api = Path(__file__).resolve().parents[1] / "pylib/robonix-api"
+    for path in (api, generated_proto_dir()):
+        if str(path) not in sys.path:
+            sys.path.insert(0, str(path))
 
-def connect_contract(
-    server: str,
-    *,
-    consumer_id: str,
-    provider_id: str,
-    contract_id: str,
-):
-    """Open an Atlas-managed gRPC channel to one provider contract."""
-    import grpc  # type: ignore
+    from robonix_api.atlas import _Atlas
 
-    proto = str(generated_proto_dir())
-    if proto not in sys.path:
-        sys.path.insert(0, proto)
-    import atlas_pb2  # type: ignore
-    import atlas_pb2_grpc  # type: ignore
-
-    atlas_channel = grpc.insecure_channel(server)
-    atlas = atlas_pb2_grpc.AtlasStub(atlas_channel)
-    req = atlas_pb2.ConnectCapabilityRequest(
-        consumer_id=consumer_id,
-        provider_id=provider_id,
-        contract_id=contract_id,
-        transport=atlas_pb2.TRANSPORT_GRPC,
-    )
-    resp = atlas.ConnectCapability(req, timeout=10)
-    endpoint = resp.endpoint if resp.endpoint.startswith("http") else f"{resp.endpoint}"
-    if endpoint.startswith("http://"):
-        endpoint = endpoint[len("http://"):]
-    elif endpoint.startswith("https://"):
-        endpoint = endpoint[len("https://"):]
-    return resp.channel_id, atlas, grpc.insecure_channel(endpoint)
-
-
-def connect_audio_contract(server: str, contract_id: str):
-    """Open an Atlas channel to audio_driver's gRPC contract."""
-    return connect_contract(
-        server,
-        consumer_id="testing/run_interfaces/audio",
-        provider_id="audio_driver",
-        contract_id=contract_id,
-    )
-
-
-def executor_grpc_class(module, suffix: str):
-    name = f"RobonixSystemExecutor{suffix}"
-    cls = getattr(module, name, None)
-    if cls is None:
-        raise AttributeError(f"executor gRPC class not found: {name}")
-    return cls
+    return _Atlas(server.removeprefix("http://"))
 
 
 def check_executor(server: str) -> list[str]:
     """Exercise Executor's out-of-band plan-control authority directly.
 
-    Plan control is deliberately not an RTDL capability exposed to the model.
     Calling cancel-all against an idle runtime must complete successfully and
-    must leave the authoritative active-plan table empty.
+    leave the active-plan table empty.
     """
     fails: list[str] = []
-    try:
-        proto = str(generated_proto_dir())
-        if proto not in sys.path:
-            sys.path.insert(0, proto)
-        import atlas_pb2  # type: ignore
-        import executor_pb2  # type: ignore
-        import robonix_contracts_pb2_grpc as contracts_grpc  # type: ignore
-    except Exception as e:  # noqa: BLE001
-        return [f"executor proto imports failed: {e}"]
-
-    opened: list[tuple[object, str]] = []
-
-    def open_contract(contract_id: str):
-        channel_id, atlas, channel = connect_contract(
-            server,
-            consumer_id="testing/run_interfaces/executor",
-            provider_id="executor",
-            contract_id=contract_id,
-        )
-        opened.append((atlas, channel_id))
-        return channel
-
     snapshots: dict[str, object] = {}
     try:
-        list_ch = open_contract("robonix/system/executor/list_active_plans")
-        list_stub = executor_grpc_class(
-            contracts_grpc, "ListActivePlansStub"
-        )(list_ch)
-
-        def list_active(label: str) -> dict:
-            response = list_stub.ListActivePlans(
-                executor_pb2.ListActivePlans_Request(), timeout=10
-            )
-            if not response.success:
-                raise RuntimeError(response.error or "ListActivePlans rejected")
-            parsed = json.loads(response.plans_json)
-            snapshots[label] = parsed
-            return parsed
-
-        before = list_active("before")
-        if before.get("count") != 0 or before.get("plans") != []:
-            fails.append(f"executor was not idle before control probe: {before}")
-
-        control_ch = open_contract("robonix/system/executor/control_plan")
-        control_stub = executor_grpc_class(
-            contracts_grpc, "ControlPlanStub"
-        )(control_ch)
-        response = control_stub.ControlPlan(
-            executor_pb2.ControlPlan_Request(
-                action="cancel_all",
-                wait_ms=1_000,
-            ),
-            timeout=5,
+        connect = partial(
+            interface_atlas(server).connect_channel,
+            consumer_id="testing/run_interfaces/executor", provider_id="executor",
+            transport="grpc",
         )
-        snapshots["control"] = {
-            "success": response.success,
-            "completed": response.completed,
-            "message": response.message,
-            "error": response.error,
-        }
-        if not response.success or not response.completed:
-            fails.append(
-                "executor cancel_all did not complete: "
-                f"success={response.success}, completed={response.completed}, "
-                f"error={response.error!r}"
-            )
+        with connect(contract_id="robonix/system/executor/list_active_plans") as list_channel:
 
-        after = list_active("after")
-        if after.get("count") != 0 or after.get("plans") != []:
-            fails.append(f"plan-control RPC created or retained a plan: {after}")
+            def list_active(label: str) -> dict:
+                response = list_channel.call({}, timeout=10)
+                if not response.success:
+                    raise RuntimeError(response.error or "ListActivePlans rejected")
+                parsed = json.loads(response.plans_json)
+                snapshots[label] = parsed
+                return parsed
+
+            before = list_active("before")
+            if before.get("count") != 0 or before.get("plans") != []:
+                fails.append(f"executor was not idle before control probe: {before}")
+
+            with connect(contract_id="robonix/system/executor/control_plan") as control:
+                response = control.call({"action": "cancel_all", "wait_ms": 1_000}, timeout=5)
+            snapshots["control"] = {
+                "success": response.success,
+                "completed": response.completed,
+                "message": response.message,
+                "error": response.error,
+            }
+            if not response.success or not response.completed:
+                fails.append(
+                    "executor cancel_all did not complete: "
+                    f"success={response.success}, completed={response.completed}, "
+                    f"error={response.error!r}"
+                )
+
+            after = list_active("after")
+            if after.get("count") != 0 or after.get("plans") != []:
+                fails.append(f"plan-control RPC created or retained a plan: {after}")
     except Exception as e:  # noqa: BLE001
         fails.append(f"executor plan-control RPC smoke failed: {e}")
     finally:
         (LOG_DIR / "iface.executor_plan_control.json").write_text(
             json.dumps(snapshots, indent=2, sort_keys=True) + "\n"
         )
-        for atlas, channel_id in opened:
-            try:
-                atlas.DisconnectCapability(
-                    atlas_pb2.DisconnectCapabilityRequest(channel_id=channel_id),
-                    timeout=5,
-                )
-            except Exception:
-                pass
     return fails
-
-
-def audio_grpc_class(module, suffix: str):
-    for prefix in ("RobonixPrimitiveAudio", "PrimitiveAudio"):
-        name = f"{prefix}{suffix}"
-        cls = getattr(module, name, None)
-        if cls is not None:
-            return cls
-    raise AttributeError(f"audio gRPC class not found for suffix {suffix}")
 
 
 def check_audio(server: str) -> list[str]:
     """Exercise audio list/select plus mic/speaker streams against ALSA null."""
     fails: list[str] = []
     try:
-        proto = str(audio_proto_dir())
-        if proto not in sys.path:
-            sys.path.insert(0, proto)
-        from google.protobuf import empty_pb2  # type: ignore
-        import atlas_pb2  # type: ignore
-        import audio_pb2  # type: ignore
-        import robonix_contracts_pb2_grpc as contracts_grpc  # type: ignore
-    except Exception as e:  # noqa: BLE001
-        return [f"audio proto imports failed: {e}"]
+        connect = partial(
+            interface_atlas(server).connect_channel,
+            consumer_id="testing/run_interfaces/audio", provider_id=AUDIO_PROVIDER_NAME,
+            transport="grpc",
+        )
+        import audio_pb2
 
-    opened: list[tuple[object, str]] = []
-
-    def open_contract(contract_id: str):
-        channel_id, atlas, channel = connect_audio_contract(server, contract_id)
-        opened.append((atlas, channel_id))
-        return channel
-
-    try:
-        list_ch = open_contract("robonix/primitive/audio/list_devices")
-        list_stub = audio_grpc_class(contracts_grpc, "ListDevicesStub")(list_ch)
-        resp = list_stub.ListAudioDevices(audio_pb2.ListAudioDevices_Request(), timeout=10)
+        with connect(contract_id="robonix/primitive/audio/list_devices") as channel:
+            resp = channel.call({}, timeout=10)
         devices = list(resp.devices)
         if not devices:
             fails.append("audio list_devices returned no devices")
@@ -478,46 +375,26 @@ def check_audio(server: str) -> list[str]:
                 f"audio current output is {resp.current_output_id!r}, expected {expected_output!r}"
             )
 
-        select_ch = open_contract("robonix/primitive/audio/select_device")
-        select_stub = audio_grpc_class(contracts_grpc, "SelectDeviceStub")(select_ch)
-        for kind, device_id in (("input", expected_input), ("output", expected_output)):
-            if not device_id:
-                continue
-            sel = select_stub.SelectAudioDevice(
-                audio_pb2.SelectAudioDevice_Request(kind=kind, id=device_id),
-                timeout=10,
-            )
-            if not sel.ok:
-                fails.append(f"audio select_device {kind}={device_id!r} rejected: {sel.error}")
+        with connect(contract_id="robonix/primitive/audio/select_device") as channel:
+            for kind, device_id in (("input", expected_input), ("output", expected_output)):
+                if not device_id:
+                    continue
+                sel = channel.call({"kind": kind, "id": device_id}, timeout=10)
+                if not sel.ok:
+                    fails.append(f"audio select_device {kind}={device_id!r} rejected: {sel.error}")
 
-        mic_ch = open_contract("robonix/primitive/audio/mic")
-        mic_stub = audio_grpc_class(contracts_grpc, "MicStub")(mic_ch)
-        stream = mic_stub.Mic(empty_pb2.Empty(), timeout=10)
-        try:
-            chunk = next(stream)
-            if not chunk.data:
-                fails.append("audio mic stream returned an empty chunk")
-        finally:
-            cancel = getattr(stream, "cancel", None)
-            if cancel:
-                cancel()
+        with connect(contract_id="robonix/primitive/audio/mic") as channel:
+            with closing(channel.call({}, timeout=10)) as stream:
+                chunk = next(stream)
+                if not chunk.data:
+                    fails.append("audio mic stream returned an empty chunk")
 
-        speaker_ch = open_contract("robonix/primitive/audio/speaker")
-        speaker_stub = audio_grpc_class(contracts_grpc, "SpeakerStub")(speaker_ch)
-        silence = b"\0\0" * 1600
-        chunks = iter([audio_pb2.AudioChunk(data=silence, duration_s=0.1)])
-        speaker_stub.Speaker(chunks, timeout=10)
+        with connect(contract_id="robonix/primitive/audio/speaker") as channel:
+            silence = b"\0\0" * 1600
+            chunks = iter([audio_pb2.AudioChunk(data=silence, duration_s=0.1)])
+            channel.call(chunks, timeout=10)
     except Exception as e:  # noqa: BLE001
         fails.append(f"audio RPC smoke failed: {e}")
-    finally:
-        for atlas, channel_id in opened:
-            try:
-                atlas.DisconnectCapability(
-                    atlas_pb2.DisconnectCapabilityRequest(channel_id=channel_id),
-                    timeout=5,
-                )
-            except Exception:
-                pass
     return fails
 
 

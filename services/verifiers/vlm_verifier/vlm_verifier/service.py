@@ -91,8 +91,13 @@ def shutdown():
 
 
 def main():
+    from robonix_api.ros import RosBackend
+
     scribe_logger.install_stdlib_bridge("vlm_verifier")
-    service.run()
+    try:
+        service.run()
+    finally:
+        RosBackend.get().shutdown()
 
 
 if __name__ == "__main__":

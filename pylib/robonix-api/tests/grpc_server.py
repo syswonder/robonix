@@ -82,6 +82,9 @@ def handler(method):
         settings = config()
 
         def message(index):
+            if name == "Rgb":
+                return output(width=1920, height=1080, encoding="rgb8", step=1920 * 3,
+                              data=bytes(1920 * 1080 * 3))
             if name == "SynthesizeStream":
                 return ParseDict({"chunk": {"data": "AQI=", "sequence": index}}, output())
             if name == "Mic":

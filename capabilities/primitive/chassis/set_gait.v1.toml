@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: MulanPSL-2.0
+[contract]
+id = "robonix/primitive/chassis/set_gait"
+version = "1"
+kind = "primitive"
+idl = "chassis/srv/SetGait.srv"
+description = "Operator control: request flat or stairs and check actual gait."
+llm_callable = false
+
+[mode]
+type = "rpc"

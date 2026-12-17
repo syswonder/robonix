@@ -23,7 +23,7 @@ faulthandler.enable(all_threads=True)
 
 
 from robonix_api import ATLAS, Service  # noqa: E402
-from robonix_api.atlas_types import Ros2Params, Transport  # noqa: E402
+from robonix_api.atlas_types import Transport  # noqa: E402
 
 scene = Service(id="scene", namespace="robonix/system/scene")
 
@@ -118,24 +118,24 @@ async def _wait_for_lifecycle_event(event) -> bool:
     return True
 
 
-# The contracts Scene consumes, as (kind, contract_id, msg_type); Atlas says
-# which providers serve them. A new input is a row here plus its consumer.
-_SCENE_CONTRACTS: list[tuple[str, str, str]] = [
-    ("rgb", "robonix/primitive/camera/rgb", "Image"),
-    ("depth", "robonix/primitive/camera/depth", "Image"),
-    ("lidar2d", "robonix/primitive/lidar/lidar", "LaserScan"),
-    ("lidar3d", "robonix/primitive/lidar/lidar3d", "PointCloud2"),
-    ("camera_extrinsics", "robonix/primitive/camera/extrinsics", "TransformStamped"),
-    ("intrinsics", "robonix/primitive/camera/intrinsics", "CameraInfo"),
-    ("pose", "robonix/service/map/pose", "PoseWithCovarianceStamped"),
-    ("odom", "robonix/primitive/chassis/odom", "Odometry"),
-    ("occupancy_grid", "robonix/service/map/occupancy_grid", "OccupancyGrid"),
+# The contracts Scene discovers when observations are omitted.
+_SCENE_CONTRACTS: list[tuple[str, str]] = [
+    ("rgb", "robonix/primitive/camera/rgb"),
+    ("depth", "robonix/primitive/camera/depth"),
+    ("lidar2d", "robonix/primitive/lidar/lidar"),
+    ("lidar3d", "robonix/primitive/lidar/lidar3d"),
+    ("camera_extrinsics", "robonix/primitive/camera/extrinsics"),
+    ("intrinsics", "robonix/primitive/camera/intrinsics"),
+    ("pose", "robonix/service/map/pose"),
+    ("odom", "robonix/primitive/chassis/odom"),
+    ("occupancy_grid", "robonix/service/map/occupancy_grid"),
     # Navigation's costmap, which also marks what its depth camera sees, so
     # goal_near does not pick a pose Navigation cannot stand on.
-    ("nav_costmap", "robonix/service/navigation/costmap", "OccupancyGrid"),
+    ("nav_costmap", "robonix/service/navigation/costmap"),
     # Mapping's latched {map_id, mode, generation}, for _lifecycle_watch; the
     # hub skips it when the generated `map` package is missing.
-    ("map_lifecycle", "robonix/service/map/lifecycle", "MapLifecycle"),
+    ("map_lifecycle", "robonix/service/map/lifecycle"),
+    ("outdoor_map_lifecycle", "robonix/service/map/lifecycle"),
 ]
 
 # Kinds dropped even when Atlas advertises them.
@@ -157,13 +157,12 @@ def _resolve_pb_transport(name: str) -> int:
     return int(t)
 
 
-# (transport, contract_id) -> last resolution, so rediscovery logs changes only.
-_LAST_RESOLVED: dict[tuple, tuple] = {}
+_MAP_PROVIDERS: dict = {}
+_MAP_CONTEXT: dict = {}
 
 
 def _build_topic_specs(
     observations: list[dict],
-    atlas_stub,
     transport: str,
     camera_provider_id: str = "",
     known_kinds: set[str] | None = None,
@@ -173,9 +172,8 @@ def _build_topic_specs(
     entry is skipped, never fatal."""
     pb_t = _resolve_pb_transport(transport)
     if observations:
-        return _resolve_explicit(observations, atlas_stub, pb_t, camera_provider_id)
+        return _resolve_explicit(observations, pb_t, camera_provider_id)
     return _resolve_auto(
-        atlas_stub,
         pb_t,
         camera_provider_id,
         known_kinds=known_kinds,
@@ -183,7 +181,6 @@ def _build_topic_specs(
 
 
 def _resolve_auto(
-    _unused,
     pb_transport: int,
     camera_provider_id: str = "",
     *,
@@ -194,14 +191,13 @@ def _resolve_auto(
     transport = Transport(pb_transport)
     known = known_kinds or set()
     out: list[TopicSpec] = []
-    for kind, contract_id, msg_type in _SCENE_CONTRACTS:
+    for kind, contract_id in _SCENE_CONTRACTS:
         if kind in _DEFAULT_DISABLED_KINDS or kind in known:
             continue
         spec = _resolve_one_contract(
             transport,
             kind,
             contract_id,
-            msg_type,
             provider_id=provider_for_kind(kind, camera_provider_id),
         )
         if spec is not None:
@@ -213,11 +209,20 @@ def _resolve_one_contract(
     transport: Transport,
     kind: str,
     contract_id: str,
-    msg_type: str,
     *,
     provider_id: str = "",
 ) -> Optional[TopicSpec]:
     """The endpoint serving `contract_id`, or None when nobody provides it."""
+    if kind == "odom" and _MAP_PROVIDERS.get("outdoor"):
+        return None
+    if kind == "outdoor_map_lifecycle":
+        provider_id = _MAP_PROVIDERS.get("outdoor", "")
+        if not provider_id:
+            return None
+    if not provider_id and kind in {"pose", "occupancy_grid", "map_lifecycle"} and _MAP_PROVIDERS:
+        provider_id = _MAP_PROVIDERS.get("indoor", "")
+        if not provider_id:
+            return None
     caps = ATLAS.find_capability(
         contract_id=contract_id,
         transport=transport,
@@ -225,43 +230,7 @@ def _resolve_one_contract(
     )
     if not caps:
         return None
-    cap_view = caps[0]
-    try:
-        ch = scene.connect_capability(cap_view, contract_id, transport)
-    except Exception as e:  # noqa: BLE001
-        log.warning(
-            "[scene] connect_capability(%s/%s) failed: %s",
-            cap_view.provider_id,
-            contract_id,
-            e,
-        )
-        return None
-    endpoint = (ch.endpoint or "").strip()
-    if not endpoint:
-        ch.close()
-        return None
-    qos_profile = ""
-    if isinstance(ch.params, Ros2Params):
-        qos_profile = ch.params.qos_profile or ""
-    sig = (endpoint, msg_type, qos_profile or "default", cap_view.provider_id)
-    prev = _LAST_RESOLVED.get((transport, contract_id))
-    if prev != sig:
-        log.info(
-            "[scene] %r ← atlas: topic=%s msg=%s qos=%s contract=%s cap=%s",
-            kind,
-            endpoint,
-            msg_type,
-            qos_profile or "default",
-            contract_id,
-            cap_view.provider_id,
-        )
-        _LAST_RESOLVED[(transport, contract_id)] = sig
-    return TopicSpec(
-        kind=kind,
-        topic=endpoint,
-        msg_type=msg_type,
-        qos_profile=qos_profile or "default",
-    )
+    return TopicSpec(kind, contract_id, caps[0].provider_id, transport)
 
 
 def _discover_map_binding(wait_s: float) -> Optional[dict]:
@@ -278,24 +247,28 @@ def _discover_map_binding(wait_s: float) -> Optional[dict]:
                 Transport.ROS2,
                 "map_lifecycle",
                 "robonix/service/map/lifecycle",
-                "MapLifecycle",
             )
+            if spec is not None:
+                with ATLAS.connect_channel(
+                    consumer_id=scene.id,
+                    provider_id=spec.provider_id,
+                    contract_id=spec.contract_id,
+                    transport=spec.transport,
+                ) as channel:
+                    sample = read_latched_lifecycle(channel, timeout_s=5.0)
+                if sample is None:
+                    log.warning(
+                        "[scene] lifecycle contract resolved (%s) but no latched "
+                        "sample within 5s — falling back to static map binding",
+                        channel.endpoint,
+                    )
+                return sample
         except Exception as e:  # noqa: BLE001
             log.warning(
-                "[scene] lifecycle probe: atlas query failed (%s) — "
-                "falling back to static map binding",
+                "[scene] lifecycle probe failed (%s) — falling back to static map binding",
                 e,
             )
             return None
-        if spec is not None:
-            sample = read_latched_lifecycle(spec.topic, timeout_s=5.0)
-            if sample is None:
-                log.warning(
-                    "[scene] lifecycle contract resolved (%s) but no latched "
-                    "sample within 5s — falling back to static map binding",
-                    spec.topic,
-                )
-            return sample
         if time.monotonic() >= deadline:
             return None
         time.sleep(0.5)
@@ -303,15 +276,10 @@ def _discover_map_binding(wait_s: float) -> Optional[dict]:
 
 def _resolve_explicit(
     observations: list[dict],
-    atlas_stub,
     pb_transport: int,
     camera_provider_id: str = "",
 ) -> list[TopicSpec]:
-    """Resolve the manifest's `{kind, contract[, msg_type, provider_id]}`
-    entries; msg_type defaults to the `_SCENE_CONTRACTS` row."""
-    by_contract: dict[str, tuple[str, str]] = {
-        cid: (k, mt) for (k, cid, mt) in _SCENE_CONTRACTS
-    }
+    """Resolve the manifest's observations using their declared contracts."""
     out: list[TopicSpec] = []
     for entry in observations:
         kind = str(entry.get("kind", "")).lower()
@@ -321,16 +289,6 @@ def _resolve_explicit(
                 "[scene] observation %r: missing kind/contract; skipping", entry
             )
             continue
-        msg_type = (
-            str(entry.get("msg_type", "")) or by_contract.get(contract, (kind, ""))[1]
-        )
-        if not msg_type:
-            log.warning(
-                "[scene] observation %r: no msg_type — add it to the entry "
-                "or to _SCENE_CONTRACTS in service.py",
-                entry,
-            )
-            continue
         provider_id = str(entry.get("provider_id") or "")
         if not provider_id:
             provider_id = provider_for_kind(kind, camera_provider_id)
@@ -338,7 +296,6 @@ def _resolve_explicit(
             Transport(pb_transport),
             kind,
             contract,
-            msg_type,
             provider_id=provider_id,
         )
         if spec is not None:
@@ -367,6 +324,9 @@ class _SelfTracker:
         return self._latest
 
     async def on_pose(self, x: float, y: float, z: float, yaw: float) -> None:
+        if _MAP_CONTEXT.get("binding", {}).get("map_type") == "outdoor":
+            self._latest = None
+            return
         self._latest = (x, y, z, yaw)
         wf = self.world_frame_id
         footprint = self.robot_geometry.current()
@@ -638,7 +598,6 @@ async def _rerun_tick(sink, registry, detector, hub, sg_store=None,
 
 async def _auto_discover_loop(
     *,
-    atlas_stub,
     hub,
     transport: str,
     explicit: list[dict],
@@ -655,14 +614,13 @@ async def _auto_discover_loop(
             current = hub.has_kinds()
             specs = _build_topic_specs(
                 explicit,
-                atlas_stub,
                 transport,
                 camera_provider_id,
                 known_kinds=current,
             )
             for spec in specs:
                 if spec.kind not in current:
-                    hub.add_spec(spec)
+                    await hub.add_spec(spec)
         except Exception as e:  # noqa: BLE001
             log.debug("[scene] auto-discover loop tick: %s", e)
 
@@ -670,7 +628,6 @@ async def _auto_discover_loop(
 # ── Wire ROS subscribers + downstream consumers ────────────────────────────
 async def _start_ros_ingest(
     *,
-    atlas_stub,
     registry: ObjectRegistry,
     self_tracker: "_SelfTracker",
     config: dict,
@@ -690,14 +647,14 @@ async def _start_ros_ingest(
             "[scene] RGB-D camera pinned to provider %s",
             camera_provider_id,
         )
-    specs = _build_topic_specs(explicit, atlas_stub, transport, camera_provider_id)
+    specs = _build_topic_specs(explicit, transport, camera_provider_id)
     if not specs and not explicit:
         attempt = 0
         while not specs:
             attempt += 1
             await asyncio.sleep(2.0)
             specs = _build_topic_specs(
-                explicit, atlas_stub, transport, camera_provider_id
+                explicit, transport, camera_provider_id
             )
             if specs:
                 log.info(
@@ -716,8 +673,8 @@ async def _start_ros_ingest(
     if not specs:
         log.warning("no observation topics configured — registry will stay empty")
         specs = []
-    hub = SubscribersHub(specs=specs)
-    await hub.start()
+    hub = SubscribersHub(scene.id)
+    await hub.start(specs)
 
     bg_tasks: list[asyncio.Task] = []
     pose_max_age_s = float(
@@ -743,15 +700,16 @@ async def _start_ros_ingest(
 
     # The camera often registers after the chassis; give it a bounded wait so
     # the RGB-D path is not lost to a startup race.
-    perception_wait_s = float(os.environ.get("SCENE_PERCEPTION_WAIT_S", "30"))
+    perception_wait_s = (0. if perception_config(config).profile == "annotate" else
+                         float(os.environ.get("SCENE_PERCEPTION_WAIT_S", "30")))
     deadline = time.time() + perception_wait_s
     while time.time() < deadline and not (hub.has("rgb") and hub.has("depth")):
         new_specs = _build_topic_specs(
-            explicit, atlas_stub, transport, camera_provider_id
+            explicit, transport, camera_provider_id
         )
         for spec in new_specs:
             if spec.kind not in hub.has_kinds():
-                hub.add_spec(spec)
+                await hub.add_spec(spec)
         if hub.has("rgb") and hub.has("depth"):
             log.info("[scene] perception-wait: rgb+depth now available")
             break
@@ -1383,6 +1341,8 @@ async def _lifecycle_watch(
         msg, _stamp, _count = hub.latest("map_lifecycle")
         if msg is None:
             return
+        if live_binding.get("map_type") == "outdoor":
+            return
         live_id, live_gen = str(msg.map_id), int(msg.generation)
         bound_id = str(live_binding.get("map_id") or "")
         ref_gen = live_binding.get("generation")
@@ -1552,6 +1512,8 @@ async def _run_active(config: dict) -> None:
     # The map this session belongs to partitions all persistent state.
     # Precedence: mapping's lifecycle broadcast, manifest `map_id`,
     # SCENE_MAP_ID, "default" (mapping usually boots after Scene).
+    _MAP_PROVIDERS.clear()
+    _MAP_PROVIDERS.update(config.get("map_providers") or {})
     broadcast = _discover_map_binding(
         float(os.environ.get("SCENE_MAP_BINDING_WAIT_S", "3.0"))
     )
@@ -1578,6 +1540,10 @@ async def _run_active(config: dict) -> None:
         "generation": binding.generation if restore_on_start else None,
         "source": binding.source if restore_on_start else "default",
     }
+    live_binding["map_type"] = "outdoor" if "outdoor" in _MAP_PROVIDERS and "indoor" not in _MAP_PROVIDERS else "indoor"
+    _MAP_CONTEXT.clear()
+    _MAP_CONTEXT.update({"binding": live_binding})
+    mcp_tools._MAP_BINDING = live_binding
     if broadcast is not None and not str(broadcast.get("map_id") or ""):
         # An unsaved mapping session never re-anchors a named partition.
         log.warning(
@@ -1690,9 +1656,7 @@ async def _run_active(config: dict) -> None:
 
     _declare_tools()
 
-    stub = ATLAS._wire_stub
     hub, perception, ingest_bg = await _start_ros_ingest(
-        atlas_stub=stub,
         registry=registry,
         self_tracker=self_tracker,
         config=config,
@@ -1731,7 +1695,6 @@ async def _run_active(config: dict) -> None:
         ),
         asyncio.create_task(
             _auto_discover_loop(
-                atlas_stub=stub,
                 hub=hub,
                 transport=str(config.get("transport") or "ros2"),
                 explicit=(config.get("observations") or []),
@@ -1823,6 +1786,21 @@ async def _run_active(config: dict) -> None:
         task.add_done_callback(_log_bg_task_exit)
         bg_tasks.append(task)
 
+    outdoor_scene = None
+    map_providers = config.get("map_providers") or {}
+    if map_providers.get("outdoor"):
+        from .map_clients import MapClients
+        from .outdoor import OutdoorScene
+
+        navigation = None
+        if config.get("outdoor_navigation"):
+            from .outdoor_navigation import SceneNavigation
+            navigation = SceneNavigation(**config["outdoor_navigation"])
+        outdoor_scene = OutdoorScene(MapClients(map_providers), live_binding, anno_store, map_meta,
+                                     registry, map_ops_lock, semantic_hold, navigation)
+        spawn(outdoor_scene.watch(), "scene-outdoor-map")
+    mcp_tools.attach_outdoor_scene(outdoor_scene)
+
     if web_port > 0:
         if rerun_sink is not None:
             if not rerun_sink.available:  # the map pages say the same
@@ -1881,6 +1859,9 @@ async def _run_active(config: dict) -> None:
             robot_geometry=robot_geometry,
             object_mutations=object_mutations,
             object_views=object_views,
+            map_providers=config.get("map_providers"),
+            outdoor_navigation=config.get("outdoor_navigation"),
+            outdoor_scene=outdoor_scene,
         )
         web_uv = uvicorn.Config(
             app=web_app,
@@ -1913,6 +1894,7 @@ async def _run_active(config: dict) -> None:
 
     await _wait_for_lifecycle_event(_lifecycle.shutdown_requested)
     log.info("shutdown requested; tearing down")
+    mcp_tools.attach_outdoor_scene(None)
 
     # SHUTDOWN is acknowledged only once every task, socket and lock is gone.
     await close_scene_runtime_resources(

@@ -62,6 +62,10 @@ class McpDecodeTest(unittest.TestCase):
                 self.assertEqual(value["ranges"][:2], [0.5, float("inf")])
                 self.assertNotEqual(value["ranges"][2], value["ranges"][2])
 
+    def test_non_object_response_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, "JSON object"):
+            self.decode("[1, 2, 3]")
+
 
 class ChannelLimitTest(unittest.TestCase):
     def limit(self, value):
@@ -80,6 +84,27 @@ class ChannelLimitTest(unittest.TestCase):
         for value in ("", "abc", "2", "-5"):
             with self.subTest(value=value), self.assertLogs("robonix_api.channel", "WARNING"):
                 self.assertEqual(self.limit(value), 1024)
+
+
+class GrpcReceiveLimitTest(unittest.TestCase):
+    def limit(self, value):
+        from robonix_api.channel_grpc import _max_receive_message_bytes
+        env = {} if value is None else {"ROBONIX_GRPC_MAX_RECEIVE_MESSAGE_BYTES": value}
+        with mock.patch.dict(os.environ, env, clear=False):
+            if value is None:
+                os.environ.pop("ROBONIX_GRPC_MAX_RECEIVE_MESSAGE_BYTES", None)
+            return _max_receive_message_bytes()
+
+    def test_default_and_override(self):
+        self.assertIsNone(self.limit(None))
+        self.assertEqual(self.limit("1"), 1)
+        self.assertEqual(self.limit(" 8388608 "), 8388608)
+        self.assertEqual(self.limit(str(2**31 - 1)), 2**31 - 1)
+
+    def test_invalid_values_are_rejected(self):
+        for value in ("", "   ", "abc", "0", "-1", str(2**31)):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                self.limit(value)
 
 
 @unittest.skipUnless((ROOT / "target/debug/robonix-atlas").exists(), "build Atlas and codegen first")
@@ -181,17 +206,84 @@ class ChannelTest(unittest.TestCase):
         from robonix_api.atlas_types import GrpcParams
         import robonix_contracts_pb2 as contracts
         from robonix_api.lifecycle import contract_id_to_pascal
-        for cid in (ECHO, NAV, NAV + "/status", NAV + "/cancel",
+        for cid in (ECHO, NAV, NAV + "/status", NAV + "/cancel", "robonix/primitive/camera/rgb",
                     "robonix/service/speech/tts_stream", "robonix/service/speech/wake_word",
                     "robonix/service/speech/asr_stream", "robonix/primitive/audio/mic", "robonix/primitive/audio/speaker"):
             service = contracts.DESCRIPTOR.services_by_name[contract_id_to_pascal(cid)]
             method = service.methods[0]
+            proto_file = "capabilities/service/map/get_mode.v1.toml" if cid == ECHO else "robonix_contracts.proto"
             cls.atlas.declare_capability("grpc-test", cid, Transport.GRPC, f"127.0.0.1:{port}",
-                params=GrpcParams(service_name=service.full_name, method=f"/{service.full_name}/{method.name}"))
+                params=GrpcParams(proto_file=proto_file, service_name=service.name if cid == ECHO else service.full_name,
+                                  method=f"/{service.full_name}/{method.name}"))
 
     def grpc_channel(self, cid=ECHO):
         self.start_grpc()
         return self.connect(cid, provider="grpc-test", transport=Transport.GRPC)
+
+    def test_grpc_camera_frame_receive_limit(self):
+        contract = "robonix/primitive/camera/rgb"
+        self.configure(stream_count=1)
+        with mock.patch.dict(os.environ):
+            os.environ.pop("ROBONIX_GRPC_MAX_RECEIVE_MESSAGE_BYTES", None)
+            with self.grpc_channel(contract) as channel:
+                with self.assertRaisesRegex(RuntimeError, "Received message larger than max"):
+                    list(channel.call({}, timeout=5))
+            before = set(self.atlas.inspect()["channels"])
+            os.environ["ROBONIX_GRPC_MAX_RECEIVE_MESSAGE_BYTES"] = "0"
+            with self.assertRaisesRegex(ValueError, "ROBONIX_GRPC_MAX_RECEIVE_MESSAGE_BYTES"):
+                self.grpc_channel(contract)
+            self.assertEqual(set(self.atlas.inspect()["channels"]), before)
+            os.environ["ROBONIX_GRPC_MAX_RECEIVE_MESSAGE_BYTES"] = str(8 * 1024 * 1024)
+            with self.grpc_channel(contract) as channel:
+                frame, = list(channel.call({}, timeout=5))
+                self.assertEqual(len(frame.data), 1920 * 1080 * 3)
+
+    def test_native_provider_topics_via_atlas(self):
+        import grpc
+        self.start_grpc()
+        import lifecycle_pb2
+        import robonix_contracts_pb2_grpc as contracts
+        from robonix_api import Primitive
+        from robonix_api.lifecycle import CMD_SHUTDOWN
+
+        speaker = "robonix/primitive/audio/speaker"
+        mic = "robonix/primitive/audio/mic"
+        received = []
+        with mock.patch("robonix_api.capability.ATLAS", self.atlas), \
+             mock.patch("robonix_api._lifecycle_internal.ATLAS", self.atlas), \
+             mock.patch("robonix_api.scribe_logger.install_stdlib_bridge"), \
+             mock.patch.dict(os.environ, {"ROBONIX_PROVIDER_BIND_HOST": "127.0.0.1",
+                                          "ROBONIX_ADVERTISE_HOST": "127.0.0.1"}):
+            provider = Primitive(id="native-audio", namespace="robonix/primitive/audio")
+            publisher = provider.grpc_publisher(mic)
+
+            @provider.grpc_topic_in(speaker)
+            def play(chunk):
+                received.append(chunk.sequence)
+                publisher.publish(chunk)
+
+            try:
+                provider.bootstrap()
+                with self.assertRaises(OSError):
+                    with socket.create_connection(("127.0.0.2", provider._driver_port), timeout=1):
+                        self.fail("gRPC was reachable outside the configured loopback address")
+                with self.connect(speaker, provider.id, Transport.GRPC) as send, \
+                     self.connect(mic, provider.id, Transport.GRPC) as listen, \
+                     grpc.insecure_channel(listen.endpoint) as wire:
+                    from google.protobuf.empty_pb2 import Empty
+                    stream = contracts.RobonixPrimitiveAudioMicStub(wire).Mic(Empty(), timeout=5)
+                    stream.initial_metadata()
+                    send.call(iter([{"sequence": 1}, {"sequence": 2}]), timeout=3)
+                    self.assertEqual(received, [1, 2])
+                    self.assertEqual([next(stream).sequence, next(stream).sequence], received)
+                    stream.cancel()
+                    reply = contracts.RobonixLifecycleDriverStub(wire).Driver(
+                        lifecycle_pb2.Driver_Request(command=CMD_SHUTDOWN), timeout=5)
+                    self.assertTrue(reply.ok)
+                    self.assertTrue(provider._stopping.wait(5))
+            finally:
+                provider._stopping.set()
+                provider._teardown()
 
     def test_grpc_calls_and_execution_lifetime(self):
         from google.protobuf.message import Message
@@ -541,6 +633,55 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             self.assertEqual(old.endpoint, self.endpoint)
         self.assertFalse(self.channel_exists(old))
 
+    def test_wrapped_request_stays_wrapped_when_provider_accepts_it(self):
+        from memory_mcp import Search_Request
+        from robonix_api.channel_mcp import _request_payload
+        from std_msgs_mcp import String
+
+        request = Search_Request(query=String(data="previous task"))
+        self.assertEqual(
+            _request_payload(request, json.dumps(Search_Request.json_schema())),
+            request.to_dict(),
+        )
+
+    def test_single_message_request_matches_provider_schema(self):
+        from memory_mcp import Search_Request
+        from robonix_api.atlas_types import McpParams
+        from std_msgs_mcp import String
+
+        contract = "robonix/service/memory/search"
+        self.atlas.declare_capability(
+            "channel-test", contract, Transport.MCP, self.endpoint,
+            params=McpParams(input_schema_json=json.dumps(String.json_schema())),
+        )
+        typed = Search_Request(query=String(data="previous task"))
+        with self.connect(contract) as channel:
+            self.assertEqual(channel.call(typed).results.data, "previous task")
+            self.assertEqual(channel.call({"data": "direct"}).results.data, "direct")
+            with self.assertRaisesRegex(RuntimeError, "MCP tool error"):
+                channel.call(typed.to_dict())
+
+    def test_single_message_response_can_arrive_unwrapped(self):
+        from lidar_mcp import GetLaserScan_Response
+        from sensor_msgs_mcp import LaserScan
+
+        contract = "robonix/primitive/lidar/snapshot"
+        self.atlas.declare_capability("channel-test", contract, Transport.MCP, self.endpoint)
+        scan = LaserScan(ranges=[1.5, 3.0]).to_dict()
+        with self.connect(contract) as channel:
+            for raw in ({"scan": scan}, scan):
+                with self.subTest(wrapped="scan" in raw):
+                    self.configure(scan_response=raw)
+                    response = channel.call({})
+                    self.assertIsInstance(response, GetLaserScan_Response)
+                    self.assertEqual(response.scan.ranges, [1.5, 3.0])
+                    self.assertEqual(channel.raw_response, raw)
+
+            for raw in ({}, {"scan": {}}, dict(scan, ranges=["invalid"])):
+                self.configure(scan_response=raw)
+                with self.assertRaisesRegex(RuntimeError, "does not match the message schema"):
+                    channel.call({})
+
     def test_generated_response_does_not_depend_on_tool_catalog(self):
         with mock.patch("mcp.client.session.ClientSession.list_tools", side_effect=RuntimeError("catalog unavailable")):
             with self.connect() as channel:
@@ -614,10 +755,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             self.connect()
         self.assertEqual(len(self.atlas.inspect()["channels"]), before)
         with mock.patch.object(self.atlas._wire_stub, "DisconnectCapability", side_effect=RuntimeError("Atlas unavailable")):
-            with self.assertRaisesRegex(RuntimeError, "cleanup failed"):
+            with self.assertRaisesRegex(RuntimeError, "cleanup failed") as error:
                 self.connect(provider="offline")
         retained = [ch for ch in self.atlas._channel_client.channels.values() if ch.provider_id == "offline"]
         self.assertEqual(len(retained), 1)
+        self.assertIs(error.exception.channel, retained[0])
+        self.assertIs(self.atlas.get_channel(retained[0].channel_id), retained[0])
         self.assertTrue(self.channel_exists(retained[0]))
         retained[0].close()
         self.assertEqual(len(self.atlas.inspect()["channels"]), before)

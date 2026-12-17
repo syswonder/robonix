@@ -41,6 +41,7 @@ members = [
     "system/scene",   # only Python-implemented system component today
     "system/chronos/clock", # optional Python bindings for the Rust clock library
     "services/camera_rtsp",
+    "services/client_gateway",
     "services/memory",
     "services/memsearch",
     "services/speech",

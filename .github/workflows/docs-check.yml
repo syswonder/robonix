@@ -20,3 +20,15 @@ jobs:
       - uses: actions/checkout@v4
       - name: Run docs check
         run: bash scripts/check-docs.sh
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Install Markdown formatter
+        run: python -m pip install -r scripts/requirements-mdformat.txt
+      - name: Check Markdown format
+        shell: bash
+        run: |
+          if ! git ls-files -z '*.md' | xargs -0 python -m mdformat --check; then
+            echo "Fix: git ls-files -z '*.md' | xargs -0 python -m mdformat"
+            exit 1
+          fi

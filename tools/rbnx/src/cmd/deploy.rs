@@ -35,8 +35,8 @@ use robonix_atlas::client::AtlasClient;
 use robonix_atlas::pb as atlas_pb;
 use robonix_cli::launch::{
     CapabilityTransportCheck, PackageRuntimeRecord, ProviderRegistrationSnapshot,
-    RegistrationOutcome, contract_id_to_service_name, driver_register_timeout,
-    resolve_runtime_driver_contract, snapshot_provider_ids, terminate_process_group,
+    RegistrationOutcome, driver_register_timeout, resolve_runtime_driver_contract,
+    snapshot_provider_ids, terminate_process_group,
 };
 use robonix_cli::manifest::KEYSTONE_BOOTSTRAP_PASSWORD_ENV;
 use robonix_cli::output;
@@ -52,13 +52,12 @@ use std::time::{Duration, Instant};
 use tokio::io::AsyncBufReadExt;
 use tokio::process::{Child, Command};
 use tokio::signal::unix::{SignalKind, signal};
-use tonic::Request;
 use tonic::transport::Endpoint;
 use uuid::Uuid;
 
 use robonix_scribe as scribe;
 
-use crate::pb::lifecycle::{DriverRequest, DriverResponse};
+use crate::pb::lifecycle::{DriverRequest, LifecycleDriver};
 
 use super::teardown;
 
@@ -144,6 +143,41 @@ struct PackageEntry {
     manifest: Option<String>,
 }
 
+impl PackageEntry {
+    fn instance_name(&self, root: &Path) -> String {
+        if self.name.is_empty() {
+            root.file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("package")
+                .to_string()
+        } else {
+            self.name.clone()
+        }
+    }
+}
+
+fn system_package_entry(
+    root: &Path,
+    name: &str,
+    config: &serde_yaml::Value,
+) -> Result<PackageEntry> {
+    let (manifest, config) = robonix_cli::manifest::split_system_package_config(config)
+        .with_context(|| format!("parse system/{name} package selector"))?;
+    Ok(PackageEntry {
+        name: name.to_string(),
+        path: Some(
+            root.join("system")
+                .join(name)
+                .to_string_lossy()
+                .into_owned(),
+        ),
+        url: None,
+        branch: None,
+        config,
+        manifest,
+    })
+}
+
 /// Compute a `PackageEntry`'s expected on-disk path. PURE — no I/O,
 /// no logging, no cloning. `path:` entries land at `manifest_dir/path`;
 /// `url:` entries land at `cache_root/<name>` (whether or not it's
@@ -181,11 +215,407 @@ fn resolve_entry_path(
     }
 }
 
+fn inject_package_panels(
+    deploy: &mut DeployManifest,
+    cache_root: &Path,
+    manifest_dir: &Path,
+    source_root: Option<&Path>,
+) -> Result<usize> {
+    use serde_yaml::{Mapping, Value};
+
+    let Some(gateway_index) = deploy
+        .service
+        .iter()
+        .position(|entry| entry.name == "client_gateway")
+    else {
+        return Ok(0);
+    };
+    let mut config = match &deploy.service[gateway_index].config {
+        Value::Null => Mapping::new(),
+        Value::Mapping(config) => config.clone(),
+        _ => anyhow::bail!("client_gateway.config must be a mapping or null"),
+    };
+    let media_enabled_key = Value::String("media_enabled".into());
+    let media_hosts_key = Value::String("media_advertise_hosts".into());
+    if let Some(media_enabled) = config.get(&media_enabled_key)
+        && !media_enabled.is_bool()
+    {
+        anyhow::bail!("client_gateway.config.media_enabled must be a boolean");
+    }
+    if let Some(media_hosts) = config.get(&media_hosts_key) {
+        let Some(hosts) = media_hosts.as_sequence() else {
+            anyhow::bail!("client_gateway.config.media_advertise_hosts must be a list");
+        };
+        if hosts.iter().any(|host| host.as_str().is_none()) {
+            anyhow::bail!("client_gateway.config.media_advertise_hosts must contain only strings");
+        }
+    }
+    let fixed_key = Value::String("fixed_links".into());
+    let mut merged = match config.remove(&fixed_key) {
+        None => Vec::new(),
+        Some(Value::Sequence(links)) => links,
+        Some(_) => anyhow::bail!("client_gateway.config.fixed_links must be a list"),
+    };
+    let system_packages = deploy
+        .system
+        .iter()
+        .filter_map(|(name, config)| {
+            let root = source_root?;
+            (!is_builtin_system(name)).then(|| system_package_entry(root, name, config))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let packages = deploy
+        .primitive
+        .iter()
+        .chain(deploy.service.iter())
+        .chain(deploy.skill.iter())
+        .chain(system_packages.iter());
+    let mut declarations = Vec::new();
+    let mut advertise_hosts = Vec::new();
+    let mut seen = HashSet::new();
+    for entry in packages {
+        let root = resolve_entry_path(entry, cache_root, manifest_dir)?;
+        if !root.is_dir() {
+            continue;
+        }
+        let manifest = robonix_cli::manifest::detect_and_load(&root, entry.manifest.as_deref())?;
+        let provider_id = entry.instance_name(&root);
+        for link in &manifest.manifest.panels {
+            let configured_port = link
+                .port_config
+                .as_ref()
+                .and_then(|key| entry.config.get(key))
+                .filter(|port| !port.is_null());
+            let port_env = link
+                .port_env
+                .as_deref()
+                .and_then(|name| std::env::var(name).ok());
+            let port_override = match configured_port {
+                Some(Value::String(value))
+                    if value.trim().is_empty() && link.port_env.is_some() =>
+                {
+                    port_env
+                }
+                Some(Value::String(value)) => Some(value.clone()),
+                Some(Value::Number(value)) => Some(value.to_string()),
+                Some(_) => {
+                    anyhow::bail!("invalid port for package panel {provider_id}/{}", link.name)
+                }
+                None => port_env,
+            };
+            let port = match port_override.as_deref().map(str::trim) {
+                Some("") => 0,
+                Some(value) => value.parse::<u16>().with_context(|| {
+                    format!("invalid port for package panel {provider_id}/{}", link.name)
+                })?,
+                None => link.port.context("package panel requires port")?,
+            };
+            if port == 0 {
+                continue;
+            }
+            if let Some(host) = link.advertise_host.as_deref()
+                && !advertise_hosts.iter().any(|existing| existing == host)
+            {
+                advertise_hosts.push(host.to_string());
+            }
+            let identity = (manifest.manifest.package.name.clone(), link.name.clone());
+            if !seen.insert(identity) {
+                anyhow::bail!(
+                    "duplicate package panel {}/{}",
+                    manifest.manifest.package.name,
+                    link.name
+                );
+            }
+            let protocol = if link.protocol.is_empty() {
+                link.kind.as_str()
+            } else {
+                link.protocol.as_str()
+            };
+            let path = link.path.as_deref().unwrap_or("/");
+            if protocol != "vnc"
+                && (!path.starts_with('/') || path.split('/').any(|part| part == ".."))
+            {
+                anyhow::bail!(
+                    "package panel {}/{} has invalid path",
+                    manifest.manifest.package.name,
+                    link.name
+                );
+            }
+            let configured_host = link
+                .host_config
+                .as_ref()
+                .and_then(|key| entry.config.get(key))
+                .and_then(Value::as_str);
+            let host_env = link
+                .host_env
+                .as_deref()
+                .and_then(|name| std::env::var(name).ok());
+            let host = configured_host
+                .or(host_env.as_deref())
+                .map(str::trim)
+                .filter(|host| !host.is_empty())
+                .or(link.host.as_deref())
+                .unwrap_or("127.0.0.1");
+            let host = match host {
+                "0.0.0.0" => "127.0.0.1".to_string(),
+                "::" | "[::]" => "[::1]".to_string(),
+                host if host.parse::<std::net::Ipv6Addr>().is_ok() => format!("[{host}]"),
+                host => host.to_string(),
+            };
+            let upstream = match protocol {
+                "http" | "rtsp" => format!("{protocol}://{host}:{port}{path}"),
+                "vnc" => format!("tcp://{host}:{port}"),
+                other => anyhow::bail!("unsupported panel protocol '{other}'"),
+            };
+            let mut item = Mapping::new();
+            for (key, value) in [
+                ("owner_id", manifest.manifest.package.name.as_str()),
+                ("name", link.name.as_str()),
+                ("title", link.title.as_str()),
+                ("source", "package"),
+                (
+                    "kind",
+                    match protocol {
+                        "rtsp" => "video",
+                        "vnc" => "desktop",
+                        _ => "http",
+                    },
+                ),
+                ("upstream_url", upstream.as_str()),
+            ] {
+                item.insert(Value::String(key.into()), Value::String(value.into()));
+            }
+            item.insert(
+                Value::String("provider_id".into()),
+                Value::String(provider_id.clone()),
+            );
+            if let Some(url) = link.webrtc_url.as_deref() {
+                item.insert(
+                    Value::String("webrtc_url".into()),
+                    Value::String(url.into()),
+                );
+            }
+            item.insert(
+                Value::String("tags".into()),
+                Value::Sequence(link.tags.iter().cloned().map(Value::String).collect()),
+            );
+            declarations.push(Value::Mapping(item));
+        }
+    }
+    if declarations.is_empty() {
+        return Ok(0);
+    }
+    let gateway = &mut deploy.service[gateway_index];
+    if declarations.iter().any(|item| item["kind"] == "video") {
+        match config.get(&media_enabled_key).and_then(Value::as_bool) {
+            Some(false) => anyhow::bail!(
+                "client_gateway.config.media_enabled=false conflicts with package video panels"
+            ),
+            Some(true) => {}
+            None => {
+                config.insert(media_enabled_key, Value::Bool(true));
+            }
+        }
+    }
+    if !advertise_hosts.is_empty() {
+        let mut hosts = config
+            .get(&media_hosts_key)
+            .and_then(Value::as_sequence)
+            .cloned()
+            .unwrap_or_default();
+        for host in advertise_hosts {
+            let value = Value::String(host);
+            if !hosts.contains(&value) {
+                hosts.push(value);
+            }
+        }
+        config.insert(media_hosts_key, Value::Sequence(hosts));
+    }
+    for existing in &merged {
+        if let (Some(owner), Some(name)) =
+            (existing["owner_id"].as_str(), existing["name"].as_str())
+            && seen.contains(&(owner.to_string(), name.to_string()))
+        {
+            anyhow::bail!("duplicate package panel {owner}/{name}");
+        }
+    }
+    let link_count = declarations.len();
+    merged.extend(declarations);
+    config.insert(fixed_key, Value::Sequence(merged));
+    gateway.config = Value::Mapping(config);
+    Ok(link_count)
+}
+
 #[cfg(test)]
 mod tests {
 
     use super::*;
     use std::sync::{Mutex, MutexGuard};
+
+    #[test]
+    fn gateway_config_rejects_invalid_shapes_without_package_panels() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        for (config, field) in [
+            ("[]", "client_gateway.config"),
+            ("{fixed_links: {}}", "client_gateway.config.fixed_links"),
+            ("{fixed_links: null}", "client_gateway.config.fixed_links"),
+            (
+                "{media_advertise_hosts: bad-type}",
+                "client_gateway.config.media_advertise_hosts",
+            ),
+        ] {
+            let mut deploy: DeployManifest = serde_yaml::from_str(&format!(
+                "service:\n  - name: client_gateway\n    path: gateway\n    config: {config}\n"
+            ))
+            .unwrap();
+            let error = inject_package_panels(&mut deploy, root, root, None).unwrap_err();
+            assert!(error.to_string().contains(field), "{error:#}");
+        }
+    }
+
+    #[test]
+    fn video_links_reject_an_explicitly_disabled_media_runtime() {
+        let temp = tempfile::tempdir().unwrap();
+        let package = temp.path().join("camera");
+        std::fs::create_dir_all(&package).unwrap();
+        std::fs::write(
+            package.join("package_manifest.yaml"),
+            r#"
+manifestVersion: 1
+package:
+  name: example.camera
+panels:
+  - name: stream
+    title: Stream
+    type: rtsp
+    port: 8554
+"#,
+        )
+        .unwrap();
+        let mut deploy: DeployManifest = serde_yaml::from_str(
+            r#"
+service:
+  - name: camera
+    path: camera
+  - name: client_gateway
+    path: gateway
+    config:
+      media_enabled: false
+"#,
+        )
+        .unwrap();
+
+        let error = inject_package_panels(&mut deploy, temp.path(), temp.path(), None).unwrap_err();
+        assert!(
+            error.to_string().contains("media_enabled=false"),
+            "{error:#}"
+        );
+    }
+
+    #[test]
+    fn package_panels_collect_system_and_remote_packages_using_runtime_config() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let cache = root.join("cache");
+        let map = cache.join("service-map-rbnx");
+        std::fs::create_dir_all(&map).unwrap();
+        std::fs::write(
+            map.join("package_manifest.yaml"),
+            r#"
+manifestVersion: 1
+package:
+  name: robonix.service.mapping
+panels:
+  - name: map
+    title: Map
+    type: http
+    port: 8091
+    port_config: webui_port
+"#,
+        )
+        .unwrap();
+        let source = root.join("source");
+        let scene = source.join("system/scene");
+        std::fs::create_dir_all(&scene).unwrap();
+        std::fs::write(
+            scene.join("package_manifest.jetson-native.yaml"),
+            r#"
+manifestVersion: 1
+package:
+  name: com.robonix.system.scene
+panels:
+  - name: scene
+    title: Scene
+    type: http
+    port: 50107
+    host_config: web_host
+    port_config: web_port
+"#,
+        )
+        .unwrap();
+        let mut deploy: DeployManifest = serde_yaml::from_str(
+            r#"
+system:
+  scene:
+    manifest: package_manifest.jetson-native.yaml
+    config:
+      web_host: 0.0.0.0
+      web_port: "15107"
+service:
+  - name: floor_map
+    url: https://example.invalid/service-map-rbnx
+  - name: client_gateway
+    path: gateway
+    config:
+      port: 17870
+      fixed_links:
+        - owner_id: operator
+          name: manual
+"#,
+        )
+        .unwrap();
+
+        let mut disabled = deploy.clone();
+        disabled.service[0].config = serde_yaml::from_str("webui_port: 0").unwrap();
+        assert_eq!(
+            inject_package_panels(&mut disabled, &cache, root, Some(&source)).unwrap(),
+            1
+        );
+        assert_eq!(
+            disabled.service[1].config["fixed_links"]
+                .as_sequence()
+                .unwrap()
+                .len(),
+            2
+        );
+
+        assert_eq!(
+            inject_package_panels(&mut deploy, &cache, root, Some(&source)).unwrap(),
+            2
+        );
+        let config = &deploy.service[1].config;
+        assert_eq!(config["port"].as_u64(), Some(17870));
+        let links = config["fixed_links"].as_sequence().unwrap();
+        assert_eq!(links.len(), 3);
+        assert_eq!(links[0]["owner_id"].as_str(), Some("operator"));
+        assert_eq!(links[1]["name"].as_str(), Some("map"));
+        assert_eq!(links[1]["provider_id"].as_str(), Some("floor_map"));
+        assert_eq!(
+            links[1]["upstream_url"].as_str(),
+            Some("http://127.0.0.1:8091/")
+        );
+        assert_eq!(
+            links[2]["owner_id"].as_str(),
+            Some("com.robonix.system.scene")
+        );
+        assert_eq!(links[2]["name"].as_str(), Some("scene"));
+        assert_eq!(links[2]["provider_id"].as_str(), Some("scene"));
+        assert_eq!(
+            links[2]["upstream_url"].as_str(),
+            Some("http://127.0.0.1:15107/")
+        );
+    }
 
     fn git(dir: &Path, args: &[&str]) {
         let ok = std::process::Command::new("git")
@@ -1093,6 +1523,13 @@ sentinel_listen: 127.0.0.1:50061
     }
 }
 
+/// Whether a package lacks its build stamp. A `SKILL.md` has nothing to build.
+fn needs_build_first(pkg_path: &Path, manifest_override: Option<&str>) -> bool {
+    !super::build::build_stamp_path(pkg_path).exists()
+        && !robonix_cli::manifest::detect_manifest_path(pkg_path, manifest_override)
+            .is_ok_and(|path| robonix_cli::manifest::is_skill_file(&path))
+}
+
 /// Boot-time prerequisites check:
 ///   - any url-remote package whose cache dir doesn't exist → warn,
 ///     clone it inline (so the user isn't blocked) and tell them to
@@ -1112,17 +1549,19 @@ fn check_prerequisites(
     robonix_source_path: Option<&Path>,
 ) -> Result<()> {
     use std::collections::BTreeMap;
+    let packages = || {
+        let packages = deploy.primitive.iter().chain(&deploy.service);
+        packages.chain(&deploy.skill)
+    };
+    robonix_cli::manifest::ensure_one_source_per_clone(
+        packages().filter_map(|e| Some((e.url.as_deref()?, e.branch.as_deref()))),
+    )?;
     // value: (url, branch, manifest_override)
     let mut needs_clone: BTreeMap<String, (String, Option<String>, Option<String>)> =
         BTreeMap::new();
     // value: (pkg_path, manifest_override)
     let mut needs_build: BTreeMap<String, (PathBuf, Option<String>)> = BTreeMap::new();
-    for entry in deploy
-        .primitive
-        .iter()
-        .chain(deploy.service.iter())
-        .chain(deploy.skill.iter())
-    {
+    for entry in packages() {
         let pkg_path = match resolve_entry_path(entry, cache_root, manifest_dir) {
             Ok(p) => p,
             Err(_) => continue, // bad manifest entry; later steps will surface it
@@ -1145,8 +1584,7 @@ fn check_prerequisites(
             );
             continue;
         }
-        let stamp = pkg_path.join("rbnx-build").join(".rbnx-built");
-        if !stamp.exists() {
+        if needs_build_first(&pkg_path, entry.manifest.as_deref()) {
             needs_build.insert(name, (pkg_path, entry.manifest.clone()));
         }
     }
@@ -1168,11 +1606,9 @@ fn check_prerequisites(
             if !pkg_path.exists() {
                 continue; // the later system-package loop reports optional packages
             }
-            let stamp = pkg_path.join("rbnx-build").join(".rbnx-built");
-            if !stamp.exists() {
-                let (manifest_override, _) =
-                    robonix_cli::manifest::split_system_package_config(value)
-                        .with_context(|| format!("parse system/{name} package selector"))?;
+            let (manifest_override, _) = robonix_cli::manifest::split_system_package_config(value)
+                .with_context(|| format!("parse system/{name} package selector"))?;
+            if needs_build_first(&pkg_path, manifest_override.as_deref()) {
                 needs_build.insert(name.clone(), (pkg_path, manifest_override));
             }
         }
@@ -1187,10 +1623,12 @@ fn check_prerequisites(
         ));
         let dest = cache_root.join(repo_dir_name(url));
         std::fs::create_dir_all(cache_root)?;
-        super::run_package::git_clone_with_retry(url, branch.as_deref(), &dest)?;
+        // Several entries may use one repository.
+        if !dest.exists() {
+            super::run_package::git_clone_with_retry(url, branch.as_deref(), &dest)?;
+        }
         // Newly-cloned package needs a build too.
-        let stamp = dest.join("rbnx-build").join(".rbnx-built");
-        if !stamp.exists() {
+        if needs_build_first(&dest, manifest_ov.as_deref()) {
             needs_build.insert(name.clone(), (dest, manifest_ov.clone()));
         }
     }
@@ -1367,11 +1805,11 @@ pub(super) fn prepare_manifest(
     root: serde_yaml::Value,
     robonix_source_path: Option<&Path>,
 ) -> Result<serde_yaml::Value> {
-    let mut root = root;
-    for entry in robonix_cli::manifest::drop_disabled(&mut root)? {
+    let (prepared, skipped) =
+        robonix_cli::manifest::prepare_deployment_manifest_with_skips(root, robonix_source_path)?;
+    for entry in skipped {
         output::boot_skip(&entry, "disabled");
     }
-    let prepared = robonix_cli::manifest::prepare_deployment_manifest(root, robonix_source_path)?;
     robonix_cli::manifest::validate_deployment_instance_names(&prepared)?;
     Ok(prepared)
 }
@@ -1869,15 +2307,7 @@ async fn spawn_package(
         .canonicalize()
         .with_context(|| format!("package path not found: {}", pkg_path.display()))?;
 
-    let name = if entry.name.is_empty() {
-        pkg_path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("package")
-            .to_string()
-    } else {
-        entry.name.clone()
-    };
+    let name = entry.instance_name(&pkg_path);
     let package_manifest =
         robonix_cli::manifest::detect_and_load(&pkg_path, entry.manifest.as_deref())
             .with_context(|| format!("load package manifest for {}", pkg_path.display()))?;
@@ -2251,6 +2681,21 @@ pub async fn execute(
         config.robonix_source_path.as_deref(),
     )?;
 
+    let link_count = inject_package_panels(
+        &mut deploy,
+        &cache_root,
+        &manifest_dir,
+        if skip_system {
+            None
+        } else {
+            config.robonix_source_path.as_deref()
+        },
+    )
+    .context("collect package panels")?;
+    if link_count > 0 {
+        scribe::info!("aggregated {link_count} package panel declaration(s) for Client Gateway");
+    }
+
     // Record what this run is about to use, after the caches are settled and
     // before anything is spawned.
     write_lockfile(&deploy, &cache_root, &manifest_dir);
@@ -2530,8 +2975,8 @@ pub async fn execute(
                 if is_builtin_system(key) {
                     continue;
                 }
-                let pkg_dir = match config.robonix_source_path.as_ref() {
-                    Some(root) => root.join("system").join(key),
+                let source_root = match config.robonix_source_path.as_deref() {
+                    Some(root) => root,
                     None => {
                         output::boot_skip(
                             key,
@@ -2540,21 +2985,11 @@ pub async fn execute(
                         continue;
                     }
                 };
-                if !pkg_dir.exists() {
+                if !source_root.join("system").join(key).is_dir() {
                     output::boot_skip(key, "not on disk");
                     continue;
                 }
-                let (manifest_override, runtime_config) =
-                    robonix_cli::manifest::split_system_package_config(value)
-                        .with_context(|| format!("parse system/{key} package selector"))?;
-                let entry = PackageEntry {
-                    name: key.clone(),
-                    path: Some(pkg_dir.to_string_lossy().into_owned()),
-                    url: None,
-                    branch: None,
-                    config: runtime_config,
-                    manifest: manifest_override,
-                };
+                let entry = system_package_entry(source_root, key, value)?;
                 match spawn_and_init("system", &entry, &spawn_env, &mut atlas, &mut children).await
                 {
                     Ok(()) => {
@@ -3547,6 +3982,8 @@ fn load_transport_checks(
                 |path| robonix_cli::manifest::detect_and_load(&path, entry.manifest.as_deref()),
             );
             match manifest {
+                // A skill without a process serves no capability to compare.
+                Ok(detected) if detected.manifest.manual_skill_namespace().is_some() => None,
                 Ok(detected) => Some((
                     entry.name.clone(),
                     CapabilityTransportCheck::new(&entry.name, &detected.manifest),
@@ -3978,62 +4415,32 @@ async fn call_driver_cmd(
         CMD_SHUTDOWN => "SHUTDOWN",
         _ => "?",
     };
-    let (channel_id, endpoint, _params) = atlas
-        .connect_capability(
+    let channel = atlas
+        .connect_channel::<LifecycleDriver>(
             DEPLOY_CONSUMER_ID,
             provider_id,
             driver_contract,
             atlas_pb::Transport::Grpc,
         )
         .await
-        .with_context(|| {
-            format!("[{component}/{pkg_label}] ConnectCapability for {driver_contract}")
-        })?;
-    let normalized = if endpoint.starts_with("http") {
-        endpoint
-    } else {
-        format!("http://{endpoint}")
-    };
-    let result = async {
-        let driver_timeout = driver_init_timeout();
-        let channel = Endpoint::new(normalized.clone())
-            .with_context(|| format!("invalid driver endpoint '{normalized}'"))?
-            .connect()
-            .await
-            .with_context(|| format!("dial driver at '{normalized}'"))?;
-        let svc_name = contract_id_to_service_name(driver_contract);
-        let path: tonic::codegen::http::uri::PathAndQuery =
-            format!("/robonix.contracts.{svc_name}/Driver")
-                .parse()
-                .with_context(|| format!("build gRPC path for '{driver_contract}'"))?;
-        let mut grpc = tonic::client::Grpc::new(channel);
-        grpc.ready().await.with_context(|| "gRPC ready")?;
-        let codec: tonic_prost::ProstCodec<DriverRequest, DriverResponse> = Default::default();
-        let resp = tokio::time::timeout(
-            driver_timeout,
-            grpc.unary(
-                Request::new(DriverRequest {
-                    command: cmd,
-                    config_json,
-                }),
-                path,
-                codec,
-            ),
-        )
-        .await
-        .map_err(|_| {
-            anyhow::anyhow!(
-                "Driver(CMD_{cmd_name}) timed out after {}s",
-                driver_timeout.as_secs()
-            )
-        })?
-        .with_context(|| format!("Driver(CMD_{cmd_name}) RPC failed"))?;
-        Ok::<_, anyhow::Error>(resp.into_inner())
-    }
+        .with_context(|| format!("[{component}/{pkg_label}] connect {driver_contract}"))?;
+    let driver_timeout = driver_init_timeout();
+    let result = tokio::time::timeout(
+        driver_timeout,
+        channel.call(DriverRequest {
+            command: cmd,
+            config_json,
+        }),
+    )
     .await;
-    let _ = atlas.disconnect_capability(&channel_id).await;
+    if let Err(error) = channel.close().await {
+        scribe::warn!("[{component}/{pkg_label}] close Driver channel: {error:#}");
+    }
     let r = result
-        .map_err(|e| anyhow::anyhow!("[{component}/{pkg_label}] Driver(CMD_{cmd_name}): {e:#}"))?;
+        .with_context(|| {
+            format!("[{component}/{pkg_label}] Driver(CMD_{cmd_name}) timed out after {driver_timeout:?}")
+        })?
+        .with_context(|| format!("[{component}/{pkg_label}] Driver(CMD_{cmd_name}) RPC failed"))?;
     if !r.ok {
         anyhow::bail!(
             "[{component}/{pkg_label}] Driver(CMD_{cmd_name}) returned ok=false (state={}, error={})",

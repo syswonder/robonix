@@ -2,19 +2,11 @@
 
 `robonix-pilot` is the VLM-driven reasoning and planning service for Robonix. It receives `SystemPilot` tasks, builds the model prompt from the current Atlas capability catalog, asks the VLM for an RTDL plan, expands that RTDL into a `Plan`, and sends the plan to `robonix-executor`.
 
-When a verification error says the capability reported success, Pilot can use the
-original output and a fresh observation to decide whether to continue, retry, or
-report uncertainty. With overlapping verification, later steps may already have run.
+When a verification error says the capability reported success, Pilot can use the original output and a fresh observation to decide whether to continue, retry, or report uncertainty. With overlapping verification, later steps may already have run.
 
 ## Build
 
-Transcript timestamps use the in-process Chronos wall clock and keep real dates
-during simulation pauses and resets. Clock errors
-propagate to the turn caller; queued records remain available for retry.
-Cancellation uses the session forest's normal bookkeeping, and a final archive
-failure is logged even when the turn already failed for another reason.
-File write failures keep their existing retry behavior. No running Chronos
-service is required.
+Transcript timestamps use the in-process Chronos wall clock and keep real dates during simulation pauses and resets. Clock errors propagate to the turn caller; queued records remain available for retry. Cancellation uses the session forest's normal bookkeeping, and a final archive failure is logged even when the turn already failed for another reason. File write failures keep their existing retry behavior. No running Chronos service is required.
 
 From the repo root:
 
@@ -26,9 +18,7 @@ The crate is part of the top-level Cargo workspace and is built / installed by `
 
 Run Pilot's tests with `cargo test -p robonix-pilot`. RTDL parser tests exercise the incremental parser used at runtime.
 
-On Linux with `cc`, `cargo test -p robonix-pilot archival_clock_failure` injects
-a transcript clock failure in an isolated child process and checks that the
-Executor control endpoint receives cancellation before the turn returns an error.
+On Linux with `cc`, `cargo test -p robonix-pilot archival_clock_failure` injects a transcript clock failure in an isolated child process and checks that the Executor control endpoint receives cancellation before the turn returns an error.
 
 ## Run
 
@@ -59,8 +49,8 @@ Common configuration:
 - `ROBONIX_LLM_FEATURES`: required model features when Pilot resolves from the catalog; defaults to `vision,tools,stream`. All listed features must be supported; schema refusal is handled by the request client.
 - `ROBONIX_LLM_INPUT_TOKENS` / `ROBONIX_LLM_MAX_OUTPUT_TOKENS`: optional token estimate used to reject catalog entries whose `context` is too small; default `0`.
 
-The crate exposes `config` so `rbnx` preflight uses Pilot's own CLI, environment
-and file precedence, including explicit key overrides and protocol validation.
+The crate exposes `config` so `rbnx` preflight uses Pilot's own CLI, environment and file precedence, including explicit key overrides and protocol validation.
+
 - `log`: Scribe log-file level (`debug`/`info`/`warn`/`error`), read from the `log` key of `--config-json`, which `rbnx` fills from the manifest. Falls back to `SCRIBE_FILE_LEVEL`, then `info`. A standalone `--log` flag is accepted but not applied.
 - `ROBONIX_PILOT_SOUL`: optional path to a SOUL markdown file. If unset, Pilot tries `~/.robonix/SOUL.md`.
 - `ROBONIX_PILOT_MAX_TOOL_ROUNDS`: maximum RTDL execution rounds per turn. Defaults to `64`.
@@ -68,11 +58,7 @@ and file precedence, including explicit key overrides and protocol validation.
 - `ROBONIX_SESSION_DIR`: where session transcripts are kept (see Session transcripts). `rbnx boot` sets it; defaults to `./sessions`.
 - `ROBONIX_GREETING_STATE_PATH`: optional JSON state file for a face-greeting deployment. When set, Pilot refuses a task whose `greeting_event_id` no longer matches the current encounter, and a Stop writes `<path>.stop` so late voice input for that encounter is refused too. Unset leaves every greeting gate inert.
 
-With a model catalog configured, `rbnx boot` restricts Pilot's inherited
-environment to the shared [runtime settings](../../pylib/robonix-api/robonix_api/llm/runtime_env.txt)
-and catalog key names; a `VLM_API_KEY`/`MEMGRAPH_LLM_API_KEY` travels only
-with its own endpoint. An explicit `ROBONIX_VLM_API_KEY` is retained when
-Pilot selects it. CLI and file configuration keep their precedence.
+With a model catalog configured, `rbnx boot` restricts Pilot's inherited environment to the shared [runtime settings](../../pylib/robonix-api/robonix_api/llm/runtime_env.txt) and catalog key names; a `VLM_API_KEY`/`MEMGRAPH_LLM_API_KEY` travels only with its own endpoint. An explicit `ROBONIX_VLM_API_KEY` is retained when Pilot selects it. CLI and file configuration keep their precedence.
 
 ## Context capacity: automatic, visible, and overrideable
 
@@ -80,11 +66,11 @@ Pilot compacts history before the next request would exceed the model's total co
 
 History's room is the context window minus this round's non-history context (the system prefix and the current runtime sections) and a fixed 6,144-token reserve for the next reply and estimation error. When history outgrows its room, one compaction leaves behind at most:
 
-| Kept | Share of the room | Form |
-| --- | --- | --- |
-| The most recent messages | 50% | verbatim; no single message over 20% of the room |
-| The current task's own words, if they fell out of that tail | 10% | verbatim |
-| Everything older, including the previous summary | 15%, and at most 6,000 tokens | one rolling summary written by the model |
+| Kept                                                        | Share of the room             | Form                                             |
+| ----------------------------------------------------------- | ----------------------------- | ------------------------------------------------ |
+| The most recent messages                                    | 50%                           | verbatim; no single message over 20% of the room |
+| The current task's own words, if they fell out of that tail | 10%                           | verbatim                                         |
+| Everything older, including the previous summary            | 15%, and at most 6,000 tokens | one rolling summary written by the model         |
 
 Together that is at most 75% of the room, so every compaction frees at least a quarter of it and the next one cannot follow immediately. If the summarizer fails, the older messages are still dropped behind a note saying so, and the previous summary is kept; compaction never leaves history as large as it found it. After a compaction the next round re-sends the full capability catalog, Soma body, and doc index, because the summary may have absorbed the earlier copies. Each compaction writes a `[pilot/compaction]` record with the room, the caps, and the history size before and after.
 
@@ -132,9 +118,9 @@ The user's messages arrive one at a time. A task is one piece of work the user a
 
 Pilot owns identity and facts: message ids (`m1`, `m2`, …), task ids (`T1`, `T2`, …), the user's words, which task each message and tree is filed under, and how each tree ended. A message enters history once, as `User message m7 (filed under T2): …`, and a `Pilot task record` line is appended when a task changes. Compaction keeps the open tasks' messages before anything else, newest first when they do not all fit. The model owns the judgement, through three reply fields:
 
-| Field | Meaning |
-| --- | --- |
-| `message_updates` | Refiles new messages: `[{"message_id":"m7","parent_task_id":"new"}]` starts a task, `[{"message_id":"m7","parent_task_id":"T1"}]` moves the message to another open task. Without it a new message stays under the newest open task. Only messages that arrived since the model's last reply can be refiled. |
+| Field                 | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `message_updates`     | Refiles new messages: `[{"message_id":"m7","parent_task_id":"new"}]` starts a task, `[{"message_id":"m7","parent_task_id":"T1"}]` moves the message to another open task. Without it a new message stays under the newest open task. Only messages that arrived since the model's last reply can be refiled.                                                                                                                              |
 | `rtdl_parent_task_id` | The task the reply's tree belongs to: an open task id, `"new"` for the task the reply creates, or `null` when it dispatches no tree. A tree with no usable `rtdl_parent_task_id` is filed under the newest open task and the model is told so. A tree holds one task's steps only: when several tasks need steps at once, the model dispatches one task's tree, and Pilot asks again at once while another open task has no tree running. |
 | `task_updates` | `[{"task_id":"T1","goal":"…","success_criterion":"…","status":"…","status_reason":"…","after":"T0","priority":"high"}]`, each field but `task_id` optional. `after` names the task this one waits for (null or `""` clears it); `priority` is `high`/`normal`/`low`. A task cannot change status while one of its trees runs (except to `in_progress`), or close in the reply that dispatches its tree; an item naming an unknown or closed task, an unknown or self `after`, or a bad priority is rejected. Rejected items are fed back to the model and the others still apply. |
 
@@ -153,6 +139,8 @@ Pilot preserves each `do.bind` name when expanding RTDL into a Plan. Executor st
 Pilot rejects identical capability calls while their earlier nodes are unfinished, including during verification. A terminal node releases its call for recovery before its parent tree completes; identical unfinished siblings remain protected.
 
 Pilot's standing prompt is deployment-independent. It does not hard-code Scene, memory, chassis, or another provider family's semantics; those come from the current Atlas capability catalog and the provider documentation loaded through `read_capability_doc` when needed. A provider appearing, disappearing, or reconnecting therefore does not rewrite the standing system prefix.
+
+The standing prompt has one fixed section on writing and running code. It names no skill package: each Executor builtin explains its own arguments, and a skill's imports belong in its manual. A code step that runs longer than its `wait_seconds` wakes the planner once with its output so far and again when it finishes.
 
 Atlas discovery still runs before every planning round. Pilot omits contracts whose `[contract]` metadata sets `llm_callable = false` from the model-facing catalog and target map, while leaving them available to Executor and other Atlas consumers. An omitted field, including metadata from an older Atlas, defaults to visible. When the remaining provider, contract, description, and schema fields are unchanged, Pilot reuses the rendered capability catalog. The startup-cached Soma YAML is serialized as compact JSON while the authoritative URDF remains unchanged.
 
@@ -220,10 +208,7 @@ Pilot sends the opening task's `auth_session_token` on the first message of each
 
 Pilot forwards `VERIFYING` node states for live visibility but does not put them in LLM history or `BatchResult`. Once verification finishes, the final leaf result is written to history exactly once; a final failure triggers replanning immediately. `BatchResult` contains only the latest final state for each node.
 
-The dispatch record in planning history lists RTDL node definitions, including
-`do` nodes under a `repeat` whose count is zero. It is not evidence that those
-capabilities ran. Pilot records each successful `repeat` operator's completed
-iteration count separately; use leaf feedback to identify calls that ran.
+The dispatch record in planning history lists RTDL node definitions, including `do` nodes under a `repeat` whose count is zero. It is not evidence that those capabilities ran. Pilot records each successful `repeat` operator's completed iteration count separately; use leaf feedback to identify calls that ran.
 
 A failed leaf requests recovery once: its parent failures and the tree's completion do not request the same recovery again. If a leaf fails while the model is still generating or submitting nodes, Pilot cancels that unfinished attempt, retains its execution results, and replans from the failure feedback. A later successful sibling still requests a planning round at completion, and requested cancellation completion still triggers its follow-up.
 
@@ -252,30 +237,16 @@ An empty sequence means the model is dispatching no new tree this round:
 { "content": "Done.", "message_updates": [], "rtdl_parent_task_id": null, "rtdl_description": "", "rtdl": { "op": "sequence", "children": [] }, "task_updates": [] }
 ```
 
-Pilot accepts it only when it does not contradict the task state. When a task
-update keeps a task `in_progress` and nothing runs — neither this session's trees
-nor any plan in Executor's active-plan snapshot — the model claims the task is
-advancing while nothing will run, so the reply is rejected
-and the model gets a corrective round; if it repeats,
-the turn ends with what the model said. The per-round reminder states the
-pairing rule: return an empty sequence with `"task_updates": []` if no task
-changes, such as while waiting for a running tree. To close a task, include
-its ID and status, for example `"task_updates": [{"task_id":"T1","status":"done"}]`.
+Pilot accepts it only when it does not contradict the task state. When a task update keeps a task `in_progress` and nothing runs — neither this session's trees nor any plan in Executor's active-plan snapshot — the model claims the task is advancing while nothing will run, so the reply is rejected and the model gets a corrective round; if it repeats, the turn ends with what the model said. The per-round reminder states the pairing rule: return an empty sequence with `"task_updates": []` if no task changes, such as while waiting for a running tree. To close a task, include its ID and status, for example `"task_updates": [{"task_id":"T1","status":"done"}]`.
 
-Pilot uses the specific node error as model feedback when RTDL argument or
-condition evaluation fails or a while loop reaches its limit with the
-condition still true. It can start recovery while another branch is running.
+Pilot uses the specific node error as model feedback when RTDL argument or condition evaluation fails or a while loop reaches its limit with the condition still true. It can start recovery while another branch is running.
 
 ### Inspecting retained outputs
 
-Executor replaces long results with a reference to a saved file (see the
-Executor README). Pilot does not cut results again; the standing prompt tells
-the model to search the file with `run_command` instead of repeating the call.
+Executor replaces long results with a reference to a saved file (see the Executor README). Pilot does not cut results again; the standing prompt tells the model to search the file with `run_command` instead of repeating the call.
 
 ## RTDL conditions and loops
 
 RTDL supports `if` (`condition`, `then`, optional `else`), `repeat` (`count`, `body`), and bounded `while` (`condition`, `max_iterations`, `body`). A `do.bind` stores successful, verified output in the plan's execution context. Reference it with `{"var":"name","path":["field",0]}` in arguments or conditions. Conditions accept booleans and `{"op":"eq|ne|lt|le|gt|ge|and|or|not","args":[...]}` expressions. Missing values and non-boolean conditions fail explicitly.
 
-Variables are isolated per plan; loops update the same binding each iteration. Bound calls wait for verification even under overlap mode, and loop iterations wait for all descendant verification. Parallel siblings must be independent; their results may be consumed after the join. Repeat counts are 0–10000 and while requires a 1–10000 iteration limit. A while condition still true at the limit fails. See [RTDL Planning Flow](#rtdl-planning-flow) for the response format and examples.
-During streamed generation, Pilot submits completed ordinary nodes as soon as they are safe to dispatch. It submits an `if`, `repeat`, or `while` subtree after its full JSON object closes; Executor can then evaluate its condition or repeat its body without relying on later model output.
-The `[pilot/rtdl]` plan tree logs include repeat counts, while limits, condition expressions and do binding names. Expressions and binding names use bounded previews. `[pilot/forest]` logs every Executor node-state event at info level and summarizes the completed plan. Compare the planned fields and forest events with Executor's `[executor/rtdl]` records to check what actually ran.
+Variables are isolated per plan; loops update the same binding each iteration. Bound calls wait for verification even under overlap mode, and loop iterations wait for all descendant verification. Parallel siblings must be independent; their results may be consumed after the join. Repeat counts are 0–10000 and while requires a 1–10000 iteration limit. A while condition still true at the limit fails. See [RTDL Planning Flow](#rtdl-planning-flow) for the response format and examples. During streamed generation, Pilot submits completed ordinary nodes as soon as they are safe to dispatch. It submits an `if`, `repeat`, or `while` subtree after its full JSON object closes; Executor can then evaluate its condition or repeat its body without relying on later model output. The `[pilot/rtdl]` plan tree logs include repeat counts, while limits, condition expressions and do binding names. Expressions and binding names use bounded previews. `[pilot/forest]` logs every Executor node-state event at info level and summarizes the completed plan. Compare the planned fields and forest events with Executor's `[executor/rtdl]` records to check what actually ran.

@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: MulanPSL-2.0
+
+[contract]
+id = "robonix/primitive/imu/compass"
+version = "1"
+kind = "primitive"
+idl = "imu/msg/CompassHeading.msg"
+description = "Compass-equipped IMU heading in radians with explicit north or device reference and measurement variance."
+
+[mode]
+type = "topic_out"

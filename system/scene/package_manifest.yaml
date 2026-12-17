@@ -10,8 +10,7 @@
 # Runtime config: scene's ingest layer reads `config.observations[]`
 # (passed through shared Driver(CMD_INIT) by `rbnx boot`) to know which ROS2
 # topics to subscribe to. Each entry pairs a logical kind ("rgb",
-# "depth", "lidar2d", "pose", "odom") with a topic name and ROS msg
-# class.
+# "depth", "lidar2d", "pose", "odom") with a capability contract.
 manifestVersion: 1
 
 package:
@@ -30,12 +29,26 @@ start: bash scripts/start.sh
 
 stop: docker rm -f "${ROBONIX_SCENE_CONTAINER:-robonix_scene}"
 
+panels:
+  - name: scene
+    title: Scene
+    type: http
+    port: 50107
+    host_config: web_host
+    port_config: web_port
+    host_env: SCENE_WEB_HOST
+    port_env: SCENE_WEB_PORT
+
 capabilities:
   - name: robonix/system/scene/list_objects
     transport: mcp
   - name: robonix/system/scene/get_robot_context
     transport: mcp
   - name: robonix/system/scene/list_regions
+    transport: mcp
+  - name: robonix/system/scene/list_outdoor_targets
+    transport: mcp
+  - name: robonix/system/scene/resolve_outdoor_target
     transport: mcp
   - name: robonix/system/scene/goal_near
     transport: mcp

@@ -122,6 +122,16 @@ primitive:
 
 # after booted all the primitives, start the services
 service:
+  - name: client_gateway
+    path: ../../services/client_gateway
+    manifest: package_manifest.webots.yaml
+    config:
+      controllers:
+        tiago_chassis: { linear_x_max_mps: 0.25, linear_y_max_mps: 0, angular_z_max_rad_s: 0.5 }
+      move_limits:
+        tiago_chassis: { forward_m: 0.1, rotate_deg: 15 }
+      fixed_links:
+        - { owner_id: console, name: web, title: Console,   kind: http, upstream_url: http://127.0.0.1:4880/ }
   # ── Memory services (two parallel backends) ──────────────────────────
   # Memgraph (Scribe Mem) — structured CKG memory (BM25 + Embedding).
   # Contracts: robonix/service/memory/{remember,hybrid_search,promote}

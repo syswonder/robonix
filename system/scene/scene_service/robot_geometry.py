@@ -112,37 +112,20 @@ def validate_footprint_response(response, *, provider_id: str = "") -> RobotFoot
 
 def fetch_soma_footprint() -> Optional[RobotFootprint]:
     """Resolve and call the standard Soma footprint capability once."""
-    import grpc
-    import robonix_contracts_pb2_grpc as contracts_grpc  # type: ignore
-    import soma_pb2  # type: ignore
     from robonix_api import ATLAS
 
     capability = ATLAS.find_unique_capability(
         contract_id=SOMA_FOOTPRINT_CONTRACT,
         transport="grpc",
     )
-    channel_ref = ATLAS.connect_capability(
+    with ATLAS.connect_channel(
         consumer_id="scene",
         provider_id=capability.provider_id,
         contract_id=SOMA_FOOTPRINT_CONTRACT,
         transport="grpc",
-    )
-    try:
-        endpoint = str(channel_ref.endpoint or "").strip()
-        if not endpoint:
-            raise RuntimeError("Atlas returned an empty Soma footprint endpoint")
-        request_cls = getattr(soma_pb2, "GetFootprint_Request", None)
-        if request_cls is None:
-            request_cls = getattr(soma_pb2, "GetFootprintRequest")
-        with grpc.insecure_channel(endpoint) as grpc_channel:
-            stub = contracts_grpc.RobonixSystemSomaFootprintStub(grpc_channel)
-            response = stub.GetFootprint(request_cls(), timeout=5.0)
-        return validate_footprint_response(
-            response,
-            provider_id=capability.provider_id,
-        )
-    finally:
-        channel_ref.close()
+    ) as channel:
+        response = channel.call({}, timeout=5.0)
+    return validate_footprint_response(response, provider_id=capability.provider_id)
 
 
 async def reconcile_robot_geometry(

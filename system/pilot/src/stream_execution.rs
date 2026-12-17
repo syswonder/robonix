@@ -17,23 +17,9 @@ use tokio_stream::wrappers::ReceiverStream;
 pub(crate) enum SubmissionInterrupt {
     Stale,
     Failed,
+    /// The named call is already in flight, so the model must correct its reply.
+    Duplicate(String),
 }
-
-/// The reply asked for a capability call another tree is already running.
-///
-/// Pilot refused this before sending anything, so it is a fact about the reply,
-/// not a fault in the Executor stream: the caller can correct the reply and
-/// replan, which a lost stream would not allow.
-#[derive(Debug)]
-pub(crate) struct CallAlreadyInFlight;
-
-impl std::fmt::Display for CallAlreadyInFlight {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("capability call is already in flight")
-    }
-}
-
-impl std::error::Error for CallAlreadyInFlight {}
 
 /// Admission context checked before each streamed node is submitted.
 pub(crate) struct SubmissionGuard<'a> {
@@ -95,8 +81,8 @@ impl StreamExecution {
             }
             if message.message_kind == EXECUTE_STREAM_START {
                 self.start(message, guard.executor).await?;
-            } else {
-                self.send(message, guard.forbidden).await?;
+            } else if let Some(interrupt) = self.send(message, guard.forbidden).await? {
+                return Ok(Some(interrupt));
             }
         }
         Ok(None)
@@ -128,16 +114,16 @@ impl StreamExecution {
         &mut self,
         message: ExecuteStreamInput,
         forbidden: &HashSet<String>,
-    ) -> Result<()> {
+    ) -> Result<Option<SubmissionInterrupt>> {
         if message.message_kind == EXECUTE_STREAM_NODE {
             let node = message.node.as_ref().expect("parser NODE");
-            if let Some(call) = &node.call {
-                // Nothing has been sent yet: report this as a fact about the
-                // reply so the caller can spend a correction round on it.
-                ensure!(
-                    !forbidden.contains(&crate::planner::call_signature(call)),
-                    CallAlreadyInFlight
-                );
+            if let Some(call) = &node.call
+                && forbidden.contains(&crate::planner::call_signature(call))
+            {
+                return Ok(Some(SubmissionInterrupt::Duplicate(format!(
+                    "{} on {}",
+                    call.contract_id, call.provider_id
+                ))));
             }
         }
         self.input
@@ -159,7 +145,7 @@ impl StreamExecution {
             EXECUTE_STREAM_CLOSE => self.closed[message.node_index as usize] = true,
             _ => {}
         }
-        Ok(())
+        Ok(None)
     }
 
     /// Receive one execution event while token generation is still active.
@@ -322,15 +308,11 @@ mod tests {
             }),
             ..Default::default()
         };
-        let error = live.send(message.clone(), &forbidden).await.unwrap_err();
-        assert_eq!(error.to_string(), "capability call is already in flight");
-        // The planner tells this apart from a lost stream to spend a
-        // correction round instead of ending the turn, so the type must
-        // survive the anyhow chain.
-        assert!(
-            error.downcast_ref::<CallAlreadyInFlight>().is_some(),
-            "the planner keys its replan on this type"
-        );
+        let interrupt = live.send(message.clone(), &forbidden).await.unwrap();
+        assert!(matches!(
+            interrupt,
+            Some(SubmissionInterrupt::Duplicate(call)) if call == "navigate on navigation"
+        ));
         assert!(matches!(
             rx.try_recv(),
             Err(mpsc::error::TryRecvError::Empty)

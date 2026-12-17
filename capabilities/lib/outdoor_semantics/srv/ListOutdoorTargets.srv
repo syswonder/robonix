@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: MulanPSL-2.0
+---
+bool ok
+string detail
+string map_id
+string map_version
+bool robot_pose_known
+float64 robot_x
+float64 robot_y
+OutdoorTarget[] targets

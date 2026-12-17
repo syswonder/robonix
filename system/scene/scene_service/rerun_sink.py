@@ -445,7 +445,7 @@ class RerunSink:
     def _clear(self, feed: _Feed, path: str) -> None:
         # Forget the digest, or the same content coming back stays cleared.
         self._sent.pop(path, None)
-        self._log(feed, path, self._rr.Clear(recursive=True))
+        self._log(feed, path, self._rr.Clear())
 
     def _texture(self, occupancy: dict):
         """Decoded grid, cached on the payload object (cached upstream).

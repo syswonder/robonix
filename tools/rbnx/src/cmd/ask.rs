@@ -14,16 +14,14 @@
 // it will work in `rbnx chat`, and vice versa.
 
 use anyhow::{Context, Result};
-use robonix_atlas::client::{self as atlas_client, AtlasClient};
+use robonix_atlas::client::{AtlasClient, channel::ChannelContract};
 use std::io::{self, Write};
 use tokio_stream::StreamExt;
-use tonic::Request;
 use uuid::Uuid;
 
-use crate::pb::contracts::robonix_system_liaison_submit_client::RobonixSystemLiaisonSubmitClient;
-use crate::pb::contracts::robonix_system_pilot_client::RobonixSystemPilotClient;
+use crate::pb::liaison::SystemLiaisonSubmit;
 use crate::pb::pilot::rtdl_node_state::RtdlNodeStateEnum;
-use crate::pb::pilot::{CapabilityCall, Plan};
+use crate::pb::pilot::{CapabilityCall, PilotEvent, Plan, SystemPilot};
 
 // PilotEvent.event_kind discriminants — must mirror service.rs / .msg.
 const EVT_TEXT_CHUNK: u32 = 0;
@@ -51,34 +49,53 @@ pub async fn execute(
         super::chat::build_text_task(&session_id, &login.user_id, &login.session_token, prompt);
     let liaison =
         super::chat::liaison_provider(&mut atlas, !login.session_token.is_empty()).await?;
-    let (channel_id, mut stream) = if let Some(liaison) = liaison {
-        let (id, channel) = atlas_client::connect_to_provider(
-            &mut atlas,
+    if let Some(provider) = liaison {
+        return super::with_channel::<SystemLiaisonSubmit, _, _>(
+            &atlas,
             CONSUMER_ID,
-            &liaison,
-            super::chat::LIAISON_CONTRACT_ID,
+            &provider,
+            |channel| async move {
+                let stream = channel
+                    .call(task)
+                    .await
+                    .context("Liaison SubmitTask RPC failed")?;
+                print_events(&channel.channel_id, stream, json).await
+            },
         )
-        .await?;
-        let stream = RobonixSystemLiaisonSubmitClient::new(channel)
-            .submit_task(Request::new(task))
-            .await
-            .context("Liaison SubmitTask RPC failed")?;
-        (id, stream.into_inner())
-    } else {
-        anyhow::ensure!(
-            login.session_token.is_empty(),
-            "authenticated tasks require Liaison"
-        );
-        let (id, _, channel) =
-            atlas_client::connect_to_capability(&mut atlas, CONSUMER_ID, "robonix/system/pilot")
+        .await;
+    }
+    anyhow::ensure!(
+        login.session_token.is_empty(),
+        "authenticated tasks require Liaison"
+    );
+    let providers = atlas
+        .flatten_capabilities(SystemPilot::ID, "", SystemPilot::TRANSPORT)
+        .await
+        .context("locate Pilot via Atlas")?;
+    let provider = providers.first().context("Pilot is unavailable")?;
+    if providers.len() > 1 {
+        robonix_scribe::warn!("multiple Pilot providers; using '{}'", provider.provider_id);
+    }
+    super::with_channel::<SystemPilot, _, _>(
+        &atlas,
+        CONSUMER_ID,
+        &provider.provider_id,
+        |channel| async move {
+            let stream = channel
+                .call(task)
                 .await
-                .context("locate Pilot via Atlas")?;
-        let stream = RobonixSystemPilotClient::new(channel)
-            .submit_task(Request::new(task))
-            .await
-            .context("Pilot SubmitTask RPC failed")?;
-        (id, stream.into_inner())
-    };
+                .context("Pilot SubmitTask RPC failed")?;
+            print_events(&channel.channel_id, stream, json).await
+        },
+    )
+    .await
+}
+
+async fn print_events(
+    channel_id: &str,
+    mut stream: super::chat::EventStream<PilotEvent>,
+    json: bool,
+) -> Result<()> {
     if !json {
         eprintln!("[ask] submitted task on channel {channel_id}");
     }
@@ -233,7 +250,6 @@ pub async fn execute(
     if last_was_chunk {
         writeln!(out)?;
     }
-    let _ = atlas.disconnect_capability(&channel_id).await;
     if had_failure {
         anyhow::bail!("pilot reported FAILED status");
     }

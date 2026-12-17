@@ -10,8 +10,7 @@ executor / pilot self-report ModuleHealthReport
         -> Vitals records ERROR -> OK after the module reports again
 ```
 
-No real robot hardware is required. The hardware-health path uses mock Soma,
-while the module-health path uses the executor and pilot `get_health` services.
+No real robot hardware is required. The hardware-health path uses mock Soma, while the module-health path uses the executor and pilot `get_health` services.
 
 ## 1. Prepare
 
@@ -26,8 +25,7 @@ cargo build -p robonix-pilot
 cargo build -p robonix-vitals
 ```
 
-Install `grpcurl` and `jq` if you want to query the gRPC snapshot directly.
-Without `grpcurl`, the same flow can still be verified from Vitals logs.
+Install `grpcurl` and `jq` if you want to query the gRPC snapshot directly. Without `grpcurl`, the same flow can still be verified from Vitals logs.
 
 ## 2. Start The Stack
 
@@ -76,8 +74,7 @@ cargo run -p robonix-pilot -- \
   --vlm-model dummy
 ```
 
-The VLM fields may use dummy values for this demo because no task is submitted
-to Pilot. Only `get_health` is exercised.
+The VLM fields may use dummy values for this demo because no task is submitted to Pilot. Only `get_health` is exercised.
 
 Pilot declares:
 
@@ -106,8 +103,7 @@ robonix/system/soma/health
 robonix/system/soma/get_health
 ```
 
-The `--mock-soma-interval-ms 10000` setting emits one hardware-health frame
-every 10 seconds, which keeps screen recordings readable.
+The `--mock-soma-interval-ms 10000` setting emits one hardware-health frame every 10 seconds, which keeps screen recordings readable.
 
 ### Terminal 5: Vitals
 
@@ -213,13 +209,13 @@ The normal response should include executor and pilot:
 
 Field summary:
 
-| Field | Meaning |
-|---|---|
-| `health = 0` | OK |
-| `health = 1` | WARN |
-| `health = 2` | ERROR |
+| Field                    | Meaning                                           |
+| ------------------------ | ------------------------------------------------- |
+| `health = 0`             | OK                                                |
+| `health = 1`             | WARN                                              |
+| `health = 2`             | ERROR                                             |
 | `source = SELF_REPORTED` | Reported by the module's own `get_health` service |
-| `ttlMs = 5000` | The report is valid for 5 seconds |
+| `ttlMs = 5000`           | The report is valid for 5 seconds                 |
 
 ## 5. Test Executor Stale
 
@@ -237,8 +233,7 @@ Vitals first notices that polling failed:
 [vitals] module health poll lost executor: ...
 ```
 
-If executor had previously reported successfully, Vitals synthesizes stale after
-`ttlMs = 5000` expires:
+If executor had previously reported successfully, Vitals synthesizes stale after `ttlMs = 5000` expires:
 
 ```text
 [vitals] module executor health: OK -> ERROR (STALE)
@@ -261,8 +256,7 @@ Query `modules/get` again. Executor should now look like:
 }
 ```
 
-Vitals only synthesizes stale for modules that have reported at least once.
-A module that never appeared is not immediately marked as ERROR.
+Vitals only synthesizes stale for modules that have reported at least once. A module that never appeared is not immediately marked as ERROR.
 
 ## 6. Test Executor Recovery
 
@@ -317,19 +311,18 @@ Check that executor and pilot are running and using the same Atlas endpoint:
 
 ### Pilot Fails Because VLM Config Is Missing
 
-Pilot currently requires VLM fields at startup even when only `get_health` is
-tested. Use the dummy values shown in this demo.
+Pilot currently requires VLM fields at startup even when only `get_health` is tested. Use the dummy values shown in this demo.
 
 ### Port Already In Use
 
 This demo uses:
 
-| Service | Port |
-|---|---|
-| Atlas | `50051` |
-| Executor | `50061` |
-| Pilot | `50071` |
-| Vitals | `50093` |
+| Service   | Port    |
+| --------- | ------- |
+| Atlas     | `50051` |
+| Executor  | `50061` |
+| Pilot     | `50071` |
+| Vitals    | `50093` |
 | Mock Soma | `50092` |
 
 Stop the old process or replace all affected ports consistently.

@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import stat
 import tempfile
+import threading
 import unittest
 from contextlib import ExitStack
 from types import SimpleNamespace
@@ -195,15 +196,53 @@ class ParsingTests(unittest.TestCase):
         cap = SimpleNamespace(provider_id="wrist", contract_id=camera.RGB_CONTRACT)
         atlas.find_capability.return_value = [cap]
         self.assertIs(camera.resolve_camera(atlas, "verifier", "wrist"),
-                      atlas.connect_capability.return_value)
+                      atlas.connect_channel.return_value)
         atlas.find_capability.assert_called_once_with(
             contract_id=camera.RGB_CONTRACT, transport="ros2", provider_id="wrist")
+        atlas.connect_channel.assert_called_once_with(
+            consumer_id="verifier", provider_id="wrist", contract_id=camera.RGB_CONTRACT,
+            transport="ros2")
         for caps in ([], [cap, cap], [SimpleNamespace(provider_id="front", contract_id=camera.RGB_CONTRACT)]):
             atlas.find_capability.return_value = caps
-            atlas.connect_capability.reset_mock()
+            atlas.connect_channel.reset_mock()
             with self.assertRaises(RuntimeError):
                 camera.resolve_camera(atlas, "verifier", "wrist")
-            atlas.connect_capability.assert_not_called()
+            atlas.connect_channel.assert_not_called()
+
+    def test_capture_closes_connection_that_returns_after_timeout(self):
+        release = threading.Event()
+        channel = Mock()
+        atlas = Mock()
+        atlas.find_capability.return_value = [
+            SimpleNamespace(provider_id="wrist", contract_id=camera.RGB_CONTRACT),
+        ]
+
+        def connect(**kwargs):
+            if not release.wait(timeout=10):
+                raise RuntimeError("capture did not time out")
+            return channel
+
+        atlas.connect_channel.side_effect = connect
+        pool = camera.CameraPool(lambda: atlas, "verifier")
+
+        async def capture():
+            try:
+                with self.assertRaises(asyncio.TimeoutError):
+                    await pool.capture("wrist")
+                atlas.connect_channel.assert_called_once()
+            finally:
+                release.set()
+
+        qos = SimpleNamespace(
+            QoSProfile=Mock(), ReliabilityPolicy=SimpleNamespace(BEST_EFFORT=1),
+            DurabilityPolicy=SimpleNamespace(VOLATILE=1),
+        )
+        with patch.dict("sys.modules", {"rclpy.qos": qos}):
+            asyncio.run(capture())
+        channel.subscribe.assert_not_called()
+        channel.close.assert_called_once()
+        pool.close()
+        channel.close.assert_called_once()
 
     def test_color_conversion(self):
         """Check color conversion."""

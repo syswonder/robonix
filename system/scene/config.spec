@@ -544,6 +544,16 @@ properties:
 
   # ═══ 2. Occasionally, continued ═══════════════════════════════════════════
 
+  map_providers:
+    type: object
+    x-group: Map binding
+    description: Explicit indoor and outdoor map provider instance IDs, used consistently for map operations and lifecycle discovery.
+    properties:
+      indoor:
+        type: string
+      outdoor:
+        type: string
+
   web_port:
     type: integer
     default: 50107
@@ -623,8 +633,8 @@ properties:
         msg_type:
           type: string
           description: >-
-            ROS message type. Defaults to the one Scene knows for the contract;
-            an entry with neither is skipped with a warning.
+            Accepted for compatibility with older manifests. Channel
+            subscriptions get their message type from the contract.
         provider_id:
           type: string
           x-provider: true
@@ -730,3 +740,20 @@ properties:
       the operator names when saving it, and a static value makes a first run
       look like a loaded map. Unless SCENE_RESTORE_ON_START is true, objects
       are kept in a live partition and nothing is restored at boot.
+
+
+  outdoor_navigation:
+    type: [object, "null"]
+    default: null
+    x-group: Outdoor navigation
+    description: >-
+      Scene discovers navigation via navigation_outdoor contracts. The provider's
+      Python package is not required. Execution is disabled unless explicitly enabled.
+    properties:
+      provider_id: {type: string, default: outdoor_execution}
+      execution_enabled: {type: boolean, default: false}
+      chassis_provider_id: {type: string, description: Optional operator controls from the selected chassis.}
+      localization_provider_id: {type: string, default: localization_outdoor}
+      localization_config_path: {type: string, description: Optional local Driver config for map binding.}
+      run_dir: {type: string}
+      policy: {type: object}
