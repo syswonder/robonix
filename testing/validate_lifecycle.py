@@ -400,6 +400,10 @@ def main() -> int:
         help="after the second boot is healthy, leave it running instead of "
              "performing the final shutdown",
     )
+    ap.add_argument(
+        "--shutdown-only", action="store_true",
+        help="stop after checking that the first shutdown is clean",
+    )
     args = ap.parse_args()
 
     manifest_dir = args.manifest.parent
@@ -435,6 +439,9 @@ def main() -> int:
 
     # 3. Assert the first shutdown was actually clean.
     assert_clean("phase 1", manifest_dir, args.sim_container or None)
+    if args.shutdown_only:
+        log("RESULT: PASS — shutdown clean")
+        return 0
     reset_runtime_paths()
 
     # 4. Re-boot — issue #128 regression check.
