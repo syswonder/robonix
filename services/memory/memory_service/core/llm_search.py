@@ -5,7 +5,7 @@ path), the hybrid BM25+Embedding stage is replaced by an LLM call:
 
   1. TagIndex → candidate node set (unchanged)
   2. Format candidates (summary + tags + spatial + causal) as a prompt
-  3. Send prompt + user query to an OpenAI-compatible LLM
+  3. Send prompt + user query to a chat-shaped model from the catalog
   4. LLM returns a JSON array of node IDs ranked by relevance
   5. Downstream causal/time/weight filters apply as usual
 
@@ -24,13 +24,16 @@ import json
 import logging
 import os
 import time
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import List, Optional, Set, Tuple
 
 from robonix_api.llm import (
+    CompletionRequest,
+    ModelSpec,
     Requirements,
     api_key_for,
+    complete,
     explicit_env_set,
-    resolve_from_env,
+    resolve_first_usable,
 )
 
 from .types import MemoryNode
@@ -48,7 +51,7 @@ _EXPLICIT_ENDPOINT = ("MEMGRAPH_LLM_BASE_URL", "VLM_BASE_URL")
 def _llm_config() -> dict:
     """Resolve the LLM endpoint; an explicit endpoint wins over the catalog."""
     if not explicit_env_set(*_EXPLICIT_ENDPOINT):
-        target = resolve_from_env(
+        target = resolve_first_usable(
             Requirements(features=("json_object",), max_output_tokens=512)
         )
         if target is not None:
@@ -56,6 +59,7 @@ def _llm_config() -> dict:
                 "base_url": target.base_url,
                 "api_key": api_key_for(target),
                 "model": target.model,
+                "protocol": target.protocol,
                 "requires_key": target.api_key_env is not None,
             }
 
@@ -81,6 +85,7 @@ def _llm_config() -> dict:
         "base_url": base_url,
         "api_key": api_key,
         "model": model,
+        "protocol": "openai-chat",
         "requires_key": True,
     }
 
@@ -163,9 +168,6 @@ def _build_prompt(query: str, nodes: List[MemoryNode]) -> str:
 async def _call_llm(prompt: str, max_tokens: int = 512) -> Optional[List[int]]:
     """Send prompt to the LLM, parse the JSON response for node IDs.
 
-    Follows the same httpx + env-var pattern as Scene's SceneGraphLLMClient
-    (system/scene/scene_service/scene_graph/llm_client.py).
-
     Returns None on any failure — the caller falls back to chronological order.
     """
     cfg = _llm_config()
@@ -173,43 +175,33 @@ async def _call_llm(prompt: str, max_tokens: int = 512) -> Optional[List[int]]:
         log.debug("llm_search: no LLM credentials — skipping")
         return None
 
-    import httpx
-    from robonix_api.llm import metrics
-
-    url = f"{cfg['base_url'].rstrip('/')}/chat/completions"
-    headers = {"Content-Type": "application/json"}
-    if cfg["api_key"]:
-        headers["Authorization"] = f"Bearer {cfg['api_key']}"
-    body: dict = {
-        "model": cfg["model"],
-        "messages": [{"role": "user", "content": prompt}],
-        "max_tokens": max_tokens,
-        "temperature": 0.0,
-    }
-
+    target = ModelSpec(
+        id="explicit",
+        provider="",
+        base_url=cfg["base_url"],
+        model=cfg["model"],
+        protocol=cfg["protocol"],
+    )
     t0 = time.monotonic()
     try:
-        with metrics.Call("memory", "search", cfg["base_url"], cfg["model"]) as call:
-            async with httpx.AsyncClient(timeout=30.0) as client:
-                r = await client.post(url, json=body, headers=headers)
-            call.finish(r)
-            if r.status_code >= 400:
-                log.warning("llm_search: LLM returned %d: %s",
-                            r.status_code, r.text[:200])
-                return None
-            data = r.json()
+        completion = await complete(
+            target,
+            CompletionRequest(
+                prompt=prompt,
+                temperature=0.0,
+                max_output_tokens=max_tokens,
+                timeout=30.0,
+            ),
+            consumer="memory",
+            operation="search",
+            api_key=cfg["api_key"],
+        )
+        content = completion.text
     except Exception as e:
         log.warning("llm_search: LLM call failed: %s: %s", type(e).__name__, e)
         return None
 
     elapsed = time.monotonic() - t0
-    content = ""
-    try:
-        content = data["choices"][0]["message"]["content"]
-    except (KeyError, IndexError, TypeError):
-        log.warning("llm_search: unexpected LLM response shape")
-        return None
-
     log.info("llm_search: LLM responded in %.2fs (%d chars): %s",
              elapsed, len(content), content[:200])
 

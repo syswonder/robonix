@@ -359,7 +359,7 @@ def test_detection_response_requires_a_detections_list():
         assert await detector._call_vlm("jpeg") == []
 
     with patch(
-        "scene_service.ingest.perception_vlm.httpx.AsyncClient",
+        "robonix_api.llm.client._http_client",
         return_value=_Client(),
     ):
         _run(exercise())

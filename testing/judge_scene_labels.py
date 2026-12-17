@@ -103,7 +103,7 @@ def _chat(base_url: str, api_key: str, model: str, system: str, user: str) -> st
 def _judge_config(model: str) -> tuple[str, str, str]:
     """Resolve the judge endpoint, preferring the deployment catalog."""
     try:
-        target = resolve_from_env(Requirements())
+        target = resolve_from_env(Requirements(protocol="openai-chat"))
     except Exception as exc:
         raise SystemExit(f"model catalog: {exc}") from exc
     if target is not None:

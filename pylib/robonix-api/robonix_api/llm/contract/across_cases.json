@@ -1,0 +1,97 @@
+{
+  "catalog": {
+    "models": [
+      {
+        "id": "local/vllm",
+        "provider": "vllm",
+        "base_url": "http://127.0.0.1:8000/v1",
+        "model": "local-vl",
+        "features": {
+          "vision": true
+        },
+        "context": 8192,
+        "latency_p95_ms": 300,
+        "price_input_per_mtok": 0.0,
+        "price_output_per_mtok": 0.0
+      },
+      {
+        "id": "deepseek/flash",
+        "provider": "deepseek",
+        "base_url": "https://api.deepseek.com",
+        "model": "deepseek-flash",
+        "features": {
+          "vision": true
+        },
+        "context": 131072,
+        "latency_p95_ms": 2000,
+        "price_input_per_mtok": 0.14,
+        "price_output_per_mtok": 0.28
+      },
+      {
+        "id": "deepseek/flash-responses",
+        "provider": "deepseek",
+        "base_url": "https://api.deepseek.com",
+        "model": "deepseek-flash",
+        "protocol": "openai-responses",
+        "features": {
+          "vision": true
+        },
+        "context": 131072,
+        "latency_p95_ms": 2100,
+        "price_input_per_mtok": 0.14,
+        "price_output_per_mtok": 0.28
+      },
+      {
+        "id": "anthropic/claude",
+        "provider": "anthropic",
+        "base_url": "https://api.anthropic.com/v1",
+        "model": "claude-opus-5.5",
+        "protocol": "anthropic-messages",
+        "features": {
+          "vision": true
+        },
+        "context": 200000,
+        "latency_p95_ms": 2500,
+        "price_input_per_mtok": 5.0,
+        "price_output_per_mtok": 25.0
+      }
+    ]
+  },
+  "protocols": [
+    "openai-responses",
+    "openai-chat",
+    "anthropic-messages",
+    "gemini-generate-content"
+  ],
+  "cases": [
+    {
+      "name": "same provider and model prefers Responses",
+      "requirements": {
+        "features": ["vision"]
+      },
+      "expected_ids": [
+        "local/vllm",
+        "deepseek/flash-responses",
+        "anthropic/claude"
+      ]
+    },
+    {
+      "name": "context budget removes the local model",
+      "requirements": {
+        "features": ["vision"],
+        "input_tokens": 9000
+      },
+      "expected_ids": [
+        "deepseek/flash-responses",
+        "anthropic/claude"
+      ]
+    },
+    {
+      "name": "unmatched features produce no targets",
+      "requirements": {
+        "features": ["audio"]
+      },
+      "expected_ids": []
+    }
+  ]
+}

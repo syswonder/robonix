@@ -33,6 +33,8 @@ dependencies = [
     "mcp>=1.27,<2",
     "fastmcp>=3,<5",
     "pyyaml>=6",
+    # robonix_api.llm.client talks to model endpoints directly.
+    "httpx>=0.27",
 ]
 
 [project.optional-dependencies]
