@@ -343,9 +343,6 @@ jobs:
     timeout-minutes: 90
     env:
       # ── Build-env fixes for this box (see examples/webots/TROUBLESHOOTING.md) ──
-      # Prefer the GitHub mirror, and fall back to github.com through the
-      # runner's own network settings when the mirror is unavailable.
-      GIT_MIRROR_INSTEADOF: "true"
       # codegen grpcio-tools MUST match the runtime grpcio pinned by packages
       # (1.80.0) or RegisterService fails with a version-skew error.
       GRPCIO_PIN: "1.80.0"
@@ -553,51 +550,67 @@ jobs:
               busybox:latest sh -c 'find . -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +'
           fi
 
-      - name: Configure Git mirror for checkout
-        if: env.GIT_MIRROR_INSTEADOF == 'true'
+      - name: Check out source
+        # GitHub is not always reachable from this runner. Switch between
+        # github.com and the mirror until one works, instead of failing the run
+        # on a short outage. The suite does not build the docs submodule.
+        timeout-minutes: 35
+        env:
+          SOURCE_REF: ${{ inputs.pr_number != '' && (inputs.pr_base_ref || github.event.repository.default_branch) || inputs.ref || github.sha }}
+          PR_NUMBER: ${{ inputs.pr_number }}
         run: |
           set -euo pipefail
           # Keep all routing scoped to this Actions job. The runner is also a
           # developer workstation, so CI must not mutate ~/.gitconfig.
-          git_config="$RUNNER_TEMP/robonix-ci-gitconfig"
-          : > "$git_config"
-          if timeout 15s git ls-remote --exit-code \
-              "https://ghfast.top/https://github.com/syswonder/robonix.git" \
-              HEAD >/dev/null 2>&1; then
-            git config --file "$git_config" \
-              url."https://ghfast.top/https://github.com/".insteadOf \
-              "https://github.com/"
-            echo "Using ghfast.top for GitHub clones"
+          export GIT_CONFIG_GLOBAL="$RUNNER_TEMP/robonix-ci-gitconfig"
+          export GIT_TERMINAL_PROMPT=0
+          echo "GIT_CONFIG_GLOBAL=$GIT_CONFIG_GLOBAL" >> "$GITHUB_ENV"
+          deadline=$((SECONDS + 1200))
+
+          use_route() {
+            route="$1"
+            : > "$GIT_CONFIG_GLOBAL"
+            # Drop a stalled transfer instead of waiting for the TCP timeout.
+            git config --global http.lowSpeedLimit 1000
+            git config --global http.lowSpeedTime 60
+            if [ "$route" = ghfast.top ]; then
+              git config --global \
+                url."https://ghfast.top/https://github.com/".insteadOf \
+                "https://github.com/"
+            fi
+          }
+
+          retry() {
+            until timeout 600 "$@"; do
+              if [ "$SECONDS" -ge "$deadline" ]; then
+                echo "::error title=GitHub unreachable::could not download the source within 20 minutes; no test was run"
+                return 1
+              fi
+              echo "download through $route failed; switching route"
+              if [ "$route" = ghfast.top ]; then use_route github.com; else use_route ghfast.top; fi
+              sleep 10
+            done
+          }
+
+          use_route github.com
+          git init -q .
+          git remote add origin "https://github.com/$GITHUB_REPOSITORY"
+          if [ -n "$PR_NUMBER" ]; then
+            # Merging needs the history both sides share.
+            retry git fetch --no-tags origin "$SOURCE_REF"
+            git checkout -q --detach FETCH_HEAD
+            retry git fetch --no-tags origin "refs/pull/$PR_NUMBER/head"
+            git -c user.name=github-actions[bot] \
+                -c user.email=41898282+github-actions[bot]@users.noreply.github.com \
+                merge --no-edit --no-ff FETCH_HEAD
           else
-            # Reach github.com the way the runner's environment does.
-            echo "ghfast.top unavailable; cloning from github.com"
+            retry git fetch --no-tags --depth=1 origin "$SOURCE_REF"
+            git checkout -q --detach FETCH_HEAD
           fi
-          echo "GIT_CONFIG_GLOBAL=$git_config" >> "$GITHUB_ENV"
-
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ inputs.pr_number != '' && (inputs.pr_base_ref || github.event.repository.default_branch) || inputs.ref }}
-          fetch-depth: ${{ inputs.pr_number != '' && '0' || '1' }}
-
-      - name: Mark checkout ready
-        run: echo "ROBONIX_CI_CHECKOUT_READY=true" >> "$GITHUB_ENV"
-
-      - name: Merge PR head into current base
-        if: ${{ inputs.pr_number != '' }}
-        run: |
-          set -euo pipefail
-          git fetch --no-tags --prune origin \
-            "+refs/pull/${{ inputs.pr_number }}/head:refs/remotes/robonix-pr/${{ inputs.pr_number }}/head"
-          git -c user.name=github-actions[bot] \
-              -c user.email=41898282+github-actions[bot]@users.noreply.github.com \
-              merge --no-edit --no-ff "refs/remotes/robonix-pr/${{ inputs.pr_number }}/head"
           git log -1 --oneline
-
-      - name: Initialize submodules
-        run: |
-          set -euo pipefail
-          git submodule sync --recursive
-          git submodule update --init --recursive
+          echo "ROBONIX_CI_CHECKOUT_READY=true" >> "$GITHUB_ENV"
+          retry git -c submodule.docs.update=none submodule update --init --recursive
+          echo "source downloaded through $route"
 
       - name: Record exact tested source
         run: |
@@ -987,6 +1000,7 @@ jobs:
           done
 
       - name: Boot Robonix deployment
+        id: boot
         working-directory: examples/webots
         env:
           VLM_API_KEY: "fake-ci-key"
@@ -1247,7 +1261,7 @@ jobs:
         # the floor fails the step (testing/nav_stress.py). The seed is fixed
         # so a failure replays. Navigation does not depend on the scene
         # backend, so one leg runs it.
-        if: ${{ !cancelled() && matrix.key == 'dm' }}
+        if: ${{ !cancelled() && steps.boot.outcome == 'success' && matrix.key == 'dm' }}
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/sim-logs"
@@ -1268,7 +1282,7 @@ jobs:
         # Start from a cleared square, since the preceding scenario may leave
         # the robot beside a wall. Navigation closes four >=1.5 m legs and the
         # simulator's collision counter must remain unchanged.
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.boot.outcome == 'success' }}
         run: |
           set -euo pipefail
           docker cp "$GITHUB_WORKSPACE/testing/nav_stress.py" "$ROBONIX_NAV2_CONTAINER:/tmp/nav_stress.py"
@@ -1285,7 +1299,7 @@ jobs:
       - name: Verify scene map persistence
         # A failed suite is exactly when the saved map matters most, so this
         # runs even then; it still fails the job on its own checks.
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.boot.outcome == 'success' }}
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/sim-logs"
