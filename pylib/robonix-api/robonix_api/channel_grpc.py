@@ -60,6 +60,11 @@ def _max_receive_message_bytes():
     return limit
 
 
+def _receive_options():
+    limit = _max_receive_message_bytes()
+    return [] if limit is None else [("grpc.max_receive_message_length", limit)]
+
+
 class _Grpc:
     """Reuse the connection while each RPC owns its request and response state."""
 
@@ -75,10 +80,7 @@ class _Grpc:
         ch = execution.channel
         input_cls, output_cls, self.method, route = binding(ch.params, execution.descriptor.mode, ch.contract_id)
         execution.binding = (input_cls, output_cls)
-        options = [("grpc.enable_http_proxy", 0)]
-        limit = _max_receive_message_bytes()
-        if limit is not None:
-            options.append(("grpc.max_receive_message_length", limit))
+        options = [("grpc.enable_http_proxy", 0), *_receive_options()]
         if ch.endpoint.startswith("https://"):
             self.connection = grpc.secure_channel(ch.endpoint[8:], grpc.ssl_channel_credentials(), options=options)
         else:

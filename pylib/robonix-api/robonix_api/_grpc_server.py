@@ -11,6 +11,8 @@ from functools import partial
 import grpc
 from anyio.from_thread import BlockingPortal, start_blocking_portal
 
+from .channel_grpc import _receive_options
+
 log = logging.getLogger(__name__)
 _COMPANION_SLOTS = 2
 
@@ -172,6 +174,7 @@ class ProviderServer:
     """Own the aio server and its event loop for the synchronous provider API."""
 
     def __init__(self, address, driver_route, register, *, companion_routes=(), data_limit=128, legacy_workers=8):
+        options = _receive_options()
         self._portal_cm = start_blocking_portal()
         self._portal = self._portal_cm.__enter__()
         self._lock = threading.Lock()
@@ -183,7 +186,7 @@ class ProviderServer:
 
         async def start():
             threading.current_thread().name = "robonix-grpc"
-            self._server = grpc.aio.server(interceptors=(self._admission,))
+            self._server = grpc.aio.server(interceptors=(self._admission,), options=options)
             register(self._server)
             port = self._server.add_insecure_port(address)
             if not port:
