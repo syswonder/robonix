@@ -42,6 +42,10 @@ class SpeakRunTest(unittest.TestCase):
     def setUp(self):
         self.played = []
         self.backend = _FakeBackend()
+        # Playback shares the servicer's TTS cache, so a phrase played by one
+        # test would otherwise skip synthesis in the next.
+        with service_module._tts_servicer._cache_lock:
+            service_module._tts_servicer._cache.clear()
         for patcher in speak_patches(self.backend, self.played):
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -137,6 +141,44 @@ class SpeakRunTest(unittest.TestCase):
         self.assertEqual(
             [frame.data for frame in self.played],
             [b"\x00\x01" * 32, b"\x02\x03" * 32],
+        )
+
+    def test_prewarmed_phrase_plays_from_cache_without_streaming(self):
+        class WarmBackend:
+            def __init__(self):
+                self.streamed = []
+                self.pcm = b"\x10\x11" * 2500
+
+            async def synthesize(self, text, voice="", speed=1.0):
+                return self.pcm
+
+            async def synthesize_stream(self, text, voice="", speed=1.0):
+                self.streamed.append(text)
+                yield b"unexpected"
+
+        backend = WarmBackend()
+        for patcher in speak_patches(backend, self.played):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        service_module._tts_servicer.prewarm(["我在"])
+        response = asyncio.run(
+            speak(SimpleNamespace(text="我在", target="test-speaker"))
+        )
+        self.assertTrue(self.broker.wait_for_terminal(response.run_id, 5.0))
+        known, state, _ = self.broker.status(response.run_id)
+        self.assertTrue(known)
+        self.assertEqual(state, "SUCCEEDED")
+        self.assertEqual(backend.streamed, [])
+        self.assertEqual(b"".join(frame.data for frame in self.played), backend.pcm)
+
+    def test_streamed_playback_populates_the_tts_cache(self):
+        response = asyncio.run(
+            speak(SimpleNamespace(text="hello", target="test-speaker"))
+        )
+        self.assertTrue(self.broker.wait_for_terminal(response.run_id, 5.0))
+        self.assertEqual(
+            service_module._tts_servicer.cached_audio("hello", "", 1.0),
+            b"\x00\x01" * 32 + b"\x02\x03" * 32,
         )
 
 

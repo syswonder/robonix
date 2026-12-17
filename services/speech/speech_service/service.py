@@ -858,13 +858,31 @@ class SpeechTtsServicer(SpeechTtsBase):
             self.tts_backend = tts_backend
             self._cache.clear()
 
+    def cached_audio(self, text: str, voice: str, speed: float) -> Optional[bytes]:
+        """Return cached PCM for this synthesis request, if present."""
+        with self._cache_lock:
+            return self._cache.get((text, voice, speed))
+
+    def store_cached_audio(
+        self, text: str, voice: str, speed: float, audio_data: bytes
+    ) -> None:
+        """Remember synthesized PCM while bounding this servicer's cache."""
+        if len(audio_data) > _TTS_CACHE_MAX_BYTES:
+            return
+        with self._cache_lock:
+            self._cache[(text, voice, speed)] = audio_data
+            while self._cache and (
+                len(self._cache) > _TTS_CACHE_MAX_ENTRIES
+                or sum(len(value) for value in self._cache.values())
+                > _TTS_CACHE_MAX_BYTES
+            ):
+                self._cache.pop(next(iter(self._cache)))
+
     def _synthesize_cached(
         self, text: str, voice: str, speed: float, is_active=None
     ) -> bytes:
         """Return cached audio while bounding this servicer's TTS cache."""
-        key = (text, voice, speed)
-        with self._cache_lock:
-            cached = self._cache.get(key)
+        cached = self.cached_audio(text, voice, speed)
         if cached is not None:
             return cached
         active_token = bind_tts_request_active(is_active)
@@ -872,16 +890,7 @@ class SpeechTtsServicer(SpeechTtsBase):
             audio_data = asyncio.run(self.tts_backend.synthesize(text, voice, speed))
         finally:
             reset_tts_request_active(active_token)
-        if len(audio_data) > _TTS_CACHE_MAX_BYTES:
-            return audio_data
-        with self._cache_lock:
-            self._cache[key] = audio_data
-            while self._cache and (
-                len(self._cache) > _TTS_CACHE_MAX_ENTRIES
-                or sum(len(value) for value in self._cache.values())
-                > _TTS_CACHE_MAX_BYTES
-            ):
-                self._cache.pop(next(iter(self._cache)))
+        self.store_cached_audio(text, voice, speed, audio_data)
         return audio_data
 
     def prewarm(self, phrases: Iterable[str]) -> None:
@@ -1188,6 +1197,36 @@ def _tts_backend():
         return _speak_tts
 
 
+class _CachedPlaybackBackend:
+    """The playback broker's view of the TTS backend, sharing its PCM cache.
+
+    `prewarm()` fills `_tts_servicer`'s cache through the one-shot backend;
+    without this adapter the broker called `synthesize_stream` directly and
+    those warm phrases were ignored. A cache hit now yields PCM immediately
+    (short prompts such as wake acknowledgements start playing without a
+    provider round trip), while a miss still streams progressively and stores
+    the complete utterance for the next run.
+    """
+
+    def __init__(self, backend) -> None:
+        self._backend = backend
+
+    async def synthesize_stream(self, text: str, voice: str = "", speed: float = 1.0):
+        cached = _tts_servicer.cached_audio(text, voice, speed)
+        if cached is not None:
+            for offset in range(0, len(cached), 4096):
+                if not tts_request_is_active():
+                    raise RuntimeError("TTS synthesis cancelled")
+                yield cached[offset : offset + 4096]
+            return
+        chunks: list[bytes] = []
+        async for chunk in self._backend.synthesize_stream(text, voice, speed):
+            chunks.append(chunk)
+            yield chunk
+        if chunks:
+            _tts_servicer.store_cached_audio(text, voice, speed, b"".join(chunks))
+
+
 def _speaker_capabilities(target: str):
     """Speaker primitives that serve `target`; all of them when target is empty."""
     caps = ATLAS.find_capability(contract_id=_SPEAKER_CONTRACT, transport=Transport.GRPC)
@@ -1222,7 +1261,7 @@ def _open_speaker(cap):
 
 def _play_run(run: Run) -> None:
     """Broker player — synthesise one run and play it on its speaker."""
-    backend = _tts_backend()
+    backend = _CachedPlaybackBackend(_tts_backend())
     caps = _speaker_capabilities(run.target)
     if not caps:
         raise RuntimeError(f"no speaker provider (target={run.target!r})")
@@ -1475,7 +1514,7 @@ def init(cfg):
         warm_phrases = _configured_strings(
             cfg.get("tts_warm_phrases"),
             "SPEECH_TTS_WARM_PHRASES",
-            ["\u6211\u5728"],
+            ["\u6211\u5728", "\u6211\u60f3\u60f3", "\u7b49\u6211\u60f3\u4e00\u4e0b"],
         )
         _tts_servicer.prewarm(warm_phrases)
 
