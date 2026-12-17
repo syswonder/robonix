@@ -242,6 +242,8 @@ def synthetic_text_for_regex(pattern: str) -> str:
         return '{"users_json": "[]", "count": 0}'
     if "spoke" in pattern:
         return '{"ok": true, "detail": "spoke 35 chars"}'
+    if "queued" in pattern:
+        return '{"accepted": true, "run_id": "speak-simulated-0001", "detail": "queued 35 chars on audio_driver", "ok": true}'
     if "label" in pattern:
         return json.dumps({"objects": [{"id": "scene.object.simulated_001", "label": "table"}]})
     if "approach pose" in pattern:
