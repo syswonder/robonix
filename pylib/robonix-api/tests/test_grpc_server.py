@@ -28,6 +28,27 @@ def local_channel(handlers, *, data_limit=128, legacy_workers=1):
         server.stop(0)
 
 
+def test_provider_receive_limit(monkeypatch):
+    handlers = {"Unary": grpc.unary_unary_rpc_method_handler(lambda request, context: b"ok")}
+    payload = b"x" * (4 * 1024 * 1024 + 1)
+    key = "ROBONIX_GRPC_MAX_RECEIVE_MESSAGE_BYTES"
+    monkeypatch.delenv(key, raising=False)
+    with local_channel(handlers) as channel:
+        with pytest.raises(grpc.RpcError) as error:
+            channel.unary_unary("/test/Unary")(payload, timeout=5)
+        assert error.value.code() == grpc.StatusCode.RESOURCE_EXHAUSTED
+
+    monkeypatch.setenv(key, str(len(payload)))
+    with local_channel(handlers) as channel:
+        assert channel.unary_unary("/test/Unary")(payload, timeout=5) == b"ok"
+
+
+def test_invalid_receive_limit_rejects_provider_startup(monkeypatch):
+    monkeypatch.setenv("ROBONIX_GRPC_MAX_RECEIVE_MESSAGE_BYTES", "0")
+    with pytest.raises(ValueError, match="ROBONIX_GRPC_MAX_RECEIVE_MESSAGE_BYTES"), local_channel({}):
+        pass
+
+
 def test_input_stream_limit_keeps_unary_calls_available():
     entered, release = Event(), Event()
     unary_entered, unary_release = Event(), Event()
