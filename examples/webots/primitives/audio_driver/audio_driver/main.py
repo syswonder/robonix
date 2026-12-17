@@ -107,41 +107,55 @@ def speaker_stream(request_iterator, context):
     underruns. Returns Empty on stream close."""
     grpc = __import__("grpc")
     if not _speaker_stream_lock.acquire(blocking=False):
-        context.abort(
-            grpc.StatusCode.RESOURCE_EXHAUSTED,
-            "speaker is already in use by another stream",
-        )
+        # Report the busy state via status fields instead of `abort()`: the
+        # sync-handler bridge turns an abort raised from the worker thread into
+        # a noisy ExceptionGroup, and the broker retries this call every 100ms.
+        context.set_code(grpc.StatusCode.RESOURCE_EXHAUSTED)
+        context.set_details("speaker is already in use by another stream")
         return std_msgs_pb2.Empty()
     driver = None
+    cancelled = threading.Event()
     try:
         driver = speaker_driver
         if driver is None:
-            context.abort(
-                grpc.StatusCode.UNAVAILABLE,
-                "speaker driver not initialized",
-            )
+            context.set_code(grpc.StatusCode.UNAVAILABLE)
+            context.set_details("speaker driver not initialized")
             return std_msgs_pb2.Empty()
+        # The completion callback fires as soon as the RPC is cancelled, before
+        # the blocked request iterator necessarily observes it; relying on it
+        # keeps a cancelled stream from taking the graceful drain path.
+        context.add_callback(cancelled.set)
         log.info("speaker stream client connected")
-        for chunk in request_iterator:
+        while True:
+            try:
+                chunk = next(request_iterator)
+            except StopIteration:
+                break
+            except BaseException as exc:  # noqa: BLE001 - cancellation may surface as ExceptionGroup
+                if isinstance(exc, (KeyboardInterrupt, SystemExit)):
+                    raise
+                cancelled.set()
+                log.info("speaker stream client cancelled (%s)", type(exc).__name__)
+                break
             # A client cancel (barge-in) leaves already-queued frames flowing
             # through the iterator; stop feeding aplay and drop its buffer
             # instead of continuing to play the interrupted utterance.
-            if not context.is_active():
+            if cancelled.is_set() or not context.is_active():
+                cancelled.set()
                 break
             if chunk.data:
                 driver.play_chunk(bytes(chunk.data))
     finally:
         try:
             if driver is not None:
-                # A cancelled iterator raises RpcError and jumps straight here,
-                # so the RPC state decides between dropping buffered audio
-                # (cancel) and letting aplay drain what was fully sent.
-                if context.is_active():
+                # Cancel drops buffered audio immediately; a normal half-close
+                # lets aplay drain what was fully sent.
+                if cancelled.is_set() or not context.is_active():
+                    driver.abort()
+                    log.info("speaker stream cancelled")
+                else:
                     driver.stop()
                     log.info("speaker stream client disconnected")
-                else:
-                    driver.abort()
-                    log.info("speaker stream client cancelled")
         finally:
             _speaker_stream_lock.release()
     return std_msgs_pb2.Empty()
