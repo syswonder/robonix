@@ -2,7 +2,7 @@
 # Contract: robonix/system/liaison/voice
 string  session_id              # empty → server allocates UUID
 string  client_user_id          # hint (e.g. local OS user)
-uint32  record_seconds          # 0 → server default (5s)
+uint32  record_seconds          # capture ceiling; 0 → server default (10s)
 string  language                # BCP-47, "" = auto
 bool    tts_enabled             # play synthesized response
 string  mic_node_id             # "" = auto-discover via Atlas
