@@ -1182,13 +1182,13 @@ sentinel_listen: 127.0.0.1:50061
             "--vlm-model".into(),
             "gpt-4o".into(),
         ];
-        assert!(require_system_args("pilot", &known, false).is_ok());
+        assert!(resolve_pilot_config(&known).is_ok());
 
         let mut unknown = known.clone();
         unknown[5] = "private-local-planner".into();
-        assert!(require_system_args("pilot", &unknown, false).is_ok());
+        assert!(resolve_pilot_config(&unknown).is_ok());
         unknown.extend(["--vlm-context-window-tokens".into(), "32768".into()]);
-        assert!(require_system_args("pilot", &unknown, false).is_ok());
+        assert!(resolve_pilot_config(&unknown).is_ok());
         assert!(system_boot_detail("pilot", &unknown, None).contains("context=32768 (manual)"));
     }
 
@@ -1196,8 +1196,7 @@ sentinel_listen: 127.0.0.1:50061
     fn pilot_preflight_allows_missing_vlm_args_when_catalog_is_enabled() {
         let env = catalog_env("preflight", PILOT_CATALOG);
         let empty: Vec<String> = Vec::new();
-        assert!(require_system_args("pilot", &empty, true).is_ok());
-        assert!(require_system_args("pilot", &empty, false).is_err());
+        assert!(resolve_pilot_config(&empty).is_err());
         let catalog = validate_model_catalog(&env.path, "manifest", &HashMap::new(), true)
             .expect("valid catalog");
         assert!(
@@ -2516,28 +2515,26 @@ pub async fn execute(
         super::check_remotes::report_outdated(&manifest_path);
     }
 
-    // Resolve and validate the model catalog before any component is spawned.
-    // A broken catalog must fail here, not print `[ OK ]` and then take Pilot
-    // down during config load.
+    // Resolve the model catalog and Pilot's VLM settings before any component
+    // is spawned. A broken catalog or an empty `${VLM_BASE_URL}` must fail
+    // here, not after the primitives are already up.
+    let starts_pilot = !skip_system && deploy.system.contains_key("pilot");
     let catalog = if let Some((path, source)) =
         resolve_model_catalog(deploy.model_catalog.as_deref(), &manifest_dir)
     {
         Some(
-            validate_model_catalog(
-                &path,
-                source,
-                &deploy.system,
-                !skip_system && deploy.system.contains_key("pilot"),
-            )
-            .map_err(|error| {
-                output::boot_fail("pilot", &format!("{error:#}"));
-                error
-            })?,
+            validate_model_catalog(&path, source, &deploy.system, starts_pilot)
+                .inspect_err(|error| output::boot_fail("pilot", &format!("{error:#}")))?,
         )
     } else {
+        if starts_pilot {
+            let args = system_cli_args("pilot", deploy.system.get("pilot"), None);
+            resolve_pilot_config(&args)
+                .inspect_err(|error| output::boot_fail("pilot", &format!("{error:#}")))
+                .context("system/pilot")?;
+        }
         None
     };
-    let pilot_preflighted = catalog.as_ref().is_some_and(|info| info.pilot.is_some());
 
     // soma owns primitive + skill bring-up (see
     // docs/docs/architecture/deployment-and-startup.md). If the manifest
@@ -2824,17 +2821,6 @@ pub async fn execute(
                             listen.address,
                         );
                     }
-                }
-
-                // Required-arg validation before spawn. Without this, an empty
-                // `${VLM_BASE_URL}` (forgot to source the env file) makes pilot
-                // start, register_capability briefly, then die with `missing
-                // required field 'vlm.upstream'`. Boot still printed `[ OK ]`
-                // because we never re-checked. Fail fast at spawn time and tell
-                // the user exactly what's missing.
-                if let Err(e) = require_system_args(name, &args, pilot_preflighted) {
-                    output::boot_fail(name, &e);
-                    anyhow::bail!("system/{name}: {e}");
                 }
 
                 let sp = if *name == "soma" {
@@ -3273,19 +3259,6 @@ fn resolve_pilot_config(args: &[String]) -> Result<VlmConfig> {
     let argv = std::iter::once("robonix-pilot").chain(args.iter().map(String::as_str));
     let args = PilotArgs::try_parse_from(argv).context("parse Pilot arguments")?;
     Ok(PilotConfig::resolve(args)?.vlm)
-}
-
-fn require_system_args(
-    name: &str,
-    args: &[String],
-    pilot_preflighted: bool,
-) -> std::result::Result<(), String> {
-    if name != "pilot" || pilot_preflighted {
-        return Ok(());
-    }
-    resolve_pilot_config(args)
-        .map(|_| ())
-        .map_err(|error| format!("{error:#}"))
 }
 
 /// Model catalog selected for this deployment.
