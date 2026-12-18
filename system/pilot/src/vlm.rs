@@ -781,7 +781,7 @@ impl VlmClient {
                     Ok(response) => response,
                     Err(error) => {
                         call.finish(Status::TransportError, None);
-                        return Err(error).context("open VLM chat stream");
+                        return Err(error.without_url()).context("open VLM chat stream");
                     }
                 };
                 let status = response.status();
@@ -833,7 +833,7 @@ impl VlmClient {
                         }
                     }
                     if dropped.is_empty() && downgraded.is_none() {
-                        bail!("open VLM chat stream: HTTP {status}: {text}");
+                        return Err(anyhow::anyhow!("open VLM chat stream").context(status));
                     }
                     // Name what changed rather than "retrying without them": a
                     // downgrade is not a removal, and a run that later reads as
@@ -869,7 +869,7 @@ impl VlmClient {
                     call.retry();
                     continue;
                 }
-                bail!("open VLM chat stream: HTTP {status}: {text}");
+                return Err(anyhow::anyhow!("open VLM chat stream").context(status));
             };
             anyhow::Ok(opened)
         };
@@ -1584,7 +1584,11 @@ mod tests {
             .await
             .err()
             .expect("a 400 must fail the request");
-        assert!(format!("{error:#}").contains("400"), "{error:#}");
+        assert_eq!(
+            error.downcast_ref::<reqwest::StatusCode>(),
+            Some(&reqwest::StatusCode::BAD_REQUEST)
+        );
+        assert!(!format!("{error:#}").contains("bad model"));
         server.await.unwrap();
         let [record] = records(dir, "rejected", false).await.try_into().unwrap();
         assert_eq!(

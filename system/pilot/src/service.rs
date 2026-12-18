@@ -122,7 +122,7 @@ type Transcripts = Arc<Mutex<HashMap<String, Arc<Mutex<Transcript>>>>>;
 struct ActiveTurnInput {
     turn_id: String,
     tx: mpsc::Sender<Task>,
-    events: broadcast::Sender<Result<PilotEvent, String>>,
+    events: broadcast::Sender<Result<PilotEvent, Status>>,
     reply_generation: Arc<AtomicU64>,
 }
 
@@ -130,7 +130,7 @@ struct ActiveTurnInput {
 /// A caller is complete after one user-facing FinalText, while the underlying
 /// supervisor and its long-running RTDL trees may remain alive for later input.
 fn subscribe_turn_events(
-    events: &broadcast::Sender<Result<PilotEvent, String>>,
+    events: &broadcast::Sender<Result<PilotEvent, Status>>,
     reply_generation: &Arc<AtomicU64>,
 ) -> ReceiverStream<Result<PilotEvent, Status>> {
     let generation = reply_generation.fetch_add(1, Ordering::AcqRel) + 1;
@@ -153,8 +153,8 @@ fn subscribe_turn_events(
                         break;
                     }
                 }
-                Ok(Err(error)) => {
-                    let _ = tx.send(Err(Status::internal(error))).await;
+                Ok(Err(status)) => {
+                    let _ = tx.send(Err(status)).await;
                     break;
                 }
                 Err(broadcast::error::RecvError::Lagged(skipped)) => {
@@ -579,8 +579,7 @@ impl RobonixSystemPilot for PilotServiceImpl {
         let relay_events = candidate_events.clone();
         tokio::spawn(async move {
             while let Some(item) = internal_rx.recv().await {
-                let shared = item.map_err(|status| status.message().to_string());
-                let _ = relay_events.send(shared);
+                let _ = relay_events.send(item);
             }
         });
         let atlas = self.atlas.clone();
@@ -658,7 +657,7 @@ impl RobonixSystemPilot for PilotServiceImpl {
             let result = result.and_then(|()| archive_result.map_err(anyhow::Error::from));
             if let Err(e) = result {
                 error!("[pilot] turn error for session '{session_id}': {e:#}");
-                let _ = tx.send(Err(Status::internal(e.to_string()))).await;
+                let _ = tx.send(Err(turn_error_to_status(&e))).await;
             }
 
             term_signals.lock().await.remove(&session_id);
@@ -667,6 +666,79 @@ impl RobonixSystemPilot for PilotServiceImpl {
 
         Ok(Response::new(rx))
     }
+}
+
+// Keep provider bodies, URLs and arbitrary error contexts out of the RPC.
+fn turn_error_to_status(error: &anyhow::Error) -> Status {
+    use tonic::Code;
+    if let Some(status) = error
+        .chain()
+        .find_map(|cause| cause.downcast_ref::<Status>())
+    {
+        return status.clone();
+    }
+    if let Some(status) = error.downcast_ref::<reqwest::StatusCode>() {
+        let code = match status.as_u16() {
+            400 | 422 => Code::InvalidArgument,
+            401 => Code::Unauthenticated,
+            403 => Code::PermissionDenied,
+            408 | 504 => Code::DeadlineExceeded,
+            429 => Code::ResourceExhausted,
+            500..=599 => Code::Unavailable,
+            _ => Code::Internal,
+        };
+        return Status::new(code, format!("open VLM chat stream: HTTP {status}"));
+    }
+    if let Some(req) = error
+        .chain()
+        .find_map(|cause| cause.downcast_ref::<reqwest::Error>())
+    {
+        if req.is_timeout() {
+            return Status::deadline_exceeded("VLM request timed out");
+        }
+        if req.is_connect() || req.is_body() {
+            return Status::unavailable("open VLM chat stream");
+        }
+    }
+    let detail = format!("{error:#}").to_ascii_lowercase();
+    if detail.contains("truncated json response") || detail.contains("vlm stream chunk error") {
+        return Status::unavailable("VLM response incomplete");
+    }
+    if let Some((_, rest)) = detail.split_once("no response within ")
+        && let Some((seconds, _)) = rest.split_once('s')
+        && seconds.len() <= 12
+        && seconds.parse::<f64>().is_ok_and(f64::is_finite)
+    {
+        return Status::deadline_exceeded(format!(
+            "open VLM chat stream: no response within {seconds}s"
+        ));
+    }
+    if detail.contains("vlm stream idle timeout") {
+        return Status::deadline_exceeded("VLM stream idle timeout");
+    }
+    if detail.contains("timed out") {
+        return Status::deadline_exceeded("Request timed out");
+    }
+    if detail.contains("atlas offline") {
+        return Status::unavailable("Atlas offline");
+    }
+    if [
+        "executor eof",
+        "executor transport failed",
+        "cannot reach executor",
+    ]
+    .iter()
+    .any(|name| detail.contains(name))
+    {
+        return Status::unavailable("Cannot reach Executor");
+    }
+    if detail.contains("tool_calls in rtdl mode") {
+        return Status::internal("tool_calls in RTDL mode");
+    }
+    if detail.contains("rtdl") || detail.contains("incremental plan mismatch") {
+        return Status::internal("RTDL validation failed");
+    }
+    Status::internal("Pilot task failed")
 }
 
 #[tonic::async_trait]
@@ -858,5 +930,84 @@ mod tests {
         assert_eq!(final_event.event_kind, EVT_FINAL_TEXT);
         assert_eq!(final_event.final_text, "one reply");
         assert!(current.next().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn subscribe_turn_events_preserves_non_internal_status() {
+        let (events, _) = tokio::sync::broadcast::channel(8);
+        let generation = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let mut stream = subscribe_turn_events(&events, &generation);
+
+        events
+            .send(Err(tonic::Status::deadline_exceeded(
+                "open VLM chat stream: no response within 30.0s",
+            )))
+            .unwrap();
+
+        let status = stream
+            .next()
+            .await
+            .expect("error item")
+            .expect_err("expected status");
+        assert_eq!(status.code(), tonic::Code::DeadlineExceeded);
+        assert!(status.message().contains("no response within 30.0s"));
+    }
+
+    fn assert_incomplete_response(error: anyhow::Error) {
+        let status = super::turn_error_to_status(&error);
+        assert_eq!(status.code(), tonic::Code::Unavailable);
+        assert_eq!(status.message(), "VLM response incomplete");
+    }
+
+    #[test]
+    fn turn_error_to_status_reports_truncated_json() {
+        let error = anyhow::anyhow!("truncated JSON response").context("after 2 retries");
+        assert_incomplete_response(error);
+    }
+
+    #[test]
+    fn turn_error_to_status_reports_interrupted_stream() {
+        let error = anyhow::anyhow!("VLM stream chunk error: private connection details");
+        assert_incomplete_response(error);
+    }
+
+    #[test]
+    fn turn_error_to_status_maps_codes_without_exposing_context() {
+        let timeout_err =
+            anyhow::anyhow!("open VLM chat stream: no response within 45.0s").context("plan turn");
+        let timeout_status = super::turn_error_to_status(&timeout_err);
+        assert_eq!(timeout_status.code(), tonic::Code::DeadlineExceeded);
+        assert!(!timeout_status.message().contains("plan turn"));
+        assert!(
+            timeout_status
+                .message()
+                .contains("no response within 45.0s")
+        );
+
+        let rate_limit_err = anyhow::anyhow!("private")
+            .context(reqwest::StatusCode::TOO_MANY_REQUESTS)
+            .context("plan");
+        assert_eq!(
+            super::turn_error_to_status(&rate_limit_err).code(),
+            tonic::Code::ResourceExhausted
+        );
+
+        let auth_err = anyhow::anyhow!("private").context(reqwest::StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            super::turn_error_to_status(&auth_err).code(),
+            tonic::Code::Unauthenticated
+        );
+
+        let executor_err =
+            anyhow::anyhow!("Executor EOF during generation").context("supervisor failed");
+        let executor_status = super::turn_error_to_status(&executor_err);
+        assert_eq!(executor_status.code(), tonic::Code::Unavailable);
+        assert!(executor_status.message().contains("Cannot reach Executor"));
+
+        let wrapped_status =
+            anyhow::Error::new(tonic::Status::unavailable("Atlas offline")).context("stream node");
+        let preserved = super::turn_error_to_status(&wrapped_status);
+        assert_eq!(preserved.code(), tonic::Code::Unavailable);
+        assert!(preserved.message().contains("Atlas offline"));
     }
 }
