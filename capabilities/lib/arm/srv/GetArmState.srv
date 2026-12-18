@@ -1,0 +1,5 @@
+# Read a single acquisition with the same semantics as the state stream.
+---
+bool ok
+string message
+arm/ArmState state
