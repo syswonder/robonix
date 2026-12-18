@@ -27,7 +27,7 @@ User
   │     ▼
   │   PilotEvent stream
   │
-  └─ Voice session (Ctrl+V in rbnx chat, or a wake word in hands-free mode)
+  └─ Voice session (F2 in rbnx chat, or a wake word in hands-free mode)
         │
         ▼
       robonix/system/liaison/voice
@@ -161,11 +161,12 @@ robonix-liaison
 
 | Key               | Function                                              |
 | ----------------- | ----------------------------------------------------- |
-| `Enter`           | Send text message                                     |
-| `Ctrl+V`          | Start voice conversation (default 5-second recording) |
-| `Esc`             | Interrupt the current turn (abort_turn)               |
-| `Ctrl+C`          | Quit                                                  |
-| `PageUp/PageDown` | Scroll history                                        |
+| `Enter`           | Send text message                                                  |
+| `F2`              | Start voice conversation (VAD end, 10-second cap by default)       |
+| `Ctrl+V`          | During an active voice turn, record a voice steer                  |
+| `Esc`             | Interrupt the current turn (abort_turn)                            |
+| `Ctrl+C`          | Quit                                                               |
+| `PageUp/PageDown` | Scroll history                                                     |
 
 ## Voice Path VoiceEvent Types
 
