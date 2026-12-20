@@ -53,7 +53,7 @@ use robonix_soma::{
 use std::os::fd::{FromRawFd, OwnedFd, RawFd};
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::signal::unix::{SignalKind, signal};
+use tokio::signal::unix::{Signal, SignalKind, signal};
 use tonic::{Request, Response, Status};
 
 const GET_YAML_TOML: &str = "capabilities/system/soma/get_yaml.v1.toml";
@@ -287,13 +287,19 @@ async fn main() -> Result<()> {
         config.listen.clone(),
     )
     .context("create package process manager")?;
+    // Installed before the first package is spawned. With the default signal
+    // disposition Soma would die here and leave its packages running.
+    let mut stop_signals = StopSignals::install()?;
 
     // ── Stage 1: primitive bring-up ──────────────────────────────────
     // Primitives walk REGISTERED → INACTIVE → ACTIVE before we declare
     // soma's own capabilities, so a downstream consumer asking
     // "is the chassis primitive ready?" never sees soma ACTIVE
     // without its primitives ACTIVE.
-    let stage1_report = launcher.spawn_primitives(&deployment, &mut atlas).await;
+    let stage1_report = tokio::select! {
+        report = launcher.spawn_primitives(&deployment, &mut atlas) => report,
+        _ = stop_signals.recv() => return launcher.stop_all().await,
+    };
     stage1_report.print_to_terminal();
     if stage1_report.has_failures() {
         // A primitive boot failure is fatal for soma — pilot can't
@@ -430,7 +436,10 @@ async fn main() -> Result<()> {
     if let Err(error) = startup_driver.close().await {
         warn!("close Soma startup Driver channel: {error:#}");
     }
-    startup_result?;
+    if let Err(error) = startup_result {
+        launcher.stop_all().await?;
+        return Err(error);
+    }
     let (health_shutdown, health_stop) = tokio::sync::watch::channel(false);
     let health_task = {
         // Started only after ACTIVE, so Atlas discovery already sees the
@@ -457,16 +466,19 @@ async fn main() -> Result<()> {
         .iter()
         .map(|target| target.package_dir.clone())
         .collect();
-    let runtime_monitor = match robonix_soma::runtime_monitor::start(
-        &mut atlas,
-        &config.provider_id,
-        runtime_state,
-        &runtime_dir,
-        &config.runtime_reader_command,
-        &primitive_dirs,
-    )
-    .await
-    {
+    // Soma is already ACTIVE, so rbnx may stop it while the reader starts.
+    let monitor_result = tokio::select! {
+        result = robonix_soma::runtime_monitor::start(
+            &mut atlas,
+            &config.provider_id,
+            runtime_state,
+            &runtime_dir,
+            &config.runtime_reader_command,
+            &primitive_dirs,
+        ) => result,
+        _ = stop_signals.recv() => return launcher.stop_all().await,
+    };
+    let runtime_monitor = match monitor_result {
         Ok(monitor) => monitor,
         Err(error) => {
             warn!("[soma/state] runtime monitor unavailable: {error:#}");
@@ -537,7 +549,7 @@ async fn main() -> Result<()> {
         config.listen, config.provider_id
     );
     let serve_result: Result<()> = tokio::select! {
-        _ = shutdown_signal(heartbeat_failure) => {
+        _ = shutdown_signal(&mut stop_signals, heartbeat_failure) => {
             let _ = body_shutdown_tx.send(());
             body_server
                 .await
@@ -709,16 +721,35 @@ fn normalize_endpoint(endpoint: &str) -> String {
     }
 }
 
-async fn shutdown_signal(mut heartbeat_failure: tokio::sync::oneshot::Receiver<()>) {
-    let mut sigint = signal(SignalKind::interrupt()).expect("install SIGINT handler");
-    let mut sigterm = signal(SignalKind::terminate()).expect("install SIGTERM handler");
+/// SIGINT and SIGTERM. A signal that arrives between two waits is kept for the
+/// next one.
+struct StopSignals {
+    sigint: Signal,
+    sigterm: Signal,
+}
+
+impl StopSignals {
+    fn install() -> Result<Self> {
+        Ok(Self {
+            sigint: signal(SignalKind::interrupt()).context("install SIGINT handler")?,
+            sigterm: signal(SignalKind::terminate()).context("install SIGTERM handler")?,
+        })
+    }
+
+    async fn recv(&mut self) {
+        tokio::select! {
+            _ = self.sigint.recv() => info!("received SIGINT"),
+            _ = self.sigterm.recv() => info!("received SIGTERM"),
+        }
+    }
+}
+
+async fn shutdown_signal(
+    stop_signals: &mut StopSignals,
+    mut heartbeat_failure: tokio::sync::oneshot::Receiver<()>,
+) {
     tokio::select! {
-        _ = sigint.recv() => {
-            info!("received SIGINT");
-        }
-        _ = sigterm.recv() => {
-            info!("received SIGTERM");
-        }
+        _ = stop_signals.recv() => {}
         _ = &mut heartbeat_failure => {
             warn!("heartbeat failed repeatedly; shutting down Soma");
         }
