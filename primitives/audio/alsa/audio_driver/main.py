@@ -153,9 +153,10 @@ def speaker_stream(request_iterator, context):
                 if cancelled.is_set() or not context.is_active():
                     driver.abort()
                     log.info("speaker stream cancelled")
-                else:
-                    driver.stop()
+                elif driver.stop(cancel_event=cancelled):
                     log.info("speaker stream client disconnected")
+                else:
+                    log.info("speaker stream cancelled")
         finally:
             _speaker_stream_lock.release()
     return std_msgs_pb2.Empty()
