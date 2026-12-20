@@ -1,0 +1,9 @@
+[contract]
+id = "robonix/skill/pick/pick"
+version = "1"
+kind = "skill"
+idl = "pick/srv/Pick.srv"
+description = "Start a simulated grasp or retarget it after a confirmed stop."
+
+[mode]
+type = "rpc"

@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: MulanPSL-2.0
 """Observe one running grasp. Only timestamps and images reach the model."""
+from contextlib import contextmanager
 import base64
+import os
 import json
 import time
 from threading import Lock
@@ -31,6 +33,17 @@ def request(model, frames):
                       "image_url": {"url": "data:image/jpeg;base64," + encoded}}])
     return {"model": model, "state": state, "questions": {"motion": {
         "type": "choice", "instructions": INSTRUCTIONS, "criteria": CRITERIA}}}
+
+
+@contextmanager
+def live_judge(timeout=12):
+    url = os.environ["JEV_URL"].rstrip("/").removesuffix("/decisions") + "/"
+    if not url.startswith("https://"):
+        raise ValueError("Use an HTTPS Jev endpoint")
+    auth = {"Authorization": "Bearer " + os.environ["JEV_API_KEY"]}
+    model = os.environ["JEV_MODEL"]
+    with httpx.Client(base_url=url, headers=auth, timeout=timeout) as client:
+        yield lambda frames: judge(client, model, frames)
 
 
 def judge(client, model, frames):

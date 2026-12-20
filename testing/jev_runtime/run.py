@@ -6,9 +6,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-import httpx
-
-from monitor import judge, observe
+from monitor import live_judge, observe
 from score import report
 
 ROOT = Path(__file__).resolve().parent
@@ -36,13 +34,8 @@ def run(case, root, live):
     samples = stream(case, dest, live)
     with (dest / "events.jsonl").open("w") as log:
         if live:
-            url = os.environ["JEV_URL"].rstrip("/").removesuffix("/decisions") + "/"
-            if not url.startswith("https://"):
-                raise ValueError("Use an HTTPS Jev endpoint")
-            auth = {"Authorization": "Bearer " + os.environ["JEV_API_KEY"]}
-            model = os.environ["JEV_MODEL"]
-            with httpx.Client(base_url=url, headers=auth, timeout=12) as client:
-                observe(samples, lambda frames: judge(client, model, frames), log)
+            with live_judge() as decide:
+                observe(samples, decide, log)
         else:
             observe(samples, lambda frames: "normal", log)
         # Exhaust the stream to verify the simulator's exit code.

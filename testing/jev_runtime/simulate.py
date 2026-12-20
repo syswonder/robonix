@@ -48,7 +48,7 @@ def ramp(t, start, end):
     return u * u * (3 - 2 * u)
 
 
-def drive(data, case, t):
+def drive(data, case, t, *, initialize=True):
     if case == "stall":
         t = min(t, 4.)
     side = 1 if case == "wrong" else -1
@@ -60,7 +60,7 @@ def drive(data, case, t):
     screen = 0 if case == "occluded" and 10 <= t < 14 else 2
     data.mocap_pos[:] = [[x, 0, z], [screen, -.40, .29]]
     data.ctrl[:] = [x-gap, z, x+gap, z]
-    if t == 0:
+    if initialize and t == 0:
         data.qpos[-4:] = data.ctrl
 
 
