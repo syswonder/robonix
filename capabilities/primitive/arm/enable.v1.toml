@@ -1,0 +1,12 @@
+[contract]
+id = "robonix/primitive/arm/enable"
+version = "1"
+kind = "primitive"
+idl = "arm/srv/Enable.srv"
+description = "Request a drive state and report whether feedback confirms it."
+
+[mode]
+type = "rpc"
+
+[semantics]
+user_invocable = false

@@ -1,0 +1,22 @@
+# The target is the pose of controlled_frame_id expressed in frame_id.
+# Require finite x, y, z coordinates in metres and a unit xyzw quaternion. Reject
+# unsupported frames and path types; never substitute CONTROLLER_PTP
+# for CARTESIAN_LINEAR. A pose target does not fix a joint configuration.
+# Follow the submission, retry and completion rules in MotionStatus.
+string request_id
+float64 deadline_unix_s
+string expected_instance_id
+string expected_configuration_revision
+string frame_id
+string controlled_frame_id
+float64[] position_m
+float64[] quaternion_xyzw
+string path_type
+float64 speed_scale
+---
+bool ok
+string message
+bool accepted
+string run_id
+string state
+string outcome
