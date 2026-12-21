@@ -13,7 +13,7 @@ use async_openai::types::chat::{
     ChatCompletionRequestUserMessageArgs, ChatCompletionRequestUserMessageContent,
     ChatCompletionRequestUserMessageContentPart, ChatCompletionStreamOptions, ChatCompletionTool,
     ChatCompletionTools, CreateChatCompletionRequestArgs, FunctionCall, FunctionObject,
-    FunctionObjectArgs, ImageDetail, ImageUrl, ResponseFormat,
+    FunctionObjectArgs, ImageDetail, ImageUrl, ResponseFormat, ResponseFormatJsonSchema,
 };
 use futures_util::stream::{Stream, StreamExt};
 use robonix_llm_metrics::{Call, Status, Usage};
@@ -622,12 +622,18 @@ fn add_claude_cache_breakpoints(model: &str, body: &mut Value) {
 /// themselves mention JSON, so attaching it to a summarisation prompt turns
 /// every such request into a 400.
 fn response_format_for(shape: ReplyShape) -> Option<ResponseFormat> {
-    // Forced response_format disabled: the upstream rejects or mishandles the
-    // json_schema envelope (the bench chain always sent --drop-response-format;
-    // without a proxy the same must hold for direct connections). The RTDL
-    // reply is parsed and corrected regardless, so no schema is attached.
-    let _ = shape;
-    None
+    match shape {
+        ReplyShape::Text => None,
+        ReplyShape::RtdlEnvelope => Some(ResponseFormat::JsonSchema {
+            json_schema: ResponseFormatJsonSchema {
+                description: None,
+                name: "rtdl_envelope".to_string(),
+                schema: Some(rtdl_envelope_schema()),
+                strict: Some(false),
+            },
+        }),
+        ReplyShape::RtdlJsonObject => Some(ResponseFormat::JsonObject),
+    }
 }
 
 impl VlmClient {
@@ -665,6 +671,18 @@ impl VlmClient {
         system: &str,
         user: &str,
     ) -> Result<String> {
+        self.chat_once_bounded(model_override, system, user, 4096, None)
+            .await
+    }
+
+    pub(crate) async fn chat_once_bounded(
+        &self,
+        model_override: Option<&str>,
+        system: &str,
+        user: &str,
+        max_tokens: u32,
+        timeout: Option<Duration>,
+    ) -> Result<String> {
         #[derive(serde::Serialize)]
         struct OnceMessage<'a> {
             role: &'a str,
@@ -677,32 +695,82 @@ impl VlmClient {
                 OnceMessage { role: "user", content: user },
             ],
             "stream": false,
-            "max_tokens": 4096,
+            "max_tokens": max_tokens,
         });
         let url = format!("{}/chat/completions", self.api_base);
-        let response = self
-            .inner
-            .post(&url)
-            .bearer_auth(&self.api_key)
-            .json(&body)
+        let model = model_override.unwrap_or(&self.model);
+        let mut call = Call::start(
+            self.metrics_dir.as_deref(),
+            "pilot",
+            "correction",
+            &self.api_base,
+            model,
+            false,
+        );
+        let mut request = self.inner.post(&url).bearer_auth(&self.api_key).json(&body);
+        if let Some(timeout) = timeout {
+            request = request.timeout(timeout);
+        }
+        let response = request
             .send()
             .await
+            .inspect_err(|error| {
+                call.finish(
+                    if error.is_timeout() {
+                        Status::Timeout
+                    } else {
+                        Status::TransportError
+                    },
+                    None,
+                );
+            })
             .context("open VLM chat completion")?;
         let status = response.status();
+        let http_error = response.error_for_status_ref().err();
         let text = response
             .text()
             .await
+            .inspect_err(|error| {
+                call.finish(
+                    if error.is_timeout() {
+                        Status::Timeout
+                    } else {
+                        Status::TransportError
+                    },
+                    Some(status.as_u16()),
+                );
+            })
             .context("read VLM chat completion body")?;
         if !status.is_success() {
+            call.finish(Status::HttpError, Some(status.as_u16()));
+            if let Some(error) = http_error {
+                return Err(error)
+                    .with_context(|| format!("VLM chat completion: HTTP {status}: {text}"));
+            }
             bail!("VLM chat completion: HTTP {status}: {text}");
         }
-        let value: Value = serde_json::from_str(&text).context("parse VLM chat completion JSON")?;
-        value
+        let value: Value = serde_json::from_str(&text)
+            .inspect_err(|_| {
+                call.finish(Status::TransportError, Some(status.as_u16()));
+            })
+            .context("parse VLM chat completion JSON")?;
+        call.observe(&value);
+        let content = value
             .get("choices")
             .and_then(|c| c.get(0))
             .and_then(|c| c.get("message"))
             .and_then(|m| m.get("content"))
             .and_then(Value::as_str)
+            .filter(|text| !text.trim().is_empty());
+        call.finish(
+            if content.is_some() {
+                Status::Ok
+            } else {
+                Status::TransportError
+            },
+            Some(status.as_u16()),
+        );
+        content
             .map(str::to_string)
             .context("VLM chat completion reply has no message content")
     }
@@ -1665,6 +1733,34 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         Vec::new()
+    }
+
+    #[tokio::test]
+    async fn chat_once_records_missing_or_empty_content_as_transport_error() {
+        for body in [
+            json!({"choices": []}),
+            json!({"choices": [{"message": {"content": null}}]}),
+            json!({"choices": [{"message": {"content": "  "}}]}),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let body = body.to_string();
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let (base, server) = canned(response.into_bytes(), false).await;
+            let result = test_client(&base, dir.path())
+                .chat_once(None, "system", "user")
+                .await;
+            assert!(result.is_err());
+            server.await.unwrap();
+            let [record] = records(dir.path(), "correction", true)
+                .await
+                .try_into()
+                .unwrap();
+            assert_eq!(record["status"], "transport_error");
+            assert_eq!(record["http_status"], 200);
+        }
     }
 
     /// Every exit path writes one record with the outcome it really had.

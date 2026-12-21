@@ -53,6 +53,8 @@ cargo install --force --path tools/rbnx --bin rbnx
 
 Run `rbnx <cmd> --help` for full flags.
 
+For `system.pilot`, `rbnx boot` forwards `corrections_dir`, `correction_learning`, `correction_learning_dir`, `correction_learning_upstream`, and `correction_learning_model` from the deployment manifest to Pilot. It passes `correction_learning_api_key` through Pilot's environment rather than its command-line arguments.
+
 Each package manifest capability declares `transport: mcp`, `grpc`, or `ros2`, or a non-empty list such as `transport: [grpc, ros2]`. `rbnx validate` rejects invalid or duplicate transports, repeated contracts, and transports incompatible with an available contract TOML's mode. An omitted transport warns and remains accepted while existing packages migrate; `manifestVersion` stays `1`.
 
 When a deployment enables `client_gateway`, `rbnx boot` collects the top-level `panels:` list from its enabled packages, including package-backed `system:` entries. Each panel uses the package name and its declared name as its identity, and follows the deployment provider's Atlas lifecycle. An HTTP panel declares `name`, `title`, `type: http`, and `port`. The upstream defaults to `127.0.0.1` and `/`. A package can use `host_config` and `port_config` to name keys in its deployment configuration. `host_env` and `port_env` name fallback environment variables. A resolved port of zero omits the panel. Gateway's deployment `config` must be a mapping when set, and `fixed_links` must be a list when present. `rbnx boot` rejects an invalid type even when there are no package panels to add. `rbnx validate` checks the package manifest.

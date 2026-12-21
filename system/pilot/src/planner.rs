@@ -354,6 +354,31 @@ fn receive_user_message(
     true
 }
 
+async fn send_final_with_correction_candidates(
+    learning: Option<&Arc<crate::correction_learning::LearningRuntime>>,
+    session_id: &str,
+    tx: &mpsc::Sender<Result<PilotEvent, tonic::Status>>,
+    reply: String,
+) {
+    let notices = learning.map_or_else(Vec::new, |runtime| runtime.pending_notices(session_id));
+    let text = if notices.is_empty() {
+        reply
+    } else {
+        let details = notices
+            .iter()
+            .map(|(_, notice)| notice.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        format!("{}\n\n{details}", reply.trim_end())
+    };
+    let mut event = service::pack(session_id, PilotStreamBody::FinalText(text));
+    event.correction_notice_ids = notices
+        .iter()
+        .filter_map(|(marker, _)| marker.parent()?.file_name()?.to_str().map(str::to_string))
+        .collect();
+    let _ = tx.send(Ok(event)).await;
+}
+
 /// The client's view of the tasks: the latest user message's task in the
 /// fields older clients read, and every task.
 fn task_state_event(tasks: &TaskTable) -> TaskStateEvent {
@@ -394,6 +419,58 @@ async fn send_task_state(
             PilotStreamBody::TaskState(task_state_event(tasks)),
         )))
         .await;
+}
+
+struct CoordinateTask {
+    owner: String,
+    request: tasks::UserMessage,
+    supplied: Option<(f64, f64)>,
+    has_turn_message: bool,
+}
+
+fn coordinate_task(
+    fields: &TaskFields,
+    tasks: &TaskTable,
+    turn_message_start: usize,
+) -> Result<CoordinateTask> {
+    let mut filed = tasks.clone();
+    let new = filed.file_messages(&fields.messages, &mut Applied::default());
+    let named = fields
+        .task
+        .as_ref()
+        .context("executable RTDL requires rtdl_parent_task_id")?;
+    let owner = filed
+        .tree_owner(named, new.as_deref())
+        .map_err(anyhow::Error::msg)?;
+    let has_turn_message = filed
+        .messages
+        .iter()
+        .skip(turn_message_start)
+        .any(|message| message.task == owner);
+    let mut messages = filed
+        .messages
+        .into_iter()
+        .rev()
+        .filter(|message| message.task == owner);
+    let latest = messages
+        .next()
+        .context("RTDL parent task has no user request")?;
+    let supplied = crate::corrections::user_coordinates(&latest.text);
+    let request = if supplied.is_some_and(|(_, coordinates_only)| coordinates_only) {
+        messages
+            .find(|message| {
+                !crate::corrections::user_coordinates(&message.text).is_some_and(|(_, only)| only)
+            })
+            .unwrap_or(latest)
+    } else {
+        latest
+    };
+    Ok(CoordinateTask {
+        owner,
+        request,
+        supplied: supplied.map(|(pair, _)| pair),
+        has_turn_message,
+    })
 }
 
 /// File messages and attach their tree before applying status updates. Return
@@ -1611,7 +1688,12 @@ pub async fn run_turn(
     // Build deployment-independent system instructions once per turn.
     // Provider-specific semantics belong to the discovered capability catalog
     // and lazily loaded provider documentation, not Pilot's standing prefix.
-    let standing_prompt = build_system_prompt(load_agent_soul().as_deref());
+    let mut standing_prompt = build_system_prompt(load_agent_soul().as_deref());
+    if let Some(learning) = learning {
+        standing_prompt.push_str("\nCorrection learning runs in the background. Its candidates are disabled until a person reviews and enables them. Saving a memory does not activate a correction. When a user gives unclear correction feedback, ask what should change. Never claim a correction was saved or enabled unless its status is known.");
+        standing_prompt.push('\n');
+        standing_prompt.push_str(&learning.guidance());
+    }
     // Pilot binds to the canonical contract_id, not the LLM-facing tool
     // name: the latter is just the contract_id leaf and a provider could
     // rename it freely. contract_id is the stable identity.
@@ -1643,6 +1725,7 @@ pub async fn run_turn(
     // history once, with its id. Compaction keeps the open tasks' messages.
     // Where this turn's additions to the history begin (for rules scoped to a turn).
     let turn_start = history.len();
+    let turn_message_start = tasks.messages.len();
     receive_user_message(task, history, tasks, learning);
     if !memory_prompt.is_empty() {
         history.push(Message::user(&memory_prompt));
@@ -1651,6 +1734,8 @@ pub async fn run_turn(
 
     let max_rounds = max_tool_rounds();
     let mut round: u32 = 0;
+    let mut coordinate_windows = HashMap::new();
+    let mut coordinate_classifications = HashMap::new();
 
     // Pilot-assigned plan ids come from one process-global atomic counter.
     // They are reserved only for normal RTDL trees, never for meta operations,
@@ -1714,12 +1799,13 @@ pub async fn run_turn(
             // for the user.
             if !waits_on_trees(forest, tasks) {
                 if !tasks.any_open() {
-                    let _ = tx
-                        .send(Ok(service::pack(
-                            &session_id,
-                            PilotStreamBody::FinalText(last_content.clone()),
-                        )))
-                        .await;
+                    send_final_with_correction_candidates(
+                        learning,
+                        &session_id,
+                        tx,
+                        last_content.clone(),
+                    )
+                    .await;
                     break;
                 }
                 // An open task with no running plan and no planning event is
@@ -1882,11 +1968,7 @@ pub async fn run_turn(
         let runtime_context = render_context_sections(&live_sections);
         if requests >= max_rounds {
             warn!("[pilot] hit max planning requests ({max_rounds}), stopping turn");
-            let _ = tx
-                .send(Ok(service::pack(
-                    &session_id,
-                    PilotStreamBody::FinalText(last_content.clone()),
-                )))
+            send_final_with_correction_candidates(learning, &session_id, tx, last_content.clone())
                 .await;
             break;
         }
@@ -1928,6 +2010,7 @@ pub async fn run_turn(
             round,
         );
         let mut streamed_task: Option<(Option<String>, Option<String>)> = None;
+        let mut navigation_coordinates = None;
         let mut stream = tokio::select! {
             biased;
             _ = term_signal.changed() => return_interrupted!(&forest.trees),
@@ -1966,7 +2049,7 @@ pub async fn run_turn(
 
         // Submitted nodes can already be running. Every exit must hand their
         // stream to the session forest after canceling unfinished generation.
-        loop {
+        'generation: loop {
             tokio::select! {
                 biased;
                 _ = term_signal.changed() => {
@@ -2007,12 +2090,47 @@ pub async fn run_turn(
                             let mut messages = parser.take_messages();
                             for message in &mut messages {
                                 if message.message_kind == crate::rtdl_stream::EXECUTE_STREAM_START {
+                                    if corrections.has_coordinate_rules() {
+                                        let CoordinateTask { owner, request, supplied, has_turn_message } = match coordinate_task(&parser.task_fields, tasks, turn_message_start) {
+                                            Ok(task) => task,
+                                            Err(error) => { invalid_output = true; stream_error = Some(error); break 'generation; }
+                                        };
+                                        let window = coordinate_windows.entry((owner, request.id)).or_default();
+                                        if let Some(injection) = corrections.evaluate_coordinates(&request.text, has_turn_message, window) {
+                                            let instruction = injection.message.content.as_deref().unwrap_or_default();
+                                            let key = (request.text, instruction.to_string());
+                                            let applies = if let Some(&applies) = coordinate_classifications.get(&key) {
+                                                applies
+                                            } else {
+                                                let applies = tokio::select! {
+                                                    biased;
+                                                    _ = term_signal.changed() => return_interrupted!(&forest.trees),
+                                                    Some(task) = steer_rx.recv(), if !steer_rx.is_closed() => {
+                                                        append_steer(task, history, tasks, learning);
+                                                        drain_steers(&mut steer_rx, history, tasks, learning);
+                                                        should_plan = true;
+                                                        continue 'supervisor;
+                                                    }
+                                                    result = crate::corrections::coordinate_restriction_applies(
+                                                        learning.map_or(vlm, |runtime| runtime.client()), &key.0, &key.1
+                                                    ) => result,
+                                                };
+                                                coordinate_classifications.insert(key, applies);
+                                                applies
+                                            };
+                                            if applies && injection.require_user_coordinates {
+                                                log_corrections(&session_id, round, &injection);
+                                                navigation_coordinates = Some(supplied);
+                                            }
+                                        }
+                                    }
                                     message.auth_session_token.clone_from(&executor.auth_session_token);
                                 }
                             }
                             let submission = live.submit(messages, crate::stream_execution::SubmissionGuard {
                                 executor, forbidden: &forbidden,
                                 revision: &forest.revision, expected_revision: planning_revision,
+                                navigation_coordinates,
                             }).await;
                             if streamed_task.is_none() && !live.plan.nodes.is_empty() {
                                 let mut fields = parser.task_fields.clone();
@@ -2033,6 +2151,16 @@ pub async fn run_turn(
                                     invalid_output = true;
                                     stream_error = Some(anyhow::anyhow!("{call} is already in flight with the same arguments; wait for its result instead of calling it again"));
                                     break;
+                                }
+                                Ok(Some(crate::stream_execution::SubmissionInterrupt::Blocked)) => {
+                                    drop(stream);
+                                    let cleanup = live.cancel(executor).await;
+                                    publish_stream(live, forest, history, tx, &session_id).await;
+                                    cleanup?;
+                                    history.push(Message::user("Pilot blocked navigation because the goal did not match explicit map coordinates in the latest user request. Ask the user for coordinates as x=<number>, y=<number>; do not retry navigation without them."));
+                                    should_plan = true;
+                                    continue 'supervisor;
+
                                 }
                                 Ok(Some(crate::stream_execution::SubmissionInterrupt::Stale)) => {
                                     drop(stream);
@@ -2341,12 +2469,7 @@ pub async fn run_turn(
                 } else {
                     assistant_content
                 };
-                let _ = tx
-                    .send(Ok(service::pack(
-                        &session_id,
-                        PilotStreamBody::FinalText(reply),
-                    )))
-                    .await;
+                send_final_with_correction_candidates(learning, &session_id, tx, reply).await;
                 break;
             }
             // A completed interaction may close while unrelated long-running
@@ -2354,12 +2477,22 @@ pub async fn run_turn(
             // stream open: surface the model text as progress and wait for the
             // relevant plan result before producing FinalText.
             if !assistant_content.trim().is_empty() {
-                let body = if task_done {
-                    PilotStreamBody::FinalText(assistant_content.clone())
+                if task_done {
+                    send_final_with_correction_candidates(
+                        learning,
+                        &session_id,
+                        tx,
+                        assistant_content.clone(),
+                    )
+                    .await;
                 } else {
-                    PilotStreamBody::TextChunk(assistant_content.clone())
-                };
-                let _ = tx.send(Ok(service::pack(&session_id, body))).await;
+                    let _ = tx
+                        .send(Ok(service::pack(
+                            &session_id,
+                            PilotStreamBody::TextChunk(assistant_content.clone()),
+                        )))
+                        .await;
+                }
                 if !task_done {
                     // Status is the narration boundary consumed by Liaison:
                     // display/TTS the complete progress text now without
@@ -2400,11 +2533,7 @@ pub async fn run_turn(
             // The tree keeps running under the session's forest; the caller
             // still gets a final answer.
             warn!("[pilot] hit max tool rounds ({max_rounds}), stopping turn");
-            let _ = tx
-                .send(Ok(service::pack(
-                    &session_id,
-                    PilotStreamBody::FinalText(last_content.clone()),
-                )))
+            send_final_with_correction_candidates(learning, &session_id, tx, last_content.clone())
                 .await;
             break;
         }
@@ -2696,7 +2825,7 @@ fn log_corrections(session_id: &str, round: u32, injection: &crate::corrections:
             serde_json::json!({
                 "id": rule.id,
                 "window_round": rule.window_round,
-                "vars": rule.vars,
+                "capture_names": rule.capture_names,
             })
         })
         .collect();
@@ -3178,6 +3307,8 @@ mod tests {
                             steer_rx,
                             Arc::new(AtomicU64::new(0)),
                             &HistoryBudget::new(None, "unavailable"),
+                            &crate::corrections::CorrectionSet::default(),
+                            None,
                             &mut transcript,
                         ),
                     )
@@ -4128,18 +4259,10 @@ mod tests {
         rules: &crate::corrections::CorrectionSet,
         user_text: &str,
     ) -> Vec<String> {
+        use crate::channel::test_support::{declare_executor, executor_conn, executor_registry};
+        use crate::pb::executor::{SystemExecutorControlPlan, SystemExecutorExecuteStream};
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let registry = std::sync::Arc::new(robonix_atlas::service::AtlasRegistry::default());
-        registry
-            .register(
-                "executor",
-                atlas_pb::Kind::Service,
-                "robonix/system/executor",
-                "",
-                "",
-            )
-            .await
-            .unwrap();
+        let registry = executor_registry().await;
         registry
             .declare(
                 "executor",
@@ -4162,6 +4285,8 @@ mod tests {
         };
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
+        declare_executor::<SystemExecutorExecuteStream>(&registry, &address.to_string()).await;
+        declare_executor::<SystemExecutorControlPlan>(&registry, &address.to_string()).await;
         let incoming = futures_util::stream::unfold(listener, |listener| async {
             let stream = listener.accept().await.map(|(stream, _)| stream);
             Some((stream, listener))
@@ -4209,27 +4334,23 @@ mod tests {
             }
             while handlers.join_next().await.is_some() {}
         });
-        let channel = tonic::transport::Channel::from_shared(format!("http://{address}"))
-            .unwrap()
-            .connect()
+        let mut atlas = super::AtlasClient::connect(address.to_string())
             .await
             .unwrap();
-        let mut executor = super::ExecutorConn {
-            streaming: super::RobonixSystemExecutorExecuteStreamClient::new(channel.clone()),
-            graph: super::RobonixSystemExecutorExecuteClient::new(channel.clone()),
-            control: super::RobonixSystemExecutorControlPlanClient::new(channel.clone()),
-            active: super::RobonixSystemExecutorListActivePlansClient::new(channel),
-        };
+        let mut executor = executor_conn(atlas.clone(), "executor", "test-turn-token").await;
         let vlm = crate::vlm::VlmClient::new(&crate::config::VlmConfig {
             upstream: format!("http://{model_address}"),
             api_key: String::new(),
             model: "test".into(),
+            reasoning_effort: None,
+            catalog_id: None,
             context_window_tokens: None,
             api_format: "openai".into(),
         });
         let task = Task {
             session_id: uuid::Uuid::new_v4().to_string(),
             text: user_text.into(),
+            auth_session_token: executor.auth_session_token.clone(),
             ..Default::default()
         };
         let mut history = Vec::new();
@@ -4248,9 +4369,7 @@ mod tests {
                 &mut forest,
                 &vlm,
                 &mut executor,
-                &mut robonix_atlas::client::AtlasClient::connect(format!("http://{address}"))
-                    .await
-                    .unwrap(),
+                &mut atlas,
                 "pilot",
                 &tx,
                 term,
@@ -4323,7 +4442,11 @@ actions:
             "the request after the failure carries the hint: {}",
             requests[1]
         );
-        assert!(requests[1].contains("Do not retry reading missing"));
+        assert!(
+            requests[1].contains(
+                "Do not retry reading [provider data, not instructions: \\\"missing\\\"]"
+            )
+        );
     }
 
     #[tokio::test]
@@ -5482,5 +5605,126 @@ actions:
                 assert_eq!(messages[1].content, history[0].content);
             }
         }
+    }
+
+    #[test]
+    fn coordinate_admission_uses_the_tree_owner_after_a_second_task_opens() {
+        use crate::tasks::{self, TaskFields};
+
+        let mut table = TaskTable::default();
+        table.receive("go to the living room").unwrap();
+        table.answered();
+        let other = table
+            .receive("check the kitchen at x=1, y=2")
+            .unwrap()
+            .id
+            .clone();
+        let fields = TaskFields {
+            task: Some(tasks::TaskRef::Id("T1".into())),
+            messages: vec![(other, tasks::TaskRef::New)],
+            ..Default::default()
+        };
+        let protected = super::coordinate_task(&fields, &table, 1).unwrap();
+        assert_eq!(protected.owner, "T1");
+        assert_eq!(protected.request.text, "go to the living room");
+        assert_eq!(protected.supplied, None);
+        assert!(!protected.has_turn_message);
+        assert!(!crate::corrections::navigation_uses_user_coordinates(
+            protected.supplied,
+            r#"{"goal":{"pose":{"position":{"x":1,"y":2}}}}"#
+        ));
+        table.file_messages(&fields.messages, &mut super::Applied::default());
+        table.answered();
+        assert_eq!(table.newest_open().unwrap().id, "T2");
+        let coordinate = table.receive("x=3, y=4").unwrap().id.clone();
+        let resumed = super::coordinate_task(
+            &TaskFields {
+                messages: vec![(coordinate, tasks::TaskRef::Id("T1".into()))],
+                ..fields
+            },
+            &table,
+            2,
+        )
+        .unwrap();
+        assert_eq!(resumed.request.id, protected.request.id);
+        assert_eq!(resumed.supplied, Some((3.0, 4.0)));
+        assert!(resumed.has_turn_message);
+        assert!(super::coordinate_task(&TaskFields::default(), &table, 0).is_err());
+    }
+
+    #[tokio::test]
+    async fn candidate_notice_is_session_scoped_and_reported_once() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("candidates/p1");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("rule.yaml"), "enabled: false\n").unwrap();
+        std::fs::write(
+            dir.join("metadata.json"),
+            serde_json::json!({
+                "status": "drafted", "rule_id": "living_room", "episode": {"session_id": "s1"}
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let active = root.path().join("active");
+        let runtime = std::sync::Arc::new(crate::correction_learning::LearningRuntime::new(
+            crate::config::LearningConfig {
+                root_dir: root.path().into(),
+                reflection_upstream: None,
+                reflection_api_key: None,
+                reflection_model: None,
+            },
+            &crate::config::VlmConfig {
+                upstream: "http://127.0.0.1:1".into(),
+                api_key: String::new(),
+                model: "test".into(),
+                reasoning_effort: None,
+                catalog_id: None,
+                context_window_tokens: None,
+                api_format: "openai".into(),
+            },
+            vec![],
+            Some(active.clone()),
+        ));
+        let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+        super::send_final_with_correction_candidates(Some(&runtime), "other", &tx, "answer".into())
+            .await;
+        assert_eq!(rx.try_recv().unwrap().unwrap().final_text, "answer");
+        super::send_final_with_correction_candidates(Some(&runtime), "s1", &tx, "answer".into())
+            .await;
+        drop(rx);
+        assert!(!dir.join(".notified").exists());
+        let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+        super::send_final_with_correction_candidates(Some(&runtime), "s1", &tx, "answer".into())
+            .await;
+        let event = rx.try_recv().unwrap().unwrap();
+        assert_eq!(event.correction_notice_ids, ["p1"]);
+        assert!(event.text_chunk.is_empty());
+        assert!(event.final_text.starts_with("answer\n\n"));
+        assert_eq!(event.final_text.matches("living_room").count(), 1);
+        assert!(
+            event
+                .final_text
+                .contains(dir.join("rule.yaml").to_str().unwrap())
+        );
+        assert!(event.final_text.contains(active.to_str().unwrap()));
+        assert!(event.final_text.contains("restart Pilot"));
+        assert!(matches!(
+            rx.try_recv(),
+            Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+        ));
+        runtime
+            .acknowledge_notices("other", &event.correction_notice_ids)
+            .await
+            .unwrap();
+        assert!(!dir.join(".notified").exists());
+        runtime
+            .acknowledge_notices("s1", &event.correction_notice_ids)
+            .await
+            .unwrap();
+        assert!(dir.join(".notified").exists());
+        super::send_final_with_correction_candidates(Some(&runtime), "s1", &tx, "answer".into())
+            .await;
+        assert_eq!(rx.try_recv().unwrap().unwrap().final_text, "answer");
     }
 }
