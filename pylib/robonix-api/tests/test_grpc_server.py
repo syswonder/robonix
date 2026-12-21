@@ -49,6 +49,36 @@ def test_invalid_receive_limit_rejects_provider_startup(monkeypatch):
         pass
 
 
+@pytest.mark.parametrize("first", ["Status", "Data"])
+def test_async_companions_share_capacity_with_data(first):
+    entered, release = Event(), Event()
+
+    async def hold(request, context):
+        entered.set()
+        await asyncio.to_thread(release.wait, 10)
+        return request
+
+    handlers = {name: grpc.unary_unary_rpc_method_handler(hold) for name in ("Data", "Status", "Cancel")}
+    handlers["Unary"] = grpc.unary_unary_rpc_method_handler(lambda request, context: request)
+    with local_channel(handlers, data_limit=1) as wire:
+        calls = []
+        try:
+            for name in (first, "Status", "Cancel"):
+                entered.clear()
+                call = wire.unary_unary(f"/test/{name}").future(b"held", timeout=10)
+                calls.append(call)
+                assert entered.wait(3), call.exception(timeout=1)
+            for name in ("Status", "Data"):
+                with pytest.raises(grpc.RpcError) as error:
+                    wire.unary_unary(f"/test/{name}")(b"full", timeout=3)
+                assert error.value.code() == grpc.StatusCode.RESOURCE_EXHAUSTED
+            assert wire.unary_unary("/test/Unary")(b"driver", timeout=3) == b"driver"
+        finally:
+            release.set()
+        for call in calls:
+            assert call.result(timeout=3) == b"held"
+
+
 def test_input_stream_limit_keeps_unary_calls_available():
     entered, release = Event(), Event()
     unary_entered, unary_release = Event(), Event()

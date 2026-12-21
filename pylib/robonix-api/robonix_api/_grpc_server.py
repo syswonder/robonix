@@ -121,7 +121,8 @@ class _Admission(grpc.aio.ServerInterceptor):
         self.driver_route = driver_route
         self.companion_routes = companion_routes
         self.driver = asyncio.Semaphore(1)
-        self.companions = asyncio.Semaphore(_COMPANION_SLOTS)
+        self.shared = asyncio.Semaphore(data_limit + _COMPANION_SLOTS)
+        self.sync_companions = asyncio.Semaphore(_COMPANION_SLOTS)
         self.companion_workers = _SyncWorkers(_COMPANION_SLOTS, "grpc-companion")
         self.data = asyncio.Semaphore(data_limit)
         self.legacy = _SyncWorkers(legacy_workers, "grpc-legacy")
@@ -139,30 +140,35 @@ class _Admission(grpc.aio.ServerInterceptor):
         kind = ("stream" if handler.request_streaming else "unary") + "_" + (
             "stream" if handler.response_streaming else "unary")
         fn = getattr(handler, kind)
-        if details.method in self.companion_routes:
-            slots, workers, completions = self.companions, self.companion_workers, self.companion_completions
-        else:
-            slots, workers, completions = self.data, self.legacy, self.legacy_completions
+        is_async_gen = inspect.isasyncgenfunction(fn)
+        is_coroutine = inspect.iscoroutinefunction(fn)
         if details.method == self.driver_route:
-            slots = self.driver
-        if slots.locked():
+            limits = (self.driver,)
+        elif details.method in self.companion_routes:
+            limits = (self.shared,) if is_async_gen or is_coroutine else (self.shared, self.sync_companions)
+            workers, completions = self.companion_workers, self.companion_completions
+        else:
+            limits = (self.shared, self.data)
+            workers, completions = self.legacy, self.legacy_completions
+        if any(limit.locked() for limit in limits):
             async def reject(requests, context):
                 await context.abort(grpc.StatusCode.RESOURCE_EXHAUSTED, "Provider RPC capacity exhausted")
 
             # A streaming request handler can reject at headers, before reading a unary body.
             return grpc.stream_stream_rpc_method_handler(reject)
-        await slots.acquire()
         # The RPC can end before dispatch, including during unary deserialization.
-        asyncio.current_task().add_done_callback(lambda _: slots.release())
+        for limit in limits:
+            await limit.acquire()
+            asyncio.current_task().add_done_callback(lambda _, held=limit: held.release())
 
         async def dispatch(request, context):
             if details.method == self.driver_route:
                 return await self.control.rpc(fn, request, context, handler, self.control.pool)
-            if inspect.isasyncgenfunction(fn):
+            if is_async_gen:
                 async with aclosing(fn(request, context)) as responses:
                     async for message in responses:
                         await context.write(message)
-            elif inspect.iscoroutinefunction(fn):
+            elif is_coroutine:
                 return await fn(request, context)
             else:
                 return await workers.rpc(fn, request, context, handler, completions)
