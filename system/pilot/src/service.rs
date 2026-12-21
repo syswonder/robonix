@@ -668,6 +668,23 @@ impl RobonixSystemPilot for PilotServiceImpl {
     }
 }
 
+pub(crate) fn model_open_status(error: &anyhow::Error, retries: usize) -> Status {
+    use tonic::Code;
+    let status = turn_error_to_status(error);
+    let advice = match status.code() {
+        Code::Unauthenticated | Code::PermissionDenied => {
+            "Check the model credentials and permissions."
+        }
+        Code::InvalidArgument => "Check the model name and request settings.",
+        Code::ResourceExhausted => "Wait for the rate limit to reset before trying again.",
+        _ => "Check the connection and model service before trying again.",
+    };
+    Status::new(
+        status.code(),
+        format!("{} ({retries} retries). {advice}", status.message()),
+    )
+}
+
 // Keep provider bodies, URLs and arbitrary error contexts out of the RPC.
 fn turn_error_to_status(error: &anyhow::Error) -> Status {
     use tonic::Code;
@@ -696,8 +713,11 @@ fn turn_error_to_status(error: &anyhow::Error) -> Status {
         if req.is_timeout() {
             return Status::deadline_exceeded("VLM request timed out");
         }
-        if req.is_connect() || req.is_body() {
-            return Status::unavailable("open VLM chat stream");
+        if req.is_builder() {
+            return Status::invalid_argument("Invalid model request");
+        }
+        if req.is_connect() || req.is_body() || req.is_request() {
+            return Status::unavailable("Could not connect to the model");
         }
     }
     let detail = format!("{error:#}").to_ascii_lowercase();
@@ -957,6 +977,37 @@ mod tests {
         let status = super::turn_error_to_status(&error);
         assert_eq!(status.code(), tonic::Code::Unavailable);
         assert_eq!(status.message(), "VLM response incomplete");
+    }
+
+    #[test]
+    fn model_open_errors_preserve_codes_and_hide_provider_details() {
+        for (status, code, count, advice) in [
+            (
+                reqwest::StatusCode::UNAUTHORIZED,
+                tonic::Code::Unauthenticated,
+                0,
+                "credentials",
+            ),
+            (
+                reqwest::StatusCode::TOO_MANY_REQUESTS,
+                tonic::Code::ResourceExhausted,
+                3,
+                "rate limit",
+            ),
+            (
+                reqwest::StatusCode::BAD_GATEWAY,
+                tonic::Code::Unavailable,
+                3,
+                "connection",
+            ),
+        ] {
+            let error = anyhow::anyhow!("private").context(status);
+            let result = super::model_open_status(&error, count);
+            assert_eq!(result.code(), code);
+            assert!(result.message().contains(advice));
+            assert!(result.message().contains(&format!("{count} retries")));
+            assert!(!result.message().contains("private"));
+        }
     }
 
     #[test]
