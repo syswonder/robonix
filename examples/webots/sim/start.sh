@@ -246,6 +246,8 @@ allow_x11_for_docker() {
 
 allow_x11_for_docker
 
+bash "$SCRIPT_DIR/build_chronos_wheel.sh"
+
 # Bring sim up detached so we can layer rviz on top before tailing logs.
 DC=(docker compose --project-name "$ROBONIX_SIM_PROJECT" "${CF[@]}")
 "${DC[@]}" up --build -d

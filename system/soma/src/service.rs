@@ -20,7 +20,6 @@ use crate::runtime_state::{
 use crate::store::{SomaBody, StoreError};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::{RwLock, broadcast};
 use tokio_stream::wrappers::ReceiverStream;
 use tonic::{Request, Response, Status};
@@ -40,13 +39,16 @@ pub struct SomaService {
 #[derive(Debug, Default)]
 struct SnapshotState {
     latest: Option<SomaHealthSnapshot>,
-    primitive_valid_until: Option<Instant>,
+    primitive_valid_until: Option<u64>,
 }
 
 impl SomaService {
     /// Initialize runtime fallback state and the broadcast channel for health clients.
     pub fn new(body: Arc<SomaBody>) -> Self {
-        let runtime = RuntimeStateStore::new();
+        Self::with_runtime(body, RuntimeStateStore::new())
+    }
+
+    pub fn with_runtime(body: Arc<SomaBody>, runtime: RuntimeStateStore) -> Self {
         let (snapshot_tx, _) = broadcast::channel(16);
         Self {
             body,
@@ -62,32 +64,42 @@ impl SomaService {
     }
 
     /// Publish the ROS-derived fallback unless a health primitive lease is active.
-    pub async fn publish_runtime_snapshot(&self) {
-        let mut snapshot = self.to_health_snapshot(0).await;
+    pub async fn publish_runtime_snapshot(&self) -> anyhow::Result<()> {
+        let mut snapshot = self.to_health_snapshot(0).await?;
         let mut state = self.snapshot_state.write().await;
-        if state
-            .primitive_valid_until
-            .is_some_and(|deadline| deadline > Instant::now())
+        if let Some(deadline) = state.primitive_valid_until
+            && deadline > robonix_chronos_clock::steady_time()?.timestamp_ns
         {
-            return;
+            return Ok(());
         }
         snapshot.seq = self.next_sequence();
         state.latest = Some(snapshot.clone());
         state.primitive_valid_until = None;
         drop(state);
         let _ = self.snapshot_tx.send(snapshot);
+        Ok(())
     }
 
     /// Publish a health-primitive snapshot and suppress fallback until its TTL expires.
-    pub async fn publish_primitive_snapshot(&self, mut snapshot: SomaHealthSnapshot) {
-        let ttl = Duration::from_millis(u64::from(snapshot.ttl_ms.max(1)));
+    pub async fn publish_primitive_snapshot(
+        &self,
+        mut snapshot: SomaHealthSnapshot,
+    ) -> anyhow::Result<()> {
+        let ttl_ns = u64::from(snapshot.ttl_ms.max(1)) * 1_000_000;
+        snapshot.soma_ts_ns = unix_time_ns()?;
         snapshot.seq = self.next_sequence();
-        snapshot.soma_ts_ns = unix_time_ns();
         let mut state = self.snapshot_state.write().await;
-        state.latest = Some(snapshot.clone());
-        state.primitive_valid_until = Some(Instant::now() + ttl);
+        // Clone before starting the TTL; commit only after the clock read succeeds.
+        let latest = snapshot.clone();
+        let deadline = robonix_chronos_clock::steady_time()?
+            .timestamp_ns
+            .checked_add(ttl_ns)
+            .ok_or_else(|| anyhow::anyhow!("Chronos steady deadline overflow"))?;
+        state.latest = Some(latest);
+        state.primitive_valid_until = Some(deadline);
         drop(state);
         let _ = self.snapshot_tx.send(snapshot);
+        Ok(())
     }
 
     fn next_sequence(&self) -> u64 {
@@ -102,7 +114,7 @@ impl SomaService {
     }
 
     /// Project the latest ROS runtime samples into the Soma health wire model.
-    async fn to_health_snapshot(&self, seq: u64) -> SomaHealthSnapshot {
+    async fn to_health_snapshot(&self, seq: u64) -> anyhow::Result<SomaHealthSnapshot> {
         const HEALTH_OK: u32 = 0;
         const HEALTH_STALE: u32 = 3;
         const KIND_BODY: u32 = 1;
@@ -129,7 +141,7 @@ impl SomaService {
             FieldReading::Unavailable => FieldReading::Unavailable,
             FieldReading::Invalid => FieldReading::Invalid,
         };
-        let runtime = self.runtime.snapshot().await;
+        let runtime = self.runtime.snapshot().await?;
         let runtime_detail = runtime.warnings.join("; ");
         let mut components = vec![component(
             "body",
@@ -281,7 +293,7 @@ impl SomaService {
             ]);
         }
         let timestamp_ns = (runtime.observed_at_unix * 1_000_000_000.0) as i64;
-        SomaHealthSnapshot {
+        Ok(SomaHealthSnapshot {
             schema_version: 1,
             body_id: self.body.robot_id.clone(),
             seq,
@@ -298,7 +310,7 @@ impl SomaService {
             safety_endpoints: Vec::new(),
             faults: Vec::new(),
             metrics,
-        }
+        })
     }
 }
 
@@ -497,13 +509,9 @@ impl RobonixSystemSomaFootprint for SomaService {
     }
 }
 
-/// Return the current Unix timestamp in nanoseconds, saturating at the wire limit.
-fn unix_time_ns() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos()
-        .min(i64::MAX as u128) as i64
+/// Reject unavailable reference time and timestamps outside the signed wire range.
+fn unix_time_ns() -> std::io::Result<i64> {
+    i64::try_from(robonix_chronos_clock::wall_timestamp_ns()?).map_err(std::io::Error::other)
 }
 
 #[cfg(test)]
@@ -517,6 +525,7 @@ mod tests {
         robonix_system_soma_get_yaml_client::RobonixSystemSomaGetYamlClient,
         robonix_system_soma_get_yaml_server::RobonixSystemSomaGetYamlServer,
     };
+    use std::time::Duration;
     use tokio::net::TcpListener;
     use tokio_stream::wrappers::TcpListenerStream;
 
@@ -574,7 +583,7 @@ mod tests {
     #[tokio::test]
     async fn health_snapshot_is_explicit_when_no_samples_exist() {
         let service = SomaService::new(fixture_body());
-        service.publish_runtime_snapshot().await;
+        service.publish_runtime_snapshot().await.unwrap();
         let response = service
             .get_health(Request::new(GetHealthRequest {}))
             .await
@@ -596,11 +605,11 @@ mod tests {
     #[tokio::test]
     async fn primitive_snapshot_wins_until_its_ttl_expires() {
         let service = SomaService::new(fixture_body());
-        let mut primitive = service.to_health_snapshot(0).await;
+        let mut primitive = service.to_health_snapshot(0).await.unwrap();
         primitive.ttl_ms = 20;
         primitive.components[0].detail = "primitive".into();
-        service.publish_primitive_snapshot(primitive).await;
-        service.publish_runtime_snapshot().await;
+        service.publish_primitive_snapshot(primitive).await.unwrap();
+        service.publish_runtime_snapshot().await.unwrap();
 
         let active = service
             .get_health(Request::new(GetHealthRequest {}))
@@ -613,7 +622,7 @@ mod tests {
         assert_eq!(active.components[0].detail, "primitive");
 
         tokio::time::sleep(Duration::from_millis(25)).await;
-        service.publish_runtime_snapshot().await;
+        service.publish_runtime_snapshot().await.unwrap();
         let fallback = service
             .get_health(Request::new(GetHealthRequest {}))
             .await
@@ -623,6 +632,138 @@ mod tests {
             .expect("fallback snapshot");
         assert_eq!(fallback.seq, 2);
         assert_ne!(fallback.components[0].detail, "primitive");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn primitive_deadline_keeps_boundaries_and_failed_reads_atomic() {
+        crate::clock_faults::run_case_with_fixture(
+            "service::tests::primitive_deadline_keeps_boundaries_and_failed_reads_atomic",
+            &[],
+            include_str!("../tests/clock_failure.c"),
+            || {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap()
+                    .block_on(exercise_primitive_deadline());
+            },
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    async fn exercise_primitive_deadline() {
+        // SAFETY: the child preloads the fixture defining this exact C signature.
+        let set_clock: unsafe extern "C" fn(i32, u64, nix::libc::c_long) = unsafe {
+            let symbol = nix::libc::dlsym(nix::libc::RTLD_DEFAULT, c"soma_test_clock".as_ptr());
+            assert!(!symbol.is_null());
+            std::mem::transmute(symbol)
+        };
+        let clock = |after, steady, offset| {
+            // SAFETY: the function changes only this test thread's fixture policy.
+            unsafe { set_clock(after, steady, offset) }
+        };
+        const START: u64 = 100_000_000_000;
+        let service = SomaService::new(fixture_body());
+        clock(0, START, 0);
+        let mut primitive = service.to_health_snapshot(0).await.unwrap();
+        primitive.ttl_ms = 0;
+        primitive.components[0].detail = "primitive".into();
+        service
+            .publish_primitive_snapshot(primitive.clone())
+            .await
+            .unwrap();
+        let first = service.snapshot_state.read().await.latest.clone().unwrap();
+        assert_eq!(first.ttl_ms, 0);
+        clock(0, START + 999_999, 0);
+        service.publish_runtime_snapshot().await.unwrap();
+        assert_eq!(
+            service.snapshot_state.read().await.latest,
+            Some(first.clone())
+        );
+        clock(0, START + 1_000_000, 0);
+        service.publish_runtime_snapshot().await.unwrap();
+        assert_ne!(service.snapshot_state.read().await.latest, Some(first));
+
+        primitive.ttl_ms = 20;
+        clock(0, START + 2_000_000, 0);
+        service
+            .publish_primitive_snapshot(primitive.clone())
+            .await
+            .unwrap();
+        clock(0, START + 21_000_000, 0);
+        service
+            .publish_primitive_snapshot(primitive.clone())
+            .await
+            .unwrap();
+        clock(0, START + 22_000_000, 86_400);
+        service.publish_runtime_snapshot().await.unwrap();
+        clock(0, START + 22_500_000, -86_400);
+        service.publish_runtime_snapshot().await.unwrap();
+        let state = service.snapshot_state.read().await;
+        let latest = state.latest.clone();
+        let deadline = state.primitive_valid_until;
+        assert_eq!(deadline, Some(START + 41_000_000));
+        assert_eq!(latest.as_ref().unwrap().components[0].detail, "primitive");
+        drop(state);
+
+        let mut updates = service.snapshot_tx.subscribe();
+        // Reference sampling reads monotonic twice; the lease read is the third.
+        clock(3, START + 23_000_000, 0);
+        assert!(
+            service
+                .publish_primitive_snapshot(primitive.clone())
+                .await
+                .is_err()
+        );
+        // Runtime snapshot reads reference plus sample age before checking the lease.
+        clock(4, START + 41_000_000, 0);
+        assert!(service.publish_runtime_snapshot().await.is_err());
+        let state = service.snapshot_state.read().await;
+        assert_eq!(state.latest, latest);
+        assert_eq!(state.primitive_valid_until, deadline);
+        assert!(matches!(
+            updates.try_recv(),
+            Err(broadcast::error::TryRecvError::Empty)
+        ));
+        drop(state);
+        clock(0, START + 41_000_000, 0);
+        service.publish_runtime_snapshot().await.unwrap();
+        assert_ne!(service.snapshot_state.read().await.latest, latest);
+
+        let state = service.snapshot_state.write().await;
+        let publication = service.publish_primitive_snapshot(primitive);
+        tokio::pin!(publication);
+        // Poll through reference sampling into the contended state lock.
+        assert!(matches!(
+            std::future::poll_fn(|cx| std::task::Poll::Ready(publication.as_mut().poll(cx))).await,
+            std::task::Poll::Pending
+        ));
+        clock(0, START + 100_000_000, 0);
+        drop(state);
+        publication.await.unwrap();
+        assert_eq!(
+            service.snapshot_state.read().await.primitive_valid_until,
+            Some(START + 120_000_000)
+        );
+        let state = service.snapshot_state.read().await;
+        let latest = state.latest.clone();
+        let deadline = state.primitive_valid_until;
+        drop(state);
+        clock(0, u64::MAX, 0);
+        assert!(
+            service
+                .publish_primitive_snapshot(latest.clone().unwrap())
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("deadline overflow")
+        );
+        let state = service.snapshot_state.read().await;
+        assert_eq!(state.latest, latest);
+        assert_eq!(state.primitive_valid_until, deadline);
+        drop(state);
+        clock(0, 0, 0);
     }
 
     #[tokio::test]
@@ -697,10 +838,7 @@ mod tests {
     #[tokio::test]
     async fn projects_gripper_state_into_health_snapshot() {
         let service = SomaService::new(fixture_body());
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_secs_f64();
+        let now = unix_time_ns().unwrap() as f64 / 1_000_000_000.0;
         service
             .runtime()
             .apply_line(&format!(
@@ -708,7 +846,7 @@ mod tests {
             ))
             .await
             .unwrap();
-        service.publish_runtime_snapshot().await;
+        service.publish_runtime_snapshot().await.unwrap();
         let snapshot = service
             .get_health(Request::new(GetHealthRequest {}))
             .await
@@ -763,7 +901,7 @@ mod tests {
             ))
             .await
             .unwrap();
-        service.publish_runtime_snapshot().await;
+        service.publish_runtime_snapshot().await.unwrap();
         let bad = service
             .get_health(Request::new(GetHealthRequest {}))
             .await

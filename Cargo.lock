@@ -3519,6 +3519,7 @@ dependencies = [
  "prost",
  "protoc-bin-vendored",
  "robonix-atlas",
+ "robonix-chronos-clock",
  "robonix-cli",
  "robonix-codegen",
  "robonix-scribe",
@@ -3534,6 +3535,7 @@ dependencies = [
  "tonic-build",
  "tonic-prost",
  "tonic-prost-build",
+ "uuid",
 ]
 
 [[package]]
