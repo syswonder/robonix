@@ -156,7 +156,8 @@ class TestLLMConfig(unittest.TestCase):
             cfg = llm_search._llm_config()
         assert cfg == {
             "base_url": "https://legacy.invalid/v1", "api_key": "legacy",
-            "model": "legacy-model", "requires_key": True,
+            "model": "legacy-model", "protocol": "openai-chat",
+            "requires_key": True,
         }
 
 

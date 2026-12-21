@@ -160,7 +160,7 @@ export DISPLAY=:0
 bash examples/webots/sim/start.sh
 ```
 
-Boot Robonix in a second terminal with any OpenAI-compatible VLM endpoint:
+Boot Robonix in a second terminal with a supported VLM endpoint. Explicit `VLM_*` configuration speaks the OpenAI Chat Completions dialect; a deployment model catalog can also select Responses, Anthropic Messages or Gemini:
 
 ```bash
 export RMW_IMPLEMENTATION=rmw_zenoh_cpp

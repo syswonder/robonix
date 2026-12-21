@@ -1,6 +1,9 @@
 # SPDX-License-Identifier: MulanPSL-2.0
-"""Minimal async OpenAI-compatible client, configured by the VLM_* variables
-the VLM detector also reads."""
+"""Async model client for relation and caption inference.
+
+The endpoint comes from the deployment catalog when one is configured, else
+from the historical VLM_* variables. The catalog entry also selects the wire
+protocol; explicit VLM_* configuration uses openai-chat."""
 from __future__ import annotations
 
 import json
@@ -9,13 +12,15 @@ import os
 import re
 from typing import Any
 
-import httpx
 from robonix_api.llm import (
+    CompletionRequest,
+    Image,
+    ModelSpec,
     Requirements,
     api_key_for,
+    complete,
     explicit_env_set,
-    metrics,
-    resolve_from_env,
+    resolve_first_usable,
 )
 
 log = logging.getLogger(__name__)
@@ -42,17 +47,19 @@ class SceneGraphLLMClient:
         if not explicit:
             # The graph client also serves the image-relation and caption
             # paths, so vision is the hard requirement.
-            target = resolve_from_env(Requirements(features=("vision",)))
+            target = resolve_first_usable(Requirements(features=("vision",)))
         self.requires_key = True
         if target is not None:
             self.base_url = target.base_url
             self.api_key = api_key_for(target)
             self.model = target.model
             self.requires_key = target.api_key_env is not None
+            self._target = target
             log.info(
-                "[scene-graph-llm] catalog target %s model=%s",
+                "[scene-graph-llm] catalog target %s model=%s protocol=%s",
                 target.id,
                 target.model,
+                target.protocol,
             )
         else:
             self.base_url = (
@@ -73,6 +80,14 @@ class SceneGraphLLMClient:
                 or os.environ.get("OPENAI_MODEL")
                 or "gpt-4o-mini"
             ).strip()
+            # Explicit VLM_* configuration keeps the historical chat dialect;
+            # non-chat protocols are selected through the deployment catalog.
+            self._target = ModelSpec(
+                id="explicit",
+                provider="",
+                base_url=self.base_url,
+                model=self.model,
+            )
         self.timeout = timeout
         # Sent only when set: providers without reasoning reject the field.
         if reasoning_effort is not None:
@@ -108,58 +123,30 @@ class SceneGraphLLMClient:
         if not self.available:
             return {}
 
-        url = f"{self.base_url}/chat/completions"
-        headers = {"Content-Type": "application/json"}
-        if self.api_key:
-            headers["Authorization"] = f"Bearer {self.api_key}"
-        if images:
-            user_content: Any = [{"type": "text", "text": user_message}]
-            for img in images:
-                user_content.append({
-                    "type": "image_url",
-                    "image_url": {"url": f"data:image/jpeg;base64,{img}"},
-                })
-        else:
-            user_content = user_message
-        body: dict[str, Any] = {
-            "model": self.model,
-            "messages": [
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": user_content},
-            ],
-            "temperature": 0.0,
-        }
-        if self.reasoning_effort:
-            body["reasoning_effort"] = self.reasoning_effort
-
+        request = CompletionRequest(
+            system=system_prompt,
+            prompt=user_message,
+            images=tuple(Image(img, "image/jpeg") for img in images or ()),
+            temperature=0.0,
+            reasoning_effort=self.reasoning_effort or None,
+            timeout=timeout or self.timeout,
+        )
         try:
-            with metrics.Call("scene", operation, self.base_url, self.model) as call:
-                async with httpx.AsyncClient(
-                    timeout=timeout or self.timeout
-                ) as client:
-                    r = await client.post(url, json=body, headers=headers)
-                call.finish(r)
-                if r.status_code >= 400:
-                    log.warning(
-                        "[scene-graph-llm] HTTP %d: %s",
-                        r.status_code,
-                        r.text[:200],
-                    )
-                    return {}
-                data = r.json()
-        except (httpx.HTTPError, Exception) as e:  # noqa: BLE001
+            completion = await complete(
+                self._target,
+                request,
+                consumer="scene",
+                operation=operation,
+                api_key=self.api_key,
+            )
+            text = completion.text
+        except Exception as e:  # noqa: BLE001
             # The type matters: a read timeout's str() is empty.
             log.warning(
                 "[scene-graph-llm] request failed: %s: %s",
                 type(e).__name__,
                 e,
             )
-            return {}
-
-        try:
-            text = data["choices"][0]["message"]["content"]
-        except (KeyError, IndexError):
-            log.debug("[scene-graph-llm] unexpected response shape")
             return {}
 
         # Strip markdown fences if the model added them.
