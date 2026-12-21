@@ -13,12 +13,26 @@ package:
 build: RBNX_BUILD_TARGET=jetson-docker bash scripts/build.sh
 start: ROBONIX_SCENE_FORCE=docker bash scripts/start.sh
 
+panels:
+  - name: scene
+    title: Scene
+    type: http
+    port: 50107
+    host_config: web_host
+    port_config: web_port
+    host_env: SCENE_WEB_HOST
+    port_env: SCENE_WEB_PORT
+
 capabilities:
   - name: robonix/system/scene/list_objects
     transport: mcp
   - name: robonix/system/scene/get_robot_context
     transport: mcp
   - name: robonix/system/scene/list_regions
+    transport: mcp
+  - name: robonix/system/scene/list_outdoor_targets
+    transport: mcp
+  - name: robonix/system/scene/resolve_outdoor_target
     transport: mcp
   - name: robonix/system/scene/goal_near
     transport: mcp

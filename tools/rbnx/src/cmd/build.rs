@@ -69,6 +69,11 @@ pub fn build_local_package(
         .canonicalize()
         .with_context(|| format!("Failed to canonicalize package path {}", path.display()))?;
     let detected = manifest::detect_and_load(&package_root, manifest_override)?;
+    if manifest::is_skill_file(&detected.path) {
+        // Nothing to build, and the directory may belong to another agent.
+        detected.manifest.validate_and_summarize()?;
+        return Ok(());
+    }
     build_local(&package_root, &detected.manifest, clean)
 }
 

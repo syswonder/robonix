@@ -18,7 +18,9 @@
     {"price_input_per_mtok": null}, {"price_output_per_mtok": -1},
     {"latency_p95_ms": true}, {"latency_p95_ms": "100"}, {"latency_p95_ms": -1},
     {"features": null}, {"features": {"vision": "false"}},
-    {"protocol": null}, {"protocol": false}, {"protocol": " "}, {"base_url": "/"}
+    {"protocol": null}, {"protocol": false}, {"protocol": " "},
+    {"protocol": "openai-chat-typo"}, {"protocol": "openai"},
+    {"base_url": "/"}
   ],
   "non_finite": [".nan", ".inf", "-.inf"]
 }

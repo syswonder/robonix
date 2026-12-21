@@ -12,7 +12,7 @@
 # auto-ran here would be arbitrary code execution on our box. Controls:
 #
 #  1. Triggers below are TRUSTED ONLY: `push` to dev/main (already-merged =
-#     reviewed), manual `workflow_dispatch`, ChatOps `workflow_call`, and a
+#     reviewed), the nightly `schedule`, manual `workflow_dispatch`, ChatOps `workflow_call`, and a
 #     narrow `pull_request_target` label gate. For direct PR auto-runs, the
 #     workflow source stays on the trusted base branch; the GPU job starts only
 #     after `safe-to-test` was added by admin/maintain and the current PR head
@@ -33,6 +33,9 @@ name: Webots Integration Tests
 on:
   push:
     branches: [dev, main, dev-ci-test]
+  schedule:
+    # 03:00 in Beijing, on the default branch.
+    - cron: "0 19 * * *"
   workflow_dispatch:
     inputs:
       gpu_id:
@@ -307,19 +310,16 @@ jobs:
   gpu_testing:
     name: Webots integration suite (${{ matrix.backend }})
     needs: security-gate
-    # Scene has two perception backends and both ship, so both run the full
-    # suite. The legs run one after another: the concurrency group below keeps
-    # a single pending job, so a second leg queued behind the first would
-    # cancel it.
+    # A push boots the stack, runs the scenarios and shuts down cleanly, with
+    # DualMap, Scene's default backend. The long tests (FULL_SUITE) run nightly
+    # and on manual dispatch, for both backends. The legs run one after another:
+    # the concurrency group below keeps a single pending job, so a second leg
+    # queued behind the first would cancel it.
     strategy:
       fail-fast: false
       max-parallel: 1
       matrix:
-        include:
-          - backend: concept_graphs
-            key: cg
-          - backend: dualmap
-            key: dm
+        include: ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '[{"backend":"dualmap","key":"dm"},{"backend":"concept_graphs","key":"cg"}]' || '[{"backend":"dualmap","key":"dm"}]') }}
     concurrency:
       group: robonix-webots-gpu-${{ inputs.gpu_id || vars.ROBONIX_CI_GPU_ID || '0' }}
       cancel-in-progress: false
@@ -335,17 +335,16 @@ jobs:
     if: >-
       inputs.authorized == true ||
       github.event_name == 'push' ||
+      github.event_name == 'schedule' ||
       github.event_name == 'workflow_dispatch' ||
       (github.event_name == 'pull_request_target' &&
        needs.security-gate.outputs.safe_to_test_authorized == 'true' &&
        needs.security-gate.outputs.pr_review_approved == 'true')
     runs-on: [self-hosted, robonix-testing]
-    timeout-minutes: 90
+    # Up to three hours of waiting for the GPU, then the suite.
+    timeout-minutes: 270
     env:
       # ── Build-env fixes for this box (see examples/webots/TROUBLESHOOTING.md) ──
-      # Prefer the GitHub mirror, and fall back to github.com through the
-      # runner's own network settings when the mirror is unavailable.
-      GIT_MIRROR_INSTEADOF: "true"
       # codegen grpcio-tools MUST match the runtime grpcio pinned by packages
       # (1.80.0) or RegisterService fails with a version-skew error.
       GRPCIO_PIN: "1.80.0"
@@ -379,28 +378,9 @@ jobs:
       # Named explicitly so a missing or stale image fails the run instead of
       # quietly falling back to the other backend.
       SCENE_PERCEPTION_BACKEND: ${{ matrix.backend }}
+      FULL_SUITE: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
 
     steps:
-      - name: Configure network egress policy
-        uses: step-security/harden-runner@v2
-        with:
-          # Start in 'audit' to learn the real egress set from the first runs,
-          # then switch to 'block' and trim allowed-endpoints to exactly these.
-          egress-policy: audit
-          # disable-telemetry: true
-          allowed-endpoints: >
-            ghfast.top:443
-            github.com:443
-            objects.githubusercontent.com:443
-            pypi.org:443
-            files.pythonhosted.org:443
-            pypi.tuna.tsinghua.edu.cn:443
-            www.modelscope.cn:443
-            modelscope.cn:443
-            registry-1.docker.io:443
-            auth.docker.io:443
-            production.cloudflare.docker.com:443
-
       - name: Initialize current-run diagnostics
         run: |
           set -euo pipefail
@@ -514,15 +494,15 @@ jobs:
             ''|*[!0-9]*) echo "::error::ROBONIX_CI_MIN_GPU_FREE_MIB must be an integer"; exit 1 ;;
           esac
           free_mib=0
-          for attempt in $(seq 1 30); do
+          for attempt in $(seq 1 180); do
             free_mib="$(nvidia-smi --id="${ROBONIX_CI_GPU_ID}" --query-gpu=memory.free --format=csv,noheader,nounits | head -1 | tr -d ' ')"
             case "$free_mib" in ''|*[!0-9]*) free_mib=0 ;; esac
             if [ "$free_mib" -ge "$ROBONIX_CI_MIN_GPU_FREE_MIB" ]; then
               echo "runner GPU ${ROBONIX_CI_GPU_ID} ready: ${free_mib} MiB free"
               break
             fi
-            echo "runner GPU ${ROBONIX_CI_GPU_ID} busy: ${free_mib} MiB free; waiting (${attempt}/30)"
-            sleep 10
+            echo "runner GPU ${ROBONIX_CI_GPU_ID} busy: ${free_mib} MiB free; waiting (${attempt}/180)"
+            sleep 60
           done
           if [ "$free_mib" -lt "$ROBONIX_CI_MIN_GPU_FREE_MIB" ]; then
             echo "::error title=Runner GPU unavailable::GPU ${ROBONIX_CI_GPU_ID} has ${free_mib} MiB free; ${ROBONIX_CI_MIN_GPU_FREE_MIB} MiB is required"
@@ -553,51 +533,67 @@ jobs:
               busybox:latest sh -c 'find . -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +'
           fi
 
-      - name: Configure Git mirror for checkout
-        if: env.GIT_MIRROR_INSTEADOF == 'true'
+      - name: Check out source
+        # GitHub is not always reachable from this runner. Switch between
+        # github.com and the mirror until one works, instead of failing the run
+        # on a short outage. The suite does not build the docs submodule.
+        timeout-minutes: 35
+        env:
+          SOURCE_REF: ${{ inputs.pr_number != '' && (inputs.pr_base_ref || github.event.repository.default_branch) || inputs.ref || github.sha }}
+          PR_NUMBER: ${{ inputs.pr_number }}
         run: |
           set -euo pipefail
           # Keep all routing scoped to this Actions job. The runner is also a
           # developer workstation, so CI must not mutate ~/.gitconfig.
-          git_config="$RUNNER_TEMP/robonix-ci-gitconfig"
-          : > "$git_config"
-          if timeout 15s git ls-remote --exit-code \
-              "https://ghfast.top/https://github.com/syswonder/robonix.git" \
-              HEAD >/dev/null 2>&1; then
-            git config --file "$git_config" \
-              url."https://ghfast.top/https://github.com/".insteadOf \
-              "https://github.com/"
-            echo "Using ghfast.top for GitHub clones"
+          export GIT_CONFIG_GLOBAL="$RUNNER_TEMP/robonix-ci-gitconfig"
+          export GIT_TERMINAL_PROMPT=0
+          echo "GIT_CONFIG_GLOBAL=$GIT_CONFIG_GLOBAL" >> "$GITHUB_ENV"
+          deadline=$((SECONDS + 1200))
+
+          use_route() {
+            route="$1"
+            : > "$GIT_CONFIG_GLOBAL"
+            # Drop a stalled transfer instead of waiting for the TCP timeout.
+            git config --global http.lowSpeedLimit 1000
+            git config --global http.lowSpeedTime 60
+            if [ "$route" = ghfast.top ]; then
+              git config --global \
+                url."https://ghfast.top/https://github.com/".insteadOf \
+                "https://github.com/"
+            fi
+          }
+
+          retry() {
+            until timeout 600 "$@"; do
+              if [ "$SECONDS" -ge "$deadline" ]; then
+                echo "::error title=GitHub unreachable::could not download the source within 20 minutes; no test was run"
+                return 1
+              fi
+              echo "download through $route failed; switching route"
+              if [ "$route" = ghfast.top ]; then use_route github.com; else use_route ghfast.top; fi
+              sleep 10
+            done
+          }
+
+          use_route github.com
+          git init -q .
+          git remote add origin "https://github.com/$GITHUB_REPOSITORY"
+          if [ -n "$PR_NUMBER" ]; then
+            # Merging needs the history both sides share.
+            retry git fetch --no-tags origin "$SOURCE_REF"
+            git checkout -q --detach FETCH_HEAD
+            retry git fetch --no-tags origin "refs/pull/$PR_NUMBER/head"
+            git -c user.name=github-actions[bot] \
+                -c user.email=41898282+github-actions[bot]@users.noreply.github.com \
+                merge --no-edit --no-ff FETCH_HEAD
           else
-            # Reach github.com the way the runner's environment does.
-            echo "ghfast.top unavailable; cloning from github.com"
+            retry git fetch --no-tags --depth=1 origin "$SOURCE_REF"
+            git checkout -q --detach FETCH_HEAD
           fi
-          echo "GIT_CONFIG_GLOBAL=$git_config" >> "$GITHUB_ENV"
-
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ inputs.pr_number != '' && (inputs.pr_base_ref || github.event.repository.default_branch) || inputs.ref }}
-          fetch-depth: ${{ inputs.pr_number != '' && '0' || '1' }}
-
-      - name: Mark checkout ready
-        run: echo "ROBONIX_CI_CHECKOUT_READY=true" >> "$GITHUB_ENV"
-
-      - name: Merge PR head into current base
-        if: ${{ inputs.pr_number != '' }}
-        run: |
-          set -euo pipefail
-          git fetch --no-tags --prune origin \
-            "+refs/pull/${{ inputs.pr_number }}/head:refs/remotes/robonix-pr/${{ inputs.pr_number }}/head"
-          git -c user.name=github-actions[bot] \
-              -c user.email=41898282+github-actions[bot]@users.noreply.github.com \
-              merge --no-edit --no-ff "refs/remotes/robonix-pr/${{ inputs.pr_number }}/head"
           git log -1 --oneline
-
-      - name: Initialize submodules
-        run: |
-          set -euo pipefail
-          git submodule sync --recursive
-          git submodule update --init --recursive
+          echo "ROBONIX_CI_CHECKOUT_READY=true" >> "$GITHUB_ENV"
+          retry git -c submodule.docs.update=none submodule update --init --recursive
+          echo "source downloaded through $route"
 
       - name: Record exact tested source
         run: |
@@ -780,6 +776,7 @@ jobs:
           python3 testing/simulate_ci.py
 
       - name: Install Rerun browser acceptance tools
+        if: env.FULL_SUITE == 'true'
         run: |
           set -euo pipefail
           export PLAYWRIGHT_BROWSERS_PATH="$ROBONIX_CI_RUNTIME_DIR/playwright-browsers"
@@ -917,6 +914,7 @@ jobs:
           # and every provider that writes <name>.log into it dies with an empty
           # log and no diagnostic.
           mkdir -p ../rbnx-boot/logs/soma-runtime
+          bash build_chronos_wheel.sh
           docker compose -p "$ROBONIX_SIM_PROJECT" \
             -f compose.yaml \
             -f compose.gpu.yaml \
@@ -968,6 +966,9 @@ jobs:
           echo "sim atlas: ${sim_atlas_host}:${ATLAS_PORT}"
           echo "sim zenoh router: tcp/${zenoh_router_host}:7447"
 
+      - name: Build Client Gateway in the simulator
+        run: bash examples/webots/scripts/client_gateway/prepare.sh
+
       - name: Start deterministic VLM planner
         working-directory: examples/webots
         run: |
@@ -984,6 +985,7 @@ jobs:
           done
 
       - name: Boot Robonix deployment
+        id: boot
         working-directory: examples/webots
         env:
           VLM_API_KEY: "fake-ci-key"
@@ -1243,7 +1245,7 @@ jobs:
         # the floor fails the step (testing/nav_stress.py). The seed is fixed
         # so a failure replays. Navigation does not depend on the scene
         # backend, so one leg runs it.
-        if: ${{ !cancelled() && matrix.key == 'dm' }}
+        if: ${{ !cancelled() && env.FULL_SUITE == 'true' && steps.boot.outcome == 'success' && matrix.key == 'dm' }}
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/sim-logs"
@@ -1264,7 +1266,7 @@ jobs:
         # Start from a cleared square, since the preceding scenario may leave
         # the robot beside a wall. Navigation closes four >=1.5 m legs and the
         # simulator's collision counter must remain unchanged.
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && env.FULL_SUITE == 'true' && steps.boot.outcome == 'success' }}
         run: |
           set -euo pipefail
           docker cp "$GITHUB_WORKSPACE/testing/nav_stress.py" "$ROBONIX_NAV2_CONTAINER:/tmp/nav_stress.py"
@@ -1281,7 +1283,7 @@ jobs:
       - name: Verify scene map persistence
         # A failed suite is exactly when the saved map matters most, so this
         # runs even then; it still fails the job on its own checks.
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && env.FULL_SUITE == 'true' && steps.boot.outcome == 'success' }}
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/sim-logs"
@@ -1297,6 +1299,7 @@ jobs:
             --timeout 420 | tee "$RUNNER_TEMP/sim-logs/scene-map-persistence.txt"
 
       - name: Validate boot/shutdown lifecycle and Rerun WebUI
+        if: env.FULL_SUITE == 'true'
         # boot → shutdown → re-boot. Proves the runtime keeps
         # state under <manifest-dir>/rbnx-boot/ (not ~/.robonix/), that
         # Soma package children are stopped cleanly, and that the stack
@@ -1315,10 +1318,22 @@ jobs:
           # passes. Mapping and scene data are deliberately preserved because
           # they are runtime state whose reboot recovery this test exercises.
           export ROBONIX_LIFECYCLE_RESET_PATHS="${AGENT_MEMORY_DIR}:${AGENT_MILVUS_URI}:${milvus_lock}"
+          # The viewer check needs an object in the new map, and the robot may
+          # have stopped facing a wall: turn once after the re-boot.
           python3 "$GITHUB_WORKSPACE/testing/verify_rerun_ui.py" \
             --base-url "http://127.0.0.1:${SCENE_WEB_PORT}" \
             --output-dir "$RUNNER_TEMP/sim-logs/rerun-ui" \
             --timeout 180 --lifecycle-timeout 1800 -- \
+            bash -c '
+              set -euo pipefail
+              "$@"
+              timeout --signal=TERM --kill-after=15 210 \
+                docker exec -i "$ROBONIX_SIM_CONTAINER" bash -c "
+                  source /opt/ros/humble/setup.bash
+                  python3 -u -
+                " <"$GITHUB_WORKSPACE/testing/rotate_for_scene.py" \
+                >"$RUNNER_TEMP/sim-logs/lifecycle-observation-turn.json"
+            ' lifecycle \
             python3 "$GITHUB_WORKSPACE/testing/validate_lifecycle.py" \
             --rbnx rbnx \
             --manifest robonix_manifest.ci.generated.yaml \
@@ -1328,6 +1343,7 @@ jobs:
             --log-dir "$RUNNER_TEMP/lifecycle-logs" | tee "$RUNNER_TEMP/lifecycle.out"
 
       - name: Re-run scenario suite after lifecycle validator
+        if: env.FULL_SUITE == 'true'
         # After the validator re-boots the stack, run the scenarios one
         # more time so the report covers both a fresh boot and a
         # post-shutdown boot. This is what actually exercises the
@@ -1622,6 +1638,19 @@ jobs:
             >"$RUNNER_TEMP/sim-logs/sim-container-image.txt" 2>&1 || true
           # rbnx caps snapshot at end-of-run for post-mortem.
           rbnx caps --server "$ROBONIX_CI_ATLAS" --json >"$RUNNER_TEMP/sim-logs/caps.final.json" 2>&1 || true
+
+      - name: Shut down cleanly
+        # The full suite checks this in its lifecycle step.
+        if: ${{ !cancelled() && env.FULL_SUITE != 'true' && steps.boot.outcome == 'success' }}
+        working-directory: examples/webots
+        run: |
+          python3 "$GITHUB_WORKSPACE/testing/validate_lifecycle.py" \
+            --rbnx rbnx \
+            --manifest robonix_manifest.ci.generated.yaml \
+            --server "$ROBONIX_CI_ATLAS" \
+            --sim-container "$ROBONIX_SIM_CONTAINER" \
+            --shutdown-only \
+            --log-dir "$RUNNER_TEMP/lifecycle-logs"
 
       - name: Stop run resources
         if: always()
@@ -1970,11 +1999,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - backend: concept_graphs
-            key: cg
-          - backend: dualmap
-            key: dm
+        # Same backends as gpu_testing.
+        include: ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '[{"backend":"dualmap","key":"dm"},{"backend":"concept_graphs","key":"cg"}]' || '[{"backend":"dualmap","key":"dm"}]') }}
     env:
       DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
       ENABLE_LLM_ANALYSIS: ${{ inputs.enable_llm_analysis == true }}
@@ -1994,6 +2020,7 @@ jobs:
       REPORT_SITE_PUBLISHED: >-
         ${{ inputs.authorized == true ||
             github.event_name == 'push' ||
+            github.event_name == 'schedule' ||
             github.event_name == 'workflow_dispatch' ||
             github.event_name == 'workflow_call' }}
     steps:
@@ -2082,6 +2109,7 @@ jobs:
       PUBLISH_REPORT_SITE: >-
         ${{ inputs.authorized == true ||
             github.event_name == 'push' ||
+            github.event_name == 'schedule' ||
             github.event_name == 'workflow_dispatch' ||
             github.event_name == 'workflow_call' }}
     steps:

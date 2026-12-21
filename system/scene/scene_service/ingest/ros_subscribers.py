@@ -29,7 +29,7 @@ def _subscription_qos(kind: str, declared: str):
 
     sensors = {"rgb", "depth", "lidar2d", "lidar3d", "intrinsics"}
     grids = {"occupancy_grid", "nav_costmap"}
-    latched = grids | {"map_lifecycle", "camera_extrinsics"}
+    latched = grids | {"map_lifecycle", "outdoor_map_lifecycle", "camera_extrinsics"}
     depth = 10
     if kind in {"lidar2d", "lidar3d"}:
         depth = 2

@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 OutdoorNav contributors
+string run_id
+---
+bool known
+string state
+string detail
+string status_json

@@ -44,7 +44,7 @@ use crate::pb::lifecycle::{DriverRequest, LifecycleDriver};
 use anyhow::{Context, Result};
 use robonix_atlas::client::AtlasClient;
 use robonix_atlas::pb as atlas_pb;
-use robonix_scribe::{info, warn};
+use robonix_scribe::{error, info, warn};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
@@ -140,7 +140,7 @@ pub async fn shutdown_package_runtime_checked(
             return true;
         }
         if !process_group_has_boot_id(record.pgid, boot_id).await {
-            warn!(
+            error!(
                 "refusing to stop {} pgid {}: no process carries RBNX_BOOT_ID={}",
                 record.name, record.pgid, boot_id
             );
@@ -198,13 +198,20 @@ pub async fn shutdown_package_runtime_checked(
     }
 
     if !terminate_process_group_guarded(record.pgid, term_wait, boot_id).await {
-        warn!(
-            "refusing to finish shutdown of {} pgid {}: boot ownership changed before signaling",
+        error!(
+            "refusing to finish shutdown of {} pgid {}: boot ownership could not be verified before signaling",
             record.name, record.pgid
         );
         return false;
     }
-    !process_group_has_members(record.pgid).await
+    let complete = !process_group_has_members(record.pgid).await;
+    if !complete {
+        error!(
+            "shutdown {} pgid {} incomplete: live members remain or process inspection failed",
+            record.name, record.pgid
+        );
+    }
+    complete
 }
 
 /// Prove that at least one process in a recorded group still carries the exact
@@ -480,8 +487,8 @@ async fn terminate_process_group_guarded(
 }
 
 /// Return whether a group contains at least one non-zombie process. Tooling or
-/// metadata failures count as non-empty so shutdown never skips Driver/TERM or
-/// removes persisted state based on inconclusive process inspection.
+/// metadata failures count as non-empty unless the PID is confirmed absent,
+/// so inconclusive inspection never skips cleanup or removes persisted state.
 async fn process_group_has_members(pgid: u32) -> bool {
     let output = match Command::new("pgrep")
         .arg("-g")
@@ -513,14 +520,20 @@ async fn process_group_has_members(pgid: u32) -> bool {
     false
 }
 
-/// Linux reports zombie state through procfs. Missing or malformed process
-/// metadata is treated as live: the caller must not skip Driver/TERM cleanup
-/// based on an inconclusive inspection.
+/// Linux reports zombie state through procfs. A PID reaped after enumeration
+/// is absent; other read failures and malformed metadata remain inconclusive
+/// and count as live.
 #[cfg(target_os = "linux")]
 async fn process_is_not_zombie(pid: u32) -> bool {
     let status_path = format!("/proc/{pid}/status");
     let Ok(status) = std::fs::read_to_string(status_path) else {
-        return true;
+        // The read also fails when the process is reaped after pgrep listed it.
+        // Only a confirmed ESRCH counts as gone.
+        let Ok(pid) = i32::try_from(pid) else {
+            return true;
+        };
+        return nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None)
+            != Err(nix::errno::Errno::ESRCH);
     };
     linux_proc_status_is_not_zombie(&status)
 }
@@ -1549,6 +1562,23 @@ mod tests {
 
         assert!(!accepted);
         assert!(still_running);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn reaped_process_is_not_reported_live() {
+        use std::os::unix::process::CommandExt;
+
+        let mut child = std::process::Command::new("sh")
+            .args(["-c", "exit 0"])
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        child.wait().unwrap();
+
+        // Model a PID returned by pgrep and reaped before its status is read.
+        assert!(!super::process_is_not_zombie(pid).await);
     }
 
     #[tokio::test]

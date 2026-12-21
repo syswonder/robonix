@@ -1,0 +1,12 @@
+[contract]
+id = "robonix/primitive/arm/solve_ik"
+version = "1"
+kind = "primitive"
+idl = "arm/srv/SolveIK.srv"
+description = "Compute a joint solution for the controlled frame without commanding motion."
+
+[mode]
+type = "rpc"
+
+[semantics]
+user_invocable = false

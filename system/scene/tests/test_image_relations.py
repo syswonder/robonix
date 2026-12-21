@@ -138,7 +138,7 @@ def test_chat_json_image_body():
         k.setdefault("transport", httpx.MockTransport(handler))
         return orig(*a, **k)
 
-    run = asyncio.get_event_loop().run_until_complete
+    run = asyncio.run
     httpx.AsyncClient = patched
     try:
         c = SceneGraphLLMClient(api_key="k", base_url="http://x", reasoning_effort="")
@@ -169,7 +169,7 @@ def test_inferer_no_creds():
         SceneGraphNode("scene.object.b_001", "b", (0.3, 0.0, 2.0), (0.2, 0.2, 0.2)),
     ]
     bundle = (np.zeros((480, 640, 3), dtype=np.uint8), _K(), np.eye(4))
-    out = asyncio.get_event_loop().run_until_complete(inferer.infer(nodes, bundle))
+    out = asyncio.run(inferer.infer(nodes, bundle))
     assert out is None, "unavailable LLM must yield None, not edges"
     print("  [PASS] test_inferer_no_creds")
 
@@ -196,7 +196,7 @@ def test_builder_dispatch():
 
     backup = {k: os.environ.pop(k, None) for k in _LLM_ENV}
     try:
-        loop = asyncio.get_event_loop()
+        loop = asyncio.new_event_loop()
         with tempfile.TemporaryDirectory() as tmpdir:
             registry = ObjectRegistry()
 
@@ -273,6 +273,7 @@ def test_builder_dispatch():
                 "text fallback with no creds should yield no semantic edges, "
                 f"got {store2.get_semantic_edges()}")
     finally:
+        loop.close()
         for k, v in backup.items():
             if v is not None:
                 os.environ[k] = v
@@ -295,7 +296,7 @@ def test_builder_transient_blip_preserves_graph():
 
     backup = {k: os.environ.pop(k, None) for k in _LLM_ENV}
     try:
-        loop = asyncio.get_event_loop()
+        loop = asyncio.new_event_loop()
         with tempfile.TemporaryDirectory() as tmpdir:
             registry = ObjectRegistry()
 
@@ -352,6 +353,7 @@ def test_builder_transient_blip_preserves_graph():
             assert store.get_semantic_edges() == [], (
                 "an edge whose endpoint left the registry must be dropped")
     finally:
+        loop.close()
         for k, v in backup.items():
             if v is not None:
                 os.environ[k] = v

@@ -326,7 +326,7 @@ impl LiaisonPipeline {
 
         let mut events = channel::submit_task(&self.atlas, task)
             .await
-            .map_err(|error| Status::unavailable(error.to_string()))?;
+            .map_err(|error| preserve_pilot_status(&error, tonic::Code::Unavailable))?;
         tokio::spawn(async move {
             loop {
                 let item = tokio::select! {
@@ -335,7 +335,7 @@ impl LiaisonPipeline {
                 };
                 let Some(item) = item else { break };
                 if tx
-                    .send(item.map_err(|e| Status::internal(e.to_string())))
+                    .send(item.map_err(|e| preserve_pilot_status(&e, tonic::Code::Internal)))
                     .await
                     .is_err()
                 {
@@ -345,6 +345,16 @@ impl LiaisonPipeline {
         });
         Ok(rx)
     }
+}
+
+// Forward the original status, including its details and metadata, without
+// serializing internal channel errors into the client-facing message.
+fn preserve_pilot_status(error: &anyhow::Error, fallback: tonic::Code) -> Status {
+    error
+        .chain()
+        .find_map(|cause| cause.downcast_ref::<Status>())
+        .cloned()
+        .unwrap_or_else(|| Status::new(fallback, "Pilot submission failed"))
 }
 
 /// Move a public-contract token to Pilot's typed credential field without
@@ -1544,5 +1554,25 @@ mod tests {
         assert_eq!(context["user_id"], "canonical-user");
         assert_eq!(context["roles"], serde_json::json!(["user"]));
         assert_eq!(task.auth_session_token, "validated-session");
+    }
+
+    #[test]
+    fn preserve_pilot_status_keeps_details_without_private_context() {
+        let err = anyhow::Error::new(Status::with_details(
+            tonic::Code::DeadlineExceeded,
+            "open VLM chat stream: no response within 30.0s",
+            vec![42].into(),
+        ))
+        .context("Pilot SubmitTask");
+
+        let status = preserve_pilot_status(&err, tonic::Code::Internal);
+        assert_eq!(status.code(), tonic::Code::DeadlineExceeded);
+        assert_eq!(status.details(), &[42]);
+        assert!(status.message().contains("no response within 30.0s"));
+
+        let fallback = anyhow::anyhow!("connect failed").context("no Atlas provider");
+        let fallback_status = preserve_pilot_status(&fallback, tonic::Code::Unavailable);
+        assert_eq!(fallback_status.code(), tonic::Code::Unavailable);
+        assert_eq!(fallback_status.message(), "Pilot submission failed");
     }
 }

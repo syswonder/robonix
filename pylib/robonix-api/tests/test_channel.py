@@ -62,6 +62,10 @@ class McpDecodeTest(unittest.TestCase):
                 self.assertEqual(value["ranges"][:2], [0.5, float("inf")])
                 self.assertNotEqual(value["ranges"][2], value["ranges"][2])
 
+    def test_non_object_response_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, "JSON object"):
+            self.decode("[1, 2, 3]")
+
 
 class ChannelLimitTest(unittest.TestCase):
     def limit(self, value):
@@ -234,30 +238,49 @@ class ChannelTest(unittest.TestCase):
                 frame, = list(channel.call({}, timeout=5))
                 self.assertEqual(len(frame.data), 1920 * 1080 * 3)
 
-    def test_native_provider_input_stream_via_atlas(self):
-        from google.protobuf.empty_pb2 import Empty
-        from robonix_api import Primitive
-
+    def test_native_provider_topics_via_atlas(self):
+        import grpc
         self.start_grpc()
-        contract = "robonix/primitive/audio/speaker"
+        import lifecycle_pb2
+        import robonix_contracts_pb2_grpc as contracts
+        from robonix_api import Primitive
+        from robonix_api.lifecycle import CMD_SHUTDOWN
+
+        speaker = "robonix/primitive/audio/speaker"
+        mic = "robonix/primitive/audio/mic"
         received = []
         with mock.patch("robonix_api.capability.ATLAS", self.atlas), \
              mock.patch("robonix_api._lifecycle_internal.ATLAS", self.atlas), \
              mock.patch("robonix_api.scribe_logger.install_stdlib_bridge"), \
              mock.patch.dict(os.environ, {"ROBONIX_PROVIDER_BIND_HOST": "127.0.0.1",
                                           "ROBONIX_ADVERTISE_HOST": "127.0.0.1"}):
-            provider = Primitive(id="native-speaker", namespace="robonix/primitive/audio")
+            provider = Primitive(id="native-audio", namespace="robonix/primitive/audio")
+            publisher = provider.grpc_publisher(mic)
 
-            @provider.grpc(contract)
-            def speaker(requests):
-                received.extend(chunk.sequence for chunk in requests)
-                return Empty()
+            @provider.grpc_topic_in(speaker)
+            def play(chunk):
+                received.append(chunk.sequence)
+                publisher.publish(chunk)
 
             try:
                 provider.bootstrap()
-                with self.connect(contract, provider.id, Transport.GRPC) as channel:
-                    channel.call(iter([{"sequence": 1}, {"sequence": 2}]), timeout=3)
-                self.assertEqual(received, [1, 2])
+                with self.assertRaises(OSError):
+                    with socket.create_connection(("127.0.0.2", provider._driver_port), timeout=1):
+                        self.fail("gRPC was reachable outside the configured loopback address")
+                with self.connect(speaker, provider.id, Transport.GRPC) as send, \
+                     self.connect(mic, provider.id, Transport.GRPC) as listen, \
+                     grpc.insecure_channel(listen.endpoint) as wire:
+                    from google.protobuf.empty_pb2 import Empty
+                    stream = contracts.RobonixPrimitiveAudioMicStub(wire).Mic(Empty(), timeout=5)
+                    stream.initial_metadata()
+                    send.call(iter([{"sequence": 1}, {"sequence": 2}]), timeout=3)
+                    self.assertEqual(received, [1, 2])
+                    self.assertEqual([next(stream).sequence, next(stream).sequence], received)
+                    stream.cancel()
+                    reply = contracts.RobonixLifecycleDriverStub(wire).Driver(
+                        lifecycle_pb2.Driver_Request(command=CMD_SHUTDOWN), timeout=5)
+                    self.assertTrue(reply.ok)
+                    self.assertTrue(provider._stopping.wait(5))
             finally:
                 provider._stopping.set()
                 provider._teardown()
@@ -732,10 +755,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             self.connect()
         self.assertEqual(len(self.atlas.inspect()["channels"]), before)
         with mock.patch.object(self.atlas._wire_stub, "DisconnectCapability", side_effect=RuntimeError("Atlas unavailable")):
-            with self.assertRaisesRegex(RuntimeError, "cleanup failed"):
+            with self.assertRaisesRegex(RuntimeError, "cleanup failed") as error:
                 self.connect(provider="offline")
         retained = [ch for ch in self.atlas._channel_client.channels.values() if ch.provider_id == "offline"]
         self.assertEqual(len(retained), 1)
+        self.assertIs(error.exception.channel, retained[0])
+        self.assertIs(self.atlas.get_channel(retained[0].channel_id), retained[0])
         self.assertTrue(self.channel_exists(retained[0]))
         retained[0].close()
         self.assertEqual(len(self.atlas.inspect()["channels"]), before)

@@ -27,6 +27,9 @@ use std::path::{Path, PathBuf};
 /// is also accepted by [`detect_manifest_path`].
 pub const MANIFEST_FILE: &str = "package_manifest.yaml";
 pub const LEGACY_MANIFEST_FILE: &str = "robonix_manifest.yaml";
+/// Manual of an [Agent Skill](https://agentskills.io/specification), the format
+/// of Claude Code and Codex. It also serves as the skill's package manifest.
+pub const SKILL_FILE: &str = "SKILL.md";
 pub const SHARED_LIFECYCLE_DRIVER_CONTRACT: &str = "robonix/lifecycle/driver";
 
 /// First-boot password passed only to the Keystone process.
@@ -46,6 +49,30 @@ pub fn deploy_repo_dir_name(url: &str) -> String {
         .filter(|segment| !segment.is_empty())
         .unwrap_or("pkg")
         .to_string()
+}
+
+/// Entries with the same cache directory share its clone, so they must name the
+/// same repository and branch.
+pub fn ensure_one_source_per_clone<'a>(
+    entries: impl IntoIterator<Item = (&'a str, Option<&'a str>)>,
+) -> Result<()> {
+    let mut sources = HashMap::new();
+    for (url, branch) in entries {
+        let repo = url.trim_end_matches('/').trim_end_matches(".git");
+        let dir = deploy_repo_dir_name(url);
+        let (first_repo, first) = *sources.entry(dir.clone()).or_insert((repo, branch));
+        anyhow::ensure!(
+            first_repo == repo,
+            "{first_repo} and {repo} would both be cloned to `{dir}`: clone one of them yourself and use `path`"
+        );
+        anyhow::ensure!(
+            first == branch,
+            "entries that use {url} must all set the same `branch`: found {} and {}",
+            first.unwrap_or("none"),
+            branch.unwrap_or("none")
+        );
+    }
+    Ok(())
 }
 
 /// Single source of truth for which `system:` keys are shipped binaries
@@ -75,11 +102,8 @@ pub fn entry_disabled(entry: &serde_yaml::Value, at: &str) -> Result<bool> {
     }
 }
 
-/// Take the entries marked `status: disabled` out of a deployment, and
-/// name them. [`prepare_deployment_manifest`] does this, so rbnx and soma
-/// both see the deployment without them; rbnx calls it first to report them. A disabled entry stays in the file, `url`, `branch` and
-/// `config` included; nothing builds, starts or updates it until it is
-/// enabled again. Atlas, executor and soma cannot be disabled
+/// Remove disabled entries from the expanded deployment and return their
+/// names for CLI reporting. Atlas, executor and soma are required
 /// ([`SYSTEM_REQUIRED`]): without them nothing else runs.
 pub fn drop_disabled(root: &mut serde_yaml::Value) -> Result<Vec<String>> {
     let mut dropped = Vec::new();
@@ -120,14 +144,21 @@ pub fn drop_disabled(root: &mut serde_yaml::Value) -> Result<Vec<String>> {
     Ok(dropped)
 }
 
-/// Apply deployment `env:` and expand `$VAR` / `${VAR}` in every scalar.
-///
-/// `rbnx` and Soma call this same entry point before parsing a deployment so
-/// they cannot disagree about paths, selected manifests, or package config.
+/// Prepare the same deployment as the CLI without reporting skipped entries.
 pub fn prepare_deployment_manifest(
-    mut root: serde_yaml::Value,
+    root: serde_yaml::Value,
     robonix_source_path: Option<&Path>,
 ) -> Result<serde_yaml::Value> {
+    let (prepared, _) = prepare_deployment_manifest_with_skips(root, robonix_source_path)?;
+    Ok(prepared)
+}
+
+/// Apply deployment `env`, expand `$VAR` and `${VAR}`, then remove disabled
+/// entries and return their names so the CLI reports exactly what it skips.
+pub fn prepare_deployment_manifest_with_skips(
+    mut root: serde_yaml::Value,
+    robonix_source_path: Option<&Path>,
+) -> Result<(serde_yaml::Value, Vec<String>)> {
     if std::env::var_os("ROBONIX_SOURCE_PATH").is_none()
         && let Some(path) = robonix_source_path
     {
@@ -155,8 +186,8 @@ pub fn prepare_deployment_manifest(
         unsafe { std::env::set_var(key, value) };
     }
     expand_deployment_yaml(&mut root);
-    drop_disabled(&mut root)?;
-    Ok(root)
+    let skipped = drop_disabled(&mut root)?;
+    Ok((root, skipped))
 }
 
 /// Validate package instance identities in one deployment.
@@ -333,10 +364,48 @@ pub struct Manifest {
     pub start: String,
     pub stop: String,
     pub capabilities: Vec<CapabilityRef>,
+    /// Panels exported by the package for Client Gateway.
+    pub panels: Vec<Panel>,
     pub depends: Vec<DependsRef>,
     /// True iff the manifest was parsed from legacy fields (id/nodes/build.script).
     /// `rbnx` prints a deprecation warning in this case.
     pub is_legacy: bool,
+}
+
+/// A user-facing panel exported by a package.
+#[derive(Debug, Clone, Deserialize)]
+pub struct Panel {
+    /// Stable name within the package.
+    pub name: String,
+    /// Title shown in Studio.
+    pub title: String,
+    /// Link type, also used as the protocol when protocol is omitted.
+    #[serde(rename = "type", alias = "kind")]
+    pub kind: String,
+    /// Upstream protocol: HTTP, RTSP or VNC (lowercase in the manifest).
+    #[serde(default)]
+    pub protocol: String,
+    /// Upstream host, defaulting to IPv4 loopback.
+    pub host: Option<String>,
+    /// Default upstream port.
+    pub port: Option<u16>,
+    /// Deployment configuration key overriding the default host.
+    pub host_config: Option<String>,
+    /// Deployment configuration key overriding the default port; zero disables the Link.
+    pub port_config: Option<String>,
+    /// Environment fallback for the host, below deployment configuration.
+    pub host_env: Option<String>,
+    /// Environment fallback for the port, below deployment configuration.
+    pub port_env: Option<String>,
+    /// HTTP or RTSP upstream path, defaulting to the root.
+    pub path: Option<String>,
+    /// Existing WebRTC signaling endpoint for an RTSP Link.
+    pub webrtc_url: Option<String>,
+    /// Additional browser-reachable host advertised for WebRTC.
+    pub advertise_host: Option<String>,
+    /// Labels associated with the Link in Studio.
+    #[serde(default)]
+    pub tags: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -455,6 +524,10 @@ struct RawManifest {
     nodes: Vec<LegacyNode>,
     #[serde(default)]
     capabilities: Vec<CapabilityRef>,
+    panels: Option<Vec<Panel>>,
+    /// Legacy package-owned Studio links. New manifests use top-level `panels`.
+    #[serde(default)]
+    visualization: Option<LegacyVisualization>,
     #[serde(default)]
     depends: Vec<DependsRef>,
     /// Legacy `provider_id:` field. Removed from spec — accepted by serde but
@@ -484,6 +557,12 @@ struct LegacyNode {
     start: String,
 }
 
+#[derive(Debug, Clone, Deserialize, Default)]
+struct LegacyVisualization {
+    #[serde(default)]
+    links: Vec<Panel>,
+}
+
 /// Locate a package's manifest file inside `package_root`.
 ///
 /// `override_name` lets a deploy entry select a non-default manifest file
@@ -494,7 +573,8 @@ struct LegacyNode {
 /// without changing the manifest schema itself. When set, the named file
 /// MUST exist (a typo'd target should fail loud, not silently fall back to
 /// the default manifest and build the wrong thing). When `None`, the
-/// default `package_manifest.yaml` (then legacy) is used as before.
+/// default `package_manifest.yaml` (then legacy) is used as before. A directory
+/// with neither is a package if it has a [`SKILL_FILE`].
 pub fn detect_manifest_path(package_root: &Path, override_name: Option<&str>) -> Result<PathBuf> {
     if let Some(name) = override_name {
         let p = package_root.join(name);
@@ -515,7 +595,66 @@ pub fn detect_manifest_path(package_root: &Path, override_name: Option<&str>) ->
     if legacy.exists() {
         return Ok(legacy);
     }
-    anyhow::bail!("Package does not have {MANIFEST_FILE} (or legacy {LEGACY_MANIFEST_FILE})")
+    let skill = package_root.join(SKILL_FILE);
+    if skill.is_file() {
+        return Ok(skill);
+    }
+    anyhow::bail!(
+        "{} has no {MANIFEST_FILE} (or legacy {LEGACY_MANIFEST_FILE}) and no {SKILL_FILE}",
+        package_root.display()
+    )
+}
+
+pub fn is_skill_file(manifest_path: &Path) -> bool {
+    manifest_path.file_name().is_some_and(|n| n == SKILL_FILE)
+}
+
+/// Manual of a skill without a process: the `SKILL.md` itself, or the
+/// `CAPABILITY.md` beside the manifest.
+pub fn skill_manual_path(manifest_path: &Path) -> PathBuf {
+    if is_skill_file(manifest_path) {
+        manifest_path.to_path_buf()
+    } else {
+        manifest_path.with_file_name("CAPABILITY.md")
+    }
+}
+
+/// Read the manifest fields of an Agent Skill from its frontmatter. The spec
+/// requires `name` and `description`; the rest is optional.
+fn parse_skill_file(content: &str) -> Result<Manifest> {
+    #[derive(Deserialize)]
+    struct Frontmatter {
+        name: String,
+        description: String,
+        license: Option<String>,
+    }
+    let yaml = content
+        .trim_start_matches('\u{feff}')
+        .strip_prefix("---")
+        .and_then(|rest| rest.split_once("\n---"))
+        .context("no YAML frontmatter between `---` lines")?
+        .0;
+    let skill: Frontmatter = serde_yaml::from_str(yaml)?;
+    anyhow::ensure!(
+        !skill.name.is_empty()
+            && skill
+                .name
+                .chars()
+                .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_')),
+        "skill name {:?} may only have letters, digits and hyphens",
+        skill.name
+    );
+    Ok(Manifest {
+        manifest_version: 1,
+        package: Package {
+            name: format!("robonix.skill.{}", skill.name.replace('-', "_")),
+            version: "0.0.0".into(),
+            description: skill.description,
+            license: skill.license.unwrap_or_else(|| "NOASSERTION".into()),
+            ..Default::default()
+        },
+        ..Default::default()
+    })
 }
 
 pub fn detect_and_load(
@@ -530,6 +669,10 @@ pub fn detect_and_load(
 pub fn load_from_path(manifest_path: &Path) -> Result<Manifest> {
     let content = std::fs::read_to_string(manifest_path)
         .with_context(|| format!("Failed to read manifest: {}", manifest_path.display()))?;
+    if is_skill_file(manifest_path) {
+        return parse_skill_file(&content)
+            .with_context(|| format!("Failed to parse skill: {}", manifest_path.display()));
+    }
     let raw: RawManifest = serde_yaml::from_str(&content)
         .with_context(|| format!("Failed to parse manifest: {}", manifest_path.display()))?;
     let manifest = normalize(raw, manifest_path);
@@ -595,6 +738,11 @@ fn normalize(raw: RawManifest, manifest_path: &Path) -> Manifest {
         is_legacy = true;
     }
 
+    let panels = raw.panels.unwrap_or_else(|| {
+        raw.visualization
+            .map_or_else(Vec::new, |legacy| legacy.links)
+    });
+
     Manifest {
         manifest_version: raw.manifest_version,
         package,
@@ -602,6 +750,7 @@ fn normalize(raw: RawManifest, manifest_path: &Path) -> Manifest {
         start,
         stop,
         capabilities: raw.capabilities,
+        panels,
         depends: raw.depends,
         is_legacy,
     }
@@ -732,6 +881,17 @@ impl Manifest {
             .unwrap_or(SHARED_LIFECYCLE_DRIVER_CONTRACT))
     }
 
+    /// Namespace of a skill that is only a `CAPABILITY.md` and its scripts.
+    ///
+    /// Such a package has no `start` and declares no capability, so no process
+    /// states its namespace: `robonix.skill.code_tools` is
+    /// `robonix/skill/code_tools`. Returns `None` for every other package.
+    pub fn manual_skill_namespace(&self) -> Option<String> {
+        let name = self.package.name.strip_prefix("robonix.skill.")?;
+        (!name.is_empty() && self.start.trim().is_empty() && self.capabilities.is_empty())
+            .then(|| format!("robonix/skill/{}", name.replace('.', "/")))
+    }
+
     pub fn validate_and_summarize(&self) -> Result<PackageSummary> {
         if self.manifest_version == 0 {
             anyhow::bail!("Invalid 'manifestVersion': must be >= 1");
@@ -748,8 +908,9 @@ impl Manifest {
             }
         }
         // `build` remains optional — packages that ship pre-built binaries
-        // can omit it. `start` is required for `rbnx start` to do anything.
-        if self.start.trim().is_empty() {
+        // can omit it. `start` is required unless the package is a skill with
+        // nothing to run.
+        if self.start.trim().is_empty() && self.manual_skill_namespace().is_none() {
             anyhow::bail!(
                 "manifest.start is required (shell string, run at package root). \
                  If migrating from the legacy spec with `nodes: [...]`, either \
@@ -871,6 +1032,41 @@ mod tests {
     }
 
     #[test]
+    fn legacy_visualization_links_remain_available_when_panels_are_absent() {
+        let root =
+            std::env::temp_dir().join(format!("rbnx-legacy-panels-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join(MANIFEST_FILE);
+        std::fs::write(
+            &path,
+            "manifestVersion: 1\npackage:\n  name: test.package\n  version: 1.0.0\n  description: Test package\n  license: MIT\nstart: 'true'\nvisualization:\n  links:\n    - name: scene\n      title: Scene\n      type: http\n      port: 4880\n",
+        )
+        .unwrap();
+
+        let manifest = load_from_path(&path).unwrap();
+        assert_eq!(manifest.panels.len(), 1);
+        assert_eq!(manifest.panels[0].name, "scene");
+        assert_eq!(manifest.panels[0].title, "Scene");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn explicitly_empty_panels_take_precedence_over_legacy_links() {
+        let root = std::env::temp_dir().join(format!("rbnx-empty-panels-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join(MANIFEST_FILE);
+        std::fs::write(
+            &path,
+            "manifestVersion: 1\npackage:\n  name: test.package\n  version: 1.0.0\n  description: Test package\n  license: MIT\nstart: 'true'\npanels: []\nvisualization:\n  links:\n    - name: scene\n      title: Scene\n      type: http\n      port: 4880\n",
+        )
+        .unwrap();
+
+        let manifest = load_from_path(&path).unwrap();
+        assert!(manifest.panels.is_empty());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn invalid_or_duplicate_transports_are_rejected() {
         for field in [
             "transport: http",
@@ -930,6 +1126,76 @@ mod tests {
             }
         }
         load_transport_manifest("  - {name: test/contract, transport: mcp}", None).unwrap();
+    }
+
+    #[test]
+    fn only_a_skill_without_capabilities_may_omit_start() {
+        let mut manifest =
+            load_transport_manifest("  - {name: test/contract, transport: grpc}", Some("rpc"))
+                .unwrap();
+        manifest.start.clear();
+        manifest.package.name = "robonix.skill.acme.inspect".into();
+        assert!(manifest.validate_and_summarize().is_err());
+
+        manifest.capabilities.clear();
+        manifest.validate_and_summarize().unwrap();
+        assert_eq!(
+            manifest.manual_skill_namespace().as_deref(),
+            Some("robonix/skill/acme/inspect")
+        );
+
+        manifest.package.name = "robonix.service.inspect".into();
+        assert!(manifest.validate_and_summarize().is_err());
+    }
+
+    #[test]
+    fn an_agent_skill_is_a_package_without_a_manifest() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        assert!(detect_and_load(root, None).is_err());
+
+        std::fs::create_dir_all(root.join("skills/motion-planning")).unwrap();
+        let skill = "---\nname: motion-planning\ndescription: >-\n  Plans paths.\n  \
+                     Use for arms.\nallowed-tools: Bash Read\nmetadata:\n  publisher: acme\n---\n\n# Plan\n";
+        std::fs::write(root.join("skills/motion-planning/SKILL.md"), skill).unwrap();
+        let nested = "skills/motion-planning/SKILL.md";
+        for (dir, name) in [
+            (root.join("skills/motion-planning"), None),
+            (root.to_path_buf(), Some(nested)),
+        ] {
+            let detected = detect_and_load(&dir, name).unwrap();
+            detected.manifest.validate_and_summarize().unwrap();
+            assert_eq!(
+                detected.manifest.package.description,
+                "Plans paths. Use for arms."
+            );
+            assert_eq!(
+                detected.manifest.manual_skill_namespace().as_deref(),
+                Some("robonix/skill/motion_planning")
+            );
+            assert_eq!(skill_manual_path(&detected.path), root.join(nested));
+        }
+        assert_eq!(
+            skill_manual_path(Path::new("skills/a/package_manifest.yaml")),
+            Path::new("skills/a/CAPABILITY.md")
+        );
+
+        for bad in [
+            "# No frontmatter",
+            "---\nname: a/b\ndescription: d\n---\n",
+            "---\nname: a\n---\n",
+        ] {
+            assert!(parse_skill_file(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn entries_sharing_a_clone_use_one_source() {
+        let (a, a_git, b) = ("https://host/a", "https://host/a.git", "https://host/b");
+        ensure_one_source_per_clone([(a, Some("x")), (a_git, Some("x")), (b, None)]).unwrap();
+        assert!(ensure_one_source_per_clone([(a, Some("x")), (a_git, Some("y"))]).is_err());
+        assert!(ensure_one_source_per_clone([(a, None), (a, Some("x"))]).is_err());
+        assert!(ensure_one_source_per_clone([(a, None), ("https://other/a", None)]).is_err());
     }
 
     #[test]

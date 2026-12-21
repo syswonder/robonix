@@ -61,7 +61,7 @@ pub async fn execute(file: PathBuf) -> Result<()> {
         teardown::teardown(Some(&state.atlas_endpoint), &state.components, boot_id).await;
     if !complete {
         anyhow::bail!(
-            "shutdown refused one or more stale/mismatched process groups; preserving {}",
+            "shutdown incomplete: one or more components could not be confirmed stopped; preserving {}",
             state_path.display()
         );
     }

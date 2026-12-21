@@ -1,14 +1,15 @@
 # Receiver status for the latest navigation solution, published at least once
 # per second including while no position solution exists. Carries solution
 # state and input ages, covariance source, receiver link state, correction
-# state and velocity sample age. Field semantics, the state enum and
+# state, fix and velocity sample stamps, receiver epoch and speed accuracy.
+# Field semantics, the state enum and
 # unknown-value sentinels are defined by gnss/msg/GnssStatus.msg.
 [contract]
 id      = "robonix/primitive/gnss/rtk_status"
 version = "1"
 kind    = "primitive"
 idl     = "gnss/msg/GnssStatus.msg"
-description = "GNSS receiver status for the latest navigation solution: solution state and ages, covariance source, receiver link state, correction state, and velocity sample age."
+description = "GNSS receiver status with solution quality, sample stamps and ages, measurement epoch, accuracy, and receiver and correction link state."
 
 [mode]
 type = "topic_out"

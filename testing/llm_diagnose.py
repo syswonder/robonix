@@ -112,7 +112,9 @@ def main() -> int:
     model = args.model
     api_key_env: str | None = args.api_key_env
     try:
-        target = resolve_from_env(Requirements(features=("json_object",)))
+        target = resolve_from_env(
+            Requirements(features=("json_object",), protocol="openai-chat")
+        )
     except Exception as exc:
         print(f"error: model catalog: {exc}", file=sys.stderr)
         return 2

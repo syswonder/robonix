@@ -13,6 +13,15 @@ pub fn run_case_with_env(
     environment: &[(&str, &std::ffi::OsStr)],
     exercise: fn(),
 ) -> Option<std::process::Output> {
+    run_case_with_fixture(name, environment, include_str!("clock_failure.c"), exercise)
+}
+
+pub fn run_case_with_fixture(
+    name: &str,
+    environment: &[(&str, &std::ffi::OsStr)],
+    fixture: &str,
+    exercise: fn(),
+) -> Option<std::process::Output> {
     if std::env::var("ROBONIX_CLOCK_TEST_CHILD").as_deref() == Ok(name) {
         exercise();
         return None;
@@ -20,7 +29,7 @@ pub fn run_case_with_env(
     let directory = tempfile::tempdir().unwrap();
     let library = directory.path().join("clock_failure.so");
     let source = directory.path().join("clock_failure.c");
-    std::fs::write(&source, include_str!("clock_failure.c")).unwrap();
+    std::fs::write(&source, fixture).unwrap();
     let output = Command::new("cc")
         .args([
             "-shared", "-fPIC", "-std=c11", "-Wall", "-Wextra", "-Werror",

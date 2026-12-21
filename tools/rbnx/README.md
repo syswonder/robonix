@@ -55,6 +55,8 @@ Run `rbnx <cmd> --help` for full flags.
 
 Each package manifest capability declares `transport: mcp`, `grpc`, or `ros2`, or a non-empty list such as `transport: [grpc, ros2]`. `rbnx validate` rejects invalid or duplicate transports, repeated contracts, and transports incompatible with an available contract TOML's mode. An omitted transport warns and remains accepted while existing packages migrate; `manifestVersion` stays `1`.
 
+When a deployment enables `client_gateway`, `rbnx boot` collects the top-level `panels:` list from its enabled packages, including package-backed `system:` entries. Each panel uses the package name and its declared name as its identity, and follows the deployment provider's Atlas lifecycle. An HTTP panel declares `name`, `title`, `type: http`, and `port`. The upstream defaults to `127.0.0.1` and `/`. A package can use `host_config` and `port_config` to name keys in its deployment configuration. `host_env` and `port_env` name fallback environment variables. A resolved port of zero omits the panel. Gateway's deployment `config` must be a mapping when set, and `fixed_links` must be a list when present. `rbnx boot` rejects an invalid type even when there are no package panels to add. `rbnx validate` checks the package manifest.
+
 `rbnx install [--github REPO \| --path DIR]`, `rbnx list`, and `rbnx info NAME` manage system-installed packages. They are legacy commands, hidden from `rbnx --help`; deployment manifests with `rbnx build` and `rbnx boot` replace them.
 
 Set `ROBONIX_KEYSTONE_PROVIDER_ID` across the deployment if Keystone registers under a custom id. Signed-in `rbnx ask` and `rbnx chat` use the exact Atlas provider id `liaison`. When Atlas lists Keystone, `rbnx login` prompts for a password without echoing it. It saves the session for that Atlas endpoint in `~/.robonix/session.yaml` (mode `0600` on Unix). Set `ROBONIX_HOME` to change the directory. With Keystone registered, `rbnx ask` requires a saved login or `ROBONIX_SESSION_TOKEN`. `rbnx chat` can also prompt for login. When Keystone is absent, both commands use the local OS user. In a deployment with only Pilot and no Liaison or Keystone, `rbnx ask` submits directly to Pilot. For remote connections, use a trusted network or an encrypted tunnel because the gRPC connection carries credentials in plaintext.
@@ -140,6 +142,8 @@ Explicit `system.pilot.vlm` config wins over the catalog. A `vlm` block with onl
 
 ## Environment
 
+`rbnx build` and `rbnx boot` apply the deployment's top-level `env` before checking `status`. For example, `env: {FEATURE_STATE: disabled}` disables entries with `status: ${FEATURE_STATE}`.
+
 - `ROBONIX_ATLAS` — atlas endpoint, default `localhost:50051`.
 - `ROBONIX_SESSION_TOKEN` — Keystone session token for automation. It takes precedence over the saved login.
 - `ROBONIX_LIAISON_REQUIRE_KEYSTONE`, `ROBONIX_PILOT_REQUIRE_KEYSTONE`, and `ROBONIX_EXECUTOR_REQUIRE_KEYSTONE` override the corresponding component's manifest setting.
@@ -157,11 +161,28 @@ Explicit `system.pilot.vlm` config wins over the catalog. A `vlm` block with onl
 - `ROBONIX_CHAT_VOICE_LANG` — language hint passed to ASR.
 - `ROBONIX_CHAT_VOICE_TTS` — set to `0`, `false`, `no`, or `off` to skip spoken replies.
 
+A skill that is only a manual and scripts needs no process. Put `CAPABILITY.md` beside `package_manifest.yaml`, leave out `start` and keep `capabilities: []`. List the package under `skill` in `robonix_manifest.yaml` as usual. Soma registers the manual during `rbnx boot` and removes it on shutdown. The entry's `name` is the provider id, and the namespace follows `package.name`: `robonix.skill.code_tools` is `robonix/skill/code_tools`. `rbnx start` rejects such a package because it has nothing to run.
+
+An [Agent Skill](https://agentskills.io/specification), the `SKILL.md` format of Claude Code and Codex, installs unchanged. A directory with a `SKILL.md` and no `package_manifest.yaml` is such a package. Point `manifest` at the file when the repository holds several skills:
+
+```yaml
+skill:
+  - name: motion_planning
+    url: https://github.com/google-deepmind/robotics-antigravity-plugin
+    manifest: plugins/robotics/skills/motion-planning/SKILL.md
+  - name: my_skill
+    path: ${HOME}/.claude/skills/my-skill
+```
+
+The namespace comes from the skill's `name`, with `-` written as `_`: `motion-planning` is `robonix/skill/motion_planning`. `rbnx build` clones a shared repository once and writes nothing into the skill directory. It does not install the skill's dependencies. Put them in the Python environment that Executor uses. Claude Code extensions such as `allowed-tools`, `$ARGUMENTS`, hooks and `` !`command` `` have no effect.
+
 Package instance settings belong in the deployment manifest's nested `config:` mapping. `rbnx boot` serializes that mapping and sends it to the provider through `Driver(CMD_INIT)`; it does not create a second package configuration file.
 
 Each primitive, service, or skill entry's `name` is its Atlas provider id and must be non-empty, whitespace-normalized, and unique across those package sections. `rbnx boot` passes that identity to the package as `RBNX_INSTANCE_NAME`; the Python SDK uses it for registration, capability declaration, heartbeat, and lifecycle state while preserving the package's source-level id for standalone `rbnx start`. Startup waits up to 60 seconds (override with `ROBONIX_DRIVER_REGISTER_TIMEOUT_S`) for a fresh registration of that exact id, so unrelated providers that register concurrently cannot receive the instance's lifecycle config. If that id is already live in Atlas before spawn, startup fails rather than taking over the existing provider.
 
 Soma's package launcher shares the lifecycle Driver calls used by `rbnx start`, `rbnx boot`, and managed shutdown. These calls use Atlas `connect_channel`.
+
+If `rbnx shutdown` cannot confirm that a component stopped, it logs the component, its PGID and the failed check, keeps `rbnx-boot/state.json` and exits with an error. A process that exits while being inspected counts as stopped.
 
 Package authors normally omit Driver from `capabilities`; rbnx and current codegen automatically select and register `robonix/lifecycle/driver`. Explicit shared selection is accepted, and one explicitly selected namespace Driver remains compatible when it exactly matches `<provider namespace>/driver`. A legacy manifest may use a current shared runtime Driver while it is migrated; the reverse shared-to-legacy substitution is rejected. At runtime every provider must expose exactly one lifecycle Driver; missing, mismatched, unrelated, and dual registrations all fail startup before config is delivered.
 

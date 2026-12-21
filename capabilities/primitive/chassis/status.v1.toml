@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: MulanPSL-2.0
+[contract]
+id = "robonix/primitive/chassis/status"
+version = "1"
+kind = "primitive"
+idl = "common_interfaces/std_msgs/msg/String.msg"
+description = "Measured locomotion, motion and gait readiness, feedback age, supported actions and diagnostics. JSON fields documented in the chassis README."
+llm_callable = false
+
+[mode]
+type = "topic_out"

@@ -1,0 +1,12 @@
+[contract]
+id = "robonix/primitive/arm/move_pose/cancel"
+version = "1"
+kind = "primitive"
+idl = "arm/srv/CancelMotion.srv"
+description = "Cancel only the specified move_pose run and report stop confirmation."
+
+[mode]
+type = "rpc"
+
+[semantics]
+user_invocable = false

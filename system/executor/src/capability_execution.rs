@@ -127,15 +127,11 @@ async fn run_prepared(
     executor: &mut ExecutorServiceImpl,
     call: &CapabilityCall,
     node: &NodeEventContext,
+    tx: &Sender<Result<RtdlEvent, Status>>,
     poll: Option<&mut AsyncPoll>,
     dispatch_state: &mut DispatchStateEnum,
 ) -> (CapabilityCallResult, u32) {
-    let ExecutorServiceImpl {
-        atlas,
-        provider_id,
-        runtime,
-        ..
-    } = executor;
+    let ExecutorServiceImpl { atlas, runtime, .. } = executor;
     if runtime.is_cancelled(&node.plan_id).await {
         if let Some(poll) = poll
             && let Err(error) = poll.channel.close().await
@@ -150,7 +146,8 @@ async fn run_prepared(
     if let Some(poll) = poll {
         return async_poll::run_until_terminal(call, poll, node, runtime, dispatch_state).await;
     }
-    let result = dispatch::dispatch(call, provider_id, atlas, runtime, &node.plan_id).await;
+    let result =
+        dispatch::builtin::execute(call, runtime, atlas, &node.plan_id, Some((node, tx))).await;
     *dispatch_state = DispatchStateEnum::TerminationConfirmed;
     let state = leaf_terminal_state(result.success);
     (result, state)
@@ -164,6 +161,7 @@ async fn run_checked(
     node: &NodeEventContext,
     identity: &SentinelIdentity,
     detail: &mut String,
+    tx: &Sender<Result<RtdlEvent, Status>>,
 ) -> (CapabilityCallResult, u32) {
     let failed = |error| {
         (
@@ -196,7 +194,8 @@ async fn run_checked(
         Err(error) => failed(error),
         Ok(prepared) => {
             poll = prepared;
-            let execute = run_prepared(executor, call, node, poll.as_mut(), &mut dispatch_state);
+            let execute =
+                run_prepared(executor, call, node, tx, poll.as_mut(), &mut dispatch_state);
             tokio::pin!(execute);
             if let Some(checks) = &mut checks
                 && !runtime.is_cancelled(&node.plan_id).await
@@ -275,7 +274,7 @@ pub(crate) async fn execute_call(
 
     let mut detail = String::new();
     let (mut result, mut state) =
-        run_checked(&mut executor, call, &node, identity, &mut detail).await;
+        run_checked(&mut executor, call, &node, identity, &mut detail, &tx).await;
     let ExecutorServiceImpl {
         mut atlas,
         provider_id,

@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: MulanPSL-2.0
+[contract]
+id = "robonix/service/navigation_outdoor/calibrate_heading"
+version = "1"
+kind = "service"
+idl = "outdoor_execution/srv/CalibrateHeading.srv"
+description = "Operator-only heading survey. Explicit prepare and confirmation required before movement."
+llm_callable = false
+
+[mode]
+type = "rpc"

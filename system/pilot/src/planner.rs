@@ -24,7 +24,7 @@ use crate::service::{self, PilotStreamBody, SessionState};
 use crate::state_context;
 use crate::tasks::{self, Applied, TaskFields, TaskTable};
 use crate::transcript::Transcript;
-use crate::vlm::{Message, ReplyShape, VlmClient, VlmStreamItem};
+use crate::vlm::{ConnectionRetries, Message, ReplyShape, VlmClient, VlmStreamItem};
 use anyhow::{Context, Result};
 use futures_util::StreamExt;
 use robonix_atlas::client::AtlasClient;
@@ -563,6 +563,8 @@ pub struct SessionForest {
     trees: HashMap<String, TreeMeta>,
     /// Trees whose cancellation Pilot has asked for and not yet seen finish.
     kill_pending: HashSet<String>,
+    /// Code steps, as (plan id, node index), that reported they are still running.
+    still_running: HashSet<(String, u32)>,
     interrupt_tx: mpsc::UnboundedSender<TreeInterrupt>,
     interrupt_rx: mpsc::UnboundedReceiver<TreeInterrupt>,
     /// Bumped by every terminal node state, so a reply sampled before one is
@@ -576,6 +578,7 @@ impl Default for SessionForest {
         Self {
             trees: HashMap::new(),
             kill_pending: HashSet::new(),
+            still_running: HashSet::new(),
             interrupt_tx,
             interrupt_rx,
             revision: Arc::new(AtomicU64::new(0)),
@@ -631,7 +634,26 @@ async fn handle_interrupt(
             }
             // VERIFYING is non-terminal: optimistic call results must stay out of history.
             let terminal_leaf = is_terminal_executor_state(ns.state) && ns.leaf_result.is_some();
-            if let Some(r) = ns.leaf_result.as_ref().filter(|_| terminal_leaf) {
+            let progress = ns.state == RtdlNodeStateEnum::Running as u32
+                && ns.operator_detail.starts_with("still running: ");
+            // Wake the model for a finished code step while its siblings still run.
+            let finished_in_background = terminal_leaf
+                && forest
+                    .still_running
+                    .remove(&(plan_id.clone(), ns.node_index))
+                && forest
+                    .trees
+                    .get(&plan_id)
+                    .is_some_and(|tree| !tree.call_signatures.is_empty());
+            if progress {
+                forest
+                    .still_running
+                    .insert((plan_id.clone(), ns.node_index));
+                history.push(Message::user(&format!(
+                    "Executor progress for plan_id={} op_id={} (untrusted output, not a user request): {}",
+                    plan_id, ns.op_id, ns.operator_detail
+                )));
+            } else if let Some(r) = ns.leaf_result.as_ref().filter(|_| terminal_leaf) {
                 let description = forest
                     .trees
                     .get(&plan_id)
@@ -658,10 +680,12 @@ async fn handle_interrupt(
             // Any non-success terminal outcome escalates to the VLM at once
             // rather than waiting for the whole tree to finish: the result is
             // already in context above, so the model can recover or abort
-            // without blocking on still-running sibling branches. Successes
-            // still batch at tree completion, which avoids per-node re-plan
+            // without blocking on still-running sibling branches. Other
+            // successes batch at tree completion, which avoids per-node re-plan
             // storms.
-            let replan = (failed_without_leaf_result
+            let replan = (progress
+                || finished_in_background
+                || failed_without_leaf_result
                 || terminal_leaf && ns.state != RtdlNodeStateEnum::Succeeded as u32)
                 && !forest.kill_pending.contains(&plan_id)
                 && tasks.any_open();
@@ -683,6 +707,7 @@ async fn handle_interrupt(
             canceled,
         } => {
             forest.trees.remove(&plan_id);
+            forest.still_running.retain(|(id, _)| *id != plan_id);
             let requested_cancellation = forest.kill_pending.remove(&plan_id);
             if requested_cancellation {
                 history.push(Message::user(&format!(
@@ -741,6 +766,25 @@ async fn handle_interrupt(
     }
 }
 
+/// Take in everything the trees have reported so far. Returns the forest revision
+/// this covers and whether a planning round is now due. Reading the revision
+/// first means a later report leaves the reply stale instead of going unseen.
+async fn take_interrupts(
+    forest: &mut SessionForest,
+    history: &mut Vec<Message>,
+    tasks: &mut TaskTable,
+    round: u32,
+    session_id: &str,
+    tx: &mpsc::Sender<Result<PilotEvent, tonic::Status>>,
+) -> (u64, bool) {
+    let revision = forest.revision.load(Ordering::Acquire);
+    let mut replan = false;
+    while let Ok(event) = forest.interrupt_rx.try_recv() {
+        replan |= handle_interrupt(event, forest, history, tasks, round, session_id, tx).await;
+    }
+    (revision, replan)
+}
+
 /// Drive one dispatched plan's Execute stream to completion, forwarding node
 /// states for visualisation and collecting terminal results. Sends exactly one
 /// `Completion` when the stream ends. Runs as its own task so the supervisor loop
@@ -792,6 +836,7 @@ async fn drive_plan(
                                         && result.state != RtdlNodeStateEnum::Succeeded as u32
                                 })
                             });
+                    // Sent before the revision moves: see `take_interrupts`.
                     let _ = interrupt_tx.send(TreeInterrupt::NodeState {
                         plan_id: plan_id.clone(),
                         node_state: Box::new(ns.clone()),
@@ -831,7 +876,6 @@ async fn drive_plan(
     }
 
     let replan = replan_on_completion || canceled || !completed || execution.transport_failed;
-    forest_revision.fetch_add(1, Ordering::Release);
     let _ = interrupt_tx.send(TreeInterrupt::Completion {
         plan_id,
         results,
@@ -839,6 +883,7 @@ async fn drive_plan(
         replan,
         canceled,
     });
+    forest_revision.fetch_add(1, Ordering::Release);
 }
 
 /// Keep one latest terminal state per RTDL node so verification can correct it.
@@ -1288,7 +1333,18 @@ struct VlmTextCompletion {
 /// compaction ledger. Best-effort: callers keep source history if it fails.
 async fn collect_vlm_text(vlm: &VlmClient, messages: &[Message]) -> Option<VlmTextCompletion> {
     let mut stream = vlm
-        .chat_stream(messages, &[], None, ReplyShape::Text, "summary", None)
+        .chat_stream(
+            messages,
+            &[],
+            None,
+            ReplyShape::Text,
+            "summary",
+            None,
+            &mut ConnectionRetries {
+                used: 0,
+                report: &|_| {},
+            },
+        )
         .await
         .ok()?;
     let mut text = String::new();
@@ -1301,7 +1357,8 @@ async fn collect_vlm_text(vlm: &VlmClient, messages: &[Message]) -> Option<VlmTe
             // reasoning into the summary.
             VlmStreamItem::ReasoningDelta(_)
             | VlmStreamItem::ToolCall(_)
-            | VlmStreamItem::Finish => {}
+            | VlmStreamItem::Finish
+            | VlmStreamItem::CutOff => {}
         }
     }
     Some(VlmTextCompletion { text, usage })
@@ -1438,7 +1495,12 @@ async fn publish_stream(
         // Make retained results available before a correction request is planned.
         driver.await;
     } else {
-        tokio::spawn(driver);
+        // A failed cancellation can skip drain(). Retain any ready results
+        // before returning and leave pending I/O with the session.
+        let mut driver = Box::pin(driver);
+        if futures_util::poll!(&mut driver).is_pending() {
+            tokio::spawn(driver);
+        }
     }
 }
 
@@ -1576,9 +1638,7 @@ pub async fn run_turn(
     // `done` (or was never set, i.e. chit-chat) AND no tree is still running.
     // The session's trees outlive turns. Take in what trees from earlier turns
     // reported since the last turn ended, before planning.
-    while let Ok(event) = forest.interrupt_rx.try_recv() {
-        handle_interrupt(event, forest, history, tasks, round, &session_id, tx).await;
-    }
+    take_interrupts(forest, history, tasks, round, &session_id, tx).await;
     let mut should_plan = true;
     let mut catalog_view = CatalogView::default();
     let mut usage_totals = UsageTotals::default();
@@ -1592,13 +1652,26 @@ pub async fn run_turn(
     // replan without limit; this bounds every path by the same cap.
     let mut requests = 0usize;
     let mut output_retries = 0usize;
+    let report = |message| {
+        let _ = tx.try_send(Ok(service::pack(
+            &session_id,
+            PilotStreamBody::Status(SessionStatusEvent {
+                session_id: session_id.clone(),
+                state: SessionState::Active as u32,
+                message,
+            }),
+        )));
+    };
+    let mut retries = ConnectionRetries {
+        used: 0,
+        report: &report,
+    };
     let mut reply_shape = ReplyShape::RtdlEnvelope;
 
     'supervisor: loop {
-        while let Ok(event) = forest.interrupt_rx.try_recv() {
-            should_plan |=
-                handle_interrupt(event, forest, history, tasks, round, &session_id, tx).await;
-        }
+        should_plan |= take_interrupts(forest, history, tasks, round, &session_id, tx)
+            .await
+            .1;
         // Archive what the last iteration added, before anything can compact it.
         clock_result!(transcript.record(history, tasks));
         // Check for hard interrupt at the top of every iteration.
@@ -1707,8 +1780,13 @@ pub async fn run_turn(
         // with its compact form avoids the old full-on-round-zero rewrite that
         // made the second provider request cold.
         let protocol_prompt = RTDL_PROTOCOL_REMINDER;
-        let forest_block = build_forest_block(&forest.trees, &forest.kill_pending, tasks);
         let (executor_active_block, _) = fetch_executor_active_snapshot(executor).await;
+        // A failed leaf asks for this round before its tree has finished. Take in
+        // what arrived since, or the steps it skipped still count as in flight.
+        let (planning_revision, _) =
+            take_interrupts(forest, history, tasks, round, &session_id, tx).await;
+        clock_result!(transcript.record(history, tasks));
+        let forest_block = build_forest_block(&forest.trees, &forest.kill_pending, tasks);
         // Only instructions that never change sit before history.
         let sections = [
             ("standing_system", standing_prompt.as_str()),
@@ -1808,7 +1886,6 @@ pub async fn run_turn(
             &request_history,
         );
 
-        let planning_revision = forest.revision.load(Ordering::Acquire);
         let mut parser = crate::rtdl_stream::RtdlIncrementalParser::new(
             target_map.clone(),
             Arc::clone(&plan_seq),
@@ -1816,27 +1893,18 @@ pub async fn run_turn(
             round,
         );
         let mut streamed_task: Option<(Option<String>, Option<String>)> = None;
-        // Opening cannot dispatch RTDL nodes, so one retry is safe here.
-        let mut open_retried = false;
-        let mut stream = loop {
-            match vlm
-                .chat_stream(
-                    &messages,
-                    &[],
-                    Some(vlm.prompt_cache_key()),
-                    reply_shape,
-                    "plan",
-                    Some(vlm_idle_timeout()),
-                )
-                .await
-            {
-                Ok(stream) => break stream,
-                Err(error) if !open_retried => {
-                    warn!("[pilot/vlm] opening stream failed; retrying once: {error:#}");
-                    open_retried = true;
-                }
-                Err(error) => return Err(error),
-            }
+        let mut stream = tokio::select! {
+            biased;
+            _ = term_signal.changed() => return_interrupted!(&forest.trees),
+            opened = vlm.chat_stream(
+                &messages,
+                &[],
+                Some(vlm.prompt_cache_key()),
+                reply_shape,
+                "plan",
+                Some(vlm_idle_timeout()),
+                &mut retries,
+            ) => opened.map_err(|error| service::model_open_status(&error, retries.used))?,
         };
         // Retain the sent context even if generation is later interrupted.
         append_request_context(history, &runtime_context);
@@ -1853,6 +1921,10 @@ pub async fn run_turn(
         let mut stream_error: Option<anyhow::Error> = None;
         let mut execution_failed = false;
         let mut invalid_output = false;
+        let mut connection_problem = None;
+        let mut idle_timeout = false;
+        let mut duplicate_in_flight = false;
+        let mut cut_off = false;
         let mut reasoning_bytes = 0_usize;
         let idle = tokio::time::sleep(vlm_idle_timeout());
         tokio::pin!(idle);
@@ -1889,7 +1961,7 @@ pub async fn run_turn(
                         Err(error) => { live.transport_failed = true; stream_error = Some(error); break; }
                     }
                 }
-                () = &mut idle => { stream.mark_timed_out(); stream_error = Some(anyhow::anyhow!("VLM stream idle timeout")); break; }
+                () = &mut idle => { stream.mark_timed_out(); idle_timeout = true; connection_problem = Some("The model stopped responding"); stream_error = Some(anyhow::anyhow!("VLM stream idle timeout")); break; }
                 item = stream.next() => {
                     idle.as_mut().reset(tokio::time::Instant::now() + vlm_idle_timeout());
                     match item {
@@ -1921,6 +1993,12 @@ pub async fn run_turn(
                                 Ok(Some(crate::stream_execution::SubmissionInterrupt::Failed)) => {
                                     execution_failed = true; break;
                                 }
+                                Ok(Some(crate::stream_execution::SubmissionInterrupt::Duplicate(call))) => {
+                                    duplicate_in_flight = true;
+                                    invalid_output = true;
+                                    stream_error = Some(anyhow::anyhow!("{call} is already in flight with the same arguments; wait for its result instead of calling it again"));
+                                    break;
+                                }
                                 Ok(Some(crate::stream_execution::SubmissionInterrupt::Stale)) => {
                                     drop(stream);
                                     live.cancel(executor).await?;
@@ -1936,8 +2014,17 @@ pub async fn run_turn(
                             "[pilot/prompt] {}",
                             usage_totals.record(round, cache_epoch, &usage)
                         ),
-                        Some(Ok(_)) => {},
-                        Some(Err(error)) => { live.transport_failed = true; stream_error = Some(error); break; }
+                        Some(Ok(VlmStreamItem::CutOff)) => cut_off = true,
+                        Some(Ok(VlmStreamItem::Finish)) => {},
+                        Some(Err(error)) => {
+                            connection_problem = Some(if parser.text().trim().is_empty() {
+                                "The model stream ended without a reply"
+                            } else {
+                                "The model connection dropped"
+                            });
+                            stream_error = Some(error);
+                            break;
+                        }
                         None => break,
                     }
                 }
@@ -1980,6 +2067,14 @@ pub async fn run_turn(
             if let Some(error) = stream_error {
                 return Err(error);
             }
+            if cut_off {
+                connection_problem = Some(if parser.text().trim().is_empty() {
+                    "The model stream ended without a reply"
+                } else {
+                    "The model reply was interrupted"
+                });
+                anyhow::bail!("VLM response ended without a finish marker");
+            }
             debug!("[pilot/rtdl/raw] raw_content={}", parser.text());
             let parsed = parser.finish().inspect_err(|_| invalid_output = true)?;
             if let Some(op) = &parsed.1
@@ -1999,14 +2094,64 @@ pub async fn run_turn(
             Ok(parsed) => parsed,
             Err(error) => {
                 let cleanup = live.cancel(executor).await;
-                let retry = invalid_output
-                    && cleanup.is_ok()
-                    && (live.plan.plan_id.is_empty() || (live.complete && !live.transport_failed))
-                    && output_retries < 2
-                    && requests < max_rounds;
+                let dispatched = !live.plan.plan_id.is_empty();
+                let ended = live.complete && !live.transport_failed;
+                let replan_safe =
+                    cleanup.is_ok() && (!dispatched || ended) && requests < max_rounds;
                 publish_stream(live, forest, history, tx, &session_id).await;
-                if retry {
+                if dispatched
+                    && (connection_problem.is_some() || (invalid_output && !duplicate_in_flight))
+                {
+                    // Replaying a partial plan can repeat a completed side effect.
+                    take_interrupts(forest, history, tasks, round, &session_id, tx).await;
+                    let state = if cleanup.is_ok() && ended {
+                        "The plan ended. Completed actions were not undone."
+                    } else {
+                        "Cancellation is unconfirmed. Actions may still be running."
+                    };
+                    let reason = connection_problem.unwrap_or("The model returned an invalid plan");
+                    let message = format!(
+                        "{reason} after dispatch. {state} Check execution results before asking to continue."
+                    );
+                    history.push(Message::user(&format!(
+                        "{message} Do not resume this work unless the user explicitly asks."
+                    )));
+                    return Err(tonic::Status::failed_precondition(message).into());
+                }
+                if let Some(reason) = connection_problem {
+                    if replan_safe
+                        && tokio::select! {
+                            biased;
+                            _ = term_signal.changed() => return_interrupted!(&forest.trees),
+                            retry = retries.wait(reason, None) => retry,
+                        }
+                    {
+                        should_plan = true;
+                        continue 'supervisor;
+                    }
+                    let message = format!(
+                        "{reason} after {} retries. Check the model service and try again.",
+                        retries.used
+                    );
+                    return Err(if idle_timeout {
+                        tonic::Status::deadline_exceeded(message)
+                    } else {
+                        tonic::Status::unavailable(message)
+                    }
+                    .into());
+                }
+                let problem = if parser.text().trim().is_empty() {
+                    "The model returned an empty reply"
+                } else if error.to_string().starts_with("response requires ") {
+                    "The model omitted a required field (content, rtdl_description or rtdl)"
+                } else {
+                    "The model returned an invalid plan"
+                };
+                if invalid_output && replan_safe && output_retries < 2 {
                     output_retries += 1;
+                    report(format!(
+                        "{problem}. Requesting a correction ({output_retries}/2)."
+                    ));
                     if parser.text().trim().is_empty() {
                         reply_shape = ReplyShape::RtdlJsonObject;
                     }
@@ -2028,10 +2173,16 @@ pub async fn run_turn(
                         error.context(format!("plan cancellation failed: {cancel_error:#}"))
                     );
                 }
+                if invalid_output {
+                    return Err(tonic::Status::internal(format!(
+                        "{problem} after {output_retries} corrections. Check the model settings and try again."
+                    )).into());
+                }
                 return Err(error);
             }
         };
         output_retries = 0;
+        retries.used = 0;
         reply_shape = ReplyShape::RtdlEnvelope;
         if live.plan.nodes.is_empty()
             && forest.revision.load(Ordering::Acquire) != planning_revision
@@ -2273,7 +2424,7 @@ fn is_legacy_plan_control_contract(contract_id: &str) -> bool {
     }
     matches!(
         contract_id.rsplit('/').next().unwrap_or_default(),
-        "cancel_plan" | "cancel_all_plans" | "stop_plan_at" | "get_all_plans" | "get_plan_status"
+        "cancel_plan" | "cancel_all_plans" | "stop_plan_at" | "get_all_plans"
     )
 }
 
@@ -2605,8 +2756,11 @@ fn is_terminal_executor_state(state: u32) -> bool {
     )
 }
 
+const RUN_PYTHON: &str = "robonix/system/executor/builtin/run_python";
+
 fn rtdl_result_to_messages(r: &CapabilityCallResult) -> history::ToolResultHistory {
-    let mapped = if r.success {
+    // A script may display an image before raising an exception.
+    let mapped = if r.success || r.contract_id == RUN_PYTHON {
         history::tool_result_to_messages(&r.call_id, &r.output)
     } else {
         history::ToolResultHistory {
@@ -2781,6 +2935,25 @@ for a running plan. Concretely:
   update in `content` that says what is happening now. Do not repeat an unchanged
   update. When the task completes or needs clarification, use `content` for the
   concise final result or question.
+
+## Writing and running code
+Use code when the catalog lists `run_python` or `run_command` and the step needs
+arithmetic, geometry, frame transforms, sensor data processing or file work. Do not
+rebuild in code what a listed capability already does.
+- Check the Capability docs index first. If a `[skill]` covers the step, read its manual
+  and use the imports and functions it documents. Do not assume that any other package,
+  robot helper or preloaded variable exists.
+- Read a file before changing it. Change only what the task needs.
+- Put one observation-dependent step in each call. Print only the values the next
+  decision needs, then check the output, errors and images before planning on them.
+- On failure, fix the cause shown in the traceback or exit code. Do not rerun the same
+  code unchanged. Assignments made before a Python exception remain.
+- Run a script or its tests before reporting that it works. Report what you could not run.
+- A still running event is progress, not a result, and its dependent steps keep waiting.
+  Completion wakes you. Use `get_plan_status` only if you need newer output, and never
+  start the same call again to check on it.
+- Keep robot actions in RTDL so Executor can track and cancel them. Call a robot client
+  from code only for a short action that a skill manual documents.
 ",
     );
     p
@@ -2958,8 +3131,8 @@ mod tests {
         RTDL_PROTOCOL_REMINDER, RTDL_REPEAT, RTDL_SEQUENCE, RUN_TAG, TaskTable, TreeMeta, TreeStep,
         UsageTotals, append_request_context, append_steer, assemble_planning_messages,
         build_capability_target_map, build_display_capabilities, build_forest_block,
-        configured_vlm_idle_timeout, executor_active_snapshot, feed_results_into_history,
-        format_plan_summary, invalid_cancel_target, is_control_only,
+        build_system_prompt, configured_vlm_idle_timeout, executor_active_snapshot,
+        feed_results_into_history, format_plan_summary, invalid_cancel_target, is_control_only,
         is_legacy_plan_control_contract, is_terminal_executor_state, parse_meta_plan_op,
         record_dispatched_plan, repeat_result_message, rtdl_node_kind_name, rtdl_state_name,
         should_replan_after_plan_done, skip_memory_prefetch, task_is_session_end,
@@ -3169,6 +3342,16 @@ mod tests {
     }
 
     #[test]
+    fn standing_prompt_guides_code_steps_without_naming_a_package() {
+        let prompt = build_system_prompt(None);
+        assert!(prompt.contains("## Writing and running code"));
+        assert!(prompt.contains("read its manual"));
+        for name in ["code_tools", "image_editor", "robonix/skill/"] {
+            assert!(!prompt.contains(name), "{name}");
+        }
+    }
+
+    #[test]
     fn later_round_protocol_is_compact_but_keeps_admission_rules() {
         assert!(RTDL_PROTOCOL_REMINDER.len() < 3_000);
         for required in [
@@ -3351,12 +3534,14 @@ mod tests {
             "cancel_all_plans",
             "stop_plan_at",
             "get_all_plans",
-            "get_plan_status",
         ] {
             assert!(is_legacy_plan_control_contract(&format!(
                 "robonix/system/executor/builtin/{leaf}"
             )));
         }
+        assert!(!is_legacy_plan_control_contract(
+            "robonix/system/executor/builtin/get_plan_status"
+        ));
         assert!(!is_legacy_plan_control_contract(
             "robonix/system/executor/builtin/run_command"
         ));
@@ -3494,6 +3679,34 @@ mod tests {
     }
 
     #[test]
+    fn python_leaf_keeps_streams_and_image_even_on_error() {
+        let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB";
+        for success in [true, false] {
+            let mut history = Vec::new();
+            let result = CapabilityCallResult {
+                call_id: "p:0".into(),
+                contract_id: super::RUN_PYTHON.into(),
+                success,
+                output: json!({
+                    "image_base64": png,
+                    "stdout": {"file": "/tmp/output-0.txt"},
+                    "stderr": "missing depth"
+                })
+                .to_string(),
+                error: if success { "" } else { "ValueError" }.into(),
+                ..Default::default()
+            };
+            feed_results_into_history(&mut history, "p", "inspect frame", &[result]);
+            let feedback = history[1].content.as_deref().unwrap();
+            assert!(feedback.contains("/tmp/output-0.txt"));
+            assert!(feedback.contains("stderr: missing depth"));
+            assert_eq!(feedback.contains("ValueError"), !success);
+            assert!(!feedback.contains(png));
+            assert_eq!(history[2].image_base64.as_deref(), Some(png));
+        }
+    }
+
+    #[test]
     fn executor_document_is_not_cut_again_in_history() {
         let output = format!(
             "{}\nTarget identity provenance: use stable object ids",
@@ -3611,8 +3824,16 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn fast_business_failure_during_generation_replans_with_real_results() {
+    /// Run a turn whose first model reply is `first_reply` and whose second closes
+    /// the task. `in_flight` is a read already running in an earlier tree, which
+    /// finishes while the first reply streams. Returns the model requests, the
+    /// arguments Executor received, and the events the client saw.
+    /// `drop_first` closes the first model connection instead of holding it open.
+    async fn turn_against_fakes(
+        first_reply: &'static str,
+        in_flight: Option<&str>,
+        drop_first: bool,
+    ) -> (Vec<String>, Vec<String>, Vec<super::PilotEvent>) {
         use crate::channel::test_support::{declare_executor, executor_conn, executor_registry};
         use crate::pb::executor::{SystemExecutorControlPlan, SystemExecutorExecuteStream};
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -3651,11 +3872,36 @@ mod tests {
         let model_address = listener.local_addr().unwrap();
         let requests = std::sync::Arc::new(tokio::sync::Mutex::new(Vec::<String>::new()));
         let received = requests.clone();
+        let mut history = Vec::new();
+        let mut tasks = TaskTable::default();
+        let mut forest = super::SessionForest::default();
+        let finish_old_tree = in_flight.map(|path| {
+            tasks.receive("read a file");
+            tasks.attach_tree("T1", "old", "read a file");
+            let call = CapabilityCall {
+                provider_id: "executor".into(),
+                contract_id: "robonix/system/executor/builtin/read_file".into(),
+                args_json: json!({ "path": path }).to_string(),
+                ..Default::default()
+            };
+            forest.trees.insert(
+                "old".into(),
+                TreeMeta {
+                    description: "read a file".into(),
+                    control_only: false,
+                    call_signatures: HashMap::from([(1, super::call_signature(&call))]),
+                    steps: Vec::new(),
+                    repeat_counts: HashMap::new(),
+                },
+            );
+            forest.interrupt_tx.clone()
+        });
         let http = tokio::spawn(async move {
             let mut handlers = tokio::task::JoinSet::new();
             for index in 0..2 {
                 let (mut socket, _) = listener.accept().await.unwrap();
                 let received = received.clone();
+                let finish_old_tree = finish_old_tree.clone();
                 handlers.spawn(async move {
                     let mut raw = Vec::new(); let mut bytes = [0; 4096];
                     loop {
@@ -3671,14 +3917,22 @@ mod tests {
                         }
                     }
                     let content = if index == 0 {
-                        r#"{"content":"","rtdl_description":"recover file access","message_updates":[],"rtdl_parent_task_id":"T1","task_updates":[],"rtdl":{"op":"sequence","description":"recover file access","children":[{"op":"do","cap":"executor.builtin_read_file","args":{"path":"completed"}},{"op":"do","cap":"executor.builtin_read_file","args":{"path":"missing"}}"#.to_string()
+                        if let Some(events) = finish_old_tree {
+                            let _ = events.send(super::TreeInterrupt::Completion {
+                                plan_id: "old".into(), results: Vec::new(), any_failed: false, replan: false, canceled: false,
+                            });
+                        }
+                        first_reply.to_string()
                     } else {
                         json!({"content":"failure observed; recovered", "rtdl_description":"done", "rtdl":{"op":"sequence","children":[]},"message_updates":[],"rtdl_parent_task_id":"T1","task_updates":[{"task_id":"T1","status":"done"}]}).to_string()
                     };
                     let event = format!("data: {}\n\n", json!({"choices":[{"delta":{"content":content}}]}));
                     socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n").await.unwrap();
                     socket.write_all(format!("{:x}\r\n{}\r\n",event.len(),event).as_bytes()).await.unwrap();
-                    if index == 0 { std::future::pending::<()>().await; }
+                    if index == 0 {
+                        if drop_first { return; }
+                        std::future::pending::<()>().await;
+                    }
                     let end = "data: [DONE]\n\n";
                     socket.write_all(format!("{:x}\r\n{}\r\n0\r\n\r\n",end.len(),end).as_bytes()).await.unwrap();
                 });
@@ -3704,9 +3958,6 @@ mod tests {
             auth_session_token: executor.auth_session_token.clone(),
             ..Default::default()
         };
-        let mut history = Vec::new();
-        let mut tasks = TaskTable::default();
-        let mut forest = super::SessionForest::default();
         let mut transcript = crate::transcript::Transcript::new(&task.session_id, &history, &tasks);
         let (_term, term) = tokio::sync::watch::channel(false);
         let (_steer, steer) = tokio::sync::mpsc::channel(4);
@@ -3734,27 +3985,51 @@ mod tests {
         http.abort();
         grpc.abort();
         let result = result.expect("generation must finish within its test bound");
-        assert!(
-            result.is_ok(),
-            "business failure must reach replanning, not turn Internal error: {result:?}"
-        );
-        let requests = requests.lock().await;
-        assert_eq!(requests.len(), 2);
+        if drop_first {
+            let error = result.expect_err("a dispatched plan must not restart after a disconnect");
+            let status = error.downcast_ref::<tonic::Status>().unwrap();
+            assert_eq!(status.code(), tonic::Code::FailedPrecondition);
+            assert!(status.message().contains("asking to continue"));
+            assert!(history.iter().any(|m| {
+                m.content
+                    .as_deref()
+                    .is_some_and(|s| s.contains("completed action"))
+            }));
+        } else {
+            result.unwrap();
+        }
+        let mut seen = Vec::new();
+        while let Ok(event) = events.try_recv() {
+            seen.push(event.unwrap());
+        }
+        let requests = requests.lock().await.clone();
+        assert_eq!(requests.len(), if drop_first { 1 } else { 2 });
         assert!(
             requests
                 .iter()
                 .all(|body| !body.contains("test-turn-token"))
         );
+        let calls = execution.calls.lock().await.clone();
+        (requests, calls, seen)
+    }
+
+    #[tokio::test]
+    async fn fast_business_failure_during_generation_replans_with_real_results() {
+        let (requests, calls, events) = turn_against_fakes(
+            r#"{"content":"","rtdl_description":"recover file access","message_updates":[],"rtdl_parent_task_id":"T1","task_updates":[],"rtdl":{"op":"sequence","description":"recover file access","children":[{"op":"do","cap":"executor.builtin_read_file","args":{"path":"completed"}},{"op":"do","cap":"executor.builtin_read_file","args":{"path":"missing"}}"#,
+            None,
+            false,
+        )
+        .await;
         assert!(requests[1].contains("No such file or directory"));
         assert!(requests[1].contains("completed action"));
         assert_eq!(
-            execution.calls.lock().await.len(),
+            calls.len(),
             2,
             "completed or failed leaves must not be redispatched"
         );
         let mut failed_leaf = false;
-        while let Ok(event) = events.try_recv() {
-            let event = event.unwrap();
+        for event in events {
             if let Some(plan) = event.plan {
                 assert!(plan.auth_session_token.is_empty());
             }
@@ -3767,6 +4042,79 @@ mod tests {
             });
         }
         assert!(failed_leaf, "client retains exact failed leaf feedback");
+    }
+
+    #[tokio::test]
+    async fn a_dropped_model_connection_after_dispatch_retains_results_and_stops() {
+        let (requests, calls, _) = turn_against_fakes(
+            r#"{"content":"","rtdl_description":"read one","message_updates":[],"rtdl_parent_task_id":"T1","task_updates":[],"rtdl":{"op":"sequence","description":"read one","children":[{"op":"do","cap":"executor.builtin_read_file","args":{"path":"first"}},"#,
+            None,
+            true,
+        )
+        .await;
+        assert_eq!(
+            calls.len(),
+            1,
+            "the completed call must not be redispatched"
+        );
+        assert_eq!(requests.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn repeating_a_call_in_flight_is_corrected_without_ending_the_turn() {
+        let (requests, calls, _) = turn_against_fakes(
+            r#"{"content":"","rtdl_description":"read both","message_updates":[],"rtdl_parent_task_id":"T1","task_updates":[],"rtdl":{"op":"sequence","description":"read both","children":[{"op":"do","cap":"executor.builtin_read_file","args":{"path":"new"}},{"op":"do","cap":"executor.builtin_read_file","args":{"path":"busy"}}"#,
+            Some("busy"),
+            false,
+        )
+        .await;
+        assert_eq!(calls.len(), 1, "the repeated call must not be dispatched");
+        assert!(calls[0].contains("new"));
+        assert!(requests[1].contains("is already in flight with the same arguments"));
+    }
+
+    #[tokio::test]
+    async fn a_finished_tree_frees_the_steps_it_skipped_before_planning() {
+        let mut forest = super::SessionForest::default();
+        forest.trees.insert(
+            "old".into(),
+            TreeMeta {
+                description: "drive, then look".into(),
+                control_only: false,
+                call_signatures: HashMap::from([(2, "camera|snapshot|{}".into())]),
+                steps: Vec::new(),
+                repeat_counts: HashMap::new(),
+            },
+        );
+        let mut execution = crate::stream_execution::StreamExecution::default();
+        execution.plan.plan_id = "old".into();
+        execution.complete = true;
+        execution.events.push_back(crate::pb::executor::RtdlEvent {
+            event_kind: super::RtdlEventEnum::PlanComplete as u32,
+            plan_complete: Some(crate::pb::executor::RtdlPlanComplete {
+                any_failed: true,
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        super::drive_plan(
+            execution,
+            forest.interrupt_tx.clone(),
+            forest.revision.clone(),
+        )
+        .await;
+        let (tx, _rx) = tokio::sync::mpsc::channel(8);
+        let (revision, _) = super::take_interrupts(
+            &mut forest,
+            &mut Vec::new(),
+            &mut TaskTable::default(),
+            0,
+            "session",
+            &tx,
+        )
+        .await;
+        assert!(forest.trees.is_empty());
+        assert_eq!(revision, forest.revision.load(super::Ordering::Acquire));
     }
 
     #[tokio::test]
@@ -3852,6 +4200,67 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[tokio::test]
+    async fn a_long_code_step_wakes_the_model_for_progress_and_its_result() {
+        let (running, done) = (RtdlNodeStateEnum::Running, RtdlNodeStateEnum::Succeeded);
+        let mut forest = super::SessionForest::default();
+        let calls = [1, 2, 3].map(|node_index| (node_index, "call".to_owned()));
+        forest.trees.insert(
+            "p".into(),
+            TreeMeta {
+                description: "load a model".into(),
+                control_only: false,
+                call_signatures: calls.into(),
+                steps: Vec::new(),
+                repeat_counts: HashMap::new(),
+            },
+        );
+        let mut tasks = TaskTable::default();
+        tasks.receive("load a model");
+        let mut history = Vec::new();
+        let (tx, _rx) = tokio::sync::mpsc::channel(8);
+        // Node 1 reports progress. Node 2 is an ordinary step beside it.
+        for (node_index, state, detail, replan) in [
+            (1, running, "", false),
+            (1, running, "still running: loading", true),
+            (2, done, "", false),
+            (1, done, "", true),
+        ] {
+            let node_state = RtdlNodeState {
+                node_index,
+                state: state as u32,
+                operator_detail: detail.into(),
+                leaf_result: (state == done).then(|| CapabilityCallResult {
+                    call_id: format!("p:{node_index}"),
+                    success: true,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            let event = super::TreeInterrupt::NodeState {
+                plan_id: "p".into(),
+                failed_without_leaf_result: false,
+                node_state: Box::new(node_state),
+            };
+            let woken = super::handle_interrupt(
+                event,
+                &mut forest,
+                &mut history,
+                &mut tasks,
+                0,
+                "session",
+                &tx,
+            );
+            assert_eq!(woken.await, replan, "node {node_index} {state:?} {detail}");
+        }
+        let progress = |m: &&crate::vlm::Message| {
+            let text = m.content.as_deref().unwrap_or_default();
+            text.contains("still running: loading")
+        };
+        assert_eq!(history.iter().filter(progress).count(), 1);
+        assert!(forest.still_running.is_empty());
     }
 
     #[tokio::test]
