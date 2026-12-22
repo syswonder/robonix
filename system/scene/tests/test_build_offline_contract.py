@@ -7,6 +7,8 @@ recording commands. They never contact a daemon, ROS graph, or network.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 from pathlib import Path
 import shutil
@@ -111,7 +113,14 @@ class OfflineBuildContractTests(unittest.TestCase):
             REPO_ROOT / "scripts" / "docker_base_image.sh", root / "scripts"
         )
 
+        for script in ("prepare_native.py", "prepare_docker.py"):
+            shutil.copy2(SCENE_ROOT / "scripts" / script, scene / "scripts")
         weights = scene / "docker" / "_weights"
+        (scene / "rbnx-build/data/ultralytics/weights/clip").mkdir(parents=True)
+        (scene / "rbnx-build/data/ultralytics/weights/clip/ViT-B-32.pt").write_bytes(b"encoder")
+        (scene / "scripts/docker_profiles.json").write_text(json.dumps({
+            "clip_source": {"url": "https://example.invalid/clip", "sha256": hashlib.sha256(b"encoder").hexdigest()}
+        }))
         (weights / "yolov8l-world.pt").write_bytes(b"yolo")
         (weights / "mobile_sam.pt").write_bytes(b"sam")
         if include_clip:
@@ -166,6 +175,7 @@ printf 'downloaded-clip' > "$out"
             (fake_bin / command).chmod(0o755)
 
         env = os.environ.copy()
+        env.pop("ROBONIX_SCENE_PREBUILT", None)
         env.update(
             {
                 "PATH": f"{fake_bin}{os.pathsep}{env['PATH']}",
@@ -191,6 +201,54 @@ printf 'downloaded-clip' > "$out"
             stderr=subprocess.PIPE,
         )
         return Path(env["FAKE_DOCKER_LOG"]).read_text(encoding="utf-8").splitlines()
+
+    def test_prebuilt_images_preserve_host_codegen_and_skip_weight_downloads(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            scene, env = self._fixture(root, include_clip=False)
+            for script in ("image_tag.sh", "prepare_dualmap.py"):
+                shutil.copy2(SCENE_ROOT / "scripts" / script, scene / "scripts")
+            shutil.copytree(SCENE_ROOT / "docker", scene / "docker", dirs_exist_ok=True,
+                            ignore=shutil.ignore_patterns("_weights", "_build"))
+            env.update(ROBONIX_SCENE_PREBUILT="ghcr.io/example/scene", SCENE_PROFILE="lite",
+                       SCENE_CG_INFERENCE="torch", SCENE_PERCEPTION_BACKEND="dualmap",
+                       CALLS=str(root / "calls"))
+            (root / "fake-bin/rbnx").write_text(
+                '#!/bin/bash\necho "$*" >> "$CALLS"\nmkdir -p rbnx-build/codegen/ros2_idl/src/map\n')
+            (root / "fake-bin/docker").write_text(
+                '#!/bin/bash\necho "$*" >> "$CALLS"\n'
+                'if [[ "$1" == image && "$3" == ghcr.io/* ]]; then exit "${MISS:-0}"; fi\n'
+                'if [[ "$1" == pull ]]; then exit "${FAIL:-0}"; fi\n')
+
+            def run(*args, **options):
+                calls = root / "calls"
+                calls.write_text("")
+                subprocess.run(["bash", "scripts/build.sh", *args], cwd=scene, env={**env, **options},
+                               check=True, capture_output=True, text=True)
+                return calls.read_text()
+
+            hit = run()
+            self.assertIn("codegen -p", hit)
+            self.assertIn("colcon build --packages-up-to map", hit)
+            self.assertIn("-dualmap robonix-scene-dualmap", hit)
+            self.assertNotIn("pull ", hit)
+            self.assertNotIn("build --network", hit)
+            pulled = run(MISS="1")
+            self.assertEqual(pulled.count("pull ghcr.io/example/scene:"), 2)
+            self.assertFalse((root / "curl.log").exists())
+            (scene / "docker/requirements/scene-base.txt").write_text("changed")
+            self.assertNotEqual(pulled, run(MISS="1"))
+            fallback = run(MISS="1", FAIL="1", SCENE_PERCEPTION_BACKEND="concept_graphs")
+            self.assertIn("build --network", fallback)
+            self.assertEqual((scene / "docker/_weights/clip/ViT-B-32.pt").read_bytes(), b"encoder")
+            self.assertNotIn("tag ghcr.io", fallback)
+            clean = run(RBNX_BUILD_CLEAN="1", SCENE_PERCEPTION_BACKEND="concept_graphs")
+            self.assertIn("--no-cache", clean)
+            self.assertNotIn("ghcr.io", clean)
+            ci = run("--images-only", SCENE_PERCEPTION_BACKEND="concept_graphs")
+            self.assertNotIn("codegen -p", ci)
+            self.assertNotIn("colcon build", ci)
+            self.assertIn("build --network", ci)
 
     def test_buildkit_syntax_override_is_optional_and_forwarded_verbatim(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -247,7 +305,6 @@ printf 'downloaded-clip' > "$out"
             fake_python = root / "python"
             fake_python.write_text('#!/bin/bash\nprintf "%s\\n" "$*" >> "$NATIVE_LOG"\n')
             fake_python.chmod(0o755)
-            (scene / "rbnx-build").mkdir()
             (scene / "rbnx-build/native-candidate.sh").write_text(
                 f'export SCENE_NATIVE_PYTHON="{fake_python}"\nexport ROS_DISTRO=jazzy\n')
             env.update(RBNX_BUILD_TARGET="jetson-native", SCENE_NATIVE_PYTHON=str(fake_python),
@@ -288,7 +345,6 @@ printf 'downloaded-clip' > "$out"
             fake_python.write_text('#!/bin/bash\nprintf "%s\\n" "$*" >> "$NATIVE_LOG"\n')
             fake_python.chmod(0o755)
             (scene / "scripts/prepare_viewer.sh").write_text("#!/bin/bash\nexit 0\n")
-            (scene / "rbnx-build").mkdir()
             (scene / "rbnx-build/native-candidate.sh").write_text(
                 f'export SCENE_NATIVE_PYTHON="{fake_python}"\nexport ROS_DISTRO=jazzy\n')
             env.update(RBNX_BUILD_TARGET="jetson-native", SCENE_NATIVE_PYTHON=str(fake_python),

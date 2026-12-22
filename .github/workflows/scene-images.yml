@@ -1,0 +1,59 @@
+name: Scene images
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, dev]
+    paths:
+      - .github/workflows/scene-images.yml
+      - system/scene/docker/**
+      - system/scene/scripts/build.sh
+      - system/scene/scripts/image_tag.sh
+      - system/scene/scripts/prepare_dualmap.py
+      - system/scene/scripts/prepare_docker.py
+      - system/scene/scripts/docker_profiles.json
+      - system/scene/scene_service/inference_config.py
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    defaults:
+      run:
+        working-directory: system/scene
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Make room for CUDA layers on the hosted runner
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h .
+      - name: Authenticate to GHCR
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          echo "ROBONIX_SCENE_PREBUILT=ghcr.io/${GITHUB_REPOSITORY,,}/scene" >> "$GITHUB_ENV"
+      - name: Build Humble Lite images
+        env:
+          RBNX_GH_MIRROR: ''
+          RBNX_HF_MIRROR: ''
+          ROBONIX_SCENE_ROS_BASE_IMAGE: ros:humble-ros-base
+        run: bash scripts/build.sh --images-only
+      - name: Publish both images to GHCR
+        run: |
+          repo="$ROBONIX_SCENE_PREBUILT"
+          tag="$(bash scripts/image_tag.sh)"
+          for suffix in '' -dualmap; do
+            image="$repo:$tag$suffix"
+            docker tag "robonix-scene$suffix" "$image"
+            docker push "$image"
+          done
+          docker tag robonix-scene-dualmap "$repo:cache"
+          docker push "$repo:cache"
+          echo "ROBONIX_SCENE_PREBUILT=$repo" >> "$GITHUB_STEP_SUMMARY"

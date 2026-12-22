@@ -168,17 +168,7 @@ def stage_download(source: dict, destination: Path):
     shutil.copy2(artifact, destination)
 
 
-def stage(profile: dict, inference: str, fingerprint: str) -> Path:
-    context = PKG / 'docker/_build'
-    if context.exists():
-        shutil.rmtree(context)
-    context.mkdir()
-    stage_download(profile['ros_source'], context / 'ros-source.deb')
-    (context / 'gpu-wheels.txt').write_text('\n'.join(profile['wheels']) + '\n')
-    (context / 'gpu-constraints.txt').write_text(
-        f"torch=={profile['torch']}\ntorchvision=={profile['torchvision']}\nnumpy<2\n")
-    policy = dict(profile=profile, inference=inference, source=fingerprint)
-    (context / 'container-policy.json').write_text(json.dumps(policy, sort_keys=True) + '\n')
+def prepare_clip() -> Path:
     clip = PKG / 'docker/_weights/clip/ViT-B-32.pt'
     clip.parent.mkdir(parents=True, exist_ok=True)
     expected = json.loads(PROFILES.read_text())['clip_source']
@@ -193,6 +183,21 @@ def stage(profile: dict, inference: str, fingerprint: str) -> Path:
             partial.unlink()
             raise RuntimeError('CLIP checkpoint checksum mismatch')
         os.replace(partial, clip)
+    return clip
+
+
+def stage(profile: dict, inference: str, fingerprint: str) -> Path:
+    context = PKG / 'docker/_build'
+    if context.exists():
+        shutil.rmtree(context)
+    context.mkdir()
+    stage_download(profile['ros_source'], context / 'ros-source.deb')
+    (context / 'gpu-wheels.txt').write_text('\n'.join(profile['wheels']) + '\n')
+    (context / 'gpu-constraints.txt').write_text(
+        f"torch=={profile['torch']}\ntorchvision=={profile['torchvision']}\nnumpy<2\n")
+    policy = dict(profile=profile, inference=inference, source=fingerprint)
+    (context / 'container-policy.json').write_text(json.dumps(policy, sort_keys=True) + '\n')
+    clip = prepare_clip()
     models = context / 'models'
     models.mkdir()
     selected = model_config(weights_dir=PKG / 'docker/_weights')

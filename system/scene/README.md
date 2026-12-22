@@ -125,9 +125,20 @@ The launcher uses the verified image ID and baked application code, API, protobu
 
 Jetson packaged images support ConceptGraphs and DualMap. Set `SCENE_PERCEPTION_BACKEND=dualmap` for DualMap. The build stages the selected Lite or Full weights into the image. For ConceptGraphs, `SCENE_MODELS_DIR` can select a local Full model directory; missing default files are downloaded there. Build proxy arguments remain opt-in through `RBNX_BUILD_PROXY=1`.
 
+### Prebuilt x86 Docker images
+
+The [Scene images workflow](../../.github/workflows/scene-images.yml) publishes Humble Lite Torch images for x86-64 to GHCR on relevant pushes to `main` or `dev` and on manual runs. Use the repository printed in the workflow summary. Authenticate with `docker login ghcr.io` first if the package is private.
+
+```bash
+export ROBONIX_SCENE_PREBUILT=ghcr.io/owner/repository/scene
+rbnx build -p system/scene
+```
+
+Use only a trusted repository. The build checks the local image tags derived from the Dockerfiles, dependencies and model preparation scripts, then pulls missing tags. It selects the base image and, unless ConceptGraphs alone is selected, the matching DualMap image. Host code generation and the ROS map interface build still run. If a tag is unavailable the script warns and builds locally. Leave the variable unset for local builds. Custom checkpoint paths, other platforms, Full, TensorRT and `--clean` also use the local build.
+
 ### Local Dockerfile deployment
 
-Scene maintains Dockerfiles and build profiles. Each deployment builds its own local image; there is no Scene prebuilt-image distribution or registry release workflow. The build may pull the upstream NVIDIA/ROS base image and download package dependencies.
+The build may pull the upstream NVIDIA/ROS base image and download package dependencies.
 
 ```bash
 # Torch is the default; set this only for TensorRT.

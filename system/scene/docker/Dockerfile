@@ -239,15 +239,8 @@ COPY _weights/mobile_sam.pt    /opt/models/mobile_sam.pt
 COPY _weights/open_clip_pytorch_model.bin /opt/models/open_clip_pytorch_model.bin
 COPY _build/full-models/ /opt/models/full/
 
-# Two CLIP-flavored downloads bake in here:
-#   1. open_clip's ViT-B-32 LAION-2B — copied above from the host model cache.
-#   2. Ultralytics YOLO-World's text encoder — goes to the Ultralytics
-#      weights_dir under /opt/models/ultralytics.
-#
-# open_clip receives a local checkpoint path, so it never calls the Hugging
-# Face metadata API. Ultralytics uses openai/clip internally from
-# YOLOWorld.set_classes(); run that exact path at build time so start never
-# downloads the 354 MB ViT-B-32.pt into /scene/weights/clip.
+# YOLOWorld.set_classes uses OpenAI CLIP in addition to the OpenCLIP model.
+COPY _weights/clip/ViT-B-32.pt /opt/models/ultralytics/clip/ViT-B-32.pt
 RUN with-build-proxy sh <<'EOF'
 set -eux
 export YOLO_CONFIG_DIR=/opt/ultralytics

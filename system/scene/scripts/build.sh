@@ -114,23 +114,82 @@ if [[ "$TARGET" == "jetson-native" ]]; then
 fi
 
 
+build_map_interface() {
+    local IDL="$PKG/rbnx-build/codegen/ros2_idl"
+    if [[ -d "$IDL/src/map" ]]; then
+        echo "[build] colcon build ros2_idl (map interface pkg) in $IMG"
+        # --user: build/ install/ land on the HOST bind mount — as root they
+        # would survive a later non-root `rm -rf rbnx-build` (RBNX_BUILD_CLEAN).
+        # HOME=/tmp gives colcon a writable home for its metadata as that uid.
+        docker run --rm --entrypoint bash --user "$(id -u):$(id -g)" -e HOME=/tmp \
+            -v "$PKG":/scene "$IMG" -lc \
+            "source /opt/ros/\${ROS_DISTRO:-humble}/setup.bash && \
+             cd /scene/rbnx-build/codegen/ros2_idl && \
+             colcon build --packages-up-to map"
+    else
+        echo "[build] WARNING: ros2_idl/src/map missing — dynamic map binding disabled"
+    fi
+}
+
+use_prebuilt_images() {
+    local tag image suffix
+    local -a suffixes=("")
+    if [[ "${SCENE_PERCEPTION_BACKEND:-}" != concept_graphs ]]; then
+        suffixes+=(-dualmap)
+    fi
+    tag="$(bash scripts/image_tag.sh)" || return 1
+    for suffix in "${suffixes[@]}"; do
+        image="$ROBONIX_SCENE_PREBUILT:$tag$suffix"
+        docker image inspect "$image" >/dev/null 2>&1 || docker pull "$image" || return 1
+    done
+    docker tag "$ROBONIX_SCENE_PREBUILT:$tag" "$IMG" || return 1
+    if (( ${#suffixes[@]} == 2 )); then
+        docker tag "$ROBONIX_SCENE_PREBUILT:$tag-dualmap" robonix-scene-dualmap || return 1
+    fi
+    echo "[build] using prebuilt Scene images from $ROBONIX_SCENE_PREBUILT:$tag"
+}
+
 # ── 1. Codegen (.proto + grpc stubs + MCP dataclasses → rbnx-build/codegen/) ─
 # MapLifecycle needs a generated ROS message overlay so Scene can follow
 # Mapping's map identity broadcasts on both Native and Docker deployments.
 FLAGS=(--mcp --ros2)
 [[ "$CLEAN" == "1" ]] && FLAGS+=(--clean)
 
-echo "[build] rbnx codegen ${FLAGS[*]}"
 # RBNX_CODEGEN_POLICY_EXEMPT: Scene's host codegen stages IDL/ROS artifacts.
 # Docker runtime Python stubs are regenerated and import-validated offline by
 # scripts/start.sh with the exact interpreter and libraries baked into $IMG.
-rbnx codegen -p "$PKG" "${FLAGS[@]}"
+if [[ "${1:-}" != --images-only ]]; then
+    echo "[build] rbnx codegen ${FLAGS[*]}"
+    rbnx codegen -p "$PKG" "${FLAGS[@]}"
+fi
 if [[ "$TARGET" == "jetson-native" ]]; then
     "$SCENE_NATIVE_PYTHON" - "$ROS_DISTRO" <<'PY'
 import sys
 from scripts.prepare_native import prepare_ros_overlay
 prepare_ros_overlay(sys.argv[1])
 PY
+fi
+
+# A prebuilt image includes the default weights. Explicit checkpoints and
+# other platform selections must still go through local preparation.
+if [[ -n "${ROBONIX_SCENE_PREBUILT:-}" && "$CLEAN" != 1 && "${1:-}" != --images-only &&
+      "$TARGET" == x86-docker && "$(uname -m)" == x86_64 && "$ROS_DISTRO_BUILD" == humble &&
+      "$ROS_BASE_IMAGE" == "$DEFAULT_ROS_BASE_IMAGE" && -z "$SCENE_BUILDKIT_SYNTAX" &&
+      "$INFERENCE" == torch && "${SCENE_PROFILE:-lite}" == lite &&
+      -z "${SCENE_YOLO_WORLD_WEIGHTS:-}${SCENE_MOBILE_SAM_WEIGHTS:-}${SCENE_CLIP_PRETRAINED:-}" &&
+      -z "${SCENE_DUALMAP_EXPORT_CLIP:-}${SCENE_CLIP_MODEL:-}${SCENE_MODELS_DIR:-}" &&
+      -z "${SCENE_DUALMAP_YOLO_WEIGHTS:-}${SCENE_DUALMAP_SAM_WEIGHTS:-}" &&
+      -z "${SCENE_DUALMAP_MOBILECLIP_WEIGHTS:-}${SCENE_DUALMAP_FASTSAM_WEIGHTS:-}" ]]; then
+    if [[ "${SCENE_PERCEPTION_BACKEND:-}" != "" && "${SCENE_PERCEPTION_BACKEND}" != dualmap &&
+          "${SCENE_PERCEPTION_BACKEND}" != concept_graphs ]]; then
+        echo "[build] unknown SCENE_PERCEPTION_BACKEND" >&2
+        exit 2
+    fi
+    if use_prebuilt_images; then
+        build_map_interface
+        exit 0
+    fi
+    echo "[build] matching Scene images unavailable, building locally" >&2
 fi
 
 # ── 1.5 Pre-fetch model weights onto host ──────────────────────────────────
@@ -317,6 +376,8 @@ if [[ "$TARGET" == x86-docker && "${SCENE_PERCEPTION_BACKEND:-}" != "concept_gra
 fi
 
 if [[ "$TARGET" == x86-docker ]]; then
+    # ROS also installs a top-level scripts package on PYTHONPATH.
+    python3 -E -S -c 'from scripts.prepare_docker import prepare_clip; prepare_clip()'
     FULL_CONTEXT="$PKG/docker/_build/full-models"
     rm -rf "$FULL_CONTEXT"
     mkdir -p "$FULL_CONTEXT"
@@ -491,6 +552,10 @@ case "$USE_PROXY" in
         ;;
 esac
 
+if [[ "${1:-}" == --images-only && -n "${ROBONIX_SCENE_PREBUILT:-}" ]]; then
+    DOCKER_BUILD_FLAGS+=(--build-arg BUILDKIT_INLINE_CACHE=1
+        --cache-from "type=registry,ref=$ROBONIX_SCENE_PREBUILT:cache")
+fi
 echo "[build] docker build -f $SCENE_DOCKERFILE -t $IMG docker/  (target=$TARGET)"
 docker build "${DOCKER_BUILD_FLAGS[@]}" -f "$SCENE_DOCKERFILE" -t "$IMG" docker/
 
@@ -530,24 +595,8 @@ if [[ "$INFERENCE" == "tensorrt" ]]; then
 fi
 
 
-# colcon-build the ros2_idl overlay (map interface package for the
-# lifecycle broadcast) inside the image we just built, so the install
-# tree lands on the host bind mount at the SAME path the runtime
-# container sees (/scene/rbnx-build/...). Skipped when codegen was
-# skipped — scene then runs with static map binding only.
-IDL="$PKG/rbnx-build/codegen/ros2_idl"
-if [[ -d "$IDL/src/map" ]]; then
-    echo "[build] colcon build ros2_idl (map interface pkg) in $IMG"
-    # --user: build/ install/ land on the HOST bind mount — as root they
-    # would survive a later non-root `rm -rf rbnx-build` (RBNX_BUILD_CLEAN).
-    # HOME=/tmp gives colcon a writable home for its metadata as that uid.
-    docker run --rm --entrypoint bash --user "$(id -u):$(id -g)" -e HOME=/tmp \
-        -v "$PKG":/scene "$IMG" -lc \
-        "source /opt/ros/\${ROS_DISTRO:-humble}/setup.bash && \
-         cd /scene/rbnx-build/codegen/ros2_idl && \
-         colcon build --packages-up-to map"
-else
-    echo "[build] WARNING: ros2_idl/src/map missing — dynamic map binding disabled"
+if [[ "${1:-}" != --images-only ]]; then
+    build_map_interface
 fi
 
 echo "[build] done."
