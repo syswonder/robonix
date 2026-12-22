@@ -127,7 +127,7 @@ Jetson packaged images support ConceptGraphs and DualMap. Set `SCENE_PERCEPTION_
 
 ### Prebuilt x86 Docker images
 
-The [Scene images workflow](../../.github/workflows/scene-images.yml) publishes Humble Lite Torch images for x86-64 to GHCR on relevant pushes to `main` or `dev` and on manual runs. Use the repository printed in the workflow summary. Authenticate with `docker login ghcr.io` first if the package is private.
+The [Scene images workflow](../../.github/workflows/scene-images.yml) publishes Humble Lite Torch images for x86-64 to GHCR on relevant pushes to `main`, `dev` or `adopt/upstream-dev`. Changes to the workflow itself also trigger a build. The manual run button requires the workflow on the default branch. Use the repository printed in the workflow summary. Authenticate with `docker login ghcr.io` first if the package is private.
 
 ```bash
 export ROBONIX_SCENE_PREBUILT=ghcr.io/owner/repository/scene

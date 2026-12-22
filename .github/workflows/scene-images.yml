@@ -3,7 +3,7 @@ name: Scene images
 on:
   workflow_dispatch:
   push:
-    branches: [main, dev]
+    branches: [main, dev, adopt/upstream-dev]
     paths:
       - .github/workflows/scene-images.yml
       - system/scene/docker/**
