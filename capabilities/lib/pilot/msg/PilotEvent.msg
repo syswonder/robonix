@@ -9,3 +9,5 @@ SessionStatusEvent status
 string final_text
 RtdlNodeState node_state
 TaskStateEvent task_state
+# Acknowledge these IDs after consuming final_text, using Task.context_json.correction_notice_ack.
+string[] correction_notice_ids

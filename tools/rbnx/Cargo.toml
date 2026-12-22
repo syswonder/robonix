@@ -37,6 +37,7 @@ robonix-pilot = { path = "../../system/pilot" }
 robonix-scribe.workspace = true
 
 [dev-dependencies]
+robonix-liaison = { path = "../../system/liaison" }
 tempfile = "3"
 
 [build-dependencies]

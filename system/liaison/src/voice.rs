@@ -1652,6 +1652,7 @@ mod tests {
                 final_text: String::new(),
                 node_state: None,
                 task_state: None,
+                correction_notice_ids: Vec::new(),
             },
             &mut buf,
         );
@@ -1666,6 +1667,7 @@ mod tests {
                 final_text: String::new(),
                 node_state: None,
                 task_state: None,
+                correction_notice_ids: Vec::new(),
             },
             &mut buf,
         );
