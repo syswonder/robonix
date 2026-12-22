@@ -1219,7 +1219,7 @@ mod tests {
         assert!(!p.committed());
 
         let mut p = parser();
-        let oversized = format!("}}}}{}", "字".repeat(MAX_BYTES / 3 + 1));
+        let oversized = format!("}}}}{}", "\u{20ac}".repeat(MAX_BYTES / 3 + 1));
         assert!(p.push(&oversized).is_err());
         assert_eq!(
             p.text(),
