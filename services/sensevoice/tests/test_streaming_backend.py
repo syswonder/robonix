@@ -66,11 +66,11 @@ class SenseVoiceBackendTest(unittest.TestCase):
         return backend
 
     def test_partials_are_appended_and_final_replaces(self):
-        for final in ("你好，世界。", ""):
+        for final in ("你好，世界。", ""):  # i18n-ok: Chinese transcript fixture
             with self.subTest(final=final):
-                backend = self.backend(["你好，", "你好，世界。", final])
+                backend = self.backend(["你好，", "你好，世界。", final])  # i18n-ok: Chinese transcript fixture
                 events = list(backend.recognize_stream([self.CHUNK, self.CHUNK]))
-                self.assertEqual([event["text"] for event in events[:-1]], ["你好，", "世界。"])
+                self.assertEqual([event["text"] for event in events[:-1]], ["你好，", "世界。"])  # i18n-ok: Chinese transcript fixture
                 self.assertTrue(events[-1]["is_final"])
                 self.assertEqual(events[-1]["text"], final)
                 wav = backend._model.generate.call_args.kwargs["input"]
@@ -78,11 +78,11 @@ class SenseVoiceBackendTest(unittest.TestCase):
                 self.assertTrue((wav >= -1.0).all() and (wav <= 1.0).all())
 
     def test_revised_partial_is_held_back_for_the_final(self):
-        backend = self.backend(["你好，", "您好世界。", "您好世界。"])
+        backend = self.backend(["你好，", "您好世界。", "您好世界。"])  # i18n-ok: Chinese transcript fixture
         events = list(backend.recognize_stream([self.CHUNK, self.CHUNK]))
-        # "您好世界。" does not extend "你好，", so only the final may revise.
-        self.assertEqual([event["text"] for event in events[:-1]], ["你好，"])
-        self.assertEqual(events[-1]["text"], "您好世界。")
+        # "您好世界。" does not extend "你好，", so only the final may revise.  # i18n-ok: Chinese transcript fixture
+        self.assertEqual([event["text"] for event in events[:-1]], ["你好，"])  # i18n-ok: Chinese transcript fixture
+        self.assertEqual(events[-1]["text"], "您好世界。")  # i18n-ok: Chinese transcript fixture
         self.assertTrue(events[-1]["is_final"])
 
     def test_silence_emits_nothing(self):
@@ -90,8 +90,8 @@ class SenseVoiceBackendTest(unittest.TestCase):
         self.assertEqual(list(backend.recognize_stream([self.CHUNK, self.CHUNK])), [])
 
     def test_emotion_emoji_is_stripped(self):
-        backend = self.backend(["你好世界😊"])
-        self.assertEqual(backend.recognize(b"\0\0", "pcm_s16le", 16000, "")["text"], "你好世界")
+        backend = self.backend(["你好世界😊"])  # i18n-ok: Chinese transcript fixture
+        self.assertEqual(backend.recognize(b"\0\0", "pcm_s16le", 16000, "")["text"], "你好世界")  # i18n-ok: Chinese transcript fixture
 
     def test_buffer_cap_drops_audio_beyond_thirty_seconds(self):
         backend = self.backend(["x"])

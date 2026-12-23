@@ -136,50 +136,30 @@ At end of input, Paraformer receives lookahead padding before final decoding, fo
 {"accepted": true, "run_id": "speak-1a2b3c4d5e6f", "detail": "queued 42 chars on audio_driver", "ok": true}
 ```
 
-`ok` is a deprecated alias of `accepted`, kept for callers written against
-the earlier synchronous contract. It reports the request as accepted for
-playback; the spoken outcome is in `speak/status`.
+`ok` is a deprecated alias of `accepted`, kept for callers written against the earlier synchronous contract. It reports the request as accepted for playback; the spoken outcome is in `speak/status`.
 
-The speech service is the only playback broker in the system. It owns a
-FIFO queue per speaker: one utterance plays at a time on a speaker, and a
-second utterance waits behind it instead of racing it. Runs on different
-speakers never block each other. If a speaker primitive is still releasing
-a just-cancelled stream, the next run retries briefly instead of failing,
-and replays any frames the rejected attempt had already pulled.
+The speech service is the only playback broker in the system. It owns a FIFO queue per speaker: one utterance plays at a time on a speaker, and a second utterance waits behind it instead of racing it. Runs on different speakers never block each other. If a speaker primitive is still releasing a just-cancelled stream, the next run retries briefly instead of failing, and replays any frames the rejected attempt had already pulled.
 
-| Contract | Purpose |
-|---|---|
-| `robonix/service/speech/speak` | Start a run. |
-| `robonix/service/speech/set_volume` | Set a speaker's playback volume percent (0–100). |
-| `robonix/service/speech/speak/status` | Read a run's `state` and `detail`. |
-| `robonix/service/speech/speak/cancel` | Stop a run. |
+| Contract                              | Purpose                                          |
+| ------------------------------------- | ------------------------------------------------ |
+| `robonix/service/speech/speak`        | Start a run.                                     |
+| `robonix/service/speech/set_volume`   | Set a speaker's playback volume percent (0–100). |
+| `robonix/service/speech/speak/status` | Read a run's `state` and `detail`.               |
+| `robonix/service/speech/speak/cancel` | Stop a run.                                      |
 
-`set_volume` takes a `target` (same resolution as `speak`: a speaker
-provider_id from `list_speakers`, or empty for the configured default) and a
-`volume_percent` from 0 to 100. The setting persists for later runs on that
-speaker and is applied as software gain on the PCM stream, so it works for
-every speaker primitive rather than depending on hardware mixer controls.
-`list_speakers` reports each speaker's current `volume_percent`.
+`set_volume` takes a `target` (same resolution as `speak`: a speaker provider_id from `list_speakers`, or empty for the configured default) and a `volume_percent` from 0 to 100. The setting persists for later runs on that speaker and is applied as software gain on the PCM stream, so it works for every speaker primitive rather than depending on hardware mixer controls. `list_speakers` reports each speaker's current `volume_percent`.
 
-`speak/status` and `speak/cancel` take a `run_id`, and the field is always
-sent: an MCP tool call carries `{"run_id": ""}`, never `{}`. A cancel naming
-an explicit `run_id` stops exactly that run and leaves the queued ones alone;
-an empty `run_id` stops everything currently playing and discards everything
-queued — the "silence the robot" gesture. A status with an empty `run_id`
-reports the most recent run.
+`speak/status` and `speak/cancel` take a `run_id`, and the field is always sent: an MCP tool call carries `{"run_id": ""}`, never `{}`. A cancel naming an explicit `run_id` stops exactly that run and leaves the queued ones alone; an empty `run_id` stops everything currently playing and discards everything queued — the "silence the robot" gesture. A status with an empty `run_id` reports the most recent run.
 
-States are the standard long-running-task states: `PENDING`, `RUNNING`,
-`SUCCEEDED`, `FAILED`, `CANCELED`.
+States are the standard long-running-task states: `PENDING`, `RUNNING`, `SUCCEEDED`, `FAILED`, `CANCELED`.
 
 ### Backend first-byte latency
 
-Synthesis streams into the speaker primitive, so playback starts on the
-first chunk the backend produces:
+Synthesis streams into the speaker primitive, so playback starts on the first chunk the backend produces:
 
-| Backend | First audio available |
-|---|---|
-| `tencent` | After the first segment (≤ 140 characters) |
+| Backend            | First audio available                                                                                                                                                                                         |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `tencent`          | After the first segment (≤ 140 characters)                                                                                                                                                                    |
 | `local` (Edge TTS) | After the whole utterance — `EdgeTTSBackend.synthesize_stream` still decodes the complete mp3 in one pass. A cancel stops the download at the next chunk, but it cannot shorten the wait for the first audio. |
 
-The `local` backend shells out to `ffmpeg` for that mp3 → PCM decode, so
-`ffmpeg` must be on `PATH` for speech playback.
+The `local` backend shells out to `ffmpeg` for that mp3 → PCM decode, so `ffmpeg` must be on `PATH` for speech playback.

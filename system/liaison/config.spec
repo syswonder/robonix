@@ -108,7 +108,7 @@ properties:
     type: [string, array]
     items:
       type: string
-    default: ["\u6211\u5728", "\u6211\u60f3\u60f3", "\u7b49\u6211\u60f3\u4e00\u4e0b"]  # 我在 / 我想想 / 等我想一下
+    default: ["\u6211\u5728", "\u6211\u60f3\u60f3", "\u7b49\u6211\u60f3\u4e00\u4e0b"]  # 我在 / 我想想 / 等我想一下 (i18n-ok: default Mandarin acknowledgement phrases)
     x-group: Hands-free voice
     description: >-
       Phrases spoken after the user finishes speaking a command (at ASR

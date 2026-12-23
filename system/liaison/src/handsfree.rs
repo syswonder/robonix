@@ -820,11 +820,11 @@ mod tests {
     #[test]
     fn acknowledgement_text_accepts_a_string_or_a_phrase_list() {
         let single: HandsfreeConfig =
-            serde_json::from_str(r#"{"handsfree_ack_text":"我在"}"#).unwrap();
-        assert_eq!(single.handsfree_ack_text, vec!["我在"]);
+            serde_json::from_str(r#"{"handsfree_ack_text":"我在"}"#).unwrap(); // i18n-ok: Mandarin acknowledgement fixture
+        assert_eq!(single.handsfree_ack_text, vec!["我在"]); // i18n-ok: Mandarin acknowledgement fixture
         let many: HandsfreeConfig =
-            serde_json::from_str(r#"{"handsfree_ack_text":["我在","我想想"]}"#).unwrap();
-        assert_eq!(many.handsfree_ack_text, vec!["我在", "我想想"]);
+            serde_json::from_str(r#"{"handsfree_ack_text":["我在","我想想"]}"#).unwrap(); // i18n-ok: Mandarin acknowledgement fixture
+        assert_eq!(many.handsfree_ack_text, vec!["我在", "我想想"]); // i18n-ok: Mandarin acknowledgement fixture
         assert!(HandsfreeConfig::default().handsfree_ack_text.len() > 1);
         assert!(serde_json::from_str::<HandsfreeConfig>(r#"{"handsfree_ack_text":7}"#).is_err());
     }
@@ -835,10 +835,10 @@ mod tests {
         assert!(config.ack_phrase().is_some());
         config.handsfree_ack_text = vec![" ".into(), String::new()];
         assert!(config.ack_phrase().is_none());
-        config.handsfree_ack_text = vec!["我在".into(), "我想想".into()];
+        config.handsfree_ack_text = vec!["我在".into(), "我想想".into()]; // i18n-ok: Mandarin acknowledgement fixture
         for _ in 0..50 {
             let phrase = config.ack_phrase().unwrap();
-            assert!(phrase == "我在" || phrase == "我想想");
+            assert!(phrase == "我在" || phrase == "我想想"); // i18n-ok: Mandarin acknowledgement fixture
         }
     }
 }

@@ -72,44 +72,18 @@ Clients should discover `voice/finish` through Atlas before offering a finish-ca
 
 ## Speech playback and the steer wake
 
-Narration goes through the speech service's playback broker
-(`robonix/service/speech/speak`): each run queues behind whatever is already
-playing, `speak/status` reports a run's state, and `speak/cancel` stops one.
+Narration goes through the speech service's playback broker (`robonix/service/speech/speak`): each run queues behind whatever is already playing, `speak/status` reports a run's state, and `speak/cancel` stops one.
 
-A wake word that arrives while a turn is still active (a steer wake) silences
-the robot before the new recording starts: Liaison calls
-`robonix/service/speech/speak/cancel` with an empty `run_id`, which stops
-every playing speech run and discards every queued one. The cancel happens
-at the wake, because the robot must not keep talking into the microphone it
-is about to record. `accepted=false` in the reply ("nothing was playing") is
-a normal answer, and a failed cancel is logged without aborting the turn —
-the user's speech matters more than the cancel.
+A wake word that arrives while a turn is still active (a steer wake) silences the robot before the new recording starts: Liaison calls `robonix/service/speech/speak/cancel` with an empty `run_id`, which stops every playing speech run and discards every queued one. The cancel happens at the wake, because the robot must not keep talking into the microphone it is about to record. `accepted=false` in the reply ("nothing was playing") is a normal answer, and a failed cancel is logged without aborting the turn — the user's speech matters more than the cancel.
 
-Once the user finishes speaking the command and ASR emits its final
-transcript, hands-free speaks a random non-blank phrase from
-`handsfree_ack_text` (default `我在`, `我想想`, `等我想一下`; a single string
-is accepted too) while the turn is reasoning in the background. The
-acknowledgement tells the user the command was heard even when thinking takes
-a while, and it goes through the same speak broker as the reply so the reply
-queues behind it. The default phrases match the speech service's
-`tts_warm_phrases` so they play from the TTS cache warmed at boot instead of
-waiting for synthesis. Opening the microphone retries briefly while the
-previous stream is still releasing it (`RESOURCE_EXHAUSTED`), so the wake
-listener reconnects without a listening gap after a capture ends.
+Once the user finishes speaking the command and ASR emits its final transcript, hands-free speaks a random non-blank phrase from `handsfree_ack_text` (default `我在`, `我想想`, `等我想一下`; a single string is accepted too) while the turn is reasoning in the background. The acknowledgement tells the user the command was heard even when thinking takes a while, and it goes through the same speak broker as the reply so the reply queues behind it. The default phrases match the speech service's `tts_warm_phrases` so they play from the TTS cache warmed at boot instead of waiting for synthesis. Opening the microphone retries briefly while the previous stream is still releasing it (`RESOURCE_EXHAUSTED`), so the wake listener reconnects without a listening gap after a capture ends. <!-- i18n-ok: default Mandarin acknowledgement phrases -->
 
-Two limits of that gesture, both properties of the broker rather than of the
-wake path:
+Two limits of that gesture, both properties of the broker rather than of the wake path:
 
-- The cancel is **point in time**. It stops what is playing or queued at the
-  wake. A reply that the steered turn produces *after* the wake — Pilot still
-  inside its round trip when the word was spoken — is narrated when it
-  arrives and will be heard by the recording that the wake just started.
-- The cancel is **global**: every narration the broker owns is queued behind
-  the same speaker, so it also stops speech that belongs to another surface,
-  such as an operator chat that is reading its answer aloud.
+- The cancel is **point in time**. It stops what is playing or queued at the wake. A reply that the steered turn produces *after* the wake — Pilot still inside its round trip when the word was spoken — is narrated when it arrives and will be heard by the recording that the wake just started.
+- The cancel is **global**: every narration the broker owns is queued behind the same speaker, so it also stops speech that belongs to another surface, such as an operator chat that is reading its answer aloud.
 
-The broker has no "suppress the runs that come next" form, so the first limit
-cannot be closed from the client with the current contract.
+The broker has no "suppress the runs that come next" form, so the first limit cannot be closed from the client with the current contract.
 
 ## Identity and access
 
@@ -161,14 +135,14 @@ robonix-liaison
 
 ## TUI Shortcuts
 
-| Key               | Function                                              |
-| ----------------- | ----------------------------------------------------- |
-| `Enter`           | Send text message                                                  |
-| `F2`              | Start voice conversation (VAD end, 10-second cap by default)       |
-| `Ctrl+V`          | During an active voice turn, record a voice steer                  |
-| `Esc`             | Interrupt the current turn (abort_turn)                            |
-| `Ctrl+C`          | Quit                                                               |
-| `PageUp/PageDown` | Scroll history                                                     |
+| Key               | Function                                                     |
+| ----------------- | ------------------------------------------------------------ |
+| `Enter`           | Send text message                                            |
+| `F2`              | Start voice conversation (VAD end, 10-second cap by default) |
+| `Ctrl+V`          | During an active voice turn, record a voice steer            |
+| `Esc`             | Interrupt the current turn (abort_turn)                      |
+| `Ctrl+C`          | Quit                                                         |
+| `PageUp/PageDown` | Scroll history                                               |
 
 ## Voice Path VoiceEvent Types
 

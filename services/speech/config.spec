@@ -107,7 +107,7 @@ properties:
       (handsfree_ack_text). An empty list uses the default; a list whose
       entries are all blank fails Driver(CMD_INIT). Environment fallback:
       SPEECH_TTS_WARM_PHRASES (comma-separated or a JSON list).
-    default: ["\u6211\u5728", "\u6211\u60f3\u60f3", "\u7b49\u6211\u60f3\u4e00\u4e0b"]  # 我在 / 我想想 / 等我想一下
+    default: ["\u6211\u5728", "\u6211\u60f3\u60f3", "\u7b49\u6211\u60f3\u4e00\u4e0b"]  # 我在 / 我想想 / 等我想一下 (i18n-ok: default Mandarin warm phrases)
 
   asr_model:
     type: string
