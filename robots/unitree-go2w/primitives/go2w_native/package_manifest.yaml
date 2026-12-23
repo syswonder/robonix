@@ -1,0 +1,21 @@
+manifestVersion: 1
+package:
+  name: robonix.primitive.unitree.go2w.native
+  version: 0.1.0
+  description: Native Foxy sensor, camera and hardware-health access on the Go2 Orin NX.
+  license: Apache-2.0
+build: bash scripts/build.sh
+start: bash scripts/start.sh
+capabilities:
+  - name: robonix/primitive/lidar/lidar3d
+    transport: ros2
+  - name: robonix/primitive/imu/imu
+    transport: ros2
+  - name: robonix/primitive/camera/rgb
+    transport: ros2
+  - name: robonix/primitive/camera/snapshot
+    transport: mcp
+  - name: robonix/primitive/health/state
+    transport: grpc
+  - name: robonix/primitive/health/stream
+    transport: grpc

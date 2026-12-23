@@ -1,0 +1,53 @@
+manifestVersion: 1
+package:
+  name: robonix.primitive.unitree.go2w.chassis_motion
+  version: 0.1.0
+  description: Bounded native Go2 chassis requests through the guarded ROS adapter.
+  license: Apache-2.0
+build: bash scripts/build.sh
+start: bash scripts/start.sh
+capabilities:
+  - name: robonix/primitive/chassis/enable
+    transport: [mcp, grpc]
+    path: capabilities/enable.v1.toml
+  - name: robonix/primitive/chassis/disable
+    transport: [mcp, grpc]
+    path: capabilities/disable.v1.toml
+  - name: robonix/primitive/chassis/arm
+    transport: grpc
+    path: capabilities/arm.v1.toml
+  - name: robonix/primitive/chassis/move
+    transport: [mcp, grpc]
+  - name: robonix/primitive/chassis/forward
+    transport: [mcp, grpc]
+    path: capabilities/forward.v1.toml
+  - name: robonix/primitive/chassis/backward
+    transport: [mcp, grpc]
+    path: capabilities/backward.v1.toml
+  - name: robonix/primitive/chassis/left
+    transport: [mcp, grpc]
+    path: capabilities/left.v1.toml
+  - name: robonix/primitive/chassis/right
+    transport: [mcp, grpc]
+    path: capabilities/right.v1.toml
+  - name: robonix/primitive/chassis/stop
+    transport: [mcp, grpc]
+    path: capabilities/stop.v1.toml
+  - name: robonix/primitive/chassis/motion_status
+    transport: [mcp, grpc]
+    path: capabilities/motion_status.v1.toml
+  - name: robonix/primitive/chassis/status
+    transport: [mcp, grpc]
+    path: capabilities/status.v1.toml
+  - name: robonix/primitive/chassis/stand_up
+    transport: [mcp, grpc]
+    path: capabilities/stand_up.v1.toml
+  - name: robonix/primitive/chassis/stand_down
+    transport: [mcp, grpc]
+    path: capabilities/stand_down.v1.toml
+  - name: robonix/primitive/chassis/lie_down
+    transport: [mcp, grpc]
+    path: capabilities/lie_down.v1.toml
+  - name: robonix/primitive/chassis/balance_stand
+    transport: [mcp, grpc]
+    path: capabilities/balance_stand.v1.toml
