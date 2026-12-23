@@ -1,61 +1,41 @@
-# Go2-W 画面风险判断服务
+# Visual checks and bounded steps on Go2-W
 
-`go2w_visual_action` 通过 Robonix Client 提供 `evaluate`、`run_step`、`status` 和 `cancel`。服务经 `go2w_native` 的 `camera/snapshot` MCP 能力读取 RGB JPEG 图像，使用 Mini-JEV 的三项概率进行判断。
+[Chinese guide](README-zh.md)
 
-`evaluate` 获取一帧相机图像，向 Mini-JEV 请求 `person`、`prohibition` 和 `obstacle` 概率，不调用运动接口。三个概率写入响应及 `result_json`。`run_step` 持续获取图像并判断，直到 `cancel`；每轮最多请求一次有界前进，动作结束后重新获取图像。`status` 返回最新结果，`cancel` 取消任务；存在前进请求时会调用底盘 `StopMove`。
+The Client exposes four operations under `robonix/service/go2w_visual_action/`. Start with `evaluate` to inspect one RGB frame without requesting motion. The native camera provides JPEG snapshots. Mini-JEV returns probabilities for a person, a prohibition sign and an obstacle.
 
-## 调用方式
+| Operation  | Input                                     | Result                                                   |
+| ---------- | ----------------------------------------- | -------------------------------------------------------- |
+| `evaluate` | Optional `request_id`                     | One decision, probabilities and details in `result_json` |
+| `run_step` | Optional `request_id`                     | Starts repeated checks and returns a `run_id`            |
+| `status`   | The exact `run_id` returned by `run_step` | Latest decision, motion status and stop confirmation     |
+| `cancel`   | The same `run_id`                         | Cancels the task and requests a stop for active motion   |
 
-- 只检查当前画面：调用一次 `evaluate`，将 `request_id` 设为空字符串。服务会自动生成请求标识并直接返回结果。
-- 开始持续演示：调用一次 `run_step`，将 `request_id` 设为空字符串。服务持续读取新图像并完成风险判断，运动配置和底盘会话满足条件时每轮执行一次有界前进。
-- `run_step` 返回 `run_id` 后，需要查看最终结果时，将该值原样传给 `status`。需要中止当前任务时，将同一个值传给 `cancel`。不要自行编造 `run_id`，也不要在启动任务前调用 `status`。
+An empty request ID asks the service to generate one. Keep the returned run ID for the duration of the task.
 
-软件包自身的缺省是 `motion_enabled: false`。当前根部署清单把它设为 `true`，前进速度 `0.25 m/s`，持续时间 `1` 秒。底盘清单仍是 `allow_motion: false`，所以开机不会自动走。操作员明确使能底盘会话后，`run_step` 才可以请求前进。
+## Connect the model
 
-`evaluation_interval_s` 默认为 `1.0` 秒，控制两轮开始时间的最小间隔。推理和运动耗时超过该间隔时，下一轮在当前轮结束后开始。前进期间使用该轮开始时的图像结果；根清单里每次动作是 `1` 秒，动作结束后重新观察。
-
-激光没有可用距离时只跳过这一轮。人和禁行标志会暂停前进：禁行概率连续 3 轮平均值低于 `0.35` 后可以恢复，人离开且画面重新满足条件后也可以恢复。模型报告的障碍，以及激光距离进入停止距离，会锁住本次任务，直到取消。底盘返回 `not_observed` 或 `not_dispatched` 时任务失败；已经确认的 `StopMove` 不能当作观察到了运动，服务不会因此自动再请求前进。
-
-## 启动 Mini-JEV
-
-Orin 的 Native 环境将 `GO2W_JEV_MODEL_URL` 缺省设为 `http://127.0.0.1:8765`。演示模型需先运行并返回 `/health` 与 `/answer`。模型服务使用 `go2w_demo` 中的模型、runtime 和 LoRA 文件。
-
-在 Orin 上启动本机模型服务：
+Supply the Mini-JEV runtime, weights and LoRA files separately in `GO2W_JEV_DIR`. Start a model server that serves `/health` and `/answer`. The native profile expects `GO2W_JEV_MODEL_URL=http://127.0.0.1:8765`.
 
 ```bash
 cd "$GO2W_JEV_DIR"
 .venv/bin/python laptop/start_model_server.py --host 127.0.0.1 --port 8765
 ```
 
-若推理服务运行在电脑上，在电脑的 `go2w_demo` 目录启动本地服务。将 `GO2W_HOST` 设为已配置的 Orin SSH 主机名，在另一终端建立反向转发。模型端口只监听本机。
+For inference on the laptop, run the same server there. In another terminal on the laptop, set `GO2W_HOST` to the robot's SSH host and forward the loopback port.
 
 ```bash
-python laptop/start_model_server.py --host 127.0.0.1 --port 8765
-# Run in another terminal on the laptop.
 ssh -N -o ExitOnForwardFailure=yes -R 127.0.0.1:8765:127.0.0.1:8765 "$GO2W_HOST"
 ```
 
-使用隧道时，Orin 保留默认模型地址。在 Orin 本地和电脑推理之间切换时，先停掉旧服务或转发。若使用其他端口，在启动终端单独导出 `GO2W_JEV_MODEL_URL`。视觉模型地址不依赖 Pilot 的凭据文件。
+Stop the previous server or tunnel before switching. Override `GO2W_JEV_MODEL_URL` in the launch shell for a different port. The model address is independent of Pilot credentials.
 
-## 前进判定
+## What permits a step
 
-单次前进需要同时满足以下条件：
+The package defaults to `motion_enabled: false`, 0.1 m/s and 0.9 seconds. The [native deployment](../../robonix_manifest.yaml) configures the visual service for 0.25 m/s and one second. The chassis starts with `allow_motion: false`. The service never enables the chassis. Only an explicit operator request can enable a session.
 
-- `person`、`prohibition` 与 `obstacle` 概率都低于 `clear_probability_limit`，默认值为 `0.35`；
-- RGB frame 为 `front_camera`，相机源时间戳通过新鲜度检查；
-- 激光距离符合要求。推理后若数据过期则重新采样，派发前再次核对相机和激光时间。
-- `motion_enabled` 设为 `true`；
-- 操作员已通过 Client 明确启用底盘会话，且底盘状态健康。服务不会调用底盘 `enable` primitive。
+Each cycle requires a fresh `front_camera` frame, valid LiDAR clearance, a healthy enabled chassis and probabilities below `clear_probability_limit` (default 0.35). The service checks freshness again after inference and before dispatch. Each cycle can request one step. The minimum interval between cycle starts is one second by default.
 
-软件包缺省速度为 `0.1 m/s`，持续 `0.9 s`；字段上限为 `0.25 m/s` 和 `1 s`。根清单当前使用上限值：`0.25 m/s`、`1 s`。图像时间戳过期、frame 异常或模型结果无效时，服务停止任务并返回原因。视觉概率不能提供经过验证的障碍物距离或碰撞保护。
+Missing range data skips a cycle. A person or a prohibition sign pauses motion. A sign hold can clear when the mean of three successive readings falls below 0.35. An obstacle or a blocked LiDAR reading holds the task until cancellation. A chassis response of `not_observed` or `not_dispatched` fails the task. Stop confirmation alone does not prove that a step occurred.
 
-`evaluate` 只返回判断，不请求运动。`run_step` 在 `motion_enabled` 为 false，或底盘会话未使能时，也不会发出前进请求。Mini-JEV 权重和 LoRA 不在本仓库内，需要单独准备模型服务。
-
-## Client 能力
-
-- `robonix/service/go2w_visual_action/evaluate`
-- `robonix/service/go2w_visual_action/run_step`
-- `robonix/service/go2w_visual_action/status`
-- `robonix/service/go2w_visual_action/cancel`
-
-`evaluate` 和 `run_step` 接收 `request_id`；可传空字符串，由服务自动生成请求标识。`run_step` 返回服务生成的 `run_id`，仅将它传给 `status` 或 `cancel` 查询或取消本次任务。`STOP` 结果会附带拒绝前进请求的原因。
+Inspect the reason for a `STOP` decision. Visual scores cannot establish physical clearance. Supervise the robot and keep manual takeover available throughout a motion test.

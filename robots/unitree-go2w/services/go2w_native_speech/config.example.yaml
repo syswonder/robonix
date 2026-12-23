@@ -6,4 +6,4 @@ speech_asr_stream_backend_class: go2w_native_speech.backends:SenseVoiceASRBacken
 speech_tts_backend_class: go2w_native_speech.backends:VitsTTSBackend
 tts_voice: "4"
 wake_word_model_dir: rbnx-build/native/speech/models/kws
-wake_words: ["罗伯特"]
+wake_words: ["罗伯特"]  # i18n-ok: Mandarin wake word

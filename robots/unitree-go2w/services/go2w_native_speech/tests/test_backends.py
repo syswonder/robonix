@@ -51,10 +51,10 @@ class AudioContractTest(unittest.TestCase):
 class StreamingAsrTest(unittest.TestCase):
     def test_buffered_stream_preserves_audio_order_and_returns_one_final_event(self):
         backend = backends.SenseVoiceASRBackend.__new__(backends.SenseVoiceASRBackend)
-        backend.recognize = mock.Mock(return_value={"text": "当前电池电量", "confidence": 0.0})
+        backend.recognize = mock.Mock(return_value={"text": "当前电池电量", "confidence": 0.0})  # i18n-ok: Mandarin speech fixture
         events = list(backend.recognize_stream([b"\1\0", b"\2\0", b"\3\0"]))
         backend.recognize.assert_called_once_with(b"\1\0\2\0\3\0")
-        self.assertEqual(events, [{"event_type": 1, "text": "当前电池电量",
+        self.assertEqual(events, [{"event_type": 1, "text": "当前电池电量",  # i18n-ok: Mandarin speech fixture
                                    "confidence": 0.0, "is_final": True}])
 
     def test_stream_rejects_odd_or_excessive_chunks_before_inference(self):
@@ -87,7 +87,7 @@ class TtsContractTest(unittest.IsolatedAsyncioTestCase):
         backend = backends.VitsTTSBackend.__new__(backends.VitsTTSBackend)
         pcm = np.arange(16000, dtype="<i2").tobytes()
         backend.synthesize = mock.AsyncMock(return_value=pcm)
-        frames = [frame async for frame in backend.synthesize_stream("电量")]
+        frames = [frame async for frame in backend.synthesize_stream("电量")]  # i18n-ok: Mandarin speech fixture
         self.assertEqual(b"".join(frames), pcm)
         self.assertTrue(all(len(frame) <= 3200 and len(frame) % 2 == 0 for frame in frames))
 
@@ -96,8 +96,8 @@ class TtsContractTest(unittest.IsolatedAsyncioTestCase):
         backend._engine = mock.Mock(num_speakers=1)
         for text, voice, speed in (
             ("", "", 1.0), ("x" * 513, "", 1.0),
-            ("电量", "", 0), ("电量", "", float("nan")),
-            ("电量", "not-a-speaker", 1.0), ("电量", "2", 1.0),
+            ("电量", "", 0), ("电量", "", float("nan")),  # i18n-ok: Mandarin speech fixture
+            ("电量", "not-a-speaker", 1.0), ("电量", "2", 1.0),  # i18n-ok: Mandarin speech fixture
         ):
             with self.subTest(voice=voice, speed=speed):
                 with self.assertRaises(TTSInputError):

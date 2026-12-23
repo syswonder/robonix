@@ -22,7 +22,7 @@ import tts_pb2
 
 ROOT = Path(__file__).resolve().parents[2]
 ATLAS = "127.0.0.1:50051"
-PHRASE = "请告诉我当前的电池电量。"
+PHRASE = "请告诉我当前的电池电量。"  # i18n-ok: Mandarin speech fixture
 CHANNEL_OPTIONS = (("grpc.enable_http_proxy", 0),)
 
 
@@ -130,7 +130,7 @@ async def main():
                 raise RuntimeError("The actual Client reverse bridge did not connect")
             transcript = await asyncio.wait_for(
                 asyncio.to_thread(capture_and_recognize, counter), timeout=55)
-            if "电池" not in transcript or not counter["mic_frames"]:
+            if "电池" not in transcript or not counter["mic_frames"]:  # i18n-ok: Mandarin speech fixture
                 raise RuntimeError("Unexpected synthetic ASR transcript: " + transcript)
             await asyncio.wait_for(asyncio.to_thread(play, pcm), timeout=35)
             await asyncio.wait_for(speaker_done.wait(), timeout=5)

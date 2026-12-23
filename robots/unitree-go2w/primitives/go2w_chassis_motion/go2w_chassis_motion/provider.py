@@ -147,7 +147,7 @@ def arm(request, context):
 def enable(request, context):
     """Enable chassis motion only when the user explicitly requests enable.
 
-    A Client message such as '使能底盘' or '启用底盘运动' authorizes this call.
+    A Client message such as 'enable the chassis' or 'enable chassis motion' authorizes this call.
     Never infer enable permission from a movement/posture request, startup, or
     a previous failure; recovery needs a new explicit user enable request.
     This performs zero-speed preparation only, without posture or nonzero motion.
@@ -190,7 +190,7 @@ def status(request):
     """Read current faulted, guard.ready and session_enabled; last_result is command history.
 
     If guard.can_arm is true and session_enabled is false, ask the user to
-    explicitly request '使能底盘' in Client; use enable only after that request.
+    explicitly request 'enable the chassis' in Client; use enable only after that request.
     A historical failed action alone does not mean the current backend is faulted.
     This status request never enables or moves the robot.
     """

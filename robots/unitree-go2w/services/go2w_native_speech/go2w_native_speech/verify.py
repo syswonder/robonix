@@ -51,7 +51,7 @@ class LocalContext:
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--text", default="请告诉我当前电池电量")
+    parser.add_argument("--text", default="请告诉我当前电池电量")  # i18n-ok: Mandarin speech fixture
     parser.add_argument("--voice", default=str(default_speaker()))
     args = parser.parse_args(argv)
     if not args.text.strip():
@@ -72,7 +72,7 @@ def main(argv=None):
         "speech_backend": "custom", "speech_asr_backend_class": ASR_CLASS,
         "speech_asr_stream_backend_class": ASR_CLASS, "speech_tts_backend_class": TTS_CLASS,
         "wake_word_model_dir": str(MODEL_ROOT / "kws"),
-        "wake_words": ["罗伯特"],
+        "wake_words": ["罗伯特"],  # i18n-ok: Mandarin speech fixture
         "tts_voice": args.voice,
     }
     started = time.perf_counter()

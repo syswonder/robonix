@@ -184,7 +184,7 @@ def main():
                 data = json.dumps(payload, allow_nan=False).encode()
             elif self.path == "/":
                 kind = "text/html; charset=utf-8"
-                data = (Path(__file__).with_name("index.html")).read_bytes()
+                data = (Path(__file__).with_name("index_zh.html")).read_bytes()
             else:
                 code, data = 404, b'{"error":"not found"}'
             self.send_response(code)

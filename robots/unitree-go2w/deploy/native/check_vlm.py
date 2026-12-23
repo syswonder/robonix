@@ -89,18 +89,18 @@ def probe(environ, timeout=3.0, opener=None):
 
 
 DETAILS = {
-    "configuration_missing": "缺少配置变量；检查 ~/.config/robonix/env。",
-    "invalid_base_url": "模型 URL 格式不正确。",
-    "models_check_passed": "/models 检查通过，配置的模型名在列表中；未执行聊天或推理请求。",
-    "connection_refused": "模型端口拒绝连接：启动对应的模型 API，或恢复模型接口使用的 SSH 转发。",
-    "connection_timeout": "连接模型 API 超时。",
-    "dns_error": "模型 API 域名解析失败。",
-    "tls_error": "模型 API TLS 连接失败。",
-    "connection_failed": "无法连接模型 API。",
-    "authentication_failed": "已连接到模型 API，但认证/权限检查失败。",
-    "models_endpoint_unavailable": "模型 API 已响应，但 /models 不可用；检查路径或该 API 是否支持此接口。",
-    "invalid_models_response": "API 已响应，但没有返回标准的模型列表。",
-    "model_not_listed": "API 已响应，但配置的模型名未出现在 /models 列表中。",
+    "configuration_missing": "Missing configuration. Check ~/.config/robonix/env.",
+    "invalid_base_url": "Enter a valid model URL.",
+    "models_check_passed": "The model appears in /models. This check did not send an inference request.",
+    "connection_refused": "Connection refused. Start the model API or restore its SSH tunnel.",
+    "connection_timeout": "The model API timed out.",
+    "dns_error": "Cannot resolve the model API hostname.",
+    "tls_error": "TLS connection to the model API failed.",
+    "connection_failed": "Cannot connect to the model API.",
+    "authentication_failed": "The model API rejected the credentials or denied access.",
+    "models_endpoint_unavailable": "The API responded but /models is unavailable. Check the base URL and endpoint support.",
+    "invalid_models_response": "The API returned an invalid model list.",
+    "model_not_listed": "The configured model is missing from /models.",
 }
 
 
@@ -116,10 +116,10 @@ def main(argv=None):
         print(json.dumps(result, ensure_ascii=False))
     else:
         if result["configuration_loaded"]:
-            print("[VLM] URL、密钥、模型名已读入；目标 "
-                  f"{result['target_host']}:{result['target_port']}。")
+            print("[VLM] Configuration loaded for "
+                  f"{result['target_host']}:{result['target_port']}.")
         elif result["missing_variables"]:
-            print("[VLM] 缺少变量：" + ", ".join(result["missing_variables"]))
+            print("[VLM] Missing variables: " + ", ".join(result["missing_variables"]))
         print("[VLM] " + DETAILS[result["reason"]])
     return 0 if result["models_check_passed"] else 2
 
