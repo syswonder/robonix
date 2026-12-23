@@ -155,14 +155,10 @@ fn clean_deploy(config: &Config, manifest_path: &Path, wipe: &Wipe) -> Result<()
             continue;
         };
         for entry in seq {
-            let local = entry.get("path").and_then(|v| v.as_str());
-            let url = entry.get("url").and_then(|v| v.as_str());
-            match (local, url) {
-                (Some(p), _) => pkgs.push(manifest_dir.join(p)),
-                // Cache dir = git repo name (one clone per repo), not the
-                // per-instance provider id. See deploy::repo_dir_name.
-                (None, Some(u)) => pkgs.push(cache_root.join(super::deploy::repo_dir_name(u))),
-                _ => {}
+            let source: robonix_cli::manifest::DeploySource =
+                serde_yaml::from_value(entry.clone())?;
+            if !source.is_unspecified() {
+                pkgs.push(source.package_dir(&manifest_dir, &cache_root)?);
             }
         }
     }
