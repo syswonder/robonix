@@ -13,27 +13,32 @@ A clear, one-paragraph description of what's wrong.
 ## Affected component
 Tick the closest match — maintainers confirm the final `comp:*` label.
 
-**System** (core OS services)
+**System** (`system/*`)
 - [ ] atlas (capability registry)
 - [ ] executor
 - [ ] pilot (planner / VLM)
 - [ ] liaison (voice / user I/O)
 - [ ] scene (semantic + spatial map)
-- [ ] sentinel (safety) / soma (body model) / scribe (logging) / chronos / keystone / vitals / nexus
+- [ ] sentinel / soma / scribe / chronos / keystone / vitals / nexus / llm-catalog / llm-metrics
 
-**Service** (scene-level capabilities)
-- [ ] mapping (`service/map`)
-- [ ] navigation
-- [ ] speech (ASR / TTS)
-- [ ] voiceprint
-- [ ] memory
+**Services** (`services/*`)
+- [ ] mapping / mapping_outdoor
+- [ ] navigation / navigation_outdoor
+- [ ] localization_outdoor
+- [ ] arm_manipulation / grasp_planning
+- [ ] speech (ASR / TTS) / voiceprint
+- [ ] memory / memsearch
+- [ ] verifier / client_gateway
 
-**Skill / Primitive**
-- [ ] skill: `__________` (e.g. explore)
-- [ ] primitive: `__________` (camera / chassis / lidar / audio / arm)
+**Primitives** (`primitives/*`)
+- [ ] arm / audio / camera / chassis / description / gnss / gripper / hand / health / imu / lidar: `__________`
+
+**Skills & Robot Deployments** (`skills/*`, `robots/*`)
+- [ ] skill: `__________` (e.g. explore, pick)
+- [ ] robot deployment: `robots/<brand>-<model>/` (manifest: `__________`)
 
 **Tooling / cross-cutting**
-- [ ] rbnx (CLI) / codegen / robonix-api (pylib) / capabilities & contracts / docs / ci
+- [ ] rbnx (CLI) / codegen / robonix-api (pylib) / capabilities & contracts / simulator / docs / ci
 - [ ] Other / not sure
 
 ## Steps to reproduce
@@ -51,7 +56,7 @@ What actually happens. Include `rbnx caps` output if a provider is in ERROR.
 - OS / kernel: [e.g. Ubuntu 22.04, Linux 6.8 Jetson Thor]
 - rbnx version: [`rbnx --version`]
 - ROS 2 distro: [e.g. Humble] — only if a ROS-backed component is involved
-- Deployment: [ ] webots sim  [ ] real robot — manifest: [e.g. `examples/webots/robonix_manifest.yaml`]
+- Deployment: [ ] webots sim  [ ] mujoco sim  [ ] real robot — manifest: [e.g. `robots/agilex-ranger-piper/deploy/no-arm/robonix_manifest.yaml`]
 - Terminal (for `rbnx chat` / TUI issues): [e.g. VSCode integrated / gnome-terminal / TTY]
 - Hardware: [robot base, camera, mic, …]
 

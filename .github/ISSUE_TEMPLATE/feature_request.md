@@ -13,27 +13,32 @@ A clear, one-paragraph description of the proposed feature.
 ## Affected component
 Tick the closest match — maintainers confirm the final `comp:*` label.
 
-**System** (core OS services)
+**System** (`system/*`)
 - [ ] atlas (capability registry)
 - [ ] executor
 - [ ] pilot (planner / VLM)
 - [ ] liaison (voice / user I/O)
 - [ ] scene (semantic + spatial map)
-- [ ] sentinel (safety) / soma (body model) / scribe (logging) / chronos / keystone / vitals / nexus
+- [ ] sentinel / soma / scribe / chronos / keystone / vitals / nexus / llm-catalog / llm-metrics
 
-**Service** (scene-level capabilities)
-- [ ] mapping (`service/map`)
-- [ ] navigation
-- [ ] speech (ASR / TTS)
-- [ ] voiceprint
-- [ ] memory
+**Services** (`services/*`)
+- [ ] mapping / mapping_outdoor
+- [ ] navigation / navigation_outdoor
+- [ ] localization_outdoor
+- [ ] arm_manipulation / grasp_planning
+- [ ] speech (ASR / TTS) / voiceprint
+- [ ] memory / memsearch
+- [ ] verifier / client_gateway
 
-**Skill / Primitive**
-- [ ] skill: `__________` (e.g. explore)
-- [ ] primitive: `__________` (camera / chassis / lidar / audio / arm)
+**Primitives** (`primitives/*`)
+- [ ] arm / audio / camera / chassis / description / gnss / gripper / hand / health / imu / lidar: `__________`
+
+**Skills & Robot Deployments** (`skills/*`, `robots/*`)
+- [ ] skill: `__________` (e.g. explore, pick)
+- [ ] robot deployment: `robots/<brand>-<model>/` (manifest: `__________`)
 
 **Tooling / cross-cutting**
-- [ ] rbnx (CLI) / codegen / robonix-api (pylib) / capabilities & contracts / docs / ci
+- [ ] rbnx (CLI) / codegen / robonix-api (pylib) / capabilities & contracts / simulator / docs / ci
 - [ ] Other / not sure
 
 ## Problem statement
