@@ -24,7 +24,7 @@
 // against exactly one deployment dir, so we now load it directly.
 
 use anyhow::{Context, Result};
-use robonix_cli::manifest::{deploy_repo_dir_name, prepare_deployment_manifest};
+use robonix_cli::manifest::{DeploySource, prepare_deployment_manifest};
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
 
@@ -88,14 +88,9 @@ struct DeployManifest {
 #[derive(Debug, Deserialize)]
 struct ManifestEntry {
     name: String,
-    #[serde(default)]
-    path: Option<PathBuf>,
-    /// Git URL for remote packages. Mutually exclusive with `path:`.
-    /// `rbnx build` is responsible for cloning into
-    /// `<deployment>/rbnx-boot/cache/<name>`; soma only reads from
-    /// that cache.
-    #[serde(default)]
-    url: Option<String>,
+    /// Local package or repository cached by rbnx.
+    #[serde(flatten)]
+    source: DeploySource,
     /// Optional package_manifest filename override. See
     /// `PackageLaunchTarget::manifest_override`.
     #[serde(default)]
@@ -193,33 +188,16 @@ impl std::fmt::Display for PackageKind {
 }
 
 /// Resolve a single deploy entry to its on-disk package directory.
-///
-/// Uses the shared deployment manifest rules: `path:`
-/// resolves relative to the deployment dir, `url:` resolves to
-/// `<cache_root>/<deploy_repo_dir_name(url)>`. Anything else returns an Err
-/// with a human-readable reason that ends up in the startup report.
 fn resolve_entry(
     deployment_path: &Path,
     cache_root: &Path,
     entry: &ManifestEntry,
     kind: PackageKind,
 ) -> std::result::Result<PackageLaunchTarget, String> {
-    let package_dir = match (&entry.path, &entry.url) {
-        (Some(p), None) => {
-            if p.is_absolute() {
-                p.clone()
-            } else {
-                deployment_path.join(p)
-            }
-        }
-        (None, Some(url)) => cache_root.join(deploy_repo_dir_name(url)),
-        (Some(_), Some(_)) => {
-            return Err("package entry has both `path` and `url`; pick one".into());
-        }
-        (None, None) => {
-            return Err("package entry has neither `path` nor `url`".into());
-        }
-    };
+    let package_dir = entry
+        .source
+        .package_dir(deployment_path, cache_root)
+        .map_err(|e| e.to_string())?;
     let package_manifest_path =
         robonix_cli::manifest::detect_manifest_path(&package_dir, entry.manifest.as_deref())
             .unwrap_or_else(|_| {
@@ -240,6 +218,7 @@ fn resolve_entry(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use robonix_cli::manifest::deploy_repo_dir_name;
 
     #[test]
     fn loads_test_ci_manifest_targets() {
@@ -314,6 +293,25 @@ mod tests {
             "got {}",
             target.package_manifest_path.display()
         );
+    }
+
+    #[test]
+    fn pkgpath_selects_the_package_before_its_manifest() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let pkg = tmp.path().join("rbnx-boot/cache/robot/primitives/camera");
+        std::fs::create_dir_all(&pkg)?;
+        std::fs::write(pkg.join("selected.yaml"), "")?;
+        std::fs::write(
+            tmp.path().join("robonix_manifest.yaml"),
+            "primitive:\n  - {name: camera, url: https://example.com/robot.git, pkgpath: primitives/camera, manifest: selected.yaml}\n",
+        )?;
+        let deployment = Deployment::load(tmp.path())?;
+        assert_eq!(deployment.primitives[0].package_dir, pkg);
+        assert_eq!(
+            deployment.primitives[0].package_manifest_path,
+            pkg.join("selected.yaml")
+        );
+        Ok(())
     }
 
     #[test]

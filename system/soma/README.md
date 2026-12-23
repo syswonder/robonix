@@ -2,6 +2,8 @@
 
 Soma loads a single robot's `soma.yaml` and referenced URDF, then exposes them to other Robonix components over gRPC. `rbnx boot` reads the same `robonix_manifest.yaml` to decide which primitive and skill packages to run; Soma spawns them through `rbnx start` in two stages (see `docs/docs/architecture/deployment-and-startup.md`).
 
+For a primitive or skill with a Git `url`, Soma resolves `pkgpath` inside the cached checkout before looking up the package manifest. By default it uses the repository root.
+
 Soma preserves the self-description as raw YAML and URDF for consumers. It also interprets the existing `robot.components` tree when normalizing a `robonix/primitive/health/stream` frame into `SomaHealthSnapshot`; this keeps health component paths and kinds aligned with the robot description. A fresh health-primitive frame takes precedence; if its TTL expires, Soma continues publishing the ROS runtime-state fallback.
 
 ## Config
