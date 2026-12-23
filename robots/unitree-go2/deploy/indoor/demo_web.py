@@ -8,6 +8,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import demo_zh as zh
 from room import require_isolation
 
 CLOSE = Path(os.environ["GO2_INDOOR_HOME"]) / "close-interactive"
@@ -72,7 +73,7 @@ async def serve(children):
             )
             servers.append(server)
             print(f"SIM · {name} · http://{host}:{outside}/", flush=True)
-        print("仿真已就绪。试试「有哪些地点」「经过入口和转角，最后到房间」。Ctrl+C 结束。")
+        print(zh.READY)
         while not CLOSE.exists():
             for child in children:
                 if child.poll() is not None:

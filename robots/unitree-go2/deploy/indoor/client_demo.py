@@ -8,6 +8,7 @@ import time
 import wave
 from pathlib import Path
 
+import demo_zh as zh
 from room import require_isolation
 from websockets.asyncio.client import connect
 
@@ -42,7 +43,7 @@ async def submit(text, path="task", cancel=False, quiet=False):
                 if not quiet:
                     print(result, flush=True)
             message = (pilot.get("status") or {}).get("message", "")
-            if cancel and message.startswith("正在前往"):
+            if cancel and message.startswith(zh.DEPARTURE):
                 cancel = False
                 await asyncio.sleep(1)
                 await submit("", "abort")
@@ -73,8 +74,8 @@ async def main():
     end = time.monotonic() + 65
     while True:
         try:
-            result = await submit("有哪些地点", quiet=True)
-            if "转角" in result:
+            result = await submit(zh.LIST_PLACES, quiet=True)
+            if zh.CORNER in result:
                 print(result, flush=True)
                 break
         except (OSError, RuntimeError):
@@ -100,12 +101,12 @@ async def main():
         if match not in result:
             raise RuntimeError(f"{text} → {result}")
 
-    await check("去入口然后去未知地点", "没认出")
-    await check("预览经过入口和转角，最后到房间", "仅预览")
-    await check("依次去入口、转角和房间", "已取消导航", cancel=True)
-    await check("去目标点一", "已到达终点目标点一", sample="single")
-    await check("依次去大厅、电梯和房间", "已依次到达大厅、电梯、房间", sample="stations")
-    await check("经过电梯和入口，最后回到起点", "已到达终点起点", sample="through")
+    await check(*zh.UNKNOWN)
+    await check(*zh.PREVIEW)
+    await check(*zh.CANCEL, cancel=True)
+    await check(*zh.SINGLE, sample="single")
+    await check(*zh.STATIONS, sample="stations")
+    await check(*zh.THROUGH, sample="through")
 
 
 if __name__ == "__main__":

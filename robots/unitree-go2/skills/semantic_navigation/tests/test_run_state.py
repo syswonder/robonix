@@ -21,7 +21,7 @@ class RemainingDistanceNoteTest(unittest.TestCase):
             "aborted; distance_remaining=0.000m recoveries=5 last_pose=(1.250,2.500); "
             "nav2=GridBased: failed to create plan with tolerance 0.20."
         )
-        self.assertIn("仅凭该反馈无法确定机器人距目标多远", remaining_distance_note("FAILED", detail))
+        self.assertIn("仅凭该反馈无法确定机器人距目标多远", remaining_distance_note("FAILED", detail))  # i18n-ok: Mandarin navigation feedback
 
     def test_explains_only_the_failed_provider_feedback_field(self) -> None:
         for state, detail in (
@@ -40,7 +40,7 @@ class LifecycleBoundRunRegistryTest(unittest.TestCase):
     def reserve(self, registry: LifecycleBoundRunRegistry, run_id: str = "semantic-1") -> str:
         return registry.reserve(
             landmark_id="vending_machine_front",
-            landmark_name="自动售货机",
+            landmark_name="自动售货机",  # i18n-ok: Mandarin navigation feedback
             map_id="lab_go2",
             map_generation=7,
             lifecycle_revision=1,

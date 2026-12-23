@@ -203,15 +203,15 @@ class RouteTests(unittest.TestCase):
         ):
             with self.assertRaises(ValueError):
                 route.waypoints("../x")
-            route.mark("hall", "窗边", [0, 1, 2])
-            route.mark("hall", "窗边", [1, 2, 3])
-            self.assertEqual(route.waypoints("hall"), {"窗边": (1.0, 2.0, 3.0)})
+            route.mark("hall", "窗边", [0, 1, 2])  # i18n-ok: saved UTF-8 waypoint
+            route.mark("hall", "窗边", [1, 2, 3])  # i18n-ok: saved UTF-8 waypoint
+            self.assertEqual(route.waypoints("hall"), {"窗边": (1.0, 2.0, 3.0)})  # i18n-ok: saved UTF-8 waypoint
             self.assertEqual(route.waypoints("other"), {})
             self.assertEqual(
-                route.targets_for("hall", ["窗边", "窗边"]), [("窗边", (1.0, 2.0, 3.0))] * 2
+                route.targets_for("hall", ["窗边", "窗边"]), [("窗边", (1.0, 2.0, 3.0))] * 2  # i18n-ok: saved UTF-8 waypoint
             )
             with self.assertRaises(ValueError):
-                route.targets_for("hall", ["窗边", "未录入"])
+                route.targets_for("hall", ["窗边", "未录入"])  # i18n-ok: saved UTF-8 waypoint
 
     def test_only_one_active_route(self):
         with TemporaryDirectory() as d, patch.object(route, "home", return_value=Path(d)):

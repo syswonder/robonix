@@ -20,21 +20,27 @@ class SplitSkillTests(unittest.TestCase):
         for d in DEFINITIONS:
             self.assertTrue(d["provider_id"].startswith("unitree_go2_"))
             self.assertEqual(d["init"]["action"], d["action"])
-            self.assertIn("宇树 Go2", d["description"])
+            self.assertIn("宇树 Go2", d["description"])  # i18n-ok: Mandarin action fixture
             manifest = (root / f'package_manifest.{d["action"]}.yaml').read_text()
             self.assertIn(f'start: bash start.sh {d["action"]}', manifest)
             self.assertIn(f'{d["namespace"]}/execute', manifest)
             doc = (root / "docs" / "skills" / f'{d["action"]}.md').read_text()
-            self.assertIn(d["sdk"], doc)
+            localized = (root / "docs" / "skills" / f'{d["action"]}-zh.md').read_text()
+            self.assertIn(d["sdk"], localized)
+            if d["action"] == "dance":
+                self.assertIn("Dance1", doc)
+                self.assertIn("Dance2", doc)
+            else:
+                self.assertIn(d["sdk"], doc)
 
     def test_model_never_supplies_action_name_or_dance_number(self):
         root = Path(__file__).resolve().parents[1]
         request = (root / "capabilities/lib/go2_sport_actions/srv/PerformAction.srv").read_text().split("---")[0]
         fields = [l for l in request.splitlines() if l and not l.startswith("#")]
         self.assertEqual(fields, ["string request_id"])
-        demo = json.loads((root / "examples/demo_sequence.json").read_text())
+        demo = json.loads((root / "examples/demo_sequence_zh.json").read_text())
         self.assertEqual(len(demo["steps"]), 7)
-        self.assertEqual(demo["steps"][4]["utterance"], "跳个舞吧")
+        self.assertEqual(demo["steps"][4]["utterance"], "跳个舞吧")  # i18n-ok: Mandarin action fixture
 
     def test_random_both_branches_keep_accepted_plans(self):
         for selected, action_id, duration in (("dance_1", 3, 45), ("dance_2", 4, 55)):

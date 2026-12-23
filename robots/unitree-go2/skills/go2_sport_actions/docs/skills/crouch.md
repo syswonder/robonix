@@ -1,12 +1,11 @@
 ---
-description: "宇树 Go2 EDU 先卧倒，再自行站起；不是保持卧倒。"
+description: "Unitree Go2 EDU. Lie down, then stand back up automatically."
 ---
 
-# 宇树 Go2 卧倒再起身
+# Unitree Go2 lie down and stand
 
-宇树 Go2 EDU 先卧倒，再自行站起；不是保持卧倒。
+Lie down, then stand back up automatically. The underlying SDK sequence is `StandDown → StandUp`. Use a compatible Go2 EDU firmware and a supervised setup.
 
-仅适用于支持相应动作的宇树 Go2 EDU 固件，不是其他本体或 MuJoCo 仿真动作。
-底层接口：StandDown → StandUp。执行动作无需填动作名称或速度参数，request_id 用于请求去重。
-只执行操作者当前要求的这一项；accepted 是受理，不是动作完成。
-等待 status 返回终态且实际站稳后再切换动作；需要中止时调用 cancel。
+Send only `request_id` to `robonix/skill/unitree_go2_crouch/execute`. Wait for terminal status and check the robot's posture before another action. Use `cancel` to request a stop.
+
+[Chinese instructions](crouch-zh.md)

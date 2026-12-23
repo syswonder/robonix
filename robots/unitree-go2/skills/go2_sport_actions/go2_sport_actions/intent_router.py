@@ -16,6 +16,8 @@ from typing import Any
 from .voice import action_from_utterance, is_cancel_utterance
 from .skills import BY_ACTION
 
+from go2_sport_actions import messages_zh as zh
+
 
 MODEL = "go2-sport-router"
 # Pilot qualifies MCP tools as provider_id + penultimate/last contract ID
@@ -92,17 +94,17 @@ def decide(messages: list[dict[str, Any]]) -> dict[str, Any]:
     if feedback:
         accepted = _feedback_acceptance(messages)
         if accepted is False:
-            content = "动作 Skill 未接受请求，机器狗未因本次指令开始动作；请检查运行状态。"
+            content = zh.REJECTED
         elif accepted is True:
-            content = "动作 Skill 已受理请求；SDK 回执不代表实机动作完成，请观察机器狗。"
+            content = zh.ACCEPTED
         else:
-            content = "未能确认动作 Skill 是否受理；请检查状态，勿当作实机动作成功。"
+            content = zh.UNCONFIRMED
     elif is_cancel_utterance(command):
-        content = "正在通过 Robonix Skill 请求停止当前动作，请确认机器狗已经停止。"
+        content = zh.STOPPING
     elif action_from_utterance(command) is not None:
-        content = "已识别动作指令，正交给 Go2 动作 Skill；请观察实际执行情况。"
+        content = zh.REQUESTED
     else:
-        content = "未识别到单一明确的 Go2 动作指令，未下发动作。"
+        content = zh.UNKNOWN
 
     should_call = not feedback and (is_cancel_utterance(command) or
                                    action_from_utterance(command) is not None)

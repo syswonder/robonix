@@ -29,13 +29,15 @@ from urllib.parse import urlsplit
 
 from .state import DashboardState
 
+from . import messages_zh as zh
+
 
 _PROVIDER_ID = re.compile(r"^[A-Za-z0-9_.:-]{1,80}$")
 _SESSION_ID = re.compile(r"^[a-f0-9]{32}$")
 _ALLOWED_MIME_TYPES = frozenset({"audio/wav", "audio/x-wav"})
 _TERMINAL_VOICE_STATES = frozenset({"completed", "failed"})
 _EXECUTION_MODES = frozenset({"preview", "live"})
-_PREVIEW_GOAL_PREFIX = "语义导航预览："
+_PREVIEW_GOAL_PREFIX = zh.PREVIEW_GOAL_PREFIX
 
 
 class VoiceGatewayError(RuntimeError):
@@ -379,24 +381,24 @@ def _event_status(event: Mapping[str, Any]) -> tuple[str, str, str]:
     status_message = str(event.get("status_message") or "").strip()[:400]
     error = str(event.get("error") or "").strip()[:400]
     if kind == 0:
-        return "liaison", status_message or "Liaison 会话已建立", ""
+        return "liaison", status_message or zh.CONNECTED, ""
     if kind == 1:
-        return "recording", "正在把浏览器音频转交 Liaison", ""
+        return "recording", zh.AUDIO_FORWARDING, ""
     if kind in {2, 3}:
-        return "asr", text or status_message or "中文语音识别中", text
+        return "asr", text or status_message or zh.RECOGNIZING, text
     if kind == 4:
-        return "recognized", text or "语音识别完成", text
+        return "recognized", text or zh.RECOGNIZED, text
     if kind == 5:
-        return "authorized", status_message or "Liaison 身份/访问门已完成", ""
+        return "authorized", status_message or zh.AUTHORIZED, ""
     if kind == 6:
-        return "pilot", text or status_message or "Pilot 正在处理任务", ""
+        return "pilot", text or status_message or zh.PILOT_BUSY, ""
     if kind in {7, 8}:
-        return "pilot", status_message or "Liaison 响应处理中", ""
+        return "pilot", status_message or zh.LIAISON_BUSY, ""
     if kind == 9:
-        return "completed", status_message or "Liaison 会话完成", ""
+        return "completed", status_message or zh.COMPLETE, ""
     if kind == 10:
-        return "failed", error or status_message or "Liaison 会话失败", ""
-    return "liaison", status_message or f"Liaison 事件 {kind}", ""
+        return "failed", error or status_message or zh.FAILED, ""
+    return "liaison", status_message or zh.EVENT.format(kind), ""
 
 
 def _pilot_payload(pilot: Any) -> dict[str, Any]:
@@ -496,7 +498,7 @@ def _event_update(event: Mapping[str, Any], execution_mode: str) -> dict[str, An
             result["intent_summary"] = goal
         if target:
             result["intent_target"] = target
-            result["message"] = f"Pilot 已解析语义目标：{target}（未执行）"
+            result["message"] = zh.PREVIEW_TARGET.format(target)
         if task_status:
             result["pilot_task_status"] = task_status
         if _execution_mode(execution_mode) == "preview" and criterion:
@@ -603,7 +605,7 @@ async def _run_network_session(
 
         loop.call_soon_threadsafe(put)
 
-    update(status="connecting", message="正在连接本机音频桥和 Liaison")
+    update(status="connecting", message=zh.CONNECTING)
     record_seconds = max(1, min(10, int(math.ceil(duration_s)) + 1))
     deadline = loop.time() + config.session_timeout_s
     mic_deadline = loop.time() + config.mic_start_timeout_s
@@ -622,7 +624,7 @@ async def _run_network_session(
         max_queue=8,
         compression=None,
     ) as websocket:
-        update(status="liaison", message="音频桥已连接，正在启动 Liaison voice")
+        update(status="liaison", message=zh.AUDIO_CONNECTED)
         grpc_task = asyncio.create_task(
             asyncio.to_thread(
                 _grpc_voice_worker,
@@ -684,7 +686,7 @@ async def _run_network_session(
                         mic_started = True
                         update(
                             status="recording",
-                            message="浏览器音频正在转交 Liaison（内存中，不落盘）",
+                            message=zh.STREAMING,
                         )
                         sender = asyncio.create_task(
                             _send_pcm(websocket, pcm, stream_id, cancel)
@@ -709,8 +711,7 @@ async def _run_network_session(
                         and int(event_update.get("capability_calls_observed", 0)) > 0
                     ):
                         raise VoiceGatewayError(
-                            "预览安全策略违规：Pilot 返回了可执行 capability 计划，"
-                            "会话已阻断"
+                            zh.PREVIEW_VIOLATION
                         )
                     if event_update["status"] == "failed":
                         raise VoiceGatewayError(str(event_update["message"]))
@@ -800,7 +801,7 @@ class BrowserVoiceGateway:
             self._state.update_voice(
                 session_id=session_id,
                 status="accepted",
-                message="音频已通过严格校验，等待转交 Liaison",
+                message=zh.AUDIO_CHECKED,
                 transcript="",
                 active=True,
                 intent_target="",
@@ -864,9 +865,9 @@ class BrowserVoiceGateway:
             )
             current = self._state.voice_status()
             if current["status"] not in _TERMINAL_VOICE_STATES:
-                update(status="completed", message="Liaison 会话完成")
+                update(status="completed", message=zh.COMPLETE)
         except Exception as error:  # noqa: BLE001 - fail closed at worker boundary
-            update(status="failed", message=str(error)[:400] or "语音会话失败")
+            update(status="failed", message=str(error)[:400] or zh.VOICE_FAILED)
         finally:
             pcm[:] = b"\x00" * len(pcm)
             pcm.clear()

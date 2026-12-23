@@ -37,7 +37,7 @@ class Preview(unittest.TestCase):
             map_id="floor",
             generation=2,
             revision="original",
-            name="入口<script>",
+            name="入口<script>",  # i18n-ok: Mandarin waypoint with markup
             goal=(1, 2, 0),
         )
         self.path = dict(event="plan", path_xy=[(0, 0), (1, 2)], length_m=2.24)
@@ -46,8 +46,8 @@ class Preview(unittest.TestCase):
         for scale in (1, 4):
             html = preview.render(self.grid, png(100 * scale, 80 * scale), [(self.stop, self.path)])
             self.assertIn("10.00,60.00 20.00,40.00", html)
-            self.assertIn("入口&lt;script&gt;", html)
-            self.assertNotIn("入口<script>", html)
+            self.assertIn("入口&lt;script&gt;", html)  # i18n-ok: Mandarin waypoint with markup
+            self.assertNotIn("入口<script>", html)  # i18n-ok: Mandarin waypoint with markup
             self.assertNotIn("http://", html)
 
     def test_reject_distorted_changed_and_preview_only(self):

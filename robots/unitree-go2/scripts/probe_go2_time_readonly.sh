@@ -17,27 +17,27 @@ MAX_SAMPLES="${GO2_TIME_PROBE_MAX_SAMPLES:-500000}"
 
 cat <<'BANNER'
 =======================================================================
-  READ-ONLY / 只读取证：Go2 / NX / MID-360 源时间戳
-  只创建五个 ROS 订阅（四路资格流 + fallback 见证流）；
-  不创建 publisher，不调用 Unitree API，
-  不执行 date/timedatectl/chrony，不请求任何调时权限。
+  Read timestamps from Go2, NX and MID-360 sources.
+  The probe subscribes to four streams and a fallback stream.
+  It never publishes or calls the Unitree API.
+  It leaves the system clock and time services alone.
 =======================================================================
 BANNER
 
 for value in "${DURATION_SECONDS}" "${MAX_SAMPLES}"; do
   if [[ ! "${value}" =~ ^[1-9][0-9]*$ ]]; then
-    printf 'duration/max-samples 必须是正整数，收到 %q。\n' "${value}" >&2
+    printf 'Expected a positive integer for duration and max-samples, got %q.\n' "${value}" >&2
     exit 2
   fi
 done
 if (( DURATION_SECONDS > 86400 || MAX_SAMPLES > 10000000 )); then
-  printf '拒绝无界取证：duration<=86400，max-samples<=10000000。\n' >&2
+  printf 'Duration must be at most 86400 seconds and max-samples at most 10000000.\n' >&2
   exit 2
 fi
 
 for command in python3 realpath timeout; do
   command -v "${command}" >/dev/null 2>&1 || {
-    printf '缺少依赖：%s。未执行取证。\n' "${command}" >&2
+    printf 'Missing command %s. No data collected.\n' "${command}" >&2
     exit 127
   }
 done
@@ -46,7 +46,7 @@ OUTPUT_DIR="$(realpath -m -- "${OUTPUT_DIR}")"
 case "${OUTPUT_DIR}" in
   "${PROJECT_ROOT}/logs/"*) ;;
   *)
-    printf '输出目录必须位于 %s/logs/ 内。\n' "${PROJECT_ROOT}" >&2
+    printf 'Choose an output directory under %s/logs/.\n' "${PROJECT_ROOT}" >&2
     exit 2
     ;;
 esac
@@ -57,7 +57,7 @@ source_setup_or_exit() {
   local source_status
 
   if [[ ! -r "${setup_file}" ]]; then
-    printf '缺少 %s 环境脚本：%s；未创建任何 ROS 订阅。\n' \
+    printf 'Missing %s setup script at %s. No subscriptions created.\n' \
       "${label}" "${setup_file}" >&2
     exit 127
   fi
@@ -75,7 +75,7 @@ source_setup_or_exit() {
   set -u
 
   if (( source_status != 0 )); then
-    printf '无法加载 %s 环境脚本（状态 %d）：%s；未创建任何 ROS 订阅。\n' \
+    printf 'Failed to load %s setup (status %d) from %s. No subscriptions created.\n' \
       "${label}" "${source_status}" "${setup_file}" >&2
     exit 127
   fi
@@ -101,16 +101,16 @@ set -e
 
 if (( status == 130 || status == 143 )); then
   if [[ -s "${OUTPUT_DIR}/summary.json" ]]; then
-    printf '探针收到退出信号（状态 %d）；已完成只读证据收尾：%s\n' \
+    printf 'Probe interrupted (status %d). Read-only evidence saved to %s\n' \
       "${status}" "${OUTPUT_DIR}/summary.json" >&2
   else
-    printf '探针收到退出信号（状态 %d），但 summary.json 缺失：%s\n' \
+    printf 'Probe interrupted (status %d). Missing summary.json in %s\n' \
       "${status}" "${OUTPUT_DIR}" >&2
   fi
   exit "${status}"
 fi
 if (( status == 124 || status == 137 )); then
-  printf '外层 timeout 触发（状态 %d）；证据可能不完整：%s\n' \
+  printf 'Outer timeout (status %d). Evidence may be incomplete in %s\n' \
     "${status}" "${OUTPUT_DIR}" >&2
   exit 1
 fi

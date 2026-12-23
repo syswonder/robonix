@@ -1,12 +1,11 @@
 ---
-description: "宇树 Go2 EDU 跳支舞/跳个舞；从配置的两支已验收舞蹈中随机选一支，不要求用户或大模型指定编号。"
+description: "Unitree Go2 EDU. Choose one of the two configured dances at random. The caller supplies no dance number."
 ---
 
-# 宇树 Go2 跳舞
+# Unitree Go2 dance
 
-宇树 Go2 EDU 跳支舞/跳个舞；从配置的两支已验收舞蹈中随机选一支，不要求用户或大模型指定编号。
+Choose one of the two configured dances at random. The caller supplies no dance number. The SDK runs either `Dance1` or `Dance2`. Use a compatible Go2 EDU firmware and a supervised setup.
 
-仅适用于支持相应动作的宇树 Go2 EDU 固件，不是其他本体或 MuJoCo 仿真动作。
-底层接口：Dance1 或 Dance2。执行动作无需填动作名称或速度参数，request_id 用于请求去重。
-只执行操作者当前要求的这一项；accepted 是受理，不是动作完成。
-等待 status 返回终态且实际站稳后再切换动作；需要中止时调用 cancel。
+Send only `request_id` to `robonix/skill/unitree_go2_dance/execute`. Wait for terminal status and check the robot's posture before another action. Use `cancel` to request a stop.
+
+[Chinese instructions](dance-zh.md)

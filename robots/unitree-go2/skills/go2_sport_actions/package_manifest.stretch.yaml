@@ -2,7 +2,7 @@ manifestVersion: 1
 package:
   name: robonix.skill.unitree.go2.sport_actions
   version: 0.3.0
-  description: "宇树 Go2 EDU 伸展身体/伸懒腰，执行一次后自然收尾。"
+  description: "Unitree Go2 EDU. Stretch once and return to standing."
   license: Apache-2.0
   tags: [skill, unitree, go2, sport, actions]
   maintainers: [Origamii520 <zxq13204030517@163.com>]

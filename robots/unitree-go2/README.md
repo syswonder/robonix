@@ -6,7 +6,7 @@ Use the quadruped profile for a Go2 with the matching sensor layout. The [model]
 
 ## Indoor mapping and navigation
 
-From the Robonix checkout, initialize the contract libraries and enter the robot directory. The [indoor guide](deploy/indoor/README.md) lists the host packages for Ubuntu 22.04, Python 3.10 and ROS 2 Humble.
+From the Robonix checkout, initialize the contract libraries and enter the robot directory. The [indoor guide](deploy/indoor/README.md) ([Chinese](deploy/indoor/README-zh.md)) lists the host packages for Ubuntu 22.04, Python 3.10 and ROS 2 Humble.
 
 ```bash
 git submodule update --init capabilities/lib/{common_interfaces,rcl_interfaces,unique_identifier_msgs}
@@ -25,11 +25,11 @@ Setup reads the checked-out Robonix sources, including `services/mapping`, `serv
 
 Use a separate shell for each deployment. Install the Robonix tools from the repository root with `make install` and register that checkout with `rbnx setup "$PWD"`. Select a manifest with `rbnx build -f`. Run the commands below from `robots/unitree-go2` with ROS 2 Humble, Cyclone DDS, Docker for Scene, the Robonix Python API and the required code generation tools.
 
-| Profile | Entry point | Settings to review |
-| --- | --- | --- |
-| Default | [robonix_manifest.yaml](robonix_manifest.yaml) | Map ID, sensor source, network interface and [landmarks](config/semantic_landmarks.yaml) |
-| Jetson | [No motion](deploy/jetson-full-nomotion/README.md) | ARM64, Ethernet, local speech model |
-| Sport actions | [Seven actions](deploy/sport-actions/README.md) | One action service and seven skills with exclusive chassis access |
+| Profile       | Entry point                                        | Settings to review                                                                       |
+| ------------- | -------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| Default       | [robonix_manifest.yaml](robonix_manifest.yaml)     | Map ID, sensor source, network interface and [landmarks](config/semantic_landmarks.yaml) |
+| Jetson        | [No motion](deploy/jetson-full-nomotion/README.md) | ARM64, Ethernet, local speech model                                                      |
+| Sport actions | [Seven actions](deploy/sport-actions/README.md)    | One action service and seven skills with exclusive chassis access                        |
 
 For the default deployment, provide the dedicated interface in `GO2_NETWORK_INTERFACE` and set `VLM_BASE_URL`, `VLM_MODEL` and `VLM_API_KEY` in the shell. Keep credentials outside the checkout. Set `GO2_FUNASR_MODEL_PATH` to the local model directory. The default mode loads `lab_go2` for localization. Set `GO2_MAP_ID` and `SEMANTIC_LANDMARKS_FILE` for your own map.
 
@@ -43,8 +43,8 @@ bash build.sh
 
 ## Hardware
 
-Use the [supervised indoor workflow](deploy/indoor/README.md#实机建图) for hardware sessions. Check the wired interface, sensor identity, timestamps, map and live pose before dispatching a route. Start with a stationary preview and keep the remote available for takeover and emergency stop. The default environment keeps navigation output on `/robonix/nomotion/cmd_vel`. The supervised indoor profile supplies the separate audited motion settings. Run only one controller at a time. End the active session before switching to sport actions.
+Use the [supervised indoor workflow](deploy/indoor/README.md#mapping-on-hardware) for hardware sessions. Check the wired interface, sensor identity, timestamps, map and live pose before dispatching a route. Start with a stationary preview and keep the remote available for takeover and emergency stop. The default environment keeps navigation output on `/robonix/nomotion/cmd_vel`. The supervised indoor profile supplies the separate audited motion settings. Run only one controller at a time. End the active session before switching to sport actions.
 
 ## Offline checks
 
-From this directory run `python3 -m unittest discover -s tests -p test_deployment.py` and `./go2 test`. [Action tests](skills/go2_sport_actions/README.md#离线验证) exercise the separate runtime over loopback. The robot, maps, calibration data collected on site and generated binaries stay outside the test fixtures.
+From this directory run `python3 -m unittest discover -s tests -p test_deployment.py` and `./go2 test`. [Action tests](skills/go2_sport_actions/README.md#offline-checks) exercise the separate runtime over loopback. The robot, maps, calibration data collected on site and generated binaries stay outside the test fixtures.

@@ -14,6 +14,8 @@ from types import SimpleNamespace
 from urllib.request import ProxyHandler, Request, build_opener
 
 import yaml
+
+import demo_zh as zh
 from indoor_session import shutdown_boot
 from paths import home
 from preview import write_preview
@@ -23,7 +25,11 @@ from route import mark, route, same_map, state, targets_for
 from staged_nav import Trial
 
 MAP = "demo_room"
-STOPS = {"入口": (1.3, 0.0, 0.0), "转角": (3.3, 0.0, math.pi / 2), "房间": (3.3, 2.25, math.pi / 2)}
+STOPS = {
+    zh.ENTRANCE: (1.3, 0.0, 0.0),
+    zh.CORNER: (3.3, 0.0, math.pi / 2),
+    zh.ROOM: (3.3, 2.25, math.pi / 2),
+}
 
 
 class SimulatedActuator:
@@ -146,10 +152,10 @@ def prepare_route(children, mid):
 
 def client_check(children, mid, *, interactive=False):
     prepare_route(children, mid)
-    mark(mid, "大厅", (2.3, 0.0, 0.0))
-    mark(mid, "电梯", STOPS["转角"])
-    mark(mid, "起点", (0.0, 0.0, math.pi))
-    mark(mid, "目标点一", STOPS["入口"])
+    mark(mid, zh.LOBBY, (2.3, 0.0, 0.0))
+    mark(mid, zh.ELEVATOR, STOPS[zh.CORNER])
+    mark(mid, zh.START, (0.0, 0.0, math.pi))
+    mark(mid, zh.FIRST, STOPS[zh.ENTRANCE])
     print("3/4 · Launch isolated Robonix Client")
     folder = Path(__file__).resolve().parent
     with open("client.log", "w") as log:

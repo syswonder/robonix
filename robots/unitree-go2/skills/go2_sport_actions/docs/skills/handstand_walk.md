@@ -1,12 +1,11 @@
 ---
-description: "宇树 Go2 EDU 倒立后以 0.06 m/s 向前走 5 秒，停止并恢复四足。"
+description: "Unitree Go2 EDU. Enter a handstand, walk forward at 0.06 m/s for five seconds, stop and return to all fours."
 ---
 
-# 宇树 Go2 倒立前进
+# Unitree Go2 walking handstand
 
-宇树 Go2 EDU 倒立后以 0.06 m/s 向前走 5 秒，停止并恢复四足。
+Enter a handstand, walk forward at 0.06 m/s for five seconds, stop and return to all fours. The underlying SDK sequence is `HandStand + Move + StopMove + HandStand(false)`. Use a compatible Go2 EDU firmware and a supervised setup.
 
-仅适用于支持相应动作的宇树 Go2 EDU 固件，不是其他本体或 MuJoCo 仿真动作。
-底层接口：HandStand + Move + StopMove + HandStand(false)。执行动作无需填动作名称或速度参数，request_id 用于请求去重。
-只执行操作者当前要求的这一项；accepted 是受理，不是动作完成。
-等待 status 返回终态且实际站稳后再切换动作；需要中止时调用 cancel。
+Send only `request_id` to `robonix/skill/unitree_go2_handstand_walk/execute`. Wait for terminal status and check the robot's posture before another action. Use `cancel` to request a stop.
+
+[Chinese instructions](handstand_walk-zh.md)

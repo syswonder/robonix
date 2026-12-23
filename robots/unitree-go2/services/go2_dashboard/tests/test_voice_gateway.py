@@ -155,16 +155,16 @@ class BrowserBoundaryTests(unittest.TestCase):
             validate_wav_upload(b"x" * 300_001, "audio/wav", config)
 
 
+BLOCKED_PREVIEW = "阻塞原因：GO2_ALLOW_MOTION=false；未调用 Robonix navigation、Nav2 或 Unitree API"  # i18n-ok: Mandarin voice fixture
+
+
 class PilotDisplayEventTests(unittest.TestCase):
     def test_preview_task_state_exposes_target_and_blocker_without_a_call(self) -> None:
         pilot = SimpleNamespace(
             event_kind=6,
             task_state=SimpleNamespace(
-                goal="语义导航预览：自动售货机",
-                success_criterion=(
-                    "阻塞原因：GO2_ALLOW_MOTION=false；未调用 Robonix navigation、"
-                    "Nav2 或 Unitree API"
-                ),
+                goal="语义导航预览：自动售货机",  # i18n-ok: Mandarin voice fixture
+                success_criterion=BLOCKED_PREVIEW,
                 status="done",
             ),
         )
@@ -176,11 +176,11 @@ class PilotDisplayEventTests(unittest.TestCase):
             pilot=pilot,
         )
         update = _event_update(_voice_event_payload(event), "preview")
-        self.assertEqual(update["intent_target"], "自动售货机")
+        self.assertEqual(update["intent_target"], "自动售货机")  # i18n-ok: Mandarin voice fixture
         self.assertEqual(update["pilot_task_status"], "done")
         self.assertIn("GO2_ALLOW_MOTION=false", update["blocked_reason"])
         self.assertEqual(update["capability_calls_observed"], 0)
-        self.assertIn("未执行", update["message"])
+        self.assertIn("未执行", update["message"])  # i18n-ok: Mandarin voice fixture
 
     def test_preview_plan_call_is_counted_for_fail_closed_tripwire(self) -> None:
         call = SimpleNamespace(
@@ -221,10 +221,10 @@ class VoiceGatewayTests(unittest.TestCase):
         def runner(config, session_id, pcm, duration, update, cancel):
             del config, cancel
             received.append((session_id, duration))
-            update(status="recognized", message="识别完成", transcript="自动售货机")
+            update(status="recognized", message="识别完成", transcript="自动售货机")  # i18n-ok: Mandarin voice fixture
             started.set()
             release.wait(timeout=2.0)
-            update(status="completed", message="完成")
+            update(status="completed", message="完成")  # i18n-ok: Mandarin voice fixture
 
         state = DashboardState()
         gateway = BrowserVoiceGateway(
@@ -238,7 +238,7 @@ class VoiceGatewayTests(unittest.TestCase):
         self.assertTrue(started.wait(timeout=1.0))
         with self.assertRaises(VoiceGatewayBusy):
             gateway.submit(bytearray(b"next"), 0.5)
-        self.assertEqual(state.voice_status()["transcript"], "自动售货机")
+        self.assertEqual(state.voice_status()["transcript"], "自动售货机")  # i18n-ok: Mandarin voice fixture
         release.set()
         deadline = time.monotonic() + 2.0
         while state.voice_status()["active"] and time.monotonic() < deadline:

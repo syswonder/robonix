@@ -18,6 +18,8 @@ from go2_sport_actions_mcp import (
     CancelAction_Request, CancelAction_Response,
 )
 
+from go2_sport_actions import messages_zh as zh
+
 
 class ActionSkill:
     def __init__(self, action: str):
@@ -43,9 +45,9 @@ class ActionSkill:
         self.skill.mcp(f'{self.definition["namespace"]}/execute',
                        description=self.definition["description"])(execute)
         self.skill.mcp(f'{self.definition["namespace"]}/status',
-                       description=f'查询{self.definition["label"]}任务状态；受理不代表物理完成。')(status)
+                       description=zh.STATUS.format(self.definition['label']))(status)
         self.skill.mcp(f'{self.definition["namespace"]}/cancel',
-                       description='取消宇树 Go2 当前动作；run_id 为空时取消当前共享运行，操作者仍需确认停止。')(cancel)
+                       description=zh.CANCEL)(cancel)
         self.skill.on_init(self.init)
         self.skill.on_activate(lambda: Ok() if self.initialized else Err("not initialized"))
         # This wrapper never owns a daemon; tearing down an unrelated wrapper
@@ -108,19 +110,19 @@ class ActionSkill:
             }, ensure_ascii=False))
 
     async def status(self, request: GetActionStatus_Request) -> GetActionStatus_Response:
-        """查询动作受理及执行状态；不把 SDK 回执表述为物理完成。"""
+        """Report acceptance and progress. Verify physical completion separately."""
         value = await self._call("status", {"run_id": request.run_id})
         return GetActionStatus_Response(**value)
 
     async def cancel(self, request: CancelAction_Request) -> CancelAction_Response:
-        """请求停止共享执行器中的动作，随后查询状态并确认实际姿态。"""
+        """Request a stop in the shared runtime. Verify status and posture afterwards."""
         value = await self._call("cancel", {"run_id": request.run_id})
         return CancelAction_Response(**value)
 
 
 def main():
     if len(sys.argv) != 2 or sys.argv[1] not in BY_ACTION:
-        raise SystemExit("Select one configured action from skills.json")
+        raise SystemExit("Select one configured action from skills_zh.json")
     ActionSkill(sys.argv[1]).skill.run()
 
 

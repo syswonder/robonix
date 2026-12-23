@@ -6,19 +6,19 @@ map_generation: 0
 frame_id: map
 landmarks:
   - id: vending_machine_front
-    name: 自动售货机
+    name: 自动售货机  # i18n-ok: Mandarin landmark alias
     kind: navigation
     aliases:
-      - 售货机
-      - 自动贩卖机
-      - 贩卖机
+      - 售货机  # i18n-ok: Mandarin landmark alias
+      - 自动贩卖机  # i18n-ok: Mandarin landmark alias
+      - 贩卖机  # i18n-ok: Mandarin landmark alias
       - vending machine
     # The full utterance is intentionally included in deterministic tests;
     # substring matching also handles normal ASR punctuation/spacing variants.
     example_utterances:
-      - 走到前面自动售货机那里
-      - 去自动售货机前面
-      - 带我到售货机那里
+      - 走到前面自动售货机那里  # i18n-ok: Mandarin landmark alias
+      - 去自动售货机前面  # i18n-ok: Mandarin landmark alias
+      - 带我到售货机那里  # i18n-ok: Mandarin landmark alias
     verified: false
     # Metres. This is descriptive semantic-arrival metadata; the current
     # navigation RPC still receives the exact point pose below.

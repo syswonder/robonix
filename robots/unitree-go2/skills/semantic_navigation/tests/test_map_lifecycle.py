@@ -147,7 +147,7 @@ class LifecycleGuardTest(unittest.TestCase):
                     )
                     registry.reserve(
                         landmark_id="vending_machine_front",
-                        landmark_name="自动售货机",
+                        landmark_name="自动售货机",  # i18n-ok: UTF-8 landmark
                         map_id="lab_go2",
                         map_generation=7,
                         lifecycle_revision=admission.snapshot.revision,

@@ -83,7 +83,7 @@ class ClassicReadback(unittest.TestCase):
 
     def test_lost_reply_and_stop_during_selection_cannot_reissue_or_arm(self):
         self.send.return_value.done.return_value = False
-        with self.assertRaisesRegex(TimeoutError, "回执"):
+        with self.assertRaisesRegex(TimeoutError, "回执"):  # i18n-ok: Mandarin motion status
             self.c.prepare_classic(self.feed([(0, 100, "selectable")] * 30), self.log)
         self.send.assert_called_once()
         self.send.reset_mock()
@@ -218,7 +218,7 @@ class Stages(unittest.TestCase):
         t = self.trial()
         t.chassis.status = "DISARMED: idle; opaque_state_marker=100; classic_epoch=0"
         t.chassis.prepare_classic.side_effect = TimeoutError("no feedback")
-        with self.assertRaisesRegex(RuntimeError, "未下发行走目标"):
+        with self.assertRaisesRegex(RuntimeError, "未下发行走目标"):  # i18n-ok: Mandarin motion status
             t.go(1, ExitStack())
         self.assertEqual(t.cleanup(), [])
         t.chassis.set_arm.assert_not_called()

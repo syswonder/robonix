@@ -200,7 +200,7 @@ service:
       funasr_device: auto
       tts_voice: zh-CN-XiaoxiaoNeural
       default_speaker_provider_id: audio_client_bridge
-      wake_words: ["罗伯尼克斯", "罗伯特"]
+      wake_words: ["罗伯尼克斯", "罗伯特"]  # i18n-ok: Mandarin wake words
 
   - name: nav2
     path: ${ROBONIX_SOURCE_PATH}/services/navigation

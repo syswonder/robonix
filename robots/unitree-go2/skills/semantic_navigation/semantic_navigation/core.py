@@ -11,6 +11,7 @@ from typing import Any
 
 import yaml
 
+from . import messages_zh as zh
 from .map_lifecycle import LifecycleBindingError, parse_generation
 
 
@@ -18,7 +19,7 @@ class LandmarkError(ValueError):
     """A landmark configuration or lookup failed closed."""
 
 
-_SEPARATORS = re.compile(r"[\s\u3000,，。.!！?？、;；:：'\"“”‘’()（）\[\]【】<>《》_-]+")
+_SEPARATORS = re.compile(zh.UTTERANCE_SEPARATORS)
 _LANDMARK_KINDS = frozenset({"navigation", "marker"})
 DEFAULT_ARRIVAL_RADIUS_M = 0.35
 
@@ -310,7 +311,7 @@ class LandmarkStore:
                 )
             raise LandmarkError(f"unknown semantic landmark in {utterance!r}")
         # Mentioning two different saved places is not made safe by choosing
-        # the longer spelling. A speech command such as "先去门口再去售货机"
+        # the longer spelling. A speech command such as "go to the door, then to the vending machine"
         # requires an explicit multi-goal policy, which this single-goal
         # capability intentionally does not implement.
         matched = {item.id: item for _, item, _ in matches}

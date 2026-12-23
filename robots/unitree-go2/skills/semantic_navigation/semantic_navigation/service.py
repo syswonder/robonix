@@ -62,6 +62,8 @@ from .status_notifier import (  # noqa: E402
     validate_loopback_endpoint,
 )
 
+from . import messages_zh as zh
+
 
 logging.basicConfig(
     level=os.environ.get("SEMANTIC_NAV_LOG_LEVEL", "INFO").upper(),
@@ -708,14 +710,14 @@ def shutdown():
 
 @skill.mcp("robonix/skill/semantic_navigation/navigate_landmark")
 def navigate_landmark(req: NavigateLandmark_Request) -> NavigateLandmark_Response:
-    """Navigate to one verified landmark from the active saved map. For the Chinese request ‘走到前面自动售货机那里’, pass name='自动售货机' (the full utterance is also accepted). Never use this tool for an unknown object or arbitrary coordinates."""
+    """Navigate to one verified landmark on the active map. Pass the name or the full user command. Reject unknown objects and arbitrary coordinates."""
     semantic_run_id = str(uuid.uuid4())
     requested_name = str(req.name).strip()
     _notify_semantic_status(
         task_id=semantic_run_id,
         target_name=requested_name,
         status="received",
-        message="已收到语义目标，等待地图生命周期校验",
+        message=zh.RECEIVED,
     )
     store = _store
     if store is None:
@@ -723,14 +725,14 @@ def navigate_landmark(req: NavigateLandmark_Request) -> NavigateLandmark_Respons
             task_id=semantic_run_id,
             target_name=requested_name,
             status="failed",
-            message="语义地标未初始化",
+            message=zh.UNINITIALIZED,
         )
         raise RuntimeError("semantic landmark store is not initialized")
     _notify_semantic_status(
         task_id=semantic_run_id,
         target_name=requested_name,
         status="resolving",
-        message="正在校验 map_id、generation、localization mode 和保存的 Pose",
+        message=zh.CHECKING_MAP,
     )
     try:
         admission = _require_lifecycle_ready()
@@ -755,7 +757,7 @@ def navigate_landmark(req: NavigateLandmark_Request) -> NavigateLandmark_Respons
         target_name=target.name,
         status="resolved",
         message=(
-            f"已匹配保存的地图 Pose；map={active.map_id} generation={active.generation}"
+            zh.MATCHED.format(active.map_id, active.generation)
         ),
         pose={
             "frame_id": target.frame_id,
@@ -874,7 +876,7 @@ def navigate_landmark(req: NavigateLandmark_Request) -> NavigateLandmark_Respons
             task_id=semantic_run_id,
             target_name=run.landmark_name,
             status="navigating",
-            message=f"Robonix navigation run {run.nav_run_id} 已开始",
+            message=zh.STARTED.format(run.nav_run_id),
             pose={
                 "frame_id": target.frame_id,
                 "x": target.x,

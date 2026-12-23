@@ -16,35 +16,35 @@ TCPDUMP_PRIVILEGE="${GO2_LOCATOR_TCPDUMP_PRIVILEGE:-DIRECT}"
 
 cat <<'BANNER'
 =============================================================================
-  READ-ONLY / 只读取证：ROS writer GID 与 RTPS 数据包源地址
-  默认只执行有界 topic info。只有显式设置
-  GO2_LOCATOR_PACKET_CAPTURE=YES 才在指定专用网卡做有界被动抓包。
-  不创建 publisher，不调用服务/动作/Unitree API，不修改网络或系统时钟。
+  Read ROS writer GIDs and RTPS source addresses.
+  The default only reads topic info for a bounded period.
+  Set GO2_LOCATOR_PACKET_CAPTURE=YES for passive capture on the dedicated interface.
+  The collector never publishes, invokes robot APIs or changes the network or clock.
 =============================================================================
 BANNER
 
 for command in ros2 timeout realpath python3 ip awk; do
   command -v "${command}" >/dev/null 2>&1 || {
-    printf '缺少依赖：%s。未执行取证。\n' "${command}" >&2
+    printf 'Missing command %s. No data collected.\n' "${command}" >&2
     exit 127
   }
 done
 for value in "${CAPTURE_SECONDS}" "${PCAP_PACKET_LIMIT}"; do
   if [[ ! "${value}" =~ ^[1-9][0-9]*$ ]]; then
-    printf 'capture-seconds/packet-limit 必须是正整数，收到 %q。\n' \
+    printf 'Expected positive integers for capture-seconds and packet-limit, got %q.\n' \
       "${value}" >&2
     exit 2
   fi
 done
 if (( CAPTURE_SECONDS > 120 || PCAP_PACKET_LIMIT > 100000 )); then
-  printf '拒绝无界抓包：capture-seconds<=120，packet-limit<=100000。\n' >&2
+  printf 'Capture is limited to 120 seconds and 100000 packets.\n' >&2
   exit 2
 fi
 case "${TCPDUMP_PRIVILEGE}" in
   DIRECT|SUDO_NONINTERACTIVE|PKEXEC)
     ;;
   *)
-    printf 'GO2_LOCATOR_TCPDUMP_PRIVILEGE 必须是 DIRECT、SUDO_NONINTERACTIVE 或 PKEXEC。\n' >&2
+    printf 'Set GO2_LOCATOR_TCPDUMP_PRIVILEGE to DIRECT, SUDO_NONINTERACTIVE or PKEXEC.\n' >&2
     exit 2
     ;;
 esac
@@ -53,12 +53,12 @@ OUTPUT_DIR="$(realpath -m -- "${OUTPUT_DIR}")"
 case "${OUTPUT_DIR}" in
   "${PROJECT_ROOT}/logs/"*) ;;
   *)
-    printf '输出目录必须位于 %s/logs/ 内。\n' "${PROJECT_ROOT}" >&2
+    printf 'Choose an output directory under %s/logs/.\n' "${PROJECT_ROOT}" >&2
     exit 2
     ;;
 esac
 if [[ -e "${OUTPUT_DIR}" ]]; then
-  printf '拒绝覆盖已有取证目录：%s\n' "${OUTPUT_DIR}" >&2
+  printf 'Choose a new output directory. This one exists at %s\n' "${OUTPUT_DIR}" >&2
   exit 2
 fi
 mkdir -m 0700 -p -- "${OUTPUT_DIR}"
@@ -119,31 +119,31 @@ directory.  They may expose topology and sensor data; do not commit them.
 LIMITS
 
 if [[ "${CAPTURE_MODE}" != "YES" ]]; then
-  printf '只完成 GID/QoS 取证。未抓包，因此没有形成 publisher IP 结论。\n'
-  printf '证据目录：%s\n' "${OUTPUT_DIR}"
+  printf 'Collected GID and QoS data only. The publisher IP remains unknown without a capture.\n'
+  printf 'Evidence saved in %s\n' "${OUTPUT_DIR}"
   exit 0
 fi
 
 if [[ -z "${INTERFACE}" || ! "${INTERFACE}" =~ ^[A-Za-z0-9_.:-]+$ ]]; then
-  printf '抓包模式必须显式提供合法专用网卡名。\n' >&2
+  printf 'Specify a valid dedicated network interface to capture packets.\n' >&2
   exit 2
 fi
 if [[ ! -d "/sys/class/net/${INTERFACE}" ]]; then
-  printf '网卡不存在：%s\n' "${INTERFACE}" >&2
+  printf 'No such network interface %s\n' "${INTERFACE}" >&2
   exit 2
 fi
 command -v tcpdump >/dev/null 2>&1 || {
-  printf '缺少 tcpdump；未抓包，且不会自动安装。\n' >&2
+  printf 'Missing tcpdump. No capture started.\n' >&2
   exit 127
 }
 declare -a tcpdump_command=(tcpdump)
 if [[ "${TCPDUMP_PRIVILEGE}" == SUDO_NONINTERACTIVE ]]; then
   if (( EUID == 0 )); then
-    printf '拒绝以 root 运行整个 collector；请以普通用户运行，并仅授权 tcpdump。\n' >&2
+    printf 'Run the collector as a normal user. Grant privileges to tcpdump alone.\n' >&2
     exit 2
   fi
   command -v sudo >/dev/null 2>&1 || {
-    printf '缺少 sudo；未抓包。\n' >&2
+    printf 'Missing sudo. No capture started.\n' >&2
     exit 127
   }
   # Authentication must be completed explicitly before this script starts.
@@ -153,11 +153,11 @@ if [[ "${TCPDUMP_PRIVILEGE}" == SUDO_NONINTERACTIVE ]]; then
   tcpdump_command=(sudo -n -- tcpdump)
 elif [[ "${TCPDUMP_PRIVILEGE}" == PKEXEC ]]; then
   if (( EUID == 0 )); then
-    printf '拒绝以 root 运行整个 collector；请以普通用户运行，并仅授权 tcpdump。\n' >&2
+    printf 'Run the collector as a normal user. Grant privileges to tcpdump alone.\n' >&2
     exit 2
   fi
   command -v pkexec >/dev/null 2>&1 || {
-    printf '缺少 pkexec；未抓包。\n' >&2
+    printf 'Missing pkexec. No capture started.\n' >&2
     exit 127
   }
   # The desktop polkit agent owns authentication. Only tcpdump is elevated;
@@ -168,18 +168,18 @@ fi
 interface_cidr="$({ ip -o -4 addr show dev "${INTERFACE}" || true; } \
   | awk '$4 == "192.168.123.99/24" || $4 == "192.168.123.18/24" {print $4}')"
 if [[ -z "${interface_cidr}" ]]; then
-  printf '拒绝抓包：%s 必须已由用户配置为 192.168.123.99/24 或 .18/24。\n' \
+  printf 'Capture requires %s to already have 192.168.123.99/24 or 192.168.123.18/24.\n' \
     "${INTERFACE}" >&2
   exit 2
 fi
 if ip -4 route show default dev "${INTERFACE}" | awk 'NF {found=1} END {exit !found}'; then
-  printf '拒绝抓包：专用 Go2 网卡 %s 上不应存在默认路由。\n' \
+  printf 'Cannot capture on the dedicated interface %s with a default route.\n' \
     "${INTERFACE}" >&2
   exit 2
 fi
 
 pcap_path="${OUTPUT_DIR}/go2-rtps.pcap"
-printf '开始 %s 秒、最多 %s 包的被动抓包；不会发送探测包。\n' \
+printf 'Capturing for %s seconds or %s packets without sending probes.\n' \
   "${CAPTURE_SECONDS}" "${PCAP_PACKET_LIMIT}"
 set +e
 timeout --signal=INT --kill-after=3s "${CAPTURE_SECONDS}s" \
@@ -227,7 +227,7 @@ if [[ "${capture_ready}" != true ]]; then
   capture_status=$?
   set -e
   trap - INT TERM EXIT
-  printf 'tcpdump 未能进入就绪状态（status=%d）；未创建 ROS 订阅。\n' \
+  printf 'tcpdump failed to start (status %d). No ROS subscriptions created.\n' \
     "${capture_status}" >&2
   exit 1
 fi
@@ -255,7 +255,7 @@ trap - INT TERM EXIT
 printf 'tcpdump status=%d\n' "${capture_status}" \
   >>"${OUTPUT_DIR}/commands.status.txt"
 if [[ ! -s "${pcap_path}" ]]; then
-  printf '没有可分析 PCAP；检查 tcpdump.stderr.txt（脚本不会请求 sudo）。\n' >&2
+  printf 'No readable PCAP. Check tcpdump.stderr.txt. This script does not request sudo.\n' >&2
   exit 1
 fi
 chmod 0600 "${pcap_path}"
@@ -295,5 +295,5 @@ for index in "${!labels[@]}"; do
     >>"${OUTPUT_DIR}/correlation.status.txt"
 done
 
-printf '只读取证完成：%s\n' "${OUTPUT_DIR}"
-printf '仅 correlation.json 的 writer_data_sources 可作为本次会话的 IP 证据。\n'
+printf 'Read-only inspection finished in %s\n' "${OUTPUT_DIR}"
+printf 'Use only writer_data_sources in correlation.json to identify the publisher address for this session.\n'

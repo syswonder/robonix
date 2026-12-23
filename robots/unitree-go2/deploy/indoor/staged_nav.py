@@ -10,6 +10,8 @@ from time import monotonic, time
 
 from paths import home
 
+import indoor_zh as zh
+
 
 def timeout_seconds(distance_m, speed_mps, via_count=0):
     """A finite per-run budget with room for turns, approaches and replanning."""
@@ -76,18 +78,18 @@ class Chassis:
         while monotonic() < end:
             tick()  # Stop, disconnect and map health still apply before a request.
             if monotonic() - self.seen > 1 or not self.status.startswith("DISARMED:"):
-                raise RuntimeError("底盘状态已变化或过期，已放弃切换步态。")
+                raise RuntimeError(zh.GAIT_STATE_CHANGED)
             fields = dict(part.split("=", 1) for part in self.status.split("; ") if "=" in part)
             epoch = fields.get("classic_epoch")
             marker = fields.get("opaque_state_marker")
             if not epoch or not epoch.isdecimal() or marker not in ("100", "2010"):
-                raise RuntimeError("未收到有效步态，已放弃切换。")
+                raise RuntimeError(zh.GAIT_MISSING)
             if expected is None:
                 expected = epoch
             if int(epoch) < int(expected):
                 continue  # Status in flight before the disarm or mode response.
             if epoch != expected:
-                raise RuntimeError("底盘已进入新的控制会话，已放弃切换步态。")
+                raise RuntimeError(zh.SESSION_CHANGED)
             if marker == "2010" and fields.get("classic_walk") == "ready":
                 # On this Go2 the first disarmed report can still precede the
                 # firmware reset. Require a later report before claiming retention.
@@ -111,17 +113,17 @@ class Chassis:
                 log("classic_request", phase=phase, marker=100)
                 while not future.done():
                     if monotonic() >= end:
-                        raise TimeoutError("经典步态请求未收到回执。")
+                        raise TimeoutError(zh.GAIT_ACK_TIMEOUT)
                     tick()
                 answer = future.result()
                 if (
                     not answer.success or not answer.message.isdecimal()
                     or int(answer.message) != int(expected) + 1
                 ):
-                    raise RuntimeError("经典步态请求未确认。 " + answer.message)
+                    raise RuntimeError(zh.GAIT_REFUSED + answer.message)
                 expected = answer.message
                 log("classic_ack", phase=phase, epoch=expected)
-        raise TimeoutError("未能确认静止状态下的经典步态 2010。")
+        raise TimeoutError(zh.GAIT_CONFIRM_TIMEOUT)
 
     def check(self, expected):
         if monotonic() - self.seen > 1:
@@ -132,9 +134,9 @@ class Chassis:
         ):
             reason = self.status.partition(";")[0]
             if "classic marker lost" in reason:
-                raise RuntimeError("行走中经典步态 2010 丢失，已请求停车并让出控制权。")
+                raise RuntimeError(zh.GAIT_LOST)
             if "SportModeState" in reason:
-                raise RuntimeError("机器狗状态数据失效，已请求停车。")
+                raise RuntimeError(zh.ROBOT_STATE_LOST)
             raise RuntimeError("Chassis guard or gait changed: " + reason)
 
 
@@ -374,7 +376,7 @@ class Trial:
                     raise
                 except Exception as err:
                     raise RuntimeError(
-                        f"{err} 未下发行走目标。请核对现场，必要时用手柄恢复 2010 后重新下发。"
+                        zh.NO_GOAL_SENT.format(err)
                     ) from err
                 self.tick()
             self.chassis.check("DISARMED")
@@ -487,7 +489,7 @@ class Trial:
                     self.log("classic_unconfirmed", phase="arrival", reason=str(exc))
             self.log("final_chassis", status=self.chassis.status)
             if self.chassis.status.startswith("FAULT:"):
-                errors.append("底盘保护仍生效，请现场核对停车状态。")
+                errors.append(zh.STOP_CHECK)
             elif not self.chassis.status.startswith("DISARMED:"):
                 errors.append("disarm could not be observed")
         return errors

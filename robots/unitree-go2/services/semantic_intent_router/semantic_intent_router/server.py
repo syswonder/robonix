@@ -26,6 +26,8 @@ from semantic_intent_router.follow_distance import (
 )
 from semantic_navigation.core import LandmarkError, LandmarkStore, normalize_text
 
+from semantic_intent_router import messages_zh as zh
+
 
 NAV_CONTRACT = "robonix/skill/semantic_navigation/navigate_landmark"
 STATUS_CONTRACT = f"{NAV_CONTRACT}/status"
@@ -44,23 +46,8 @@ _TERMINAL_STATES = frozenset({"SUCCEEDED", "FAILED", "CANCELED"})
 _NONTERMINAL_STATES = frozenset({"STARTING", "PENDING", "RUNNING"})
 _KNOWN_STATES = _TERMINAL_STATES | _NONTERMINAL_STATES
 _EXECUTION_MODES = frozenset({"preview", "live"})
-_PREVIEW_GOAL_PREFIX = "语义导航预览："
-_STOP_UTTERANCES = frozenset(
-    normalize_text(value)
-    for value in (
-        "停",
-        "停止",
-        "停下",
-        "停下来",
-        "别走了",
-        "不要走了",
-        "取消",
-        "取消任务",
-        "取消导航",
-        "停止任务",
-        "停止导航",
-    )
-)
+_PREVIEW_GOAL_PREFIX = zh.PREVIEW_GOAL_PREFIX
+_STOP_UTTERANCES = frozenset(normalize_text(value) for value in zh.STOP_PHRASES)
 
 
 @dataclass(frozen=True)
@@ -101,8 +88,8 @@ def _empty_tree(description: str = "no safe semantic action") -> dict[str, Any]:
 
 def _task(target: str, status: str) -> dict[str, str]:
     return {
-        "goal": f"导航到已保存地标：{target}",
-        "success_criterion": "语义导航状态返回 SUCCEEDED，机器人已停止",
+        "goal": zh.NAV_GOAL.format(target),
+        "success_criterion": zh.NAV_CRITERION,
         "status": status,
     }
 
@@ -380,15 +367,15 @@ def _do(capability: str, args: dict[str, Any], description: str) -> dict[str, An
 
 
 def _format_meters(value: float) -> str:
-    return f"{value:g} 米"
+    return zh.METRES.format(value)
 
 
 def _follow_distance_action(intent: FollowDistanceIntent) -> str:
     if intent.operation == "set":
-        return f"设置跟随距离为 {_format_meters(intent.meters)}"
+        return zh.FOLLOW_SET.format(_format_meters(intent.meters))
     if intent.meters > 0.0:
-        return f"将跟随距离增加 {_format_meters(intent.meters)}"
-    return f"将跟随距离缩短 {_format_meters(abs(intent.meters))}"
+        return zh.FOLLOW_INCREASE.format(_format_meters(intent.meters))
+    return zh.FOLLOW_DECREASE.format(_format_meters(abs(intent.meters)))
 
 
 def _follow_distance_task(
@@ -397,7 +384,7 @@ def _follow_distance_task(
 ) -> dict[str, str]:
     return {
         "goal": _follow_distance_action(intent),
-        "success_criterion": "RobotTrack 距离能力返回本次设置结果",
+        "success_criterion": zh.FOLLOW_CRITERION,
         "status": status,
     }
 
@@ -457,14 +444,14 @@ def _follow_distance_decision(
         if latest.get("success") is True and not _follow_distance_rejected(output):
             target = _follow_distance_output_target(output)
             content = (
-                f"{action}已完成，当前目标距离为 {_format_meters(target)}"
+                zh.DISTANCE_CHANGED.format(action, _format_meters(target))
                 if target is not None
-                else f"{action}已完成"
+                else zh.CHANGE_COMPLETE.format(action)
             )
         else:
             detail = _follow_distance_detail(output)
-            suffix = f"：{detail}" if detail else ""
-            content = f"{action}失败{suffix}；未重复下发本次调整"
+            suffix = zh.DETAIL.format(detail) if detail else ""
+            content = zh.ADJUST_FAILED.format(action, suffix)
         return Decision(
             _envelope(
                 content=content,
@@ -476,7 +463,7 @@ def _follow_distance_decision(
     if turn.feedback_messages:
         return Decision(
             _envelope(
-                content=f"{action}的执行反馈无法解析；未重复下发本次调整",
+                content=zh.BAD_FEEDBACK.format(action),
                 description="RobotTrack follow distance feedback invalid",
                 task_update=_follow_distance_task(intent, "done"),
             )
@@ -485,7 +472,7 @@ def _follow_distance_decision(
     if FOLLOW_DISTANCE_CAPABILITY not in capabilities:
         return Decision(
             _envelope(
-                content="Pilot 未公布 RobotTrack 跟随距离能力，未调整距离",
+                content=zh.FOLLOW_UNAVAILABLE,
                 description="RobotTrack follow distance capability unavailable",
                 task_update=_follow_distance_task(intent, "done"),
             )
@@ -493,7 +480,7 @@ def _follow_distance_decision(
 
     return Decision(
         _envelope(
-            content=f"已识别“{action}”，交给 RobotTrack 跟随距离能力",
+            content=zh.FOLLOW_ACCEPTED.format(action),
             description="update RobotTrack follow distance",
             tree=_do(
                 FOLLOW_DISTANCE_CAPABILITY,
@@ -506,10 +493,10 @@ def _follow_distance_decision(
 
 
 def _terminal(content: str, target: str, *, success: bool) -> Decision:
-    state = "已到达目标并停止" if success else "任务已终止，未继续下发导航"
+    state = zh.ARRIVED if success else zh.TERMINATED
     return Decision(
         _envelope(
-            content=f"{content}；{state}",
+            content=zh.RESULT.format(content, state),
             description="semantic navigation terminal",
             task_update=_task(target, "done"),
         )
@@ -517,7 +504,7 @@ def _terminal(content: str, target: str, *, success: bool) -> Decision:
 
 
 def _terminal_state(content: str, run: ActiveRun) -> Decision:
-    return _terminal(content, run.target or "当前目标", success=run.state == "SUCCEEDED")
+    return _terminal(content, run.target or zh.CURRENT_TARGET, success=run.state == "SUCCEEDED")
 
 
 def _hold(content: str, target: str) -> Decision:
@@ -527,7 +514,7 @@ def _hold(content: str, target: str) -> Decision:
         _envelope(
             content=content,
             description="semantic navigation safety hold",
-            task_update=_task(target or "当前目标", "in_progress"),
+            task_update=_task(target or zh.CURRENT_TARGET, "in_progress"),
         )
     )
 
@@ -536,14 +523,14 @@ def _poll(run: ActiveRun, content: str | None = None) -> Decision:
     return Decision(
         _envelope(
             content=content
-            or f"正在前往“{run.target or '已保存目标'}”，当前状态 {run.state}",
+            or zh.PROGRESS.format(run.target or zh.SAVED_TARGET, run.state),
             description="poll semantic navigation status",
             tree=_do(
                 STATUS_CAPABILITY,
                 {"run_id": run.run_id},
                 "read semantic navigation terminal state",
             ),
-            task_update=_task(run.target or "当前目标", "in_progress"),
+            task_update=_task(run.target or zh.CURRENT_TARGET, "in_progress"),
         )
     )
 
@@ -559,8 +546,8 @@ def _cancel(run: ActiveRun, content: str) -> Decision:
                 "cancel semantic navigation",
             ),
             task_update={
-                "goal": f"安全停止当前导航：{run.target or '当前目标'}",
-                "success_criterion": "导航提供方确认 SUCCEEDED、CANCELED 或 FAILED，机器人已停止",
+                "goal": zh.STOP_GOAL.format(run.target or zh.CURRENT_TARGET),
+                "success_criterion": zh.STOP_CRITERION,
                 "status": "in_progress",
             },
         )
@@ -570,7 +557,7 @@ def _cancel(run: ActiveRun, content: str) -> Decision:
 def _start_navigation(target: str) -> Decision:
     return Decision(
         _envelope(
-            content=f"已匹配已验证地标“{target}”，交给 Robonix 导航服务",
+            content=zh.START_NAV.format(target),
             description=f"navigate to saved landmark {target}",
             tree=_do(
                 NAV_CAPABILITY,
@@ -608,13 +595,12 @@ def _preview(messages: list[dict[str, Any]], store: LandmarkStore) -> Decision:
         return Decision(
             _envelope(
                 content=(
-                    f"已识别“{action}”；当前是预览模式，未调用 RobotTrack "
-                    "跟随距离能力"
+                    zh.FOLLOW_PREVIEW.format(action)
                 ),
                 description="motion-disabled semantic preview: no capability calls",
                 task_update={
-                    "goal": f"跟随距离预览：{action}",
-                    "success_criterion": "预览模式未调用 RobotTrack 跟随距离能力",
+                    "goal": zh.FOLLOW_PREVIEW_GOAL.format(action),
+                    "success_criterion": zh.FOLLOW_SKIPPED,
                     "status": "done",
                 },
             )
@@ -623,20 +609,19 @@ def _preview(messages: list[dict[str, Any]], store: LandmarkStore) -> Decision:
     if not normalized:
         return Decision(
             _envelope(
-                content="未识别到可预览的语义导航指令；未调用任何能力",
+                content=zh.NO_PREVIEW,
                 description="motion-disabled semantic preview: empty command",
             )
         )
     if normalized in _STOP_UTTERANCES:
         return Decision(
             _envelope(
-                content="当前是运动禁用预览模式，没有启动导航任务",
+                content=zh.PREVIEW_NO_MOTION,
                 description="motion-disabled semantic preview: no active run",
                 task_update={
-                    "goal": f"{_PREVIEW_GOAL_PREFIX}停止导航",
+                    "goal": zh.PREVIEW_STOP.format(_PREVIEW_GOAL_PREFIX),
                     "success_criterion": (
-                        "阻塞原因：GO2_ALLOW_MOTION=false；预览模式未调用 "
-                        "Robonix navigation、Nav2 或 Unitree API"
+                        zh.MOTION_DISABLED
                     ),
                     "status": "done",
                 },
@@ -653,31 +638,29 @@ def _preview(messages: list[dict[str, Any]], store: LandmarkStore) -> Decision:
     except LandmarkError as error:
         return Decision(
             _envelope(
-                content=f"未找到唯一语义目标：{error}；未调用任何能力",
+                content=zh.AMBIGUOUS_PREVIEW.format(error),
                 description="motion-disabled semantic preview: target rejected",
             )
         )
 
     blockers = [
         "GO2_ALLOW_MOTION=false",
-        "预览模式禁止执行",
-        "map/localization/Nav2 就绪状态未通过",
+        zh.EXECUTION_BLOCKED,
+        zh.NOT_READY,
     ]
     if not landmark.verified:
-        blockers.insert(2, f"地标“{landmark.name}”尚无物理验证 approach Pose")
-    blocked_reason = "；".join(blockers)
+        blockers.insert(2, zh.UNVERIFIED_POSE.format(landmark.name))
+    blocked_reason = zh.REASON_SEP.join(blockers)
     return Decision(
         _envelope(
             content=(
-                f"已识别导航意图：{landmark.name}；{blocked_reason}；"
-                "未调用 Robonix navigation、Nav2 或 Unitree API"
+                zh.PREVIEW_RESULT.format(landmark.name, blocked_reason)
             ),
             description="motion-disabled semantic preview: no capability calls",
             task_update={
                 "goal": f"{_PREVIEW_GOAL_PREFIX}{landmark.name}",
                 "success_criterion": (
-                    f"阻塞原因：{blocked_reason}；未调用 Robonix navigation、"
-                    "Nav2 或 Unitree API"
+                    zh.BLOCKERS.format(blocked_reason)
                 ),
                 "status": "done",
             },
@@ -735,11 +718,11 @@ def decide(
         if candidate is not None and CANCEL_CAPABILITY in caps:
             return _cancel(
                 candidate,
-                "执行反馈无法可靠解析；正在取消已知活动导航并等待终态",
+                zh.UNREADABLE_CANCEL,
             )
         return _hold(
-            "执行反馈无法可靠解析；无法证明机器人已经停止，请人工接管并检查导航状态",
-            landmark.name if landmark is not None else (candidate.target if candidate else "当前目标"),
+            zh.UNREADABLE_TAKEOVER,
+            landmark.name if landmark is not None else (candidate.target if candidate else zh.CURRENT_TARGET),
         )
 
     if latest is not None:
@@ -762,11 +745,11 @@ def decide(
             if candidate is not None and CANCEL_CAPABILITY in caps:
                 return _cancel(
                     candidate,
-                    "Robonix 能力调用失败；正在重试取消活动导航并等待终态",
+                    zh.CALL_FAILED_CANCEL,
                 )
             return _hold(
-                "Robonix 能力调用失败且无法证明没有活动目标；未宣告任务完成",
-                landmark.name if landmark is not None else "当前目标",
+                zh.CALL_FAILED_UNKNOWN,
+                landmark.name if landmark is not None else zh.CURRENT_TARGET,
             )
 
         if contract == NAV_CONTRACT:
@@ -774,21 +757,21 @@ def decide(
                 pass
             elif output.get("accepted") is True and not _run_id_from_output(output):
                 return _hold(
-                    "导航可能已接受但未返回可取消的 run_id；请人工接管，系统不会重复下发",
-                    landmark.name if landmark is not None else "当前目标",
+                    zh.NO_RUN_ID,
+                    landmark.name if landmark is not None else zh.CURRENT_TARGET,
                 )
             elif output.get("accepted") is False:
                 if prior_active is not None and CANCEL_CAPABILITY in caps:
-                    return _cancel(prior_active, "新导航未被接受；先安全取消原活动导航")
+                    return _cancel(prior_active, zh.START_REJECTED_CANCEL)
                 return _terminal(
-                    "语义导航明确拒绝了该请求",
-                    landmark.name if landmark is not None else "当前目标",
+                    zh.REJECTED,
+                    landmark.name if landmark is not None else zh.CURRENT_TARGET,
                     success=False,
                 )
             elif output.get("accepted") is not True:
                 return _hold(
-                    "导航反馈缺少可验证的接受状态或提供方终态；未宣告任务完成",
-                    landmark.name if landmark is not None else "当前目标",
+                    zh.UNCONFIRMED,
+                    landmark.name if landmark is not None else zh.CURRENT_TARGET,
                 )
 
         if contract == STATUS_CONTRACT:
@@ -798,21 +781,21 @@ def decide(
                 if candidate is not None and CANCEL_CAPABILITY in caps:
                     return _cancel(
                         candidate,
-                        "导航状态未知或格式无效；正在取消活动导航并等待提供方终态",
+                        zh.STATUS_UNKNOWN_CANCEL,
                     )
                 return _hold(
-                    "导航状态未知且没有可验证的停止证据；未宣告任务完成",
-                    landmark.name if landmark is not None else "当前目标",
+                    zh.STATUS_UNKNOWN,
+                    landmark.name if landmark is not None else zh.CURRENT_TARGET,
                 )
 
         if contract == CANCEL_CONTRACT:
             if output.get("accepted") is not True:
                 candidate = active or prior_active
                 if candidate is not None and CANCEL_CAPABILITY in caps:
-                    return _cancel(candidate, "取消请求未被接受；正在重试取消")
+                    return _cancel(candidate, zh.CANCEL_RETRY)
                 return _hold(
-                    "取消请求未被接受且无法确认终态；请保持人工接管",
-                    landmark.name if landmark is not None else "当前目标",
+                    zh.CANCEL_TAKEOVER,
+                    landmark.name if landmark is not None else zh.CURRENT_TARGET,
                 )
 
     required_live_caps = {NAV_CAPABILITY, STATUS_CAPABILITY, CANCEL_CAPABILITY}
@@ -821,49 +804,49 @@ def decide(
     if stop_requested:
         if terminal is not None:
             return _terminal_state(
-                f"导航提供方已确认 {terminal.state}",
+                zh.PROVIDER_FINAL.format(terminal.state),
                 terminal,
             )
         if active is None:
             return Decision(
                 _envelope(
-                    content="当前没有可识别的活动语义导航任务",
+                    content=zh.NO_ACTIVE_TASK,
                     description="no active semantic navigation to cancel",
                     task_update={
-                        "goal": "停止当前导航",
-                        "success_criterion": "不存在活动语义导航任务",
+                        "goal": zh.STOP_CURRENT,
+                        "success_criterion": zh.NONE_ACTIVE,
                         "status": "done",
                     },
                 )
             )
         if not monitoring_caps.issubset(caps):
             return _hold(
-                "Pilot 缺少状态或取消能力，无法证明机器人停止；请立即人工接管",
+                zh.MISSING_STOP_API,
                 active.target,
             )
         if latest is not None and latest.get("contract_id") == CANCEL_CONTRACT:
-            return _poll(active, "取消已提交，正在等待导航提供方确认终态")
-        return _cancel(active, "收到停止指令，正在取消活动导航并等待终态")
+            return _poll(active, zh.AWAITING_STOP)
+        return _cancel(active, zh.STOP_REQUESTED)
 
     if landmark is None:
         if active is not None:
             if not monitoring_caps.issubset(caps):
                 return _hold(
-                    "新指令未匹配已验证地标，且 Pilot 缺少活动导航的安全跟踪能力",
+                    zh.UNMATCHED_NO_STATUS,
                     active.target,
                 )
             return _poll(
                 active,
-                f"新指令未匹配唯一已验证地标（{landmark_error}）；继续跟踪原导航，不下发新目标",
+                zh.UNMATCHED_TRACKING.format(landmark_error),
             )
         if terminal is not None:
             return _terminal_state(
-                f"原导航已确认 {terminal.state}；新指令未匹配已验证地标",
+                zh.UNMATCHED_FINAL.format(terminal.state),
                 terminal,
             )
         return Decision(
             _envelope(
-                content=f"未找到唯一且已验证的语义地标：{landmark_error}",
+                content=zh.UNMATCHED.format(landmark_error),
                 description="semantic target rejected",
             )
         )
@@ -880,32 +863,32 @@ def decide(
         ):
             if not required_live_caps.issubset(caps):
                 return _hold(
-                    "原导航已停止，但 Pilot 未公布完整导航/状态/取消能力，未启动新目标",
+                    zh.INCOMPLETE_AFTER_STOP,
                     target,
                 )
             return _start_navigation(target)
         return _terminal_state(
-            f"Robonix navigation 已确认 {terminal.state}",
+            zh.NAV_CONFIRMED.format(terminal.state),
             terminal,
         )
 
     if active is not None:
         if not monitoring_caps.issubset(caps):
             return _hold(
-                "存在活动导航，但 Pilot 未公布完整状态/取消能力；请人工接管",
+                zh.STATUS_UNAVAILABLE,
                 active.target or target,
             )
         if prior_active is not None and active.run_id == prior_active.run_id:
             if target != prior_active.target:
                 if latest is not None and latest.get("contract_id") == CANCEL_CONTRACT:
-                    return _poll(active, "目标切换的取消已提交，等待原导航确认终态")
+                    return _poll(active, zh.AWAITING_SWITCH)
                 return _cancel(
                     active,
-                    f"切换到“{target}”前，先取消原目标“{active.target}”并等待终态",
+                    zh.SWITCH_TARGET.format(target, active.target),
                 )
         return _poll(
             active,
-            f"已启动前往“{active.target or target}”的真实导航，正在等待到达",
+            zh.STARTED.format(active.target or target),
         )
 
     # No accepted run exists and there is no ambiguous executor feedback. A
@@ -915,7 +898,7 @@ def decide(
         missing = sorted(required_live_caps - caps)
         return Decision(
             _envelope(
-                content=f"Pilot 未公布完整语义导航能力，未发起运动；缺少：{missing}",
+                content=zh.CAPABILITIES_MISSING.format(missing),
                 description="semantic capability unavailable",
             )
         )

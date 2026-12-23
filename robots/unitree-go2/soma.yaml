@@ -104,7 +104,7 @@ description:
   can_do:
     - "Publish read-only chassis state, odometry, TF, lidar, camera and IMU data."
     - "Build or load a laboratory map, localize, plan and avoid dynamic obstacles with Nav2."
-    - "Resolve a verified Chinese semantic landmark such as 自动售货机 and navigate to its saved approach pose."
+    - "Resolve a verified Chinese semantic landmark such as a vending machine and navigate to its saved approach pose."
     - "Expose camera, lidar, map, robot pose and task state in a read-only browser UI."
   cannot_do:
     - "Stand, sit, recover posture or use low-level motor control through Robonix."

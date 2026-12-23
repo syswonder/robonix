@@ -29,6 +29,8 @@ from .parsers import (
 from .initial_pose_store import InitialPoseError, InitialPoseStore
 from .state import DEFAULT_TOPIC_SPECS, DashboardState, TopicSpec
 
+from . import messages_zh as zh
+
 
 def _environment_name(name: str, default: str, *, ros_topic: bool) -> str:
     value = os.environ.get(name, default).strip()
@@ -406,7 +408,7 @@ class RosBridge:
             return
         self._stop_event.clear()
         self._state.set_bridge(
-            running=True, connected=False, error="正在初始化 ROS 只读观察线程"
+            running=True, connected=False, error=zh.ROS_STARTING
         )
         self._thread = threading.Thread(
             target=self._run,
@@ -1134,9 +1136,9 @@ class RosBridge:
                     pass
             if self._stop_event.is_set():
                 self._state.set_bridge(
-                    running=False, connected=False, error="ROS 观察线程已停止"
+                    running=False, connected=False, error=zh.ROS_STOPPED
                 )
             elif self._state.snapshot()["bridge"]["connected"]:
                 self._state.set_bridge(
-                    running=False, connected=False, error="ROS 上下文意外结束"
+                    running=False, connected=False, error=zh.ROS_LOST
                 )

@@ -9,6 +9,8 @@ import time
 from dataclasses import dataclass
 from typing import Any, Callable, Mapping
 
+from . import messages_zh as zh
+
 
 SEMANTIC_STATUSES = frozenset(
     {
@@ -51,33 +53,33 @@ class TopicSpec:
 
 
 DEFAULT_TOPIC_SPECS = {
-    "camera": TopicSpec("Go2 内置相机", "/camera/color/image_raw", 2.0),
+    "camera": TopicSpec(zh.BUILTIN_CAMERA, "/camera/color/image_raw", 2.0),
     "d435i_color": TopicSpec(
-        "D435i 彩色", "/go2/d435i/color/image_raw", 2.0
+        zh.D435I_COLOR, "/go2/d435i/color/image_raw", 2.0
     ),
     "d435i_depth": TopicSpec(
-        "D435i 对齐深度",
+        zh.D435I_DEPTH,
         "/go2/d435i/aligned_depth_to_color/image_raw",
         2.0,
     ),
     "d435i_info": TopicSpec(
-        "D435i 标定", "/go2/d435i/color/camera_info", 10.0
+        zh.D435I_INFO, "/go2/d435i/color/camera_info", 10.0
     ),
-    "laser_scan": TopicSpec("二维雷达", "/scanner/scan", 2.0),
-    "point_cloud": TopicSpec("三维雷达", "/scanner/cloud", 2.0),
+    "laser_scan": TopicSpec(zh.SCAN, "/scanner/scan", 2.0),
+    "point_cloud": TopicSpec(zh.CLOUD, "/scanner/cloud", 2.0),
     # OccupancyGrid is a transient-local, event-driven snapshot.  A mapping
     # engine need not republish an unchanged grid while the robot is still, so
     # receipt age alone cannot invalidate a successfully decoded map.
-    "map": TopicSpec("地图", "/map", None),
-    "odom": TopicSpec("里程计", "/odom", 1.5),
-    "pose_map": TopicSpec("机器人地图位姿", "/robonix/map/pose", 1.5),
+    "map": TopicSpec(zh.MAP, "/map", None),
+    "odom": TopicSpec(zh.ODOM, "/odom", 1.5),
+    "pose_map": TopicSpec(zh.MAP_POSE, "/robonix/map/pose", 1.5),
     "nav_status": TopicSpec(
-        "导航任务", "/navigate_to_pose/_action/status", 8.0
+        zh.NAV_TASK, "/navigate_to_pose/_action/status", 8.0
     ),
     "map_lifecycle": TopicSpec(
-        "地图代际", "/robonix/map/lifecycle", None
+        zh.GENERATION, "/robonix/map/lifecycle", None
     ),
-    "initial_pose_input": TopicSpec("初始位姿输入", "/initialpose", None),
+    "initial_pose_input": TopicSpec(zh.INITIAL_POSE, "/initialpose", None),
 }
 
 
@@ -174,7 +176,7 @@ class DashboardState:
         self._bridge = {
             "running": False,
             "connected": False,
-            "error": "尚未启动 ROS 观察线程",
+            "error": zh.ROS_IDLE,
         }
         self._semantic_task = {
             "revision": 0,
@@ -193,7 +195,7 @@ class DashboardState:
             "status": "disabled",
             "execution_mode": "preview",
             "session_id": "",
-            "message": "浏览器语音入口未启用",
+            "message": zh.VOICE_DISABLED,
             "transcript": "",
             "intent_target": "",
             "intent_summary": "",
@@ -370,9 +372,9 @@ class DashboardState:
                     "execution_mode": normalized_mode,
                     "session_id": "",
                     "message": (
-                        "等待浏览器按键录音"
+                        zh.RECORD_READY
                         if enabled
-                        else "浏览器语音入口未启用"
+                        else zh.VOICE_DISABLED
                     ),
                     "transcript": "",
                     "intent_target": "",

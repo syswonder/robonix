@@ -84,7 +84,7 @@ class ReadOnlySafetyTests(unittest.TestCase):
             self.assertNotIn(literal, runtime_text)
 
     def test_web_page_has_voice_and_localization_seed_buttons_only(self) -> None:
-        page = (RUNTIME / "static" / "index.html").read_text(encoding="utf-8").lower()
+        page = (RUNTIME / "static" / "index_zh.html").read_text(encoding="utf-8").lower()
         self.assertEqual(page.count("<button"), 3)
         self.assertIn('id="voicebutton"', page)
         self.assertIn('id="restoreposebutton"', page)
@@ -93,22 +93,22 @@ class ReadOnlySafetyTests(unittest.TestCase):
         self.assertNotIn("<form", page)
         self.assertNotIn("<input", page)
         self.assertIn("read-only diagnostic / not navigation ready", page)
-        self.assertIn("不得作为导航验收证据", page)
+        self.assertIn("不得作为导航验收证据", page)  # i18n-ok: Mandarin UI warning or status
         self.assertIn("blocked · no call", page)
         self.assertIn('voice.execution_mode === "preview"', page)
         self.assertIn('await context.resume()', page)
-        self.assertIn("未采集到麦克风音频", page)
+        self.assertIn("未采集到麦克风音频", page)  # i18n-ok: Mandarin UI warning or status
         self.assertIn("function freshmappose(data)", page)
         self.assertIn("!data?.bridge?.connected", page)
         self.assertIn('topic?.state !== "fresh"', page)
         self.assertIn("freshmappose(latest)", page)
         self.assertIn("const pose = freshmappose(data)", page)
-        self.assertIn("位姿已过期", page)
-        self.assertIn("位姿错误", page)
+        self.assertIn("位姿已过期", page)  # i18n-ok: Mandarin UI warning or status
+        self.assertIn("位姿错误", page)  # i18n-ok: Mandarin UI warning or status
         self.assertIn("function mapavailability(data)", page)
-        self.assertIn("当前地图快照 · fresh", page)
-        self.assertIn("缓存快照 · ros 已断开", page)
-        self.assertIn("缓存快照 · 地图错误", page)
+        self.assertIn("当前地图快照 · fresh", page)  # i18n-ok: Mandarin UI warning or status
+        self.assertIn("缓存快照 · ros 已断开", page)  # i18n-ok: Mandarin UI warning or status
+        self.assertIn("缓存快照 · 地图错误", page)  # i18n-ok: Mandarin UI warning or status
         self.assertIn("mapdegraded", page)
 
     def test_browser_voice_gateway_only_delegates_to_liaison(self) -> None:
@@ -116,7 +116,9 @@ class ReadOnlySafetyTests(unittest.TestCase):
         self.assertIn("RobonixSystemLiaisonVoiceStub", source)
         self.assertIn("StartVoiceSession", source)
         self.assertIn("capability_calls_observed", source)
-        self.assertIn("预览安全策略违规", source)
+        self.assertIn("zh.PREVIEW_VIOLATION", source)
+        messages = (RUNTIME / "messages_zh.py").read_text(encoding="utf-8")
+        self.assertIn("预览安全策略违规", messages)  # i18n-ok: Mandarin UI warning or status
         for forbidden in (
             "robonix/service/navigation",
             "robonix/service/speech/asr",

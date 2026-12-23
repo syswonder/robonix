@@ -114,7 +114,7 @@ def create_app(
     @app.get("/", response_class=HTMLResponse)
     async def dashboard() -> HTMLResponse:
         page = (
-            Path(__file__).resolve().parent / "static" / "index.html"
+            Path(__file__).resolve().parent / "static" / "index_zh.html"
         ).read_text(encoding="utf-8")
         return HTMLResponse(
             page,

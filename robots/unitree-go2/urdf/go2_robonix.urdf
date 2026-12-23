@@ -22,7 +22,7 @@
       <geometry>
         <mesh filename="dae/base.dae" />
       </geometry>
-      <material name="深色橡胶_001-effect"><color rgba="0.6717055 0.6924257 0.7742702 1" /></material><material name="白色logo_001-effect"><color rgba="1 1 1 1" /></material><material name="黑色贴纸_007-effect"><color rgba="0.009018 0.009018 0.009018 1" /></material><material name="黑色金属_007-effect"><color rgba="0.01341 0.01341 0.01341 1" /></material><material name="黑色塑料_003-effect"><color rgba="0.023455 0.023455 0.023455 1" /></material></visual>
+      <material name="&#28145;&#33394;&#27233;&#33014;_001-effect"><color rgba="0.6717055 0.6924257 0.7742702 1" /></material><material name="&#30333;&#33394;logo_001-effect"><color rgba="1 1 1 1" /></material><material name="&#40657;&#33394;&#36148;&#32440;_007-effect"><color rgba="0.009018 0.009018 0.009018 1" /></material><material name="&#40657;&#33394;&#37329;&#23646;_007-effect"><color rgba="0.01341 0.01341 0.01341 1" /></material><material name="&#40657;&#33394;&#22609;&#26009;_003-effect"><color rgba="0.023455 0.023455 0.023455 1" /></material></visual>
     <collision>
       <origin rpy="0 0 0" xyz="0 0 0" />
       <geometry>
@@ -79,7 +79,7 @@
       <geometry>
         <mesh filename="dae/hip.dae" />
       </geometry>
-      <material name="深色橡胶_001-effect"><color rgba="0.6717055 0.6924257 0.7742702 1" /></material><material name="Material-effect"><color rgba="0.9 0.95 0.95 1" /></material></visual>
+      <material name="&#28145;&#33394;&#27233;&#33014;_001-effect"><color rgba="0.6717055 0.6924257 0.7742702 1" /></material><material name="Material-effect"><color rgba="0.9 0.95 0.95 1" /></material></visual>
     <collision>
       <origin rpy="1.5707963267948966 0 0" xyz="0 0.08 0" />
       <geometry>
@@ -117,7 +117,7 @@
       <geometry>
         <mesh filename="dae/thigh.dae" />
       </geometry>
-      <material name="深色橡胶_003-effect"><color rgba="0.6717055 0.6924257 0.7742702 1" /></material><material name="Material_009-effect"><color rgba="0.9 0.95 0.95 1" /></material></visual>
+      <material name="&#28145;&#33394;&#27233;&#33014;_003-effect"><color rgba="0.6717055 0.6924257 0.7742702 1" /></material><material name="Material_009-effect"><color rgba="0.9 0.95 0.95 1" /></material></visual>
     <collision>
       <origin rpy="0 1.5707963267948966 0" xyz="0 0 -0.1065" />
       <geometry>
@@ -155,7 +155,7 @@
       <geometry>
         <mesh filename="dae/calf.dae" />
       </geometry>
-      <material name="黑色足端_005-effect"><color rgba="0 0 0 1" /></material><material name="深色橡胶_005-effect"><color rgba="0.6717055 0.6924257 0.7742702 1" /></material></visual>
+      <material name="&#40657;&#33394;&#36275;&#31471;_005-effect"><color rgba="0 0 0 1" /></material><material name="&#28145;&#33394;&#27233;&#33014;_005-effect"><color rgba="0.6717055 0.6924257 0.7742702 1" /></material></visual>
     <collision>
       <origin rpy="0 -0.21 0" xyz="0.008 0 -0.06" />
       <geometry>
@@ -221,7 +221,7 @@
       <geometry>
         <mesh filename="dae/foot.dae" />
       </geometry>
-      <material name="黑色足端_007-effect"><color rgba="0 0 0 1" /></material></visual>
+      <material name="&#40657;&#33394;&#36275;&#31471;_007-effect"><color rgba="0 0 0 1" /></material></visual>
     <collision>
       <origin rpy="0 0 0" xyz="-0.002 0 0" />
       <geometry>
@@ -246,7 +246,7 @@
       <geometry>
         <mesh filename="dae/hip.dae" />
       </geometry>
-      <material name="深色橡胶_001-effect"><color rgba="0.6717055 0.6924257 0.7742702 1" /></material><material name="Material-effect"><color rgba="0.9 0.95 0.95 1" /></material></visual>
+      <material name="&#28145;&#33394;&#27233;&#33014;_001-effect"><color rgba="0.6717055 0.6924257 0.7742702 1" /></material><material name="Material-effect"><color rgba="0.9 0.95 0.95 1" /></material></visual>
     <collision>
       <origin rpy="1.5707963267948966 0 0" xyz="0 -0.08 0" />
       <geometry>
@@ -284,7 +284,7 @@
       <geometry>
         <mesh filename="dae/thigh_mirror.dae" />
       </geometry>
-      <material name="深色橡胶_012-effect"><color rgba="0.6717055 0.6924257 0.7742702 1" /></material><material name="Material_011-effect"><color rgba="0.9 0.95 0.95 1" /></material></visual>
+      <material name="&#28145;&#33394;&#27233;&#33014;_012-effect"><color rgba="0.6717055 0.6924257 0.7742702 1" /></material><material name="Material_011-effect"><color rgba="0.9 0.95 0.95 1" /></material></visual>
     <collision>
       <origin rpy="0 1.5707963267948966 0" xyz="0 0 -0.1065" />
       <geometry>
@@ -322,7 +322,7 @@
       <geometry>
         <mesh filename="dae/calf_mirror.dae" />
       </geometry>
-      <material name="黑色足端_006-effect"><color rgba="0 0 0 1" /></material><material name="深色橡胶_007-effect"><color rgba="0.6717055 0.6924257 0.7742702 1" /></material></visual>
+      <material name="&#40657;&#33394;&#36275;&#31471;_006-effect"><color rgba="0 0 0 1" /></material><material name="&#28145;&#33394;&#27233;&#33014;_007-effect"><color rgba="0.6717055 0.6924257 0.7742702 1" /></material></visual>
     <collision>
       <origin rpy="0 -0.2 0" xyz="0.01 0 -0.06" />
       <geometry>
@@ -388,7 +388,7 @@
       <geometry>
         <mesh filename="dae/foot.dae" />
       </geometry>
-      <material name="黑色足端_007-effect"><color rgba="0 0 0 1" /></material></visual>
+      <material name="&#40657;&#33394;&#36275;&#31471;_007-effect"><color rgba="0 0 0 1" /></material></visual>
     <collision>
       <origin rpy="0 0 0" xyz="-0.002 0 0" />
       <geometry>
@@ -413,7 +413,7 @@
       <geometry>
         <mesh filename="dae/hip.dae" />
       </geometry>
-      <material name="深色橡胶_001-effect"><color rgba="0.6717055 0.6924257 0.7742702 1" /></material><material name="Material-effect"><color rgba="0.9 0.95 0.95 1" /></material></visual>
+      <material name="&#28145;&#33394;&#27233;&#33014;_001-effect"><color rgba="0.6717055 0.6924257 0.7742702 1" /></material><material name="Material-effect"><color rgba="0.9 0.95 0.95 1" /></material></visual>
     <collision>
       <origin rpy="1.5707963267948966 0 0" xyz="0 0.08 0" />
       <geometry>
@@ -451,7 +451,7 @@
       <geometry>
         <mesh filename="dae/thigh.dae" />
       </geometry>
-      <material name="深色橡胶_003-effect"><color rgba="0.6717055 0.6924257 0.7742702 1" /></material><material name="Material_009-effect"><color rgba="0.9 0.95 0.95 1" /></material></visual>
+      <material name="&#28145;&#33394;&#27233;&#33014;_003-effect"><color rgba="0.6717055 0.6924257 0.7742702 1" /></material><material name="Material_009-effect"><color rgba="0.9 0.95 0.95 1" /></material></visual>
     <collision>
       <origin rpy="0 1.5707963267948966 0" xyz="0 0 -0.1065" />
       <geometry>
@@ -489,7 +489,7 @@
       <geometry>
         <mesh filename="dae/calf.dae" />
       </geometry>
-      <material name="黑色足端_005-effect"><color rgba="0 0 0 1" /></material><material name="深色橡胶_005-effect"><color rgba="0.6717055 0.6924257 0.7742702 1" /></material></visual>
+      <material name="&#40657;&#33394;&#36275;&#31471;_005-effect"><color rgba="0 0 0 1" /></material><material name="&#28145;&#33394;&#27233;&#33014;_005-effect"><color rgba="0.6717055 0.6924257 0.7742702 1" /></material></visual>
     <collision>
       <origin rpy="0 -0.2 0" xyz="0.01 0 -0.06" />
       <geometry>
@@ -555,7 +555,7 @@
       <geometry>
         <mesh filename="dae/foot.dae" />
       </geometry>
-      <material name="黑色足端_007-effect"><color rgba="0 0 0 1" /></material></visual>
+      <material name="&#40657;&#33394;&#36275;&#31471;_007-effect"><color rgba="0 0 0 1" /></material></visual>
     <collision>
       <origin rpy="0 0 0" xyz="-0.002 0 0" />
       <geometry>
@@ -580,7 +580,7 @@
       <geometry>
         <mesh filename="dae/hip.dae" />
       </geometry>
-      <material name="深色橡胶_001-effect"><color rgba="0.6717055 0.6924257 0.7742702 1" /></material><material name="Material-effect"><color rgba="0.9 0.95 0.95 1" /></material></visual>
+      <material name="&#28145;&#33394;&#27233;&#33014;_001-effect"><color rgba="0.6717055 0.6924257 0.7742702 1" /></material><material name="Material-effect"><color rgba="0.9 0.95 0.95 1" /></material></visual>
     <collision>
       <origin rpy="1.5707963267948966 0 0" xyz="0 -0.08 0" />
       <geometry>
@@ -618,7 +618,7 @@
       <geometry>
         <mesh filename="dae/thigh_mirror.dae" />
       </geometry>
-      <material name="深色橡胶_012-effect"><color rgba="0.6717055 0.6924257 0.7742702 1" /></material><material name="Material_011-effect"><color rgba="0.9 0.95 0.95 1" /></material></visual>
+      <material name="&#28145;&#33394;&#27233;&#33014;_012-effect"><color rgba="0.6717055 0.6924257 0.7742702 1" /></material><material name="Material_011-effect"><color rgba="0.9 0.95 0.95 1" /></material></visual>
     <collision>
       <origin rpy="0 1.5707963267948966 0" xyz="0 0 -0.1065" />
       <geometry>
@@ -656,7 +656,7 @@
       <geometry>
         <mesh filename="dae/calf_mirror.dae" />
       </geometry>
-      <material name="黑色足端_006-effect"><color rgba="0 0 0 1" /></material><material name="深色橡胶_007-effect"><color rgba="0.6717055 0.6924257 0.7742702 1" /></material></visual>
+      <material name="&#40657;&#33394;&#36275;&#31471;_006-effect"><color rgba="0 0 0 1" /></material><material name="&#28145;&#33394;&#27233;&#33014;_007-effect"><color rgba="0.6717055 0.6924257 0.7742702 1" /></material></visual>
     <collision>
       <origin rpy="0 -0.2 0" xyz="0.01 0 -0.06" />
       <geometry>
@@ -722,7 +722,7 @@
       <geometry>
         <mesh filename="dae/foot.dae" />
       </geometry>
-      <material name="黑色足端_007-effect"><color rgba="0 0 0 1" /></material></visual>
+      <material name="&#40657;&#33394;&#36275;&#31471;_007-effect"><color rgba="0 0 0 1" /></material></visual>
     <collision>
       <origin rpy="0 0 0" xyz="-0.002 0 0" />
       <geometry>

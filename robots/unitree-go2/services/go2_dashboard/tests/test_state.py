@@ -204,7 +204,7 @@ class StateTests(unittest.TestCase):
         task = self.state.update_semantic_task(
             {
                 "task_id": "task-1",
-                "target_name": "自动售货机",
+                "target_name": "自动售货机",  # i18n-ok: Mandarin voice fixture
                 "status": "resolved",
                 "message": "matched",
                 "pose": {"frame_id": "map", "x": 1, "y": 2, "yaw": 0.3},
@@ -253,15 +253,15 @@ class StateTests(unittest.TestCase):
             message="ok",
             transcript="x" * 500,
             active=True,
-            intent_target="自动售货机",
-            intent_summary="语义导航预览：自动售货机",
+            intent_target="自动售货机",  # i18n-ok: Mandarin voice fixture
+            intent_summary="语义导航预览：自动售货机",  # i18n-ok: Mandarin voice fixture
             blocked_reason="GO2_ALLOW_MOTION=false",
             pilot_task_status="done",
             capability_calls_observed=0,
         )
         self.assertEqual(len(current["transcript"]), 300)
         self.assertEqual(current["execution_mode"], "preview")
-        self.assertEqual(current["intent_target"], "自动售货机")
+        self.assertEqual(current["intent_target"], "自动售货机")  # i18n-ok: Mandarin voice fixture
         self.assertIn("GO2_ALLOW_MOTION=false", current["blocked_reason"])
         self.assertEqual(current["capability_calls_observed"], 0)
         with self.assertRaisesRegex(ValueError, "stale"):

@@ -12,39 +12,10 @@ import re
 import unicodedata
 from typing import Literal
 
+from . import distance_zh as zh
+
 
 DEFAULT_DISTANCE_STEP_M = 1.0
-
-_DIGITS = {
-    "零": 0,
-    "〇": 0,
-    "一": 1,
-    "二": 2,
-    "两": 2,
-    "三": 3,
-    "四": 4,
-    "五": 5,
-    "六": 6,
-    "七": 7,
-    "八": 8,
-    "九": 9,
-}
-_UNITS = {"十": 10, "百": 100}
-_NUMBER = r"(?:\d+(?:\.\d+)?|[零〇一二两三四五六七八九十百]+(?:点[零〇一二两三四五六七八九]+)?)"
-_TRAILING_PUNCTUATION = " ,，。.!！?？、;；:：'\"“”‘’"
-
-_SET_PATTERNS = tuple(
-    re.compile(pattern)
-    for pattern in (
-        rf"^(?:请)?(?:把)?(?:跟随)?距离(?:设为|设置为|设定为|调到|调整到)(?P<number>{_NUMBER})米$",
-        rf"^(?:请)?(?:保持|固定|设为|设置为|设定为)(?P<number>{_NUMBER})米(?:的)?(?:跟随)?(?:距离)?$",
-        rf"^(?:请)?(?:跟我|离我)保持(?P<number>{_NUMBER})米(?:的)?距离$",
-    )
-)
-_FARTHER_PATTERN = re.compile(r"^(?:请)?(?:再)?离我远(?:一)?点(?:儿)?$")
-_CLOSER_PATTERN = re.compile(
-    r"^(?:请)?(?:再)?(?:靠近我|向我靠近|靠我近|靠近)(?:一)?点(?:儿)?$"
-)
 
 
 @dataclass(frozen=True)
@@ -62,25 +33,25 @@ class FollowDistanceIntent:
 def _normalize_utterance(text: str) -> str:
     normalized = unicodedata.normalize("NFKC", str(text)).casefold()
     normalized = re.sub(r"\s+", "", normalized)
-    return normalized.strip(_TRAILING_PUNCTUATION)
+    return normalized.strip(zh.TRAILING_PUNCTUATION)
 
 
 def _parse_chinese_integer(text: str) -> int | None:
     if not text:
         return None
-    if not any(character in _UNITS for character in text):
-        if not all(character in _DIGITS for character in text):
+    if not any(character in zh.UNITS for character in text):
+        if not all(character in zh.DIGITS for character in text):
             return None
-        return int("".join(str(_DIGITS[character]) for character in text))
+        return int("".join(str(zh.DIGITS[character]) for character in text))
 
     total = 0
     pending: int | None = None
     previous_unit = 1000
     for character in text:
-        if character in _DIGITS:
-            pending = _DIGITS[character]
+        if character in zh.DIGITS:
+            pending = zh.DIGITS[character]
             continue
-        unit = _UNITS.get(character)
+        unit = zh.UNITS.get(character)
         if unit is None or unit >= previous_unit:
             return None
         total += (1 if pending is None else pending) * unit
@@ -93,14 +64,14 @@ def _parse_distance(text: str) -> float | None:
     try:
         value = float(text)
     except ValueError:
-        integer_text, separator, decimal_text = text.partition("点")
+        integer_text, separator, decimal_text = text.partition(zh.DECIMAL)
         integer = _parse_chinese_integer(integer_text)
         if integer is None:
             return None
         if separator:
-            if not decimal_text or not all(char in _DIGITS for char in decimal_text):
+            if not decimal_text or not all(char in zh.DIGITS for char in decimal_text):
                 return None
-            decimal = "".join(str(_DIGITS[char]) for char in decimal_text)
+            decimal = "".join(str(zh.DIGITS[char]) for char in decimal_text)
             value = float(f"{integer}.{decimal}")
         else:
             value = float(integer)
@@ -117,11 +88,11 @@ def parse_follow_distance_intent(text: str) -> FollowDistanceIntent | None:
     """
 
     command = _normalize_utterance(text)
-    if _FARTHER_PATTERN.fullmatch(command):
+    if zh.FARTHER_PATTERN.fullmatch(command):
         return FollowDistanceIntent("adjust", DEFAULT_DISTANCE_STEP_M)
-    if _CLOSER_PATTERN.fullmatch(command):
+    if zh.CLOSER_PATTERN.fullmatch(command):
         return FollowDistanceIntent("adjust", -DEFAULT_DISTANCE_STEP_M)
-    for pattern in _SET_PATTERNS:
+    for pattern in zh.SET_PATTERNS:
         match = pattern.fullmatch(command)
         if match is None:
             continue

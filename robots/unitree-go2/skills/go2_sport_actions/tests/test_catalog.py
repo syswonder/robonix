@@ -44,7 +44,7 @@ class CatalogTests(unittest.TestCase):
                 self.assertEqual(result["run_id"], "")
 
     def test_no_fuzzy_or_raw_sdk_dispatch(self):
-        for name in ("BackFlip", "backflip; Move", "", "做后空翻", None, [], {}):
+        for name in ("BackFlip", "backflip; Move", "", "做后空翻", None, [], {}):  # i18n-ok: unsupported Mandarin action
             with self.subTest(name=name):
                 self.assertFalse(preview(name)["known"])
                 self.assertFalse(ActionManager().execute(name)["accepted"])
@@ -66,15 +66,23 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual(len(ACTIONS), len({a.name for a in ACTIONS}))
 
     def test_catalog_has_no_sdk_or_network_imports(self):
-        source = Path(__file__).resolve().parents[3] / "services/runtime_service/go2_sport_runtime/catalog.py"
-        tree = ast.parse(source.read_text())
-        imports = set()
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Import):
-                imports.update(alias.name for alias in node.names)
-            elif isinstance(node, ast.ImportFrom):
-                imports.add(node.module)
-        self.assertEqual(imports, {"dataclasses", "json"})
+        runtime = Path(__file__).resolve().parents[3] / "services/runtime_service/go2_sport_runtime"
+        for filename, allowed in (
+            ("catalog.py", {"dataclasses", "json", "catalog_zh"}),
+            ("catalog_zh.py", set()),
+        ):
+            with self.subTest(filename=filename):
+                tree = ast.parse((runtime / filename).read_text())
+                imports = set()
+                for node in ast.walk(tree):
+                    if isinstance(node, ast.Import):
+                        imports.update(alias.name for alias in node.names)
+                    elif isinstance(node, ast.ImportFrom):
+                        if node.module is None:
+                            imports.update(alias.name for alias in node.names)
+                        else:
+                            imports.add(node.module)
+                self.assertEqual(imports, allowed)
 
 
 if __name__ == "__main__":
