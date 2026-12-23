@@ -1,0 +1,14 @@
+# One acquisition round, using the same normalized axes as hand/state_joint.
+# Return ok=false if positions, motion, fault status or acquisition time
+# are unavailable. Do not report command targets or cached data as new.
+---
+bool ok
+string message
+hand/JointState state       # Each hand/info axis exactly once, by name.
+float64 sampled_at_unix_s   # Start of acquisition in Unix seconds.
+bool moving                # Any axis moving; false does not establish contact.
+string[] faults            # Active device faults; empty when none are reported.
+# Optional measurements. False requires an empty array and means unavailable,
+# not zero force. Never substitute raw device units, current or torque limits.
+bool contact_forces_valid
+hand/ContactForce[] contacts  # Unique site names. Valid + empty: no contacts.

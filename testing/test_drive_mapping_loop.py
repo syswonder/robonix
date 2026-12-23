@@ -72,7 +72,7 @@ class MappingLoopTests(unittest.TestCase):
         self.assertEqual(world.count, 0)
 
     def test_preparation_requires_clear_space_and_no_collision(self):
-        for outcome in ("expanded", "budget", "uncleared", "collision", "timeout", "failure", "withdrawn"):
+        for outcome in ("expanded", "budget", "second", "uncleared", "collision", "timeout", "failure", "withdrawn"):
             with self.subTest(outcome=outcome):
                 world = SimpleNamespace(costmap=grid(30), count=0, collisions=[], close=Mock())
                 explore = channel()
@@ -96,6 +96,8 @@ class MappingLoopTests(unittest.TestCase):
                         return {"state": "SUCCEEDED"}
                     if outcome in ("expanded", "budget", "collision", "failure", "withdrawn"):
                         world.costmap = grid()
+                    if outcome == "second" and explore.call.call_count == 2:
+                        world.costmap = grid()
                     if outcome == "collision":
                         world.count = 1
                     states = {"budget": "TIMEOUT", "timeout": "TIMEOUT_LOCAL", "failure": "FAILED",
@@ -113,7 +115,7 @@ class MappingLoopTests(unittest.TestCase):
                         patch("drive_mapping_loop.activate"), \
                         patch("drive_mapping_loop.read_collision_count", side_effect=lambda _: world.count), \
                         patch("drive_mapping_loop.wait_terminal", side_effect=terminal):
-                    if outcome in ("expanded", "budget"):
+                    if outcome in ("expanded", "budget", "second"):
                         main()
                         self.assertEqual(len(navigation), 5)
                         for connection in navigation:
@@ -124,9 +126,10 @@ class MappingLoopTests(unittest.TestCase):
                         with self.assertRaises(RuntimeError):
                             main()
                         self.assertEqual(navigation, [])
-                explore.call.assert_called_once()
+                rounds = {"second": 2, "uncleared": 3}.get(outcome, 1)
+                self.assertEqual(explore.call.call_count, rounds)
                 self.assertEqual(explore.call.call_args.args[0]["timeout_s"], 120.)
-                explore.__exit__.assert_called_once()
+                self.assertEqual(explore.__exit__.call_count, rounds)
                 world.close.assert_called_once()
 
 

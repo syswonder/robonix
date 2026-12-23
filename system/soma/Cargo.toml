@@ -14,6 +14,7 @@ name = "robonix-soma"
 path = "src/main.rs"
 
 [dependencies]
+robonix-chronos-clock.workspace = true
 tokio.workspace = true
 tokio-stream = { version = "0.1", features = ["net"] }
 tonic.workspace = true
@@ -29,6 +30,7 @@ robonix-atlas = { path = "../atlas" }
 robonix-cli = { path = "../../tools/rbnx" }
 robonix-scribe.workspace = true
 thiserror.workspace = true
+uuid.workspace = true
 nix = { version = "0.31", features = ["signal", "process", "fs"] }
 
 [dev-dependencies]

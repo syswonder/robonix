@@ -1,7 +1,8 @@
 """VLM helpers — image description and question answering.
 
-Reuses Pilot's VLM config (VLM_BASE_URL / VLM_API_KEY / VLM_MODEL).
-Falls back to template-based summary when VLM is unavailable.
+Reuses the deployment model catalog when configured, else VLM_BASE_URL /
+VLM_API_KEY / VLM_MODEL. Falls back to a template-based summary when the
+model is unavailable.
 
 Image saving is handled by ``RememberPipeline`` — when ``image_base64``
 appears in ``kv``, the remember pipeline saves it to
@@ -15,13 +16,17 @@ import base64
 import logging
 import os
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import List, Optional
 
 from robonix_api.llm import (
+    CompletionRequest,
+    Image,
+    ModelSpec,
     Requirements,
     api_key_for,
+    complete,
     explicit_env_set,
-    resolve_from_env,
+    resolve_first_usable,
 )
 
 from ..storage.image_store import _DEFAULT_IMAGE_ROOT
@@ -34,7 +39,7 @@ log = logging.getLogger("scribe_mem")
 def _vlm_config() -> dict:
     """VLM endpoint; an explicit endpoint wins over the catalog."""
     if not explicit_env_set("VLM_BASE_URL"):
-        target = resolve_from_env(
+        target = resolve_first_usable(
             Requirements(features=("vision",), max_output_tokens=256)
         )
         if target is not None:
@@ -42,6 +47,7 @@ def _vlm_config() -> dict:
                 "base_url": target.base_url,
                 "api_key": api_key_for(target),
                 "model": target.model,
+                "protocol": target.protocol,
                 "requires_key": target.api_key_env is not None,
             }
     return {
@@ -51,6 +57,7 @@ def _vlm_config() -> dict:
                     or os.environ.get("OPENAI_API_KEY") or "").strip(),
         "model": (os.environ.get("VLM_MODEL")
                   or os.environ.get("OPENAI_MODEL") or "gpt-4.1").strip(),
+        "protocol": "openai-chat",
         "requires_key": True,
     }
 
@@ -87,53 +94,35 @@ async def _vlm_describe(
     if not cfg["base_url"] or (cfg["requires_key"] and not cfg["api_key"]):
         return None
 
-    import httpx
-    from robonix_api.llm import metrics
-
-    # Build image content part
     img_b64 = base64.b64encode(image_bytes).decode("ascii")
-    data_url = f"data:image/png;base64,{img_b64}"
-
     obj_labels = ", ".join(o.label for o in objects if o.label) or "unknown"
     prompt = _VLM_PROMPT.format(objects=obj_labels)
-
-    url = f"{cfg['base_url'].rstrip('/')}/chat/completions"
-    headers = {"Content-Type": "application/json"}
-    if cfg["api_key"]:
-        headers["Authorization"] = f"Bearer {cfg['api_key']}"
-    body: dict = {
-        "model": cfg["model"],
-        "messages": [{
-            "role": "user",
-            "content": [
-                {"type": "image_url", "image_url": {"url": data_url}},
-                {"type": "text", "text": prompt},
-            ],
-        }],
-        "max_tokens": 128,
-        "temperature": 0.0,
-    }
-
+    target = ModelSpec(
+        id="explicit",
+        provider="",
+        base_url=cfg["base_url"],
+        model=cfg["model"],
+        protocol=cfg["protocol"],
+    )
     try:
-        with metrics.Call("memory", "observe", cfg["base_url"], cfg["model"]) as call:
-            async with httpx.AsyncClient(timeout=30.0) as client:
-                r = await client.post(url, json=body, headers=headers)
-            call.finish(r)
-            if r.status_code >= 400:
-                log.warning("observe: VLM returned %d: %s", r.status_code, r.text[:200])
-                return None
-            data = r.json()
-    except Exception as e:
-        log.warning("observe: VLM call failed: %s: %s", type(e).__name__, e)
-        return None
-
-    try:
-        content = data["choices"][0]["message"]["content"]
-        result = content.strip().strip('"').strip("'")
+        completion = await complete(
+            target,
+            CompletionRequest(
+                prompt=prompt,
+                images=(Image(img_b64, "image/png"),),
+                temperature=0.0,
+                max_output_tokens=128,
+                timeout=30.0,
+            ),
+            consumer="memory",
+            operation="observe",
+            api_key=cfg["api_key"],
+        )
+        result = completion.text.strip().strip('"').strip("'")
         log.info("vlm_describe: %s", result[:200])
         return result
-    except (KeyError, IndexError, TypeError):
-        log.warning("observe: unexpected VLM response shape")
+    except Exception as e:  # noqa: BLE001
+        log.warning("observe: VLM call failed: %s: %s", type(e).__name__, e)
         return None
 
 
@@ -172,11 +161,8 @@ async def vlm_answer_question(
     if not cfg["base_url"] or (cfg["requires_key"] and not cfg["api_key"]):
         return None
 
-    import httpx
-    from robonix_api.llm import metrics
-
     # Load images from disk
-    content_parts: List[Dict[str, Any]] = []
+    images: list[Image] = []
     root = Path(image_root) if image_root else Path(_DEFAULT_IMAGE_ROOT).parent.parent
 
     for rel_path in image_paths[:3]:  # cap at 3 images to stay within context
@@ -189,11 +175,8 @@ async def vlm_answer_question(
             img_b64 = base64.b64encode(img_bytes).decode("ascii")
             # Detect format from extension: .jpg → jpeg, .png → png
             suffix = abs_path.suffix.lower()
-            mime = "jpeg" if suffix in (".jpg", ".jpeg") else "png"
-            content_parts.append({
-                "type": "image_url",
-                "image_url": {"url": f"data:image/{mime};base64,{img_b64}"},
-            })
+            mime = "image/jpeg" if suffix in (".jpg", ".jpeg") else "image/png"
+            images.append(Image(img_b64, mime))
         except Exception as e:
             log.warning("vlm_qa: failed to read image %s: %s", abs_path, e)
 
@@ -206,45 +189,36 @@ async def vlm_answer_question(
     text_prompt += f"\n\nUser question: {query}"
 
     # If no images, still try to answer from memory context alone
-    if not content_parts:
-        if not node_contexts:
-            log.debug("vlm_qa: no images and no context")
-            return None
-        # VLM text-only: answer from memory context
-        content_parts.append({"type": "text", "text": text_prompt})
-    else:
-        content_parts.append({"type": "text", "text": text_prompt})
-
-    url = cfg["base_url"].rstrip("/") + "/chat/completions"
-    headers = {"Content-Type": "application/json"}
-    if cfg["api_key"]:
-        headers["Authorization"] = f"Bearer {cfg['api_key']}"
-    body = {
-        "model": cfg["model"],
-        "messages": [{"role": "user", "content": content_parts}],
-        "max_tokens": 256,
-        "temperature": 0.0,
-    }
-
-    try:
-        with metrics.Call("memory", "answer", cfg["base_url"], cfg["model"]) as call:
-            async with httpx.AsyncClient(timeout=30.0) as client:
-                r = await client.post(url, json=body, headers=headers)
-            call.finish(r)
-            if r.status_code >= 400:
-                log.warning("vlm_qa: VLM returned %d: %s", r.status_code, r.text[:200])
-                return None
-            data = r.json()
-    except Exception as e:
-        log.warning("vlm_qa: VLM call failed: %s: %s", type(e).__name__, e)
+    if not images and not node_contexts:
+        log.debug("vlm_qa: no images and no context")
         return None
 
+    target = ModelSpec(
+        id="explicit",
+        provider="",
+        base_url=cfg["base_url"],
+        model=cfg["model"],
+        protocol=cfg["protocol"],
+    )
     try:
-        answer = data["choices"][0]["message"]["content"].strip()
+        completion = await complete(
+            target,
+            CompletionRequest(
+                prompt=text_prompt,
+                images=tuple(images),
+                temperature=0.0,
+                max_output_tokens=256,
+                timeout=30.0,
+            ),
+            consumer="memory",
+            operation="answer",
+            api_key=cfg["api_key"],
+        )
+        answer = completion.text.strip()
         log.info("vlm_qa: answer → %s", answer[:300])
         return answer
-    except (KeyError, IndexError, TypeError):
-        log.warning("vlm_qa: unexpected VLM response shape")
+    except Exception as e:
+        log.warning("vlm_qa: VLM call failed: %s: %s", type(e).__name__, e)
         return None
 
 

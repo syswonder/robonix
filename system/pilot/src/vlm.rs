@@ -28,7 +28,34 @@ use std::task::{Context as TaskContext, Poll};
 use std::time::Duration;
 use uuid::Uuid;
 
-const MAX_OPEN_RETRIES: usize = 3;
+const MAX_CONNECTION_RETRIES: usize = 3;
+
+/// Counts retries across opening the request and reading its response.
+pub(crate) struct ConnectionRetries<'a> {
+    /// Retries already scheduled for the current planning step.
+    pub used: usize,
+    /// Send only safe, client-facing messages to the active session.
+    pub report: &'a (dyn Fn(String) + Sync),
+}
+
+impl ConnectionRetries<'_> {
+    pub(crate) async fn wait(&mut self, reason: &str, delay: Option<Duration>) -> bool {
+        if self.used >= MAX_CONNECTION_RETRIES {
+            return false;
+        }
+        let delay = delay.unwrap_or_else(|| backoff(self.used));
+        self.used += 1;
+        let message = format!(
+            "{reason}. Retry {}/{MAX_CONNECTION_RETRIES} in {}s.",
+            self.used,
+            delay.as_secs()
+        );
+        robonix_scribe::warn!("[pilot/vlm] {message}");
+        (self.report)(message);
+        tokio::time::sleep(delay).await;
+        true
+    }
+}
 
 /// Compatibility fallback is only safe when a client-error response names an
 /// optional field that Pilot added. Unrelated 4xx responses must retain their
@@ -91,7 +118,7 @@ fn open_retry_delay(
     retry_after: Option<&str>,
     retry_index: usize,
 ) -> Option<Duration> {
-    if retry_index >= MAX_OPEN_RETRIES
+    if retry_index >= MAX_CONNECTION_RETRIES
         || !(status == reqwest::StatusCode::TOO_MANY_REQUESTS || status.is_server_error())
     {
         return None;
@@ -99,8 +126,22 @@ fn open_retry_delay(
     let server_seconds = retry_after
         .and_then(|value| value.trim().parse::<u64>().ok())
         .map(|seconds| seconds.clamp(1, 10));
-    let seconds = server_seconds.unwrap_or_else(|| 1_u64 << retry_index.min(3));
-    Some(Duration::from_secs(seconds))
+    Some(server_seconds.map_or_else(|| backoff(retry_index), Duration::from_secs))
+}
+
+fn backoff(retry_index: usize) -> Duration {
+    Duration::from_secs(1 << retry_index)
+}
+
+/// HTTP client for a link that can stall: a dead connection must fail early
+/// enough to retry on a new one before the request's own time limit.
+fn http_client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(10))
+        .http2_keep_alive_interval(Duration::from_secs(5))
+        .http2_keep_alive_timeout(Duration::from_secs(10))
+        .build()
+        .expect("build the VLM HTTP client")
 }
 
 /// One message in an OpenAI Chat Completions conversation.
@@ -261,6 +302,8 @@ pub enum VlmStreamItem {
     /// not surfaced to consumers yet — add a field here when the planner or
     /// downstream PilotEvent grows a use for it.
     Finish,
+    /// The connection ended without a finish marker, so the reply may be partial.
+    CutOff,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -596,7 +639,7 @@ fn response_format_for(shape: ReplyShape) -> Option<ResponseFormat> {
 impl VlmClient {
     pub fn new(cfg: &VlmConfig) -> Self {
         Self {
-            inner: reqwest::Client::new(),
+            inner: http_client(),
             api_base: cfg.upstream.trim_end_matches('/').to_string(),
             api_key: cfg.api_key.clone(),
             model: cfg.model.clone(),
@@ -694,9 +737,11 @@ impl VlmClient {
     ///   - `TextDelta` for every assistant content chunk
     ///   - `ToolCall` once per accumulated function call (after the upstream
     ///     finishes streaming all argument deltas)
-    ///   - one final `Finish`
+    ///   - one final Finish or CutOff
     ///
-    /// `open_timeout` bounds opening the stream, retries included.
+    /// `open_timeout` bounds each opening attempt.
+    /// Opening failures and interrupted replies share the same retry count.
+    #[allow(clippy::too_many_arguments)]
     pub async fn chat_stream(
         &self,
         messages: &[Message],
@@ -705,6 +750,7 @@ impl VlmClient {
         reply_shape: ReplyShape,
         operation: &str,
         open_timeout: Option<Duration>,
+        retries: &mut ConnectionRetries<'_>,
     ) -> Result<VlmStream> {
         let oai_messages = build_openai_messages(messages)?;
         let oai_tools = build_openai_tools(tools)?;
@@ -753,7 +799,6 @@ impl VlmClient {
         add_claude_cache_breakpoints(&self.model, &mut request_body);
 
         let url = format!("{}/chat/completions", self.api_base);
-        let mut retry_index = 0;
         // Optional fields go on the first rejection; the response format can
         // need a second step (see downgrade_response_format).
         let mut compatibility_fallbacks = 0_u8;
@@ -765,130 +810,144 @@ impl VlmClient {
             &self.model,
             true,
         );
-        let opened = async {
-            let opened = loop {
-                let mut request = self.inner.post(&url);
-                if !self.api_key.is_empty() {
-                    request = request.bearer_auth(&self.api_key);
-                }
-                let sent = request
-                    .header(reqwest::header::ACCEPT, "text/event-stream")
-                    .header(reqwest::header::CONTENT_TYPE, "application/json")
-                    .json(&request_body)
-                    .send()
-                    .await;
-                let response = match sent {
-                    Ok(response) => response,
-                    Err(error) => {
-                        call.finish(Status::TransportError, None);
+        let (response, http_status) = loop {
+            let mut request = self.inner.post(&url);
+            if !self.api_key.is_empty() {
+                request = request.bearer_auth(&self.api_key);
+            }
+            let send = request
+                .header(reqwest::header::ACCEPT, "text/event-stream")
+                .header(reqwest::header::CONTENT_TYPE, "application/json")
+                .json(&request_body)
+                .send();
+            let sent = match open_timeout {
+                Some(limit) => match tokio::time::timeout(limit, send).await {
+                    Ok(result) => result,
+                    Err(_) => {
+                        call.finish(Status::Timeout, None);
+                        if !retries
+                            .wait("The model did not respond in time", None)
+                            .await
+                        {
+                            bail!(
+                                "open VLM chat stream: no response within {:.1}s",
+                                limit.as_secs_f64()
+                            );
+                        }
+                        call.retry();
+                        continue;
+                    }
+                },
+                None => send.await,
+            };
+            let response = match sent {
+                Ok(response) => response,
+                Err(error) => {
+                    call.finish(Status::TransportError, None);
+                    let error = error.without_url();
+                    if error.is_builder()
+                        || !retries.wait("Could not connect to the model", None).await
+                    {
                         return Err(error).context("open VLM chat stream");
                     }
-                };
-                let status = response.status();
-                if status.is_success() {
-                    // Until the stream ends, dropping it means the caller gave up.
-                    call.finish(Status::Cancelled, Some(status.as_u16()));
-                    break (response, status.as_u16());
+                    call.retry();
+                    continue;
                 }
-                call.finish(Status::HttpError, Some(status.as_u16()));
-                let retry_after = response
-                    .headers()
-                    .get(reqwest::header::RETRY_AFTER)
-                    .and_then(|value| value.to_str().ok())
-                    .map(str::to_string);
-                let text = response.text().await.unwrap_or_default();
-                // Providers word a refused response_format in their own way
-                // (MiniMax: "Mismatch type string with value array"), so any 400 or
-                // 422 to a request carrying one steps it down; an unrelated error
-                // costs one more request and is reported as it was.
-                let format_refused = matches!(status.as_u16(), 400 | 422)
-                    && request_body.get("response_format").is_some();
-                if (format_refused || rejects_optional_request_fields(status, &text))
-                    && compatibility_fallbacks < 2
-                {
-                    // Drop an optional field only when the error names it: removing
-                    // the cache key with a refused format would forgo prompt
-                    // caching, and stream_options the usage report, on every
-                    // later request of the stream.
-                    let lowered = text.to_ascii_lowercase();
-                    let names_format =
-                        lowered.contains("response_format") || lowered.contains("json_schema");
-                    let downgraded = if format_refused || names_format {
-                        downgrade_response_format(&mut request_body)
-                    } else {
-                        None
-                    };
-                    let mut dropped: Vec<&str> = Vec::new();
-                    if let Some(body) = request_body.as_object_mut() {
-                        for (field, named) in [
-                            ("stream_options", "stream_options"),
-                            ("stream_options", "include_usage"),
-                            ("prompt_cache_key", "prompt_cache_key"),
-                            ("prompt_cache_options", "prompt_cache_options"),
-                            ("prompt_cache_options", "promptcacheoptions"),
-                        ] {
-                            if lowered.contains(named) && body.remove(field).is_some() {
-                                dropped.push(field);
-                            }
+            };
+            let status = response.status();
+            if status.is_success() {
+                // Until the stream ends, dropping it means the caller gave up.
+                call.finish(Status::Cancelled, Some(status.as_u16()));
+                break (response, status.as_u16());
+            }
+            call.finish(Status::HttpError, Some(status.as_u16()));
+            let retry_after = response
+                .headers()
+                .get(reqwest::header::RETRY_AFTER)
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_string);
+            // Only compatibility errors need a response body. A stalled
+            // error page must not delay rate limiting or authentication errors.
+            let text = if matches!(status.as_u16(), 400 | 422) && compatibility_fallbacks < 2 {
+                tokio::time::timeout(
+                    open_timeout.unwrap_or(Duration::from_secs(30)),
+                    response.text(),
+                )
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .unwrap_or_default()
+            } else {
+                String::new()
+            };
+            // MiniMax may reject the schema without naming response_format.
+            let format_refused = text
+                .to_ascii_lowercase()
+                .contains("mismatch type string with value array")
+                && request_body.get("response_format").is_some();
+            if format_refused || rejects_optional_request_fields(status, &text) {
+                // Drop an optional field only when the error names it: removing
+                // the cache key with a refused format would forgo prompt
+                // caching, and stream_options the usage report, on every
+                // later request of the stream.
+                let lowered = text.to_ascii_lowercase();
+                let names_format =
+                    lowered.contains("response_format") || lowered.contains("json_schema");
+                let downgraded = if format_refused || names_format {
+                    downgrade_response_format(&mut request_body)
+                } else {
+                    None
+                };
+                let mut dropped: Vec<&str> = Vec::new();
+                if let Some(body) = request_body.as_object_mut() {
+                    for (field, named) in [
+                        ("stream_options", "stream_options"),
+                        ("stream_options", "include_usage"),
+                        ("prompt_cache_key", "prompt_cache_key"),
+                        ("prompt_cache_options", "prompt_cache_options"),
+                        ("prompt_cache_options", "promptcacheoptions"),
+                    ] {
+                        if lowered.contains(named) && body.remove(field).is_some() {
+                            dropped.push(field);
                         }
                     }
-                    if dropped.is_empty() && downgraded.is_none() {
-                        bail!("open VLM chat stream: HTTP {status}: {text}");
-                    }
-                    // Name what changed rather than "retrying without them": a
-                    // downgrade is not a removal, and a run that later reads as
-                    // schema-guided needs this line to say it was not.
-                    if let Some(now) = downgraded {
-                        robonix_scribe::warn!(
-                            "[pilot/vlm] upstream rejected response_format with HTTP {status}; \
-                         response_format is now {now} for the rest of this stream. RTDL shape \
-                         is no longer schema-guided; admission still runs in Pilot. \
-                         Upstream said: {text}"
-                        );
-                    }
-                    if !dropped.is_empty() {
-                        robonix_scribe::warn!(
-                            "[pilot/vlm] upstream rejected optional request fields with HTTP {status}; \
-                         retrying without {}",
-                            dropped.join(", ")
-                        );
-                    }
-                    compatibility_fallbacks += 1;
-                    call.retry();
-                    continue;
                 }
-                if let Some(delay) = open_retry_delay(status, retry_after.as_deref(), retry_index) {
+                if dropped.is_empty() && downgraded.is_none() {
+                    return Err(anyhow::anyhow!("open VLM chat stream").context(status));
+                }
+                // Name what changed rather than "retrying without them": a
+                // downgrade is not a removal, and a run that later reads as
+                // schema-guided needs this line to say it was not.
+                if let Some(now) = downgraded {
                     robonix_scribe::warn!(
-                        "[pilot/vlm] open stream HTTP {status}; retry {}/{} in {:.1}s",
-                        retry_index + 1,
-                        MAX_OPEN_RETRIES,
-                        delay.as_secs_f64()
-                    );
-                    tokio::time::sleep(delay).await;
-                    retry_index += 1;
-                    call.retry();
-                    continue;
-                }
-                bail!("open VLM chat stream: HTTP {status}: {text}");
-            };
-            anyhow::Ok(opened)
-        };
-        let opened = match open_timeout {
-            Some(limit) => match tokio::time::timeout(limit, opened).await {
-                Ok(opened) => opened,
-                Err(_) => {
-                    // Keep a 429 seen before a long Retry-After wait.
-                    let last = call.http_status();
-                    call.finish(Status::Timeout, last);
-                    bail!(
-                        "open VLM chat stream: no response within {:.1}s",
-                        limit.as_secs_f64()
+                        "[pilot/vlm] upstream rejected response_format with HTTP {status}; \
+                         response_format is now {now} for the rest of this stream. RTDL shape \
+                         is no longer schema-guided; admission still runs in Pilot."
                     );
                 }
-            },
-            None => opened.await,
+                if !dropped.is_empty() {
+                    robonix_scribe::warn!(
+                        "[pilot/vlm] upstream rejected optional request fields with HTTP {status}; \
+                         retrying without {}",
+                        dropped.join(", ")
+                    );
+                }
+                compatibility_fallbacks += 1;
+                call.retry();
+                continue;
+            }
+            if let Some(delay) = open_retry_delay(status, retry_after.as_deref(), retries.used) {
+                retries
+                    .wait(
+                        &format!("The model service returned HTTP {status}"),
+                        Some(delay),
+                    )
+                    .await;
+                call.retry();
+                continue;
+            }
+            return Err(anyhow::anyhow!("open VLM chat stream").context(status));
         };
-        let (response, http_status) = opened?;
         let mut upstream = response.bytes_stream();
         let timed_out = Arc::new(AtomicBool::new(false));
         let abandoned = {
@@ -960,7 +1019,10 @@ impl VlmClient {
                     Err(e) => {
                         call.finish(Status::TransportError, Some(http_status));
                         let _ = tx
-                            .send(Err(anyhow::anyhow!("VLM stream chunk error: {e}")))
+                            .send(Err(anyhow::anyhow!(
+                                "VLM stream chunk error: {}",
+                                e.without_url()
+                            )))
                             .await;
                         return;
                     }
@@ -1011,7 +1073,12 @@ impl VlmClient {
                     return;
                 }
             }
-            let _ = tx.send(Ok(VlmStreamItem::Finish)).await;
+            let end = if complete {
+                VlmStreamItem::Finish
+            } else {
+                VlmStreamItem::CutOff
+            };
+            let _ = tx.send(Ok(end)).await;
         });
 
         Ok(VlmStream {
@@ -1045,8 +1112,8 @@ mod tests {
     }
 
     use super::{
-        AccumulatedToolCall, MAX_OPEN_RETRIES, ReplyShape, ResponseFormat, VlmStreamItem, VlmUsage,
-        context_window_from_metadata, context_window_match_from_model_list,
+        AccumulatedToolCall, MAX_CONNECTION_RETRIES, ReplyShape, ResponseFormat, VlmStreamItem,
+        VlmUsage, context_window_from_metadata, context_window_match_from_model_list,
         downgrade_response_format, open_retry_delay, parse_usage, process_stream_line,
         rejects_optional_request_fields, response_format_for,
     };
@@ -1133,7 +1200,7 @@ mod tests {
             open_retry_delay(
                 reqwest::StatusCode::TOO_MANY_REQUESTS,
                 None,
-                MAX_OPEN_RETRIES
+                MAX_CONNECTION_RETRIES
             ),
             None
         );
@@ -1391,6 +1458,10 @@ mod tests {
                 ReplyShape::Text,
                 "test",
                 None,
+                &mut super::ConnectionRetries {
+                    used: 0,
+                    report: &|_| {},
+                },
             )
             .await
             .unwrap();
@@ -1450,7 +1521,7 @@ mod tests {
         .await;
         assert_eq!(items.len(), 2);
         assert!(matches!(&items[0], Ok(VlmStreamItem::TextDelta(value)) if value == "中文")); // i18n-ok: multibyte UTF-8 test fixture
-        assert!(matches!(&items[1], Ok(VlmStreamItem::Finish)));
+        assert!(matches!(&items[1], Ok(VlmStreamItem::CutOff)));
     }
 
     /// Answer one request with a canned HTTP reply, holding the socket open
@@ -1515,6 +1586,10 @@ mod tests {
                 ReplyShape::Text,
                 operation,
                 open_timeout,
+                &mut super::ConnectionRetries {
+                    used: 0,
+                    report: &|_| {},
+                },
             )
             .await
     }
@@ -1570,7 +1645,8 @@ mod tests {
         let cut = "data: {\"choices\":[{\"delta\":{\"content\":\"h\"}}]}\n\n";
         let (base, server) = canned(chat_response("200 OK", cut), false).await;
         let stream = open(&base, dir, "cut", None).await.unwrap();
-        let _: Vec<_> = stream.collect().await;
+        let items: Vec<_> = stream.collect().await;
+        assert!(matches!(items.last(), Some(Ok(VlmStreamItem::CutOff))));
         server.await.unwrap();
         let [record] = records(dir, "cut", true).await.try_into().unwrap();
         assert_eq!(
@@ -1584,7 +1660,11 @@ mod tests {
             .await
             .err()
             .expect("a 400 must fail the request");
-        assert!(format!("{error:#}").contains("400"), "{error:#}");
+        assert_eq!(
+            error.downcast_ref::<reqwest::StatusCode>(),
+            Some(&reqwest::StatusCode::BAD_REQUEST)
+        );
+        assert!(!format!("{error:#}").contains("bad model"));
         server.await.unwrap();
         let [record] = records(dir, "rejected", false).await.try_into().unwrap();
         assert_eq!(
@@ -1640,7 +1720,32 @@ mod tests {
             (Some("ok"), Some(2))
         );
 
-        // No response headers at all: opening times out.
+        // The first connection closes before any response; the next one answers.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let reply = chat_response("200 OK", &complete);
+        let server = tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            drop(listener.accept().await.unwrap());
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            let mut buf = [0; 4096];
+            while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+                let count = socket.read(&mut buf).await.unwrap();
+                request.extend_from_slice(&buf[..count]);
+            }
+            socket.write_all(&reply).await.unwrap();
+        });
+        let stream = open(&base, dir, "reconnect", None).await.unwrap();
+        let _: Vec<_> = stream.collect().await;
+        server.await.unwrap();
+        let [record] = records(dir, "reconnect", true).await.try_into().unwrap();
+        assert_eq!(
+            (record["status"].as_str(), record["attempts"].as_u64()),
+            (Some("ok"), Some(2))
+        );
+
+        // A silent server must exhaust the same budget as connection failures.
         let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", silent.local_addr().unwrap());
         let error = open(&base, dir, "silent", Some(Duration::from_millis(200)))
@@ -1650,6 +1755,7 @@ mod tests {
         assert!(format!("{error:#}").contains("no response"), "{error:#}");
         let [record] = records(dir, "silent", false).await.try_into().unwrap();
         assert_eq!(record["status"], "timeout");
+        assert_eq!(record["attempts"], 4);
         drop(silent);
     }
 }
@@ -1693,8 +1799,7 @@ async fn process_stream_line(
         return Ok(Some(StreamEnd::Complete));
     }
 
-    let v: Value = serde_json::from_str(data)
-        .with_context(|| format!("deserialize VLM stream chunk: {data}"))?;
+    let v: Value = serde_json::from_str(data).context("deserialize VLM stream chunk")?;
     call.observe(&v);
     if let Some(usage) = parse_usage(&v)
         && tx.send(Ok(VlmStreamItem::Usage(usage))).await.is_err()

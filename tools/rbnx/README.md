@@ -65,6 +65,20 @@ Set `ROBONIX_KEYSTONE_PROVIDER_ID` across the deployment if Keystone registers u
 
 `rbnx tools` follows contract metadata and omits entries marked `llm_callable = false`; `rbnx contracts` still lists those contracts and marks them `pilot-hidden`, because they remain registered and callable by system consumers.
 
+### Packages in a repository subdirectory
+
+In `robonix_manifest.yaml`, set `pkgpath` on a `primitive`, `service` or `skill` entry to select a package inside a Git repository.
+
+```yaml
+service:
+  - name: mapping
+    url: https://github.com/syswonder/robonix
+    branch: dev
+    pkgpath: services/mapping
+```
+
+Entries with the same URL and branch share one clone. Omit `pkgpath` to use the repository root. The directory must stay inside the checkout and cannot contain `..` components. A `manifest` override is relative to the selected package. For a local package, set `path` directly and omit `pkgpath`.
+
 ### What a boot leaves behind
 
 When boot prepares an unbuilt system package, it uses the deployment's `manifest:` selector, including Jetson Native and Docker variants.

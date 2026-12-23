@@ -51,6 +51,79 @@ pub fn deploy_repo_dir_name(url: &str) -> String {
         .to_string()
 }
 
+/// Where a deployment finds a primitive, service or skill.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct DeploySource {
+    /// Local package directory relative to the deployment.
+    pub path: Option<PathBuf>,
+    /// Git repository shared by all entries with this URL.
+    pub url: Option<String>,
+    /// Git ref requested at clone time.
+    pub branch: Option<String>,
+    /// Package directory relative to the repository root.
+    pub pkgpath: Option<String>,
+}
+
+impl DeploySource {
+    /// Entries without a package location are skipped by build and clean.
+    pub fn is_unspecified(&self) -> bool {
+        self.path.is_none() && self.url.is_none() && self.pkgpath.is_none()
+    }
+
+    /// Resolve before fetching for validation and again after cloning to check symlinks.
+    pub fn package_dir(&self, manifest_dir: &Path, cache_root: &Path) -> Result<PathBuf> {
+        let url = match (&self.path, &self.url) {
+            (Some(path), None) => {
+                anyhow::ensure!(
+                    self.pkgpath.is_none(),
+                    "`pkgpath` requires `url` and cannot accompany `path`"
+                );
+                return Ok(manifest_dir.join(path));
+            }
+            (None, Some(url)) => url,
+            (Some(_), Some(_)) => {
+                anyhow::bail!("package entry has both `path` and `url`; pick one")
+            }
+            (None, None) => anyhow::bail!("package entry has neither `path` nor `url`"),
+        };
+        let repo = deploy_repo_dir_name(url);
+        anyhow::ensure!(
+            repo != "." && repo != "..",
+            "invalid repository directory {repo:?}"
+        );
+        let root = cache_root.join(repo);
+        let Some(relative) = &self.pkgpath else {
+            return Ok(root);
+        };
+        let path = Path::new(relative);
+        anyhow::ensure!(
+            !relative.is_empty()
+                && path.components().all(|part| matches!(
+                    part,
+                    std::path::Component::Normal(_) | std::path::Component::CurDir
+                )),
+            "invalid `pkgpath` {relative:?}: expected a relative directory without `..`"
+        );
+        anyhow::ensure!(
+            !root.is_symlink(),
+            "checkout {} cannot be a symlink with `pkgpath`",
+            root.display()
+        );
+        let package = root.join(path);
+        if root.try_exists()? {
+            let resolved = package
+                .canonicalize()
+                .with_context(|| format!("resolve `pkgpath` {relative:?} in {}", root.display()))?;
+            anyhow::ensure!(
+                resolved.starts_with(root.canonicalize()?) && resolved.is_dir(),
+                "`pkgpath` {relative:?} must select a directory inside {}",
+                root.display()
+            );
+        }
+        Ok(package)
+    }
+}
+
 /// Entries with the same cache directory share its clone, so they must name the
 /// same repository and branch.
 pub fn ensure_one_source_per_clone<'a>(
@@ -1187,6 +1260,43 @@ mod tests {
         ] {
             assert!(parse_skill_file(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn pkgpath_stays_inside_the_checkout() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let cache = tmp.path().join("cache");
+        let root = cache.join("robot");
+        let mut source = DeploySource {
+            url: Some("https://example.com/robot.git".into()),
+            ..Default::default()
+        };
+        assert_eq!(source.package_dir(tmp.path(), &cache)?, root);
+        for path in ["", "/tmp", "../outside", "a/../b"] {
+            source.pkgpath = Some(path.into());
+            assert!(source.package_dir(tmp.path(), &cache).is_err());
+        }
+        std::fs::create_dir_all(&root)?;
+        source.pkgpath = Some("outside".into());
+        assert!(source.package_dir(tmp.path(), &cache).is_err());
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(tmp.path(), root.join("outside"))?;
+            assert!(source.package_dir(tmp.path(), &cache).is_err());
+            std::os::unix::fs::symlink(tmp.path(), cache.join("link"))?;
+            source.url = Some("https://example.com/link".into());
+            source.pkgpath = Some("cache".into());
+            assert!(source.package_dir(tmp.path(), &cache).is_err());
+        }
+        source.url = None;
+        source.path = Some("local".into());
+        assert!(source.package_dir(tmp.path(), &cache).is_err());
+        source.pkgpath = None;
+        assert_eq!(
+            source.package_dir(tmp.path(), &cache)?,
+            tmp.path().join("local")
+        );
+        Ok(())
     }
 
     #[test]

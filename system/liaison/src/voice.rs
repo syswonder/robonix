@@ -569,7 +569,7 @@ async fn run_session(
                             spoke_any = true;
                             let t_tts = std::time::Instant::now();
                             let say_chars = s.chars().count();
-                            if let Err(e) = start_narration(
+                            if let Err(error) = start_narration(
                                 &atlas,
                                 &req.tts_node_id,
                                 &req.speaker_node_id,
@@ -580,13 +580,7 @@ async fn run_session(
                             )
                             .await
                             {
-                                let _ = tx
-                                    .send(Ok(event_status(
-                                        KIND_TTS_DONE,
-                                        &session_id,
-                                        &format!("tts skipped: {e:#}"),
-                                    )?))
-                                    .await;
+                                let _ = tx.send(Ok(tts_skipped(&session_id, &error)?)).await;
                             }
                             info!(
                                 "[profile] tts+play +{} ms ({} chars spoken)",
@@ -596,7 +590,8 @@ async fn run_session(
                         }
                     }
                     Err(e) => {
-                        anyhow::bail!("Pilot stream error: {e}");
+                        let status = super::preserve_pilot_status(&e, tonic::Code::Internal);
+                        anyhow::bail!("Pilot stream error: {}", status.message());
                     }
                 }
             }
@@ -623,7 +618,7 @@ async fn run_session(
     };
     if req.tts_enabled
         && !tail.trim().is_empty()
-        && let Err(e) = start_narration(
+        && let Err(error) = start_narration(
             &atlas,
             &req.tts_node_id,
             &req.speaker_node_id,
@@ -634,13 +629,7 @@ async fn run_session(
         )
         .await
     {
-        let _ = tx
-            .send(Ok(event_status(
-                KIND_TTS_DONE,
-                &session_id,
-                &format!("tts skipped: {e:#}"),
-            )?))
-            .await;
+        let _ = tx.send(Ok(tts_skipped(&session_id, &error)?)).await;
     }
 
     Ok(())
@@ -1093,6 +1082,16 @@ async fn identify_user(
 }
 
 // ── TTS playback ─────────────────────────────────────────────────────────────
+
+/// Report a failed TTS narration while preserving its gRPC status code.
+fn tts_skipped(session_id: &str, error: &anyhow::Error) -> Result<VoiceEvent, Status> {
+    let code = error
+        .downcast_ref::<Status>()
+        .map(Status::code)
+        .unwrap_or(tonic::Code::Internal);
+    warn!("[liaison/voice] speech synthesis or playback failed ({code:?})");
+    event_status(KIND_TTS_DONE, session_id, "tts skipped")
+}
 
 /// Start one speech run through the speech service's playback broker.
 ///

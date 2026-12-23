@@ -130,6 +130,8 @@ jobs:
           python -m pip install "$RUNNER_TEMP"/chronos-wheels/*.whl
       - name: Test Python bindings
         run: python -m unittest discover -s system/chronos/clock/tests -p test_python.py
+      - name: Test Soma runtime reader with the installed clock binding
+        run: python -m unittest discover -s system/soma/tests -p test_runtime_ros.py
       - name: Test ROS reference reader and subscriber
         run: |
           python -m pip install ./pylib/robonix-api

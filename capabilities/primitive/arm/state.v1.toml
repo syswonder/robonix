@@ -1,0 +1,9 @@
+[contract]
+id = "robonix/primitive/arm/state"
+version = "1"
+kind = "primitive"
+idl = "arm/msg/ArmState.msg"
+description = "Stream measured arm state with drive, control and fault status."
+
+[mode]
+type = "topic_out"

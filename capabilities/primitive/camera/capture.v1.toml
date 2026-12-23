@@ -1,0 +1,9 @@
+[contract]
+id = "robonix/primitive/camera/capture"
+version = "1"
+kind = "primitive"
+idl = "camera/srv/Capture.srv"
+description = "Acquire a calibrated color image with optional registered depth from the same capture."
+
+[mode]
+type = "rpc"

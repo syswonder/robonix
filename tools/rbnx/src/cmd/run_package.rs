@@ -292,6 +292,47 @@ pub(super) fn git_clone_with_retry(
     anyhow::bail!("git clone {url} exited with {last_code:?} after {ATTEMPTS} attempts")
 }
 
+/// Validate every package before cloning each missing repository once.
+pub(super) fn fetch_deploy_sources<'a>(
+    sources: impl Iterator<Item = &'a manifest::DeploySource> + Clone,
+    manifest_dir: &Path,
+    cache_root: &Path,
+    inline: bool,
+) -> Result<usize> {
+    manifest::ensure_one_source_per_clone(
+        sources
+            .clone()
+            .filter_map(|s| Some((s.url.as_deref()?, s.branch.as_deref()))),
+    )?;
+    let mut clones = std::collections::BTreeMap::new();
+    for source in sources {
+        source.package_dir(manifest_dir, cache_root)?;
+        if let Some(url) = &source.url {
+            let dest = cache_root.join(manifest::deploy_repo_dir_name(url));
+            if !dest.exists() {
+                clones
+                    .entry(dest)
+                    .or_insert((url, source.branch.as_deref()));
+            }
+        }
+    }
+    if clones.is_empty() {
+        return Ok(0);
+    }
+    if inline {
+        output::warning(
+            "Missing cached repositories. Run `rbnx build` before `rbnx boot`. Cloning inline.",
+        );
+    }
+    output::step("fetch", &format!("{} Git clone(s)", clones.len()));
+    std::fs::create_dir_all(cache_root)?;
+    for (dest, &(url, branch)) in &clones {
+        output::sub_step(&format!("git clone -> {}", dest.display()));
+        git_clone_with_retry(url, branch, dest)?;
+    }
+    Ok(clones.len())
+}
+
 fn build_deploy_manifest(
     manifest_path: &Path,
     config: &Config,
@@ -320,15 +361,15 @@ fn build_deploy_manifest(
         super::check_remotes::report_outdated(manifest_path);
     }
 
-    // Collect (section, name, pkg_dir, url_to_clone) for every entry.
+    /// Package to build once its repository is available.
     struct Resolved {
+        /// Deployment section for the build summary.
         section: &'static str,
+        /// Instance name for diagnostics.
         name: String,
-        pkg_dir: PathBuf,
-        url_to_clone: Option<(String, Option<String>)>, // (url, branch)
-        // Deploy `manifest:` override — selects a per-target package
-        // manifest variant (e.g. package_manifest.jetson-native.yaml) so
-        // the right build path runs. None = default package_manifest.yaml.
+        /// Location of the package and optional Git ref.
+        source: manifest::DeploySource,
+        /// Target-specific manifest relative to the package.
         manifest_override: Option<String>,
     }
     let mut entries: Vec<Resolved> = Vec::new();
@@ -342,39 +383,22 @@ fn build_deploy_manifest(
                 .and_then(|v| v.as_str())
                 .unwrap_or("(unnamed)")
                 .to_string();
-            let local_path = entry.get("path").and_then(|v| v.as_str());
-            let url = entry.get("url").and_then(|v| v.as_str());
-            let branch = entry
-                .get("branch")
-                .and_then(|v| v.as_str())
-                .map(String::from);
-            let manifest_override = entry
-                .get("manifest")
-                .and_then(|v| v.as_str())
-                .map(String::from);
-            match (local_path, url) {
-                (Some(p), _) => entries.push(Resolved {
-                    section,
-                    name,
-                    pkg_dir: manifest_dir.join(p),
-                    url_to_clone: None,
-                    manifest_override,
-                }),
-                (None, Some(u)) => entries.push(Resolved {
-                    section,
-                    name: name.clone(),
-                    // Cache dir = git repo name (one clone per repo), not the
-                    // per-instance provider id. See deploy::repo_dir_name.
-                    pkg_dir: cache_root.join(super::deploy::repo_dir_name(u)),
-                    url_to_clone: Some((u.to_string(), branch)),
-                    manifest_override,
-                }),
-                (None, None) => {
-                    output::warning(&format!(
-                        "skipping {section}/{name}: entry has neither `path` nor `url`"
-                    ));
-                }
+            let source: manifest::DeploySource = serde_yaml::from_value(entry.clone())?;
+            if source.is_unspecified() {
+                output::warning(&format!(
+                    "skipping {section}/{name}: entry has neither `path` nor `url`"
+                ));
+                continue;
             }
+            entries.push(Resolved {
+                section,
+                name,
+                source,
+                manifest_override: entry
+                    .get("manifest")
+                    .and_then(Value::as_str)
+                    .map(String::from),
+            });
         }
     }
     // `system:` non-builtin entries are real packages too (memory / scene
@@ -411,35 +435,21 @@ fn build_deploy_manifest(
             entries.push(Resolved {
                 section: "system",
                 name: key_str.to_string(),
-                pkg_dir,
-                url_to_clone: None,
+                source: manifest::DeploySource {
+                    path: Some(pkg_dir),
+                    ..Default::default()
+                },
                 manifest_override,
             });
         }
     }
 
-    manifest::ensure_one_source_per_clone(entries.iter().filter_map(|e| {
-        let (url, branch) = e.url_to_clone.as_ref()?;
-        Some((url.as_str(), branch.as_deref()))
-    }))?;
-
-    // Phase 1: fetch. git clone url-remote pkgs into cache.
-    let to_clone: Vec<&Resolved> = entries
-        .iter()
-        .filter(|e| e.url_to_clone.is_some() && !e.pkg_dir.exists())
-        .collect();
-    if !to_clone.is_empty() {
-        output::step("fetch", &format!("{} package(s)", to_clone.len()));
-        std::fs::create_dir_all(&cache_root)?;
-        for r in &to_clone {
-            if r.pkg_dir.exists() {
-                continue; // an earlier entry uses the same repository
-            }
-            let (url, branch) = r.url_to_clone.as_ref().unwrap();
-            output::sub_step(&format!("git clone {url} -> {}", r.pkg_dir.display()));
-            git_clone_with_retry(url, branch.as_deref(), &r.pkg_dir)?;
-        }
-    }
+    let fetched = fetch_deploy_sources(
+        entries.iter().map(|e| &e.source),
+        &manifest_dir,
+        &cache_root,
+        false,
+    )?;
 
     // Phase 2: build. Run build.sh for each resolved pkg.
     struct Row {
@@ -471,19 +481,20 @@ fn build_deploy_manifest(
     }
 
     for r in &entries {
+        let pkg_dir = r.source.package_dir(&manifest_dir, &cache_root)?;
         // A missing `manifest:` file is an error, reported by the build below.
-        if r.manifest_override.is_none()
-            && let Err(error) = manifest::detect_manifest_path(&r.pkg_dir, None)
+        if r.source.pkgpath.is_none()
+            && r.manifest_override.is_none()
+            && let Err(error) = manifest::detect_manifest_path(&pkg_dir, None)
         {
             let reason = error.to_string();
             output::warning(&format!("skipping {}/{}: {}", r.section, r.name, reason));
             skipped.push((r.section, r.name.clone(), reason));
             continue;
         }
-        let canon = r
-            .pkg_dir
+        let canon = pkg_dir
             .canonicalize()
-            .with_context(|| format!("canonicalize {}", r.pkg_dir.display()))?;
+            .with_context(|| format!("canonicalize {}", pkg_dir.display()))?;
         output::step(r.section, &r.name);
         let (pkg_name, version) = read_pkg_meta(&canon, r.manifest_override.as_deref());
         let location = rel_to(&manifest_dir, &canon);
@@ -494,7 +505,11 @@ fn build_deploy_manifest(
                 pkg_name,
                 version,
                 location,
-                source: r.url_to_clone.clone(),
+                source: r
+                    .source
+                    .url
+                    .clone()
+                    .map(|url| (url, r.source.branch.clone())),
             }),
             Err(e) => failed.push((r.section, r.name.clone(), e)),
         }
@@ -574,7 +589,7 @@ fn build_deploy_manifest(
     println!(
         "  Built: {}   Fetched: {}   Skipped: {}   Failed: {}   Total: {}",
         built.len(),
-        to_clone.len(),
+        fetched,
         skipped.len(),
         failed.len(),
         entries.len()

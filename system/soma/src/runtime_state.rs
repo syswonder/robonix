@@ -4,7 +4,6 @@ use robonix_scribe::warn;
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::sync::RwLock;
 
 pub const FRESHNESS_SECS: f64 = 2.0;
@@ -32,17 +31,18 @@ pub enum FieldReading<T> {
 pub struct RuntimeStateStore {
     /// Latest per-provider samples and reader warnings protected by a read-write lock.
     inner: Arc<RwLock<RuntimeState>>,
+    simulated_reference: bool,
 }
 
 /// Mutable runtime sample tables indexed by capability `provider_id`.
 #[derive(Clone, Debug, Default)]
 struct RuntimeState {
     /// Latest `robonix/primitive/arm/joint_states` sample per arm provider.
-    arms: BTreeMap<String, JointSample>,
+    arms: BTreeMap<String, (JointSample, (i64, u64))>,
     /// Latest `robonix/primitive/gripper/state` sample per gripper provider.
-    grippers: BTreeMap<String, GripperSample>,
+    grippers: BTreeMap<String, (GripperSample, (i64, u64))>,
     /// Latest `robonix/primitive/chassis/odom` sample per chassis provider.
-    chassis: BTreeMap<String, OdomSample>,
+    chassis: BTreeMap<String, (OdomSample, (i64, u64))>,
     /// Bounded diagnostic warnings emitted by `soma_runtime_ros.py`.
     warnings: Vec<String>,
 }
@@ -154,7 +154,7 @@ pub struct GripperSnapshot {
     pub motion_state: FieldReading<u8>,
     /// Whether the sample arrived within `FRESHNESS_SECS`.
     pub fresh: bool,
-    /// Elapsed seconds since the provider acquired the sample (`stamp`), or since Soma received it when `stamp` is unset.
+    /// Elapsed seconds since acquisition on Linux when stamped, or since receipt.
     pub age_sec: f64,
 }
 
@@ -176,7 +176,14 @@ impl RuntimeStateStore {
         Self::default()
     }
 
-    pub async fn apply_line(&self, line: &str) -> Result<(), serde_json::Error> {
+    pub fn with_simulated_reference() -> Self {
+        Self {
+            simulated_reference: true,
+            ..Self::default()
+        }
+    }
+
+    pub async fn apply_line(&self, line: &str) -> anyhow::Result<()> {
         let event: MonitorEvent = serde_json::from_str(line)?;
         let mut state = self.inner.write().await;
         match event {
@@ -184,13 +191,22 @@ impl RuntimeStateStore {
                 let _ = subscriptions;
             }
             MonitorEvent::JointState(sample) => {
-                state.arms.insert(sample.provider_id.clone(), sample);
+                let receipt = reference_receipt()?;
+                state
+                    .arms
+                    .insert(sample.provider_id.clone(), (sample, receipt));
             }
             MonitorEvent::GripperState(sample) => {
-                state.grippers.insert(sample.provider_id.clone(), sample);
+                let receipt = reference_receipt()?;
+                state
+                    .grippers
+                    .insert(sample.provider_id.clone(), (sample, receipt));
             }
             MonitorEvent::Odom(sample) => {
-                state.chassis.insert(sample.provider_id.clone(), sample);
+                let receipt = reference_receipt()?;
+                state
+                    .chassis
+                    .insert(sample.provider_id.clone(), (sample, receipt));
             }
             MonitorEvent::Warning { message } => {
                 if !state.warnings.contains(&message) {
@@ -203,29 +219,47 @@ impl RuntimeStateStore {
         Ok(())
     }
 
-    pub async fn snapshot(&self) -> RuntimeSnapshot {
-        let now = now_unix();
-        let state = self.inner.read().await;
+    pub async fn snapshot(&self) -> anyhow::Result<RuntimeSnapshot> {
+        let mut state = self.inner.write().await;
+        let now = now_unix()?;
+        let (reference, generation) = reference_receipt()?;
+        state.arms.retain(|_, (_, receipt)| receipt.1 == generation);
+        state
+            .grippers
+            .retain(|_, (_, receipt)| receipt.1 == generation);
+        state
+            .chassis
+            .retain(|_, (_, receipt)| receipt.1 == generation);
+        let age = |received: i64, wall_stamp: f64| {
+            if self.simulated_reference {
+                age_seconds(reference, received)
+            } else {
+                Ok((now - wall_stamp).max(0.0))
+            }
+        };
         let mut warnings = state.warnings.clone();
         let arms: Vec<ArmSnapshot> = state
             .arms
             .values()
-            .map(|sample| {
-                let age_sec = (now - sample.received_at_unix).max(0.0);
-                ArmSnapshot {
+            .map(|(sample, receipt)| {
+                let age_sec = age(receipt.0, sample.received_at_unix)?;
+                Ok(ArmSnapshot {
                     provider_id: sample.provider_id.clone(),
                     names: sample.names.clone(),
                     positions: sample.positions.clone(),
                     fresh: age_sec <= FRESHNESS_SECS,
                     age_sec,
-                }
+                })
             })
-            .collect();
+            .collect::<anyhow::Result<_>>()?;
         let grippers: Vec<GripperSnapshot> = state
             .grippers
             .values()
-            .map(|sample| {
-                let age_sec = (now - sample.stamp_unix.unwrap_or(sample.received_at_unix)).max(0.0);
+            .map(|(sample, receipt)| {
+                let age_sec = age(
+                    receipt.0,
+                    sample.stamp_unix.unwrap_or(sample.received_at_unix),
+                )?;
                 let opening_width_m = match (sample.opening_width_valid, sample.opening_width_m) {
                     (false, _) => FieldReading::Unavailable,
                     (true, Some(w)) if w >= 0.0 => FieldReading::Valid(w),
@@ -243,33 +277,33 @@ impl RuntimeStateStore {
                     MOTION_MOVING | MOTION_STOPPED => FieldReading::Valid(sample.motion_state),
                     _ => FieldReading::Invalid,
                 };
-                GripperSnapshot {
+                Ok(GripperSnapshot {
                     provider_id: sample.provider_id.clone(),
                     opening_width_m,
                     grasp_state,
                     motion_state,
                     fresh: age_sec <= FRESHNESS_SECS,
                     age_sec,
-                }
+                })
             })
-            .collect();
+            .collect::<anyhow::Result<_>>()?;
         let chassis: Vec<ChassisSnapshot> = state
             .chassis
             .values()
             .cloned()
-            .map(|sample| {
-                let age_sec = (now - sample.received_at_unix).max(0.0);
+            .map(|(sample, receipt)| {
+                let age_sec = age(receipt.0, sample.received_at_unix)?;
                 let fresh = age_sec <= FRESHNESS_SECS;
                 let linear_speed = sample.linear.iter().map(|v| v * v).sum::<f64>().sqrt();
                 let angular_speed = sample.angular.iter().map(|v| v * v).sum::<f64>().sqrt();
-                ChassisSnapshot {
+                Ok(ChassisSnapshot {
                     moving: fresh && (linear_speed > 0.02 || angular_speed > 0.03),
                     sample,
                     fresh,
                     age_sec,
-                }
+                })
             })
-            .collect();
+            .collect::<anyhow::Result<_>>()?;
         if arms.is_empty() {
             warnings.push("no arm joint-state sample is available".into());
         }
@@ -279,38 +313,137 @@ impl RuntimeStateStore {
         if chassis.is_empty() {
             warnings.push("no chassis odometry sample is available".into());
         }
-        RuntimeSnapshot {
+        Ok(RuntimeSnapshot {
             observed_at_unix: now,
             arms,
             grippers,
             chassis,
             warnings,
-        }
+        })
     }
 }
 
-fn now_unix() -> f64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs_f64()
+fn now_unix() -> std::io::Result<f64> {
+    Ok(robonix_chronos_clock::wall_timestamp_ns()? as f64 / 1_000_000_000.0)
+}
+
+fn reference_receipt() -> anyhow::Result<(i64, u64)> {
+    let reference = robonix_chronos_clock::reference_time()?;
+    anyhow::ensure!(
+        reference.available && reference.timestamp_ns >= 0,
+        "Chronos reference unavailable: {}",
+        reference.reason
+    );
+    Ok((reference.timestamp_ns, reference.generation))
+}
+
+fn age_seconds(now: i64, received: i64) -> anyhow::Result<f64> {
+    let elapsed = now
+        .checked_sub(received)
+        .filter(|elapsed| *elapsed >= 0)
+        .ok_or_else(|| {
+            anyhow::anyhow!("Chronos reference time regressed without a generation change")
+        })?;
+    Ok(elapsed as f64 / 1_000_000_000.0)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    #[cfg(target_os = "linux")]
+    use crate::clock_faults;
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn reference_read_failures_preserve_runtime_samples() {
+        clock_faults::run_case(
+            "runtime_state::tests::reference_read_failures_preserve_runtime_samples",
+            || {
+                tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
+                    let store = RuntimeStateStore::new();
+                    let line = r#"{"kind":"odom","provider_id":"chassis","received_at_unix":1,"linear":[1,0,0]}"#;
+                    store.apply_line(line).await.unwrap();
+                    let receipt = store.inner.read().await.chassis["chassis"].1;
+                    for mode in [1, 2, 4, 16] {
+                        clock_faults::mode(mode);
+                        assert!(store.apply_line(line).await.is_err());
+                        assert_eq!(store.inner.read().await.chassis["chassis"].1, receipt);
+                    }
+                    clock_faults::mode(0);
+                    store.apply_line(line).await.unwrap();
+                    let snapshot = store.snapshot().await.unwrap();
+                    assert!(!snapshot.chassis[0].fresh && !snapshot.chassis[0].moving);
+                });
+            },
+        );
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn reference_time_controls_freshness_and_reset_discards_samples() {
+        clock_faults::run_case(
+            "runtime_state::tests::reference_time_controls_freshness_and_reset_discards_samples",
+            || {
+                use robonix_chronos_clock::{
+                    ReferenceConfig, ReferenceSourceKind, VirtualReferenceTime,
+                    configure_reference, update_reference_time,
+                };
+                configure_reference(ReferenceConfig {
+                    kind: ReferenceSourceKind::RosTime,
+                    ..Default::default()
+                })
+                .unwrap();
+                let publish = |timestamp_ns, generation| {
+                    update_reference_time(VirtualReferenceTime {
+                        timestamp_ns,
+                        generation,
+                        generation_changed: false,
+                        uncertainty_ns: 1,
+                        available: true,
+                        verified: false,
+                        reason: "ROS time".into(),
+                    })
+                    .unwrap()
+                };
+                tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
+                    let store = RuntimeStateStore::with_simulated_reference();
+                    let odom = r#"{"kind":"odom","provider_id":"chassis","received_at_unix":1,"linear":[1,0,0]}"#;
+                    assert!(store.apply_line(odom).await.is_err());
+                    publish(0, 10);
+                    store.apply_line(odom).await.unwrap();
+                    store.apply_line(r#"{"kind":"joint_state","provider_id":"piper_ctl","received_at_unix":1,"names":["gripper"],"positions":[0.03]}"#).await.unwrap();
+                        store.apply_line(r#"{"kind":"gripper_state","provider_id":"gripper","received_at_unix":1,"stamp_unix":0.5,"opening_width_valid":true,"opening_width_m":0.024,"grasp_state":2,"motion_state":2}"#).await.unwrap();
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                    assert_eq!(store.snapshot().await.unwrap().chassis[0].age_sec, 0.0);
+                    publish(1_000_000_000, 10);
+                    assert!(store.snapshot().await.unwrap().chassis[0].fresh);
+                    publish(2_000_000_001, 10);
+                    let expired = store.snapshot().await.unwrap();
+                    assert!(!expired.chassis[0].fresh && !expired.chassis[0].moving);
+                    assert!(!expired.arms[0].fresh);
+                        assert!(!expired.grippers[0].fresh);
+                    publish(0, 11);
+                    let reset = store.snapshot().await.unwrap();
+                    assert!(reset.chassis.is_empty() && reset.arms.is_empty() && reset.grippers.is_empty());
+                    store.apply_line(odom).await.unwrap();
+                    assert!(store.snapshot().await.unwrap().chassis[0].fresh);
+                });
+            },
+        );
+    }
+
     #[tokio::test]
     async fn decodes_valid_gripper_state_observation() {
         let store = RuntimeStateStore::new();
-        let now = now_unix();
+        let now = now_unix().unwrap();
         store
             .apply_line(&format!(
                 r#"{{"kind":"gripper_state","provider_id":"jodell_gripper","received_at_unix":{now},"opening_width_valid":true,"opening_width_m":0.024,"grasp_state":2,"motion_state":2}}"#
             ))
             .await
             .unwrap();
-        let snapshot = store.snapshot().await;
+        let snapshot = store.snapshot().await.unwrap();
         assert_eq!(snapshot.grippers.len(), 1);
         let gripper = &snapshot.grippers[0];
         assert!(gripper.fresh);
@@ -322,7 +455,7 @@ mod tests {
     #[tokio::test]
     async fn separates_unavailable_and_out_of_contract_gripper_fields() {
         let store = RuntimeStateStore::new();
-        let now = now_unix();
+        let now = now_unix().unwrap();
         store
             .apply_line(&format!(
                 r#"{{"kind":"gripper_state","provider_id":"a","received_at_unix":{now},"opening_width_valid":false,"opening_width_m":null,"grasp_state":0,"motion_state":0}}"#
@@ -335,7 +468,7 @@ mod tests {
             ))
             .await
             .unwrap();
-        let snapshot = store.snapshot().await;
+        let snapshot = store.snapshot().await.unwrap();
         assert_eq!(
             snapshot.grippers[0].opening_width_m,
             FieldReading::Unavailable
@@ -350,7 +483,7 @@ mod tests {
     #[tokio::test]
     async fn stale_samples_are_marked_not_fresh() {
         let store = RuntimeStateStore::new();
-        let stale = now_unix() - 10.0;
+        let stale = now_unix().unwrap() - 10.0;
         store
             .apply_line(&format!(
                 r#"{{"kind":"odom","provider_id":"base","received_at_unix":{stale},"linear":[0.5,0.0,0.0],"angular":[0.0,0.0,0.0]}}"#
@@ -363,7 +496,7 @@ mod tests {
             ))
             .await
             .unwrap();
-        let snapshot = store.snapshot().await;
+        let snapshot = store.snapshot().await.unwrap();
         assert!(!snapshot.chassis[0].fresh);
         assert!(!snapshot.chassis[0].moving);
         assert!(!snapshot.grippers[0].fresh);
@@ -372,20 +505,20 @@ mod tests {
     #[tokio::test]
     async fn chassis_velocity_drives_motion_state() {
         let store = RuntimeStateStore::new();
-        let now = now_unix();
+        let now = now_unix().unwrap();
         store
             .apply_line(&format!(
                 r#"{{"kind":"odom","provider_id":"ranger_chassis","received_at_unix":{now},"linear":[0.2,0.0,0.0],"angular":[0.0,0.0,0.0]}}"#
             ))
             .await
             .unwrap();
-        assert!(store.snapshot().await.chassis[0].moving);
+        assert!(store.snapshot().await.unwrap().chassis[0].moving);
     }
 
     #[tokio::test]
     async fn gripper_age_follows_acquisition_stamp() {
         let store = RuntimeStateStore::new();
-        let now = now_unix();
+        let now = now_unix().unwrap();
         let stamp = now - 30.0;
         store
             .apply_line(&format!(
@@ -393,7 +526,7 @@ mod tests {
             ))
             .await
             .unwrap();
-        let snapshot = store.snapshot().await;
+        let snapshot = store.snapshot().await.unwrap();
         assert!(!snapshot.grippers[0].fresh);
         assert!(snapshot.grippers[0].age_sec >= 30.0);
     }
@@ -401,13 +534,13 @@ mod tests {
     #[tokio::test]
     async fn gripper_without_stamp_falls_back_to_receipt_time() {
         let store = RuntimeStateStore::new();
-        let now = now_unix();
+        let now = now_unix().unwrap();
         store
             .apply_line(&format!(
                 r#"{{"kind":"gripper_state","provider_id":"jodell_gripper","received_at_unix":{now},"stamp_unix":null,"opening_width_valid":true,"opening_width_m":0.05,"grasp_state":1,"motion_state":2}}"#
             ))
             .await
             .unwrap();
-        assert!(store.snapshot().await.grippers[0].fresh);
+        assert!(store.snapshot().await.unwrap().grippers[0].fresh);
     }
 }

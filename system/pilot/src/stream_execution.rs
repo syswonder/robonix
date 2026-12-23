@@ -17,6 +17,8 @@ use tokio_stream::wrappers::ReceiverStream;
 pub(crate) enum SubmissionInterrupt {
     Stale,
     Failed,
+    /// The named call is already in flight, so the model must correct its reply.
+    Duplicate(String),
 }
 
 /// Admission context checked before each streamed node is submitted.
@@ -79,8 +81,8 @@ impl StreamExecution {
             }
             if message.message_kind == EXECUTE_STREAM_START {
                 self.start(message, guard.executor).await?;
-            } else {
-                self.send(message, guard.forbidden).await?;
+            } else if let Some(interrupt) = self.send(message, guard.forbidden).await? {
+                return Ok(Some(interrupt));
             }
         }
         Ok(None)
@@ -112,14 +114,16 @@ impl StreamExecution {
         &mut self,
         message: ExecuteStreamInput,
         forbidden: &HashSet<String>,
-    ) -> Result<()> {
+    ) -> Result<Option<SubmissionInterrupt>> {
         if message.message_kind == EXECUTE_STREAM_NODE {
             let node = message.node.as_ref().expect("parser NODE");
-            if let Some(call) = &node.call {
-                ensure!(
-                    !forbidden.contains(&crate::planner::call_signature(call)),
-                    "capability call is already in flight"
-                );
+            if let Some(call) = &node.call
+                && forbidden.contains(&crate::planner::call_signature(call))
+            {
+                return Ok(Some(SubmissionInterrupt::Duplicate(format!(
+                    "{} on {}",
+                    call.contract_id, call.provider_id
+                ))));
             }
         }
         self.input
@@ -141,7 +145,7 @@ impl StreamExecution {
             EXECUTE_STREAM_CLOSE => self.closed[message.node_index as usize] = true,
             _ => {}
         }
-        Ok(())
+        Ok(None)
     }
 
     /// Receive one execution event while token generation is still active.
@@ -304,8 +308,11 @@ mod tests {
             }),
             ..Default::default()
         };
-        let error = live.send(message.clone(), &forbidden).await.unwrap_err();
-        assert_eq!(error.to_string(), "capability call is already in flight");
+        let interrupt = live.send(message.clone(), &forbidden).await.unwrap();
+        assert!(matches!(
+            interrupt,
+            Some(SubmissionInterrupt::Duplicate(call)) if call == "navigate on navigation"
+        ));
         assert!(matches!(
             rx.try_recv(),
             Err(mpsc::error::TryRecvError::Empty)

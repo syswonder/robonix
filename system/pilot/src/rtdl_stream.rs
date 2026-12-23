@@ -317,9 +317,14 @@ impl RtdlIncrementalParser {
     /// Inspect structural boundaries even inside a large delta so a bad tail cannot erase a prefix.
     pub(crate) fn push(&mut self, delta: &str) -> Result<()> {
         ensure!(!self.failed, "response already failed");
+        let start = self.text.len();
         let result = self.push_inner(delta);
         if result.is_err() {
             self.failed = true;
+            // Keep the rest of the received delta for diagnostics only. Never
+            // parse or dispatch it, and preserve the response byte limit.
+            let end = delta.floor_char_boundary(MAX_BYTES - start);
+            self.text.push_str(&delta[self.text.len() - start..end]);
         }
         result
     }
@@ -1201,6 +1206,24 @@ mod tests {
                 (RTDL_SEQUENCE, &[1], "late label"),
                 (RTDL_DO, &[], "call run"),
             ],
+        );
+    }
+
+    #[test]
+    fn rejected_delta_preserves_unparsed_text_within_the_byte_limit() {
+        let mut p = parser();
+        p.push("{").unwrap();
+        let tail = r#""rtdl":{"op":"unknown","description":"private-tail"}}"#;
+        assert!(p.push(tail).is_err());
+        assert_eq!(p.text(), format!("{{{tail}"));
+        assert!(!p.committed());
+
+        let mut p = parser();
+        let oversized = format!("}}}}{}", "\u{20ac}".repeat(MAX_BYTES / 3 + 1));
+        assert!(p.push(&oversized).is_err());
+        assert_eq!(
+            p.text(),
+            &oversized[..oversized.floor_char_boundary(MAX_BYTES)]
         );
     }
 

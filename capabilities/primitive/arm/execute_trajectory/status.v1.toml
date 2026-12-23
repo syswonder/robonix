@@ -1,0 +1,12 @@
+[contract]
+id = "robonix/primitive/arm/execute_trajectory/status"
+version = "1"
+kind = "primitive"
+idl = "arm/srv/MotionStatus.srv"
+description = "Look up an execute_trajectory request or run without advancing execution."
+
+[mode]
+type = "rpc"
+
+[semantics]
+user_invocable = false

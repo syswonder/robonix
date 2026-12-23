@@ -29,6 +29,7 @@ class WebotsStartTest(unittest.TestCase):
         scripts = tmp_path / 'repo/scripts'
         scripts.mkdir()
         (scripts / 'docker_base_image.sh').write_text('robonix_ensure_local_base_image() { :; }\n')
+        (sim / 'build_chronos_wheel.sh').write_text('exit 0\n')
         (sim / 'start_rviz.sh').write_text('exit 0\n')
         bins = tmp_path / 'bin'
         bins.mkdir()

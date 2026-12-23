@@ -3356,6 +3356,7 @@ dependencies = [
  "robonix-scribe",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror 2.0.18",
  "toml",
 ]
@@ -3530,6 +3531,7 @@ dependencies = [
  "prost",
  "protoc-bin-vendored",
  "robonix-atlas",
+ "robonix-chronos-clock",
  "robonix-cli",
  "robonix-codegen",
  "robonix-scribe",
@@ -3545,6 +3547,7 @@ dependencies = [
  "tonic-build",
  "tonic-prost",
  "tonic-prost-build",
+ "uuid",
 ]
 
 [[package]]

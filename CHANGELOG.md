@@ -4,6 +4,50 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+### Added
+
+- **Pilot:** Forward the configured reasoning effort to models that support it. [#321](https://github.com/syswonder/robonix/pull/321)
+- **RTDL:** Support `if` branches, `repeat` loops and bounded `while` loops in streamed plans. Bind verified step results to variables for use later in the same plan. [#288](https://github.com/syswonder/robonix/pull/288)
+- **Executor:** Run Python steps in a persistent interpreter for each user and Pilot session. Reuse imports, variables and loaded models across plans in that session. [#378](https://github.com/syswonder/robonix/pull/378)
+- **Skills:** Install a `SKILL.md` file and scripts as a skill without starting a service. [#378](https://github.com/syswonder/robonix/pull/378)
+- **Atlas:** Reuse Channels for capability calls over MCP, gRPC and ROS 2 and track asynchronous executions. [#325](https://github.com/syswonder/robonix/pull/325), [#347](https://github.com/syswonder/robonix/pull/347), [#349](https://github.com/syswonder/robonix/pull/349), [#352](https://github.com/syswonder/robonix/pull/352), [#358](https://github.com/syswonder/robonix/pull/358)
+- **Keystone and Sentinel:** Check session ownership and apply per-action rules using Keystone accounts and roles. Pilot and Executor accept anonymous requests by default. [#300](https://github.com/syswonder/robonix/pull/300)
+- **Models:** Configure endpoints in a shared catalog and inspect call counts, token usage and latency with `rbnx llm-usage`. The shared Python client supports non-streaming calls to OpenAI Chat Completions, OpenAI Responses, Anthropic Messages and Gemini. [#297](https://github.com/syswonder/robonix/pull/297), [#320](https://github.com/syswonder/robonix/pull/320), [#379](https://github.com/syswonder/robonix/pull/379)
+- **Chronos:** Estimate clock offsets from device observations and follow ROS simulation time through pauses and resets. [#307](https://github.com/syswonder/robonix/pull/307), [#340](https://github.com/syswonder/robonix/pull/340), [#341](https://github.com/syswonder/robonix/pull/341), [#371](https://github.com/syswonder/robonix/pull/371)
+- **Scene:** Record and load outdoor maps, preview routes and navigate to named destinations using GNSS and IMU data. [#338](https://github.com/syswonder/robonix/pull/338), [#364](https://github.com/syswonder/robonix/pull/364)
+- **Scene:** Run object detection and segmentation on the RK1828 NPU in AIBOX. [#324](https://github.com/syswonder/robonix/pull/324), [#351](https://github.com/syswonder/robonix/pull/351)
+- **Client Gateway:** Stream camera images, maps and robot state to Robonix Client and accept motion commands. [#375](https://github.com/syswonder/robonix/pull/375), [#376](https://github.com/syswonder/robonix/pull/376), [#377](https://github.com/syswonder/robonix/pull/377)
+- **Capability Contracts and Code Generation:** Add contracts for drone primitives, arm control, camera capture, gripper feedback and hand feedback. [#252](https://github.com/syswonder/robonix/pull/252), [#398](https://github.com/syswonder/robonix/pull/398)
+- **Mapping:** Resume SLAM Toolbox mapping from a saved checkpoint or rebuild a selected area while preserving the rest of the map. [service-map-rbnx#40](https://github.com/syswonder/service-map-rbnx/pull/40), [#42](https://github.com/syswonder/service-map-rbnx/pull/42)
+- **Navigation:** Hand off from indoor navigation to vision-language navigation (VLN) to approach a target using an instruction and camera images. The target must be visible directly ahead and unobstructed at handoff.
+- **Manipulation:** Add a shared `pick` skill and services for object detection, grasp planning and arm motion. [robonix-package-catalog#99](https://github.com/syswonder/robonix-package-catalog/pull/99)
+- **Clients:** Connect Studio, Perception and Control to Client Gateway and let users start a new chat from the sidebar. [robonix-client#24](https://github.com/syswonder/robonix-client/pull/24), [#27](https://github.com/syswonder/robonix-client/pull/27)
+- **Robot support:** Add deployments for Unitree Go2-W, JAKA Lumi, Dobot Nova2, the dual-arm Nova2 chemistry bench and BeingBeyond D1 EDU. [robonix-package-catalog#80](https://github.com/syswonder/robonix-package-catalog/pull/80), [#87](https://github.com/syswonder/robonix-package-catalog/pull/87), [#91](https://github.com/syswonder/robonix-package-catalog/pull/91), [#101](https://github.com/syswonder/robonix-package-catalog/pull/101), [#102](https://github.com/syswonder/robonix-package-catalog/pull/102)
+- **Hardware integration:** Add primitives for the AUBO C3 arm and Inspire RH56 hand and separate the AUBO i5H and i10H packages. [robonix-package-catalog#98](https://github.com/syswonder/robonix-package-catalog/pull/98), [#100](https://github.com/syswonder/robonix-package-catalog/pull/100), [#105](https://github.com/syswonder/robonix-package-catalog/pull/105)
+
+### Changed
+
+- **Scene:** Share the TensorRT inference path between DualMap and ConceptGraphs. In a single-image test on Jetson Orin NX, DualMap peak RSS fell from 2406.8 MiB with the original Torch implementation to 749.5 MiB with TensorRT, a 69% reduction. Torch remains the default. [#333](https://github.com/syswonder/robonix/pull/333)
+- **Mapping:** Return unused memory to the system periodically and reduce the data stored per node with the RTAB-Map `lean` profile. Keep the default `full` profile for maps you plan to extend. In 60-minute mapping runs on Jetson Orin NX, mean process PSS over the last five minutes fell from 1,495.4 MiB before optimization to 654.8 MiB with `full` and 587.5 MiB with `lean` (60.7% below baseline). On Jetson Orin Nano, switching from `full` to `lean` reduced mean PSS from 587.9 to 451.6 MiB (23.2%) and map database size from 274.98 to 53.44 MB (80.6%). [service-map-rbnx#44](https://github.com/syswonder/service-map-rbnx/pull/44), [#45](https://github.com/syswonder/service-map-rbnx/pull/45), [#48](https://github.com/syswonder/service-map-rbnx/pull/48)
+- **Soma:** Read gripper state from `robonix/primitive/gripper/state`. Remove `state.open_position_m` from `soma.yaml` when upgrading. [#345](https://github.com/syswonder/robonix/pull/345)
+- **Capability Contracts and Code Generation:** Regenerate bindings for the updated GNSS status message and use `clock_msgs` for clock interfaces. [#364](https://github.com/syswonder/robonix/pull/364), [#394](https://github.com/syswonder/robonix/pull/394)
+
+### Fixed
+
+- **Pilot:** Retry transient model failures with backoff and report the cause and wait time. Stop automatic retries once an action has been dispatched to avoid running it twice. Preserve task error codes through Liaison. [#403](https://github.com/syswonder/robonix/pull/403), [#397](https://github.com/syswonder/robonix/pull/397)
+- **Pilot:** Send images with their actual media type and handle provider-specific prompt caching options. [#332](https://github.com/syswonder/robonix/pull/332), [#387](https://github.com/syswonder/robonix/pull/387)
+- **Executor:** Keep long step outputs available for retrieval. Accept plans only when Executor is active. [#319](https://github.com/syswonder/robonix/pull/319), [#322](https://github.com/syswonder/robonix/pull/322)
+- **Soma:** Stop packages started during a failed boot and calculate observation age against the selected time reference. [#404](https://github.com/syswonder/robonix/pull/404), [#372](https://github.com/syswonder/robonix/pull/372)
+- **Python SDK:** Keep control calls responsive during busy streams and allow larger gRPC messages on both clients and providers. [#361](https://github.com/syswonder/robonix/pull/361), [#363](https://github.com/syswonder/robonix/pull/363), [#366](https://github.com/syswonder/robonix/pull/366), [#401](https://github.com/syswonder/robonix/pull/401)
+- **Atlas:** Measure heartbeat timeouts with a monotonic clock so system clock changes do not mark components offline. [#328](https://github.com/syswonder/robonix/pull/328)
+- **Capability Contracts and Code Generation:** Reject duplicate protobuf service names. [#389](https://github.com/syswonder/robonix/pull/389)
+- **Mapping:** Keep the full map available for localization after loading it and publish point clouds on the registered Atlas topic. [service-map-rbnx#46](https://github.com/syswonder/service-map-rbnx/pull/46), [#52](https://github.com/syswonder/service-map-rbnx/pull/52)
+- **Navigation:** Stop the robot when depth input stalls and turn toward the path when its first segment starts behind the robot. [service-navigation-rbnx#23](https://github.com/syswonder/service-navigation-rbnx/pull/23), [#26](https://github.com/syswonder/service-navigation-rbnx/pull/26)
+
+### Removed
+
+- **Liaison:** Remove `--pilot-endpoint`, `ROBONIX_PILOT_ENDPOINT` and `system.liaison.pilot_endpoint`. Liaison now discovers Pilot through Atlas. [#347](https://github.com/syswonder/robonix/pull/347)
+
 ## [1.1.0] - 2026-11-05
 
 ### Added

@@ -83,6 +83,46 @@ def drive_square(world, connect_navigation, waypoints) -> None:
         print(f"mapping waypoint {index}/4 reached ({x:.3f}, {y:.3f}) without collision", flush=True)
 
 
+def explore_once(world) -> None:
+    """Let Explore uncover more floor, without touching anything."""
+    from robonix_api import ATLAS
+
+    before = read_collision_count(world)
+    events_before = len(world.collisions)
+    explore = ATLAS.find_unique_capability(
+        contract_id="robonix/skill/explore/explore", transport="mcp",
+    )
+    activate(explore.provider_id)
+    with ATLAS.connect_channel(
+        consumer_id=CONSUMER, provider_id=explore.provider_id,
+        contract_id=explore.contract_id, transport="mcp",
+    ) as channel:
+        result = channel.call({
+            "area_hint": "", "timeout_s": 120., "max_speed_m_s": 0.25,
+        }, timeout=30).to_dict()
+        if not result.get("accepted"):
+            raise RuntimeError(f"mapping preparation rejected: {result}")
+        end = wait_terminal(channel, 180.)
+        if end.get("state") not in ("SUCCEEDED", "TIMEOUT"):
+            raise RuntimeError(f"mapping preparation failed: {end}")
+        print(f"mapping preparation ended: {end.get('state')} {str(end.get('detail', ''))[:200]}", flush=True)
+    if read_collision_count(world) != before or len(world.collisions) != events_before:
+        raise RuntimeError("simulator reported a collision during mapping preparation")
+
+
+def find_square(world, explorations: int = 3) -> list[tuple[float, float, float]]:
+    """Explore until the known floor fits the square.
+
+    The simulator runs at about half speed, so one exploration can end before
+    it has uncovered enough."""
+    for _ in range(explorations):
+        try:
+            return mapping_square(world.costmap)
+        except RuntimeError:
+            explore_once(world)
+    return mapping_square(world.costmap)
+
+
 def main() -> None:
     from robonix_api import ATLAS
 
@@ -94,32 +134,7 @@ def main() -> None:
             if time.monotonic() >= deadline:
                 raise RuntimeError("Navigation costmap or collision counter did not become ready")
             time.sleep(.2)
-        try:
-            waypoints = mapping_square(world.costmap)
-        except RuntimeError:
-            # A partial scan can expose too little known space to close the square.
-            before = read_collision_count(world)
-            events_before = len(world.collisions)
-            explore = ATLAS.find_unique_capability(
-                contract_id="robonix/skill/explore/explore", transport="mcp",
-            )
-            activate(explore.provider_id)
-            with ATLAS.connect_channel(
-                consumer_id=CONSUMER, provider_id=explore.provider_id,
-                contract_id=explore.contract_id, transport="mcp",
-            ) as channel:
-                result = channel.call({
-                    "area_hint": "", "timeout_s": 120., "max_speed_m_s": 0.25,
-                }, timeout=30).to_dict()
-                if not result.get("accepted"):
-                    raise RuntimeError(f"mapping preparation rejected: {result}")
-                end = wait_terminal(channel, 180.)
-                if end.get("state") not in ("SUCCEEDED", "TIMEOUT"):
-                    raise RuntimeError(f"mapping preparation failed: {end}")
-                print(f"mapping preparation ended: {end.get('state')} {str(end.get('detail', ''))[:200]}", flush=True)
-            if read_collision_count(world) != before or len(world.collisions) != events_before:
-                raise RuntimeError("simulator reported a collision during mapping preparation")
-            waypoints = mapping_square(world.costmap)
+        waypoints = find_square(world)
         # Navigation can retain a clear costmap after SLAM has withdrawn mapping.
         mode = ATLAS.find_unique_capability(contract_id="robonix/service/map/get_mode", transport="mcp")
         with ATLAS.connect_channel(

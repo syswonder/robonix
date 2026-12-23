@@ -213,9 +213,15 @@ pub fn generate(
         writeln!(&mut out)?;
     }
 
-    for ((_, c), (_, in_t, out_t)) in contracts.iter().zip(proto_types.iter()) {
+    let mut service_ids = std::collections::BTreeMap::new();
+    for ((_, c), (id, in_t, out_t)) in contracts.iter().zip(proto_types.iter()) {
         let mode = c.mode.mode_type.trim();
-        let svc = contract_id_to_service_name(&c.contract.id);
+        let svc = contract_id_to_service_name(id);
+        if let Some(previous) = service_ids.insert(svc.clone(), id) {
+            bail!(
+                "contracts '{previous}' and '{id}' both generate protobuf service 'robonix.contracts.{svc}'"
+            );
+        }
         let method = contract_method_name(c);
         writeln!(
             &mut out,
@@ -852,6 +858,41 @@ fn collect_tomls_inner(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rejects_duplicate_service_names_across_idl_packages() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        let lib = root.join("lib");
+        for (pkg, id) in [("pkg_a", "map_data/export"), ("pkg_b", "map/data_export")] {
+            let srv = lib.join(pkg).join("srv");
+            fs::create_dir_all(&srv)?;
+            fs::write(srv.join("Export.srv"), "---\nbool ok\n")?;
+            fs::write(
+                root.join(format!("{pkg}.v1.toml")),
+                format!(
+                    r#"[contract]
+id = "robonix/service/{id}"
+version = "1"
+kind = "service"
+idl = "{pkg}/srv/Export.srv"
+[mode]
+type = "rpc"
+"#
+                ),
+            )?;
+        }
+
+        let mut resolver = MsgResolver::new(&[lib])?;
+        let err = generate(&mut resolver, &[root.to_owned()], root, false)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("RobonixServiceMapDataExport"));
+        assert!(err.contains("robonix/service/map_data/export"));
+        assert!(err.contains("robonix/service/map/data_export"));
+        assert!(!root.join("robonix_contracts.proto").exists());
+        Ok(())
+    }
 
     #[test]
     fn server_stream_wraps_primitive_requests_and_preserves_named_messages() {

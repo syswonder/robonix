@@ -1,0 +1,18 @@
+# Preserve the named joint order and timing of the supplied trajectory.
+# Require a nonempty path with finite values, complete positions and strictly
+# increasing nonnegative times. Reject unsupported interpolation or optional
+# fields. Apply speed scaling only once; use 1 for an already scaled path.
+# Follow the submission, retry and completion rules in MotionStatus.
+string request_id
+float64 deadline_unix_s
+string expected_instance_id
+string expected_configuration_revision
+trajectory_msgs/JointTrajectory trajectory
+float64 speed_scale
+---
+bool ok
+string message
+bool accepted
+string run_id
+string state
+string outcome

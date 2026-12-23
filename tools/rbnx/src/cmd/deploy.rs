@@ -38,7 +38,7 @@ use robonix_cli::launch::{
     RegistrationOutcome, driver_register_timeout, resolve_runtime_driver_contract,
     snapshot_provider_ids, terminate_process_group,
 };
-use robonix_cli::manifest::KEYSTONE_BOOTSTRAP_PASSWORD_ENV;
+use robonix_cli::manifest::{DeploySource, KEYSTONE_BOOTSTRAP_PASSWORD_ENV};
 use robonix_cli::output;
 use robonix_llm_catalog::ModelCatalog;
 use robonix_pilot::config::{Args as PilotArgs, PilotConfig, VlmConfig};
@@ -112,21 +112,9 @@ struct PackageEntry {
     /// Package identifier for logs (falls back to the directory basename).
     #[serde(default)]
     name: String,
-    /// Local filesystem path (relative to the manifest dir). Mutually
-    /// exclusive with `url`.
-    #[serde(default)]
-    path: Option<String>,
-    /// Git URL for remote packages (e.g. the standalone mapping or nav
-    /// repos too big to ship inside `examples/`). `rbnx boot` clones
-    /// into `<manifest-dir>/rbnx-boot/cache/<name>/` on first run and
-    /// reuses that checkout on subsequent runs. Mutually exclusive with
-    /// `path`.
-    #[serde(default)]
-    url: Option<String>,
-    /// Git branch / tag / commit to check out. Defaults to the default
-    /// branch at clone time. Ignored when `path` is used.
-    #[serde(default)]
-    branch: Option<String>,
+    /// Local package or cached repository and package directory.
+    #[serde(flatten)]
+    source: DeploySource,
     /// Opaque config block; serialised to JSON and delivered through
     /// Driver(CMD_INIT). Startup fails if the provider does not declare its
     /// selected shared or exact compatible legacy lifecycle Driver.
@@ -165,54 +153,17 @@ fn system_package_entry(
         .with_context(|| format!("parse system/{name} package selector"))?;
     Ok(PackageEntry {
         name: name.to_string(),
-        path: Some(
-            root.join("system")
-                .join(name)
-                .to_string_lossy()
-                .into_owned(),
-        ),
-        url: None,
-        branch: None,
+        source: DeploySource {
+            path: Some(root.join("system").join(name)),
+            ..Default::default()
+        },
         config,
         manifest,
     })
 }
 
-/// Compute a `PackageEntry`'s expected on-disk path. PURE — no I/O,
-/// no logging, no cloning. `path:` entries land at `manifest_dir/path`;
-/// `url:` entries land at `cache_root/<name>` (whether or not it's
-/// been cloned yet). Use `entry_path_exists_on_disk` to check
-/// presence; use the public `cmd::fetch::clone_remote_packages`
-/// (called from `rbnx build`) to actually populate the cache.
-/// Cache directory name for a url-remote package: the git REPO name (last path
-/// segment of the url, minus `.git`), NOT the per-instance provider id.
-///
-/// A single repo can back several providers/instances in one manifest (each
-/// with its own `name`/provider_id); they must share ONE clone. Keying the
-/// cache dir by `name` would clone the same repo once per instance — and the
-/// directory wouldn't reflect what was actually cloned. Key it by the repo.
-///
-/// Compatibility forwarding entry for sibling commands. The implementation
-/// lives in `robonix_cli::manifest` so Soma and rbnx use one rule.
 pub(crate) fn repo_dir_name(url: &str) -> String {
     robonix_cli::manifest::deploy_repo_dir_name(url)
-}
-
-fn resolve_entry_path(
-    entry: &PackageEntry,
-    cache_root: &Path,
-    manifest_dir: &Path,
-) -> Result<PathBuf> {
-    match (&entry.path, &entry.url) {
-        (Some(p), None) => Ok(manifest_dir.join(p)),
-        (None, Some(url)) => Ok(cache_root.join(repo_dir_name(url))),
-        (Some(_), Some(_)) => {
-            anyhow::bail!("package entry has both `path` and `url`; pick one")
-        }
-        (None, None) => {
-            anyhow::bail!("package entry has neither `path` nor `url`")
-        }
-    }
 }
 
 fn inject_package_panels(
@@ -274,7 +225,7 @@ fn inject_package_panels(
     let mut advertise_hosts = Vec::new();
     let mut seen = HashSet::new();
     for entry in packages {
-        let root = resolve_entry_path(entry, cache_root, manifest_dir)?;
+        let root = entry.source.package_dir(manifest_dir, cache_root)?;
         if !root.is_dir() {
             continue;
         }
@@ -626,6 +577,84 @@ service:
             .status
             .success();
         assert!(ok, "git {args:?} failed in {}", dir.display());
+    }
+
+    #[tokio::test]
+    async fn pkgpath_builds_and_cleans_two_packages_in_one_clone() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let dir = temp.path();
+        let repo = dir.join("robot");
+        for (path, file) in [
+            ("services/map", "selected.yaml"),
+            ("skills/plan", "package_manifest.yaml"),
+        ] {
+            let pkg = repo.join(path);
+            std::fs::create_dir_all(&pkg)?;
+            std::fs::write(
+                pkg.join(file),
+                r#"manifestVersion: 1
+package: {name: test.robot, version: 0.1.0, description: test, license: Apache-2.0}
+build: mkdir -p rbnx-build && touch rbnx-build/proof
+start: "true"
+"#,
+            )?;
+        }
+        git(&repo, &["init", "-q", "-b", "dev"]);
+        git(&repo, &["add", "."]);
+        git(
+            &repo,
+            &[
+                "-c",
+                "user.name=test",
+                "-c",
+                "user.email=test@example.invalid",
+                "commit",
+                "-qm",
+                "packages",
+            ],
+        );
+        let yaml = format!(
+            "service:
+  - {{name: map, url: {0}, branch: dev, pkgpath: services/map, manifest: selected.yaml}}
+skill:
+  - {{name: plan, url: {0}, branch: dev, pkgpath: skills/plan}}
+",
+            repo.display()
+        );
+        let file = dir.join("robonix_manifest.yaml");
+        std::fs::write(&file, &yaml)?;
+        let config = robonix_cli::Config {
+            package_storage_path: dir.join("packages"),
+            robonix_source_path: None,
+        };
+        let cache = dir.join("rbnx-boot/cache");
+        let checkout = cache.join("robot");
+        let map = checkout.join("services/map/rbnx-build/proof");
+        let plan = checkout.join("skills/plan/rbnx-build/proof");
+        let deploy = serde_yaml::from_str(&yaml)?;
+        check_prerequisites(&deploy, &cache, dir, None)?;
+        assert!(map.exists() && plan.exists());
+        write_lockfile(&deploy, &cache, dir);
+        let lock: serde_yaml::Value = serde_yaml::from_str(&std::fs::read_to_string(
+            dir.join("rbnx-boot/deployment.lock"),
+        )?)?;
+        assert_eq!(lock["packages"][0]["original"]["pkgpath"], "services/map");
+        crate::cmd::clean::execute(
+            config.clone(),
+            None,
+            Some(file.clone()),
+            false,
+            false,
+            false,
+        )
+        .await?;
+        assert!(!map.exists() && !plan.exists());
+        assert!(checkout.join(".git").is_dir());
+        std::fs::remove_dir_all(&cache)?;
+        crate::cmd::run_package::execute_build(config, Some(file), None, None, false, true).await?;
+        assert!(map.exists() && plan.exists());
+        assert_eq!(std::fs::read_dir(cache)?.count(), 1);
+        Ok(())
     }
 
     #[test]
@@ -1182,13 +1211,13 @@ sentinel_listen: 127.0.0.1:50061
             "--vlm-model".into(),
             "gpt-4o".into(),
         ];
-        assert!(require_system_args("pilot", &known, false).is_ok());
+        assert!(resolve_pilot_config(&known).is_ok());
 
         let mut unknown = known.clone();
         unknown[5] = "private-local-planner".into();
-        assert!(require_system_args("pilot", &unknown, false).is_ok());
+        assert!(resolve_pilot_config(&unknown).is_ok());
         unknown.extend(["--vlm-context-window-tokens".into(), "32768".into()]);
-        assert!(require_system_args("pilot", &unknown, false).is_ok());
+        assert!(resolve_pilot_config(&unknown).is_ok());
         assert!(system_boot_detail("pilot", &unknown, None).contains("context=32768 (manual)"));
     }
 
@@ -1196,8 +1225,7 @@ sentinel_listen: 127.0.0.1:50061
     fn pilot_preflight_allows_missing_vlm_args_when_catalog_is_enabled() {
         let env = catalog_env("preflight", PILOT_CATALOG);
         let empty: Vec<String> = Vec::new();
-        assert!(require_system_args("pilot", &empty, true).is_ok());
-        assert!(require_system_args("pilot", &empty, false).is_err());
+        assert!(resolve_pilot_config(&empty).is_err());
         let catalog = validate_model_catalog(&env.path, "manifest", &HashMap::new(), true)
             .expect("valid catalog");
         assert!(
@@ -1503,7 +1531,9 @@ sentinel_listen: 127.0.0.1:50061
         let env = catalog_env("protocol", &data.to_string());
         let error = validate_model_catalog(&env.path, "manifest", &HashMap::new(), true)
             .expect_err("unsupported protocol");
-        assert!(format!("{error:#}").contains("only speaks openai-chat"));
+        let message = format!("{error:#}");
+        assert!(message.contains("not supported"), "{message}");
+        assert!(message.contains("openai-chat"), "{message}");
     }
 
     #[test]
@@ -1553,39 +1583,20 @@ fn check_prerequisites(
         let packages = deploy.primitive.iter().chain(&deploy.service);
         packages.chain(&deploy.skill)
     };
-    robonix_cli::manifest::ensure_one_source_per_clone(
-        packages().filter_map(|e| Some((e.url.as_deref()?, e.branch.as_deref()))),
+    super::run_package::fetch_deploy_sources(
+        packages().map(|e| &e.source),
+        manifest_dir,
+        cache_root,
+        true,
     )?;
-    // value: (url, branch, manifest_override)
-    let mut needs_clone: BTreeMap<String, (String, Option<String>, Option<String>)> =
-        BTreeMap::new();
-    // value: (pkg_path, manifest_override)
-    let mut needs_build: BTreeMap<String, (PathBuf, Option<String>)> = BTreeMap::new();
+    let mut needs_build = BTreeMap::new();
     for entry in packages() {
-        let pkg_path = match resolve_entry_path(entry, cache_root, manifest_dir) {
-            Ok(p) => p,
-            Err(_) => continue, // bad manifest entry; later steps will surface it
-        };
-        let name = if entry.name.is_empty() {
-            pkg_path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("(unnamed)")
-                .to_string()
-        } else {
-            entry.name.clone()
-        };
-        if !pkg_path.exists()
-            && let Some(url) = entry.url.as_ref()
-        {
-            needs_clone.insert(
-                name.clone(),
-                (url.clone(), entry.branch.clone(), entry.manifest.clone()),
-            );
-            continue;
-        }
+        let pkg_path = entry.source.package_dir(manifest_dir, cache_root)?;
         if needs_build_first(&pkg_path, entry.manifest.as_deref()) {
-            needs_build.insert(name, (pkg_path, entry.manifest.clone()));
+            needs_build.insert(
+                entry.instance_name(&pkg_path),
+                (pkg_path, entry.manifest.clone()),
+            );
         }
     }
 
@@ -1613,25 +1624,10 @@ fn check_prerequisites(
             }
         }
     }
-    if needs_clone.is_empty() && needs_build.is_empty() {
+    if needs_build.is_empty() {
         return Ok(());
     }
     output::boot_section("prerequisites");
-    for (name, (url, branch, manifest_ov)) in &needs_clone {
-        output::warning(&format!(
-            "{name}: not in cache — `rbnx build` should run before `rbnx boot`. cloning inline."
-        ));
-        let dest = cache_root.join(repo_dir_name(url));
-        std::fs::create_dir_all(cache_root)?;
-        // Several entries may use one repository.
-        if !dest.exists() {
-            super::run_package::git_clone_with_retry(url, branch.as_deref(), &dest)?;
-        }
-        // Newly-cloned package needs a build too.
-        if needs_build_first(&dest, manifest_ov.as_deref()) {
-            needs_build.insert(name.clone(), (dest, manifest_ov.clone()));
-        }
-    }
     for (name, (pkg_path, manifest_ov)) in &needs_build {
         output::warning(&format!(
             "{name}: not built — `rbnx build` should run before `rbnx boot`. building inline."
@@ -1646,9 +1642,7 @@ fn check_prerequisites(
 struct ResolvedPackage {
     name: String,
     /// What the manifest asked for.
-    url: Option<String>,
-    path: Option<String>,
-    branch: Option<String>,
+    source: DeploySource,
     /// What that resolved to.
     commit: Option<String>,
     dirty_digest: Option<String>,
@@ -1717,26 +1711,20 @@ fn write_lockfile(deploy: &DeployManifest, cache_root: &Path, manifest_dir: &Pat
         .chain(deploy.service.iter())
         .chain(deploy.skill.iter())
     {
-        let Ok(pkg_path) = resolve_entry_path(entry, cache_root, manifest_dir) else {
-            continue;
+        let pkg_path = match entry.source.package_dir(manifest_dir, cache_root) {
+            Ok(path) => path,
+            Err(error) => {
+                output::warning(&format!("cannot lock {}: {error:#}", entry.name));
+                continue;
+            }
         };
         if !pkg_path.exists() {
             continue;
         }
         let (commit, dirty_digest) = git_state(&pkg_path);
         rows.push(ResolvedPackage {
-            name: if entry.name.is_empty() {
-                pkg_path
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or("(unnamed)")
-                    .to_string()
-            } else {
-                entry.name.clone()
-            },
-            url: entry.url.clone(),
-            path: entry.path.clone(),
-            branch: entry.branch.clone(),
+            name: entry.instance_name(&pkg_path),
+            source: entry.source.clone(),
             commit,
             dirty_digest,
         });
@@ -1764,14 +1752,20 @@ fn write_lockfile(deploy: &DeployManifest, cache_root: &Path, manifest_dir: &Pat
     );
     for row in &rows {
         out.push_str(&format!("  - name: {}\n    original:\n", row.name));
-        if let Some(u) = &row.url {
+        if let Some(u) = &row.source.url {
             out.push_str(&format!("      url: {u}\n"));
         }
-        if let Some(p) = &row.path {
-            out.push_str(&format!("      path: {p}\n"));
+        if let Some(p) = &row.source.path {
+            out.push_str(&format!("      path: {}\n", p.display()));
         }
-        if let Some(b) = &row.branch {
+        if let Some(b) = &row.source.branch {
             out.push_str(&format!("      branch: {b}\n"));
+        }
+        if let Some(p) = &row.source.pkgpath {
+            out.push_str(&format!(
+                "      pkgpath: {}\n",
+                serde_json::Value::from(p.as_str())
+            ));
         }
         out.push_str("    locked:\n");
         match &row.commit {
@@ -2302,7 +2296,7 @@ async fn spawn_package(
     entry: &PackageEntry,
     env: &PackageSpawnEnv<'_>,
 ) -> Result<Spawned> {
-    let pkg_path = resolve_entry_path(entry, env.cache_root, env.manifest_dir)?;
+    let pkg_path = entry.source.package_dir(env.manifest_dir, env.cache_root)?;
     let pkg_path = pkg_path
         .canonicalize()
         .with_context(|| format!("package path not found: {}", pkg_path.display()))?;
@@ -2516,28 +2510,26 @@ pub async fn execute(
         super::check_remotes::report_outdated(&manifest_path);
     }
 
-    // Resolve and validate the model catalog before any component is spawned.
-    // A broken catalog must fail here, not print `[ OK ]` and then take Pilot
-    // down during config load.
+    // Resolve the model catalog and Pilot's VLM settings before any component
+    // is spawned. A broken catalog or an empty `${VLM_BASE_URL}` must fail
+    // here, not after the primitives are already up.
+    let starts_pilot = !skip_system && deploy.system.contains_key("pilot");
     let catalog = if let Some((path, source)) =
         resolve_model_catalog(deploy.model_catalog.as_deref(), &manifest_dir)
     {
         Some(
-            validate_model_catalog(
-                &path,
-                source,
-                &deploy.system,
-                !skip_system && deploy.system.contains_key("pilot"),
-            )
-            .map_err(|error| {
-                output::boot_fail("pilot", &format!("{error:#}"));
-                error
-            })?,
+            validate_model_catalog(&path, source, &deploy.system, starts_pilot)
+                .inspect_err(|error| output::boot_fail("pilot", &format!("{error:#}")))?,
         )
     } else {
+        if starts_pilot {
+            let args = system_cli_args("pilot", deploy.system.get("pilot"), None);
+            resolve_pilot_config(&args)
+                .inspect_err(|error| output::boot_fail("pilot", &format!("{error:#}")))
+                .context("system/pilot")?;
+        }
         None
     };
-    let pilot_preflighted = catalog.as_ref().is_some_and(|info| info.pilot.is_some());
 
     // soma owns primitive + skill bring-up (see
     // docs/docs/architecture/deployment-and-startup.md). If the manifest
@@ -2757,11 +2749,10 @@ pub async fn execute(
                 .chain(deploy.service.iter())
                 .chain(deploy.skill.iter())
             {
-                if let Ok(pkg_path) = resolve_entry_path(entry, &cache_root, &manifest_dir) {
-                    let providers = pkg_path.join("capabilities");
-                    if providers.is_dir() {
-                        atlas_caps_roots.push(providers.to_string_lossy().into_owned());
-                    }
+                let pkg_path = entry.source.package_dir(&manifest_dir, &cache_root)?;
+                let providers = pkg_path.join("capabilities");
+                if providers.is_dir() {
+                    atlas_caps_roots.push(providers.to_string_lossy().into_owned());
                 }
             }
             let atlas_caps_default: Option<String> = if atlas_caps_roots.is_empty() {
@@ -2824,17 +2815,6 @@ pub async fn execute(
                             listen.address,
                         );
                     }
-                }
-
-                // Required-arg validation before spawn. Without this, an empty
-                // `${VLM_BASE_URL}` (forgot to source the env file) makes pilot
-                // start, register_capability briefly, then die with `missing
-                // required field 'vlm.upstream'`. Boot still printed `[ OK ]`
-                // because we never re-checked. Fail fast at spawn time and tell
-                // the user exactly what's missing.
-                if let Err(e) = require_system_args(name, &args, pilot_preflighted) {
-                    output::boot_fail(name, &e);
-                    anyhow::bail!("system/{name}: {e}");
                 }
 
                 let sp = if *name == "soma" {
@@ -3273,19 +3253,6 @@ fn resolve_pilot_config(args: &[String]) -> Result<VlmConfig> {
     let argv = std::iter::once("robonix-pilot").chain(args.iter().map(String::as_str));
     let args = PilotArgs::try_parse_from(argv).context("parse Pilot arguments")?;
     Ok(PilotConfig::resolve(args)?.vlm)
-}
-
-fn require_system_args(
-    name: &str,
-    args: &[String],
-    pilot_preflighted: bool,
-) -> std::result::Result<(), String> {
-    if name != "pilot" || pilot_preflighted {
-        return Ok(());
-    }
-    resolve_pilot_config(args)
-        .map(|_| ())
-        .map_err(|error| format!("{error:#}"))
 }
 
 /// Model catalog selected for this deployment.
@@ -3978,7 +3945,7 @@ fn load_transport_checks(
     entries
         .iter()
         .filter_map(|entry| {
-            let manifest = resolve_entry_path(entry, env.cache_root, env.manifest_dir).and_then(
+            let manifest = entry.source.package_dir(env.manifest_dir, env.cache_root).and_then(
                 |path| robonix_cli::manifest::detect_and_load(&path, entry.manifest.as_deref()),
             );
             match manifest {

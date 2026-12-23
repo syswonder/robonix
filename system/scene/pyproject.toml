@@ -15,7 +15,8 @@
 #   grpcio*         — atlas client (RegisterCapability + DeclareInterface
 #                     + ConnectCapability + heartbeat).
 #   httpx / Pillow  — VLM-based detection: RGB → JSON detection list
-#                     via the same OpenAI-compatible endpoint pilot uses.
+#                     via the deployment model catalog (explicit VLM_*
+#                     configuration speaks openai-chat).
 #                     Pillow only needed to decode camera/snapshot's
 #                     base64 JPEG before re-encoding for the API.
 #   robonix-api      — @mcp_contract decorator (auto-derives JSON schema

@@ -10,7 +10,7 @@ Driver the way the executor does, and both explore and navigate are called as
 MCP tools resolved through Atlas.
 
 The judge is the simulator: /webots/collision reports any contact other than
-wheels on the floor. Exit status 1 when there was one, 2 when the run itself
+wheels on the floor. Exit status 1 when there was one or no goal was reached, 2 when the run itself
 could not be carried out.
 """
 
@@ -243,7 +243,8 @@ def main() -> int:
     if a.out:
         with open(a.out, "w", encoding="utf-8") as f:
             f.write(text)
-    return 1 if summary["collisions"] else 0
+    # A run that reaches no goal never tested collisions.
+    return 1 if summary["collisions"] or not summary["succeeded"] else 0
 
 
 if __name__ == "__main__":
