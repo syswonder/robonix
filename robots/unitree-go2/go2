@@ -1,0 +1,96 @@
+#!/usr/bin/env bash
+# Indoor Go2 profile. Printing help never sources ROS or opens a connection.
+set -eo pipefail
+umask 077
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+dir="$root/deploy/indoor"
+export PYTHONDONTWRITEBYTECODE=1
+usage() {
+    cat <<'HELP'
+Go2 indoor mapping and multi-goal navigation · 室内建图与多点导航
+
+  ./go2 test                              离线自检，无需 ROS 或机器狗
+  ./go2 versions                          显示 Go2 当前提交与依赖的固定版本
+  ./go2 doctor [--client]                 检查本机依赖和已构建组件
+  ./go2 setup [--sources DIR] [--client]  固定版本编译，可选 Client 与本地语音
+  ./go2 client                            在本机打开 Client 服务，浏览器访问 7860
+  ./go2 demo                              隔离仿真，从零建图、保存、重定位和三点导航
+  ./go2 demo --full                       另测自动检查点、回退、异位续建和区域重扫
+  ./go2 demo --client                     用 Client 测单点、逐站、连续途经和取消
+  ./go2 demo --interactive                在浏览器中自己用文字或语音导航，仿真专用
+  ./go2 inspect                           只读查看本机接收的步态、状态标记和样本数
+  ./go2 calibrate                         只读核对数据来源和时间，需指定专网网卡
+  ./go2 mapping                           手柄建图，网页查看检查点与局部更新
+  ./go2 continue MAP                      从已保存地图续建
+  ./go2 navigation MAP [--client] [--supervised]  加载地图与 Nav2，默认禁用运动
+  ./go2 status                            查看本机地图、定位状态与位姿
+  ./go2 mark MAP NAME [X Y YAW]           记录当前位置或地图坐标，单位为米和弧度
+  ./go2 list MAP                          列出已保存的目标点
+  ./go2 plan MAP A B C [--through] [--execute]  逐站或连续途经，默认只规划
+
+操作指南见 deploy/indoor/README.md。启动不会自动行走。
+网页 http://127.0.0.1:8091    运行中输入 stop 回车或按 Ctrl+C 结束路线。
+HELP
+}
+cmd="${1:-help}"
+if (( $# )); then shift; fi
+case "$cmd" in
+    help|-h|--help) usage ;;
+    test) cd "$root"; exec /usr/bin/python3 -m unittest discover -s tests -p 'test_indoor_*.py' "$@" ;;
+    versions)
+        printf 'Robonix checkout  '
+        git -C "$root" rev-parse HEAD
+        /usr/bin/python3 - "$dir/sources.json" <<'PYVERSIONS'
+import json
+import sys
+from pathlib import Path
+print("External indoor source pins (run setup after changing the checkout)")
+for entry in json.loads(Path(sys.argv[1]).read_text()).values():
+    print(entry["repo"].ljust(44), entry["commit"])
+PYVERSIONS
+        ;;
+    doctor) exec bash "$dir/doctor.sh" "$@" ;;
+    setup)
+        if [[ "${1:-}" == '-h' || "${1:-}" == '--help' ]]; then usage; exit 0; fi
+        exec bash "$dir/setup.sh" "$@" ;;
+    client) exec bash "$dir/client.sh" "$@" ;;
+    mark|list|status) exec /usr/bin/python3 "$dir/route.py" "$cmd" "$@" ;;
+    plan|mapping|continue|navigation|calibrate|inspect|demo)
+        if [[ "${1:-}" == '--help' || "${1:-}" == '-h' ]]; then usage; exit 0; fi
+        home_dir="${GO2_INDOOR_HOME:-$HOME/.local/share/robonix/go2-indoor}"
+        if [[ ! -x "$home_dir/bin/rbnx" || ! -f "$home_dir/ready" ]]; then
+            echo "Run ./go2 setup first. See ./go2 doctor for dependencies." >&2
+            exit 2
+        fi
+        if [[ "$cmd" == demo && " $* " == *" --interactive "* && " $* " != *" --client "* ]]; then
+            set -- "$@" --client
+        fi
+        for opt in "$@"; do
+            if [[ "$opt" == "--client" && ! -x "$home_dir/bin/robonix-liaison" ]]; then
+                echo "Run ./go2 setup --client first." >&2
+                exit 2
+            fi
+        done
+        case "$cmd" in
+            demo)
+                for flag in "$@"; do
+                    case "$flag" in
+                        --full|--client|--interactive) ;;
+                        *) usage >&2; exit 2 ;;
+                    esac
+                done
+                exec bash "$dir/demo.sh" "$@"
+                ;;
+            calibrate|inspect)
+                if (( $# )); then usage >&2; exit 2; fi
+                exec bash "$dir/$cmd.sh"
+                ;;
+            plan)
+                source "$dir/runtime.sh"
+                go2_indoor_link
+                exec "$RBNX_RUNTIME_PYTHON" "$dir/route.py" plan "$@"
+                ;;
+            *) exec bash "$dir/run.sh" "$cmd" "$@" ;;
+        esac ;;
+    *) usage >&2; exit 2 ;;
+esac

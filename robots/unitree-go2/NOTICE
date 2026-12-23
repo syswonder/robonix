@@ -1,0 +1,26 @@
+Robonix Unitree Go2 deployment
+Copyright 2026 the contributors
+
+The Go2 URDF and DAE model assets under urdf/ are derived
+from unitreerobotics/unitree_ros, commit
+d96d8f63ae17a7108d4f7229c00ef875ba7129c9. They remain subject to Unitree
+Robotics' BSD 3-Clause License, reproduced as
+urdf/LICENSE.unitree.
+
+The external unitree_sdk2 and unitree_ros2 checkouts remain subject to their
+upstream BSD-3-Clause licenses. The SDK-only chassis and camera daemon install
+images also contain Unitree SDK2's bundled CycloneDDS/CycloneDDS-CXX runtime
+(EPL-2.0 OR EDL-1.0), RapidJSON (MIT plus its bundled notices), and Iceoryx
+(Apache-2.0). Their complete upstream license texts are retained in the pinned
+checkout and copied into each installed daemon image under
+share/licenses/unitree_sdk2/.
+
+The base model geometry is unchanged. This repository adds a zero-offset
+`base_link` and a calibrated `utlidar_lidar` alias joint so Robonix/Nav2 and the official
+unitree_ros2 topic frame share one connected TF tree.
+
+The optional indoor workflow includes source diffs under deploy/indoor/patches
+for the upstream Robonix core, mapping, navigation, scan conversion and SLAM sources
+from the current Robonix checkout and deploy/indoor/sources.json.
+Upstream notices and individual
+file headers remain in the respective source trees.

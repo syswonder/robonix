@@ -1,0 +1,24 @@
+manifestVersion: 1
+package:
+  name: robonix.service.unitree.go2.sport_runtime
+  version: 0.3.0
+  description: Single-owner Go2 SDK action runtime for the seven Unitree Go2 Skills; internal gRPC only.
+  license: Apache-2.0
+  tags: [service, unitree, go2, sport, actions]
+  maintainers: [Origamii520 <zxq13204030517@163.com>]
+build: bash build.sh
+start: bash start.sh
+capabilities:
+  - name: robonix/service/unitree_go2_sport_runtime/driver
+    transport: grpc
+    path: capabilities/driver.v1.toml
+  - name: robonix/service/unitree_go2_sport_runtime/execute
+    transport: grpc
+    path: capabilities/execute.v1.toml
+  - name: robonix/service/unitree_go2_sport_runtime/status
+    transport: grpc
+    path: capabilities/status.v1.toml
+  - name: robonix/service/unitree_go2_sport_runtime/cancel
+    transport: grpc
+    path: capabilities/cancel.v1.toml
+depends: []

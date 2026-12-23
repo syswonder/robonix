@@ -1,0 +1,77 @@
+manifestVersion: 1
+package:
+  name: robonix.skill.unitree.go2.sport_actions
+  version: 0.3.0
+  description: Seven independently registered Unitree Go2 action skills in one package, with randomized dancing and a shared runtime reusing eight physically validated routines.
+  license: Apache-2.0
+  tags: [skill, unitree, go2, sport, actions]
+  maintainers: [Origamii520 <zxq13204030517@163.com>]
+build: bash build.sh
+start: bash start.sh
+# Codegen uses the union of the seven actions. Each deployment selects one
+# package_manifest.<action>.yaml with its own lifecycle driver.
+capabilities:
+  - name: robonix/skill/unitree_go2_hello/execute
+    transport: mcp
+    path: capabilities/hello_execute.v1.toml
+  - name: robonix/skill/unitree_go2_hello/status
+    transport: mcp
+    path: capabilities/hello_status.v1.toml
+  - name: robonix/skill/unitree_go2_hello/cancel
+    transport: mcp
+    path: capabilities/hello_cancel.v1.toml
+  - name: robonix/skill/unitree_go2_stretch/execute
+    transport: mcp
+    path: capabilities/stretch_execute.v1.toml
+  - name: robonix/skill/unitree_go2_stretch/status
+    transport: mcp
+    path: capabilities/stretch_status.v1.toml
+  - name: robonix/skill/unitree_go2_stretch/cancel
+    transport: mcp
+    path: capabilities/stretch_cancel.v1.toml
+  - name: robonix/skill/unitree_go2_new_year_greeting/execute
+    transport: mcp
+    path: capabilities/new_year_greeting_execute.v1.toml
+  - name: robonix/skill/unitree_go2_new_year_greeting/status
+    transport: mcp
+    path: capabilities/new_year_greeting_status.v1.toml
+  - name: robonix/skill/unitree_go2_new_year_greeting/cancel
+    transport: mcp
+    path: capabilities/new_year_greeting_cancel.v1.toml
+  - name: robonix/skill/unitree_go2_crouch/execute
+    transport: mcp
+    path: capabilities/crouch_execute.v1.toml
+  - name: robonix/skill/unitree_go2_crouch/status
+    transport: mcp
+    path: capabilities/crouch_status.v1.toml
+  - name: robonix/skill/unitree_go2_crouch/cancel
+    transport: mcp
+    path: capabilities/crouch_cancel.v1.toml
+  - name: robonix/skill/unitree_go2_dance/execute
+    transport: mcp
+    path: capabilities/dance_execute.v1.toml
+  - name: robonix/skill/unitree_go2_dance/status
+    transport: mcp
+    path: capabilities/dance_status.v1.toml
+  - name: robonix/skill/unitree_go2_dance/cancel
+    transport: mcp
+    path: capabilities/dance_cancel.v1.toml
+  - name: robonix/skill/unitree_go2_handstand/execute
+    transport: mcp
+    path: capabilities/handstand_execute.v1.toml
+  - name: robonix/skill/unitree_go2_handstand/status
+    transport: mcp
+    path: capabilities/handstand_status.v1.toml
+  - name: robonix/skill/unitree_go2_handstand/cancel
+    transport: mcp
+    path: capabilities/handstand_cancel.v1.toml
+  - name: robonix/skill/unitree_go2_handstand_walk/execute
+    transport: mcp
+    path: capabilities/handstand_walk_execute.v1.toml
+  - name: robonix/skill/unitree_go2_handstand_walk/status
+    transport: mcp
+    path: capabilities/handstand_walk_status.v1.toml
+  - name: robonix/skill/unitree_go2_handstand_walk/cancel
+    transport: mcp
+    path: capabilities/handstand_walk_cancel.v1.toml
+depends: []

@@ -1,0 +1,24 @@
+manifestVersion: 1
+package:
+  name: robonix.skill.unitree.go2.sport_actions
+  version: 0.3.0
+  description: "宇树 Go2 EDU 原地倒立、短暂停留并恢复四足，不向前走。"
+  license: Apache-2.0
+  tags: [skill, unitree, go2, sport, actions]
+  maintainers: [Origamii520 <zxq13204030517@163.com>]
+build: bash build.sh
+start: bash start.sh handstand
+capabilities:
+  - name: robonix/skill/unitree_go2_handstand/driver
+    transport: grpc
+    path: capabilities/handstand_driver.v1.toml
+  - name: robonix/skill/unitree_go2_handstand/execute
+    transport: mcp
+    path: capabilities/handstand_execute.v1.toml
+  - name: robonix/skill/unitree_go2_handstand/status
+    transport: mcp
+    path: capabilities/handstand_status.v1.toml
+  - name: robonix/skill/unitree_go2_handstand/cancel
+    transport: mcp
+    path: capabilities/handstand_cancel.v1.toml
+depends: []

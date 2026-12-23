@@ -1,0 +1,21 @@
+manifestVersion: 1
+
+package:
+  name: robonix.primitive.unitree.go2.chassis
+  version: 0.1.0
+  description: Fail-closed Unitree Go2 ROS 2 chassis adapter
+  license: Apache-2.0 AND BSD-3-Clause AND MIT AND (EPL-2.0 OR EDL-1.0)
+  tags: [primitive, chassis, unitree, go2, quadruped, ros2]
+  maintainers:
+    - Origamii520 <zxq13204030517@163.com>
+
+build: bash scripts/build.sh
+start: bash scripts/start.sh
+
+capabilities:
+  - name: robonix/primitive/chassis/driver
+    transport: grpc
+  - name: robonix/primitive/chassis/twist_in
+    transport: ros2
+  - name: robonix/primitive/chassis/odom
+    transport: ros2

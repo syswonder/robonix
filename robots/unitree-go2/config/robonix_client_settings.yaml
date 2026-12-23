@@ -1,0 +1,13 @@
+# Optional manual Client settings. Copy to a private settings file before editing.
+# The indoor launcher keeps its own settings under GO2_INDOOR_HOME/state/client.
+robotHost: 127.0.0.1
+atlasPort: 50051
+liaisonEndpoint: ""
+userId: operator:go2
+recordSeconds: 30
+language: zh-CN
+micNodeId: ""
+micDeviceId: ""
+speakerNodeId: ""
+speakerDeviceId: ""
+ttsNodeId: ""

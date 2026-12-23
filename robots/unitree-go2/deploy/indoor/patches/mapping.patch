@@ -1,0 +1,428 @@
+--- a/launch/localization_2d.launch.py
++++ b/launch/localization_2d.launch.py
+@@ -52,7 +52,9 @@
+     tf_broadcast = LaunchConfiguration("tf_broadcast").perform(context).lower() == "true"
+     initial_pose = [float(LaunchConfiguration(k).perform(context))
+                     for k in ("initial_x", "initial_y", "initial_yaw")]
+-    has_initial_pose = any(v != 0.0 for v in initial_pose)
++    # The fixed-grid supervisor has already verified a seed, including the map origin.
++    import os
++    has_initial_pose = (tf_broadcast and os.environ.get("GO2_FIXED_GRID_TRACKING") == "amcl") or any(v != 0.0 for v in initial_pose)
+
+     # The saved grid goes on a topic of its own. Published on /map it collides
+     # with the SLAM engine's live grid: two publishers, two different origins,
+@@ -105,6 +107,11 @@
+         "tf_broadcast": tf_broadcast,
+         "transform_tolerance": 1.0,
+     }
++    # Only a prelocalized, fixed Go2 grid may opt into denser tracking.
++    # Leave global pose search, map generation and all other robots alone.
++    if (tf_broadcast and os.environ.get("GO2_FIXED_GRID_TRACKING") == "amcl"
++            and os.environ.get("GO2_GRID_SAMPLING") == "denser"):
++        localizer_params.update(max_beams=360, update_min_d=0.07, update_min_a=0.06)
+     # Beluga is interface-compatible at the parameter/service level, but its
+     # Debian package exposes `amcl_node` (not `beluga-amcl`) and publishes the
+     # estimate on `pose`. Keep the service's stable /amcl_pose handover topic
+--- a/launch/slam_toolbox_2d.launch.py
++++ b/launch/slam_toolbox_2d.launch.py
+@@ -148,13 +148,31 @@
+     rebuild_env = mapping_process_environment(
+         LaunchConfiguration("regional_rebuild").perform(context).lower() == "true",
+         bootstrap["map_file_name"])
++    # Go2 field overlay. Navigation and public scans stay on the original topic.
++    field = os.path.join(_PKG_DIR, "rbnx-build", "go2-turn")
++    gate_topic, adapters = scan_topic, []
++    if mode == "mapping" and os.path.isfile(os.path.join(field, "enabled")):
++        # Keep the displayed grid closer to live odometry while surveying.
++        slam_params["map_update_interval"] = 0.45
++        rebuild_env["LD_LIBRARY_PATH"] = os.path.join(field, "lib") + os.pathsep + os.environ.get("LD_LIBRARY_PATH", "")
++        # Retain upstream's sparse-chain and regional rebuild handling.
++        ordinary_resume = (bootstrap["map_file_name"] and
++                           LaunchConfiguration("regional_rebuild").perform(context).lower() != "true")
++        rebuild_env["GO2_RESUME_LOCAL_SCANS"] = "1" if ordinary_resume else "0"
++        gate_topic = "/go2/mapping/aligned_scan"
++        adapters.append(ExecuteProcess(
++            cmd=["python3", os.path.join(field, "mapping_scan_history.py"), "--ros-args",
++                 "-r", f"scan:={scan_topic}", "-r", f"mapping_scan:={gate_topic}",
++                 "-p", "seconds:=0.5", "-p", f"odom_frame:={odom_frame}", "-p", f"use_sim_time:={sim_time}"],
++            name="go2_mapping_history", output="screen"))
+     # The two adapters are standalone scripts under scripts/, not ros2
+     # entrypoints registered in a setup.py, so they are run the same way
+     # rtabmap_2d.launch.py runs tf_to_pose: ExecuteProcess with python3.
+     return [
++        *adapters,
+         ExecuteProcess(cmd=["python3", os.path.join(_PKG_DIR, "scripts", "slam_scan_gate.py"),
+                             "--ros-args", "-p", f"use_sim_time:={sim_time}",
+-                            "-p", f"scan_topic:={scan_topic}",
++                            "-p", f"scan_topic:={gate_topic}",
+                             "-p", f"map_frame:={map_frame}",
+                             "-p", f"odom_frame:={odom_frame}", "-p", f"base_frame:={base_frame}",
+                             *gate_args], name="slam_scan_gate", output="screen"),
+--- a/launch/slam_toolbox_localization.launch.py
++++ b/launch/slam_toolbox_localization.launch.py
+@@ -92,8 +92,23 @@
+     # page included -- kept reporting the last pose the mapping node had sent,
+     # which looks exactly like a robot frozen at the map origin.
+     sim_time = "true" if use_sim_time else "false"
++    if os.environ.get("GO2_FIXED_GRID_TRACKING") == "amcl":
++        from launch.actions import IncludeLaunchDescription
++        from launch.launch_description_sources import PythonLaunchDescriptionSource
++        source = PythonLaunchDescriptionSource(os.path.join(_LAUNCH_DIR, "localization_2d.launch.py"))
++        # A saved grid is immutable in navigation mode. Reuse the service's
++        # AMCL launcher so each scan can match the complete saved grid.
++        args = dict(map_yaml=os.path.join(os.path.dirname(cfg["map_file_name"]), "occupancy.yaml"),
++                    localizer="amcl", map_topic="/map", tf_broadcast="true",
++                    scan_topic=cfg["scan_topic"], base_frame=cfg["base_frame"],
++                    odom_frame=cfg["odom_frame"], global_frame=cfg["map_frame"],
++                    min_particles="500", max_particles="2000", use_sim_time=sim_time,
++                    initial_x=cfg["start_x"], initial_y=cfg["start_y"], initial_yaw=cfg["start_yaw"])
++        tracker = IncludeLaunchDescription(source, launch_arguments=args.items())
++    else:
++        tracker = _localization_node(params)
+     return [
+-        _localization_node(params),
++        tracker,
+         ExecuteProcess(
+             cmd=["python3", os.path.join(_PKG_DIR, "scripts", "tf_to_pose.py"),
+                  "--ros-args",
+--- a/scripts/start_native.sh
++++ b/scripts/start_native.sh
+@@ -83,12 +83,20 @@
+
+ ATLAS_PID=
+ ENGINE_PID=
++stop_dir="$(mktemp -d)"
++export MAPPING_NATIVE_SHUTDOWN_FLAG="$stop_dir/requested"
+ cleanup() {
+-    [ -n "$ENGINE_PID" ] && kill -TERM "$ENGINE_PID" 2>/dev/null || true
+-    [ -n "$ATLAS_PID" ]  && kill -TERM "$ATLAS_PID"  2>/dev/null || true
+-    pkill -TERM -P $$ 2>/dev/null || true
++    trap - EXIT
++    rm -f "$MAPPING_NATIVE_SHUTDOWN_FLAG"
++    rmdir "$stop_dir" 2>/dev/null || true
++    for child in "$ENGINE_PID" "$ATLAS_PID"; do
++        [[ -n "$child" ]] || continue
++        kill -TERM "$child" 2>/dev/null || true
++        wait "$child" 2>/dev/null || true
++    done
+ }
+-trap cleanup EXIT INT TERM
++trap cleanup EXIT
++trap 'exit 0' TERM INT
+
+ # Clear stale gate files from a prior aborted boot (rbnx 2026-05-23 patch).
+ # Without this, start_native.sh bypasses the bridge-write gate, runs engine
+@@ -97,7 +105,7 @@
+ rm -f /tmp/mapping_algo /tmp/*_resolved.yaml
+
+ # ── 1. atlas_bridge (the cap) ──────────────────────────────────────────
+-"$PYBIN" -u -m mapping_rbnx.atlas_bridge 2>&1 | sed 's/^/[bridge] /' &
++"$PYBIN" -u -m mapping_rbnx.atlas_bridge > >(sed -u 's/^/[bridge] /') 2>&1 &
+ ATLAS_PID=$!
+
+ # Gate on atlas_bridge writing /tmp/mapping_algo + /tmp/<algo>_resolved.yaml.
+@@ -113,7 +121,23 @@
+ done
+
+ # ── 2. SLAM engine ─────────────────────────────────────────────────────
+-bash "$PKG/scripts/start_engine.sh" 2>&1 | sed 's/^/[engine] /' &
++bash "$PKG/scripts/start_engine.sh" > >(sed -u 's/^/[engine] /') 2>&1 &
+ ENGINE_PID=$!
+
+-wait "$ENGINE_PID"
++# Monitor the child processes themselves, not the output filters.
++# A clean driver shutdown normally ends the bridge before the engine.
++status=0
++wait -n -p finished "$ATLAS_PID" "$ENGINE_PID" || status=$?
++if [[ "$finished" == "$ATLAS_PID" ]]; then
++    ATLAS_PID=
++else
++    ENGINE_PID=
++    # Only a normal requested stop may produce 143 here. Keep any failed
++    # bridge exit status (including SIGABRT) visible to the parent.
++    if [[ "$status" == 143 && -f "$MAPPING_NATIVE_SHUTDOWN_FLAG" ]]; then
++        status=0
++        wait "$ATLAS_PID" || status=$?
++        ATLAS_PID=
++    fi
++fi
++exit "$status"
+--- a/src/mapping_rbnx/atlas_bridge.py
++++ b/src/mapping_rbnx/atlas_bridge.py
+@@ -860,6 +860,13 @@
+     itself is already persistent (rtabmap writes it live at database_path);
+     this only adds the portable artifacts. Never fail shutdown on a save
+     error — the db is the source of truth."""
++    # Native stop.sh may terminate the engine before this bridge unwinds.
++    # Record the lifecycle request for this launcher only, never infer it
++    # from an unexpected engine exit.
++    flag = os.environ.get("MAPPING_NATIVE_SHUTDOWN_FLAG")
++    if flag:
++        with open(flag, "x", encoding="utf-8") as stream:
++            stream.write("driver")
+     map_dir = _ACTIVE.get("map_dir")
+     live = lifecycle.current()
+     map_id, mode = live.get("map_id"), live.get("mode")
+@@ -1147,7 +1154,14 @@
+
+
+ def main() -> int:
+-    mapping.run()
++    try:
++        mapping.run()
++    finally:
++        # Save/export runs in the driver callback before these resources close.
++        webui.stop_workers()
++        map_ops._LOCALIZATION.cancel()
++        localizers.stop()
++        map_ops.close_ros()
+     return 0
+
+
+--- a/src/mapping_rbnx/engines.py
++++ b/src/mapping_rbnx/engines.py
+@@ -630,7 +630,8 @@
+         ok, detail = self._request_engine("localization", args)
+         if not ok:
+             return False, detail
+-        return True, (f"slam_toolbox localizing on {map_id} at "
++        tracker = "AMCL on fixed grid" if os.environ.get("GO2_FIXED_GRID_TRACKING") == "amcl" else "slam_toolbox"
++        return True, (f"{tracker} localizing on {map_id} at "
+                       f"({float(x):.2f}, {float(y):.2f}, {float(yaw):.2f}); "
+                       f"the saved map is not modified")
+
+--- a/src/mapping_rbnx/localizers.py
++++ b/src/mapping_rbnx/localizers.py
+@@ -165,8 +165,10 @@
+
+
+ def wait_ready(node, timeout_s: float = 30.0) -> tuple[bool, str]:
+-    """Wait until the localizer's global-localization service is up, which is the
+-    first moment the filter is able to take a pose or a scatter request."""
++    """AMCL advertises its service in configure, before it has a map.
++    If we launched the stack, wait for the map server and filter to activate.
++    This uses the existing deadline and never sleeps for a guessed startup time.
++    """
+     try:
+         from std_srvs.srv import Empty
+     except Exception as e:  # noqa: BLE001
+@@ -175,12 +177,41 @@
+     try:
+         deadline = time.monotonic() + timeout_s
+         while time.monotonic() < deadline:
+-            if client.wait_for_service(timeout_sec=1.0):
++            if client.wait_for_service(timeout_sec=min(1.0, max(0., deadline - time.monotonic()))):
++                if _PROC is not None and name() == "amcl":
++                    return _wait_for_active_stack(node, deadline, _PROC)
+                 return True, "localizer ready"
+             if _PROC is not None and _PROC.poll() is not None:
+                 return False, f"localizer exited with code {_PROC.returncode} before becoming ready"
+         return False, f"localizer did not expose /reinitialize_global_localization within {timeout_s:.0f}s"
+     finally:
++        node.destroy_client(client)
++
++
++def _wait_for_active_stack(node, deadline, proc, cancelled=None):
++    from std_srvs.srv import Trigger
++    client = node.create_client(Trigger, "/lifecycle_manager_localization/is_active")
++    future = None
++    try:
++        while time.monotonic() < deadline:
++            if cancelled is not None and cancelled.is_set():
++                return False, "map activation cancelled"
++            if proc is not None and (_PROC is not proc or proc.poll() is not None):
++                return False, "localizer stopped during activation"
++            if future is None:
++                if not client.wait_for_service(timeout_sec=min(.2, max(0., deadline - time.monotonic()))):
++                    continue
++                future = client.call_async(Trigger.Request())
++            if future.done():
++                response = future.result()
++                if response.success:
++                    return True, "map server and localizer active"
++                future = None
++            time.sleep(.025)
++        return False, "map server and localizer did not become active before the startup deadline"
++    finally:
++        if future is not None and not future.done():
++            future.cancel()
+         node.destroy_client(client)
+
+
+--- a/src/mapping_rbnx/map_ops.py
++++ b/src/mapping_rbnx/map_ops.py
+@@ -142,6 +142,44 @@
+ _node_lock = threading.Lock()
+
+
++_ros_init_lock = threading.Lock()
++_ros_closing = threading.Event()
++
++
++def ensure_ros_context():
++    """The provider, not the ROS background workers, owns process signals."""
++    import rclpy
++    from rclpy.signals import SignalHandlerOptions
++    with _ros_init_lock:
++        if _ros_closing.is_set():
++            raise RuntimeError("mapping is shutting down")
++        if not rclpy.ok():
++            rclpy.init(args=None, signal_handler_options=SignalHandlerOptions.NO)
++
++
++def stop_ros_worker(node):
++    if node is None:
++        return
++    ex, thread = node._robonix_executor, node._robonix_spin
++    ex.shutdown(timeout_sec=1.0)
++    thread.join(timeout=1.0)
++    if thread.is_alive():
++        log.error("mapping executor did not stop within 1 s")
++    else:
++        node.destroy_node()
++
++
++def close_ros():
++    global _node
++    import rclpy
++    with _node_lock:
++        _ros_closing.set()
++        node, _node = _node, None
++    stop_ros_worker(node)
++    if rclpy.ok():
++        rclpy.shutdown()
++
++
+ def _get_node():
+     """Create (once) an rclpy node + background executor so map ops can call
+     rtabmap services / publish poses. Returns None if rclpy is unavailable
+@@ -156,8 +194,7 @@
+         try:
+             import rclpy
+             from rclpy.executors import SingleThreadedExecutor
+-            if not rclpy.ok():
+-                rclpy.init(args=None)
++            ensure_ros_context()
+             node = rclpy.create_node("mapping_map_ops")
+             ex = SingleThreadedExecutor()
+             ex.add_node(node)
+@@ -1250,7 +1287,10 @@
+         run.check()
+         if not ok:
+             return False, detail
+-        ok, ready = self.ops.wait_ready(self.node, 90.0)
++        if self.target_mode == "localization" and os.environ.get("GO2_FIXED_GRID_TRACKING") == "amcl":
++            ok, ready = localizers._wait_for_active_stack(self.node, time.monotonic() + 90., None, run.cancelled)
++        else:
++            ok, ready = self.ops.wait_ready(self.node, 90.0)
+         run.check()
+         if not ok:
+             return False, ready
+--- a/src/mapping_rbnx/webui.py
++++ b/src/mapping_rbnx/webui.py
+@@ -164,7 +164,7 @@
+     """
+     global _subscribed, _webui_node, _webui_exec
+     with _sub_lock:
+-        if _subscribed:
++        if _subscribed or _stopping.is_set():
+             return
+         try:
+             import rclpy
+@@ -178,8 +178,7 @@
+             # the first map op). The UI may be hit before any map op, so init
+             # the context here if needed — mirrors map_ops' own guard. Without
+             # this the UI returned before ever subscribing and stayed blank.
+-            if not rclpy.ok():
+-                rclpy.init(args=None)
++            map_ops.ensure_ros_context()
+
+             # Match rtabmap's /map publisher (RELIABLE + TRANSIENT_LOCAL) so the
+             # last latched grid is delivered immediately on subscribe.
+@@ -224,7 +223,9 @@
+             _subscribe_range_sensors(node)
+             ex = SingleThreadedExecutor()
+             ex.add_node(node)
+-            threading.Thread(target=ex.spin, daemon=True).start()
++            node._robonix_executor = ex
++            node._robonix_spin = threading.Thread(target=ex.spin, name="webui-ros", daemon=True)
++            node._robonix_spin.start()
+             _webui_node, _webui_exec = node, ex
+             _subscribed = True
+             log.info("webui subscribed (dedicated node): map=%s pose=%s", MAP_TOPIC, POSE_TOPIC)
+@@ -1254,6 +1255,18 @@
+
+
+ _supervisor = None
++_stopping = threading.Event()
++
++
++def stop_workers():
++    global _webui_node, _webui_exec
++    _stopping.set()
++    if _supervisor is not None:
++        _supervisor.join(timeout=2.0)
++    with _sub_lock:
++        node = _webui_node
++        _webui_node = _webui_exec = None
++    map_ops.stop_ros_worker(node)
+
+
+ def start_supervisor() -> None:
+@@ -1270,8 +1283,7 @@
+         return
+
+     def _loop() -> None:
+-        while True:
+-            time.sleep(TRUST_PERIOD_S)
++        while not _stopping.wait(TRUST_PERIOD_S):
+             try:
+                 _ensure_subscriptions()
+                 _localization_trust()
+--- a/src/mapping_rbnx/webui_static/app.js
++++ b/src/mapping_rbnx/webui_static/app.js
+@@ -379,6 +379,17 @@
+     AUTOFITTED = true;
+     fitView();
+     return;
++  }
++  // Follow a growing floor until the operator pans or zooms. Only change
++  // the viewport, never the grid, the selected world pose or a restore preview.
++  if (!userMoved && !drag && MI.mode === "mapping" && CURENGINE === "slam_toolbox" &&
++      !MI.checkpoint_restore?.preview && MI.width && MI.height && MI.resolution > 0) {
++    const w = MI.width * MI.resolution, h = MI.height * MI.resolution;
++    const zoom = Math.min(cv.width / w, (cv.height - 150) / h) * 0.92;
++    if (zoom > 0) {
++      pxPerM = zoom;
++      center = [MI.origin_x + w / 2, MI.origin_y + h / 2 - 22 / zoom];
++    }
+   }
+   if (!userMoved && MI.pose && (CURENGINE !== "slam_toolbox" || MI.localization?.state === "converged")) center = [MI.pose.x, MI.pose.y];
+   // occupancy underlay — map.png is already y-flipped (row0 = world max-y),
+@@ -515,7 +526,7 @@
+     cx.stroke();
+   }
+ }
+-setInterval(reloadMapImg, 2000);
++setInterval(reloadMapImg, 500);
+ reloadMapImg();
+ // interaction — fit() makes internal==display, so (clientX-rect.left) is canvas px
+ function pt(e) {
+@@ -793,7 +804,7 @@
+     renderLocalizationProgress();
+   }
+ }
+-setInterval(poll, 1000);
++setInterval(poll, 250);
+ poll();
+
+ function checkpointKey(session) {
+@@ -1341,7 +1352,7 @@
+     draw();
+   } catch (e) {}
+ }
+-setInterval(pollRange, 500);
++setInterval(pollRange, 200);
+ pollRange();
+ let MODALRESOLVE = null;
+ function askConfirm(title, body, opts) {
