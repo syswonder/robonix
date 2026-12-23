@@ -1,0 +1,109 @@
+# Development preview: geometry, footprint and installation transforms below
+# remain illustrative. They are not calibrated for real-robot navigation.
+urdf:
+  path: ./urdf/mobile_companion.urdf
+  root_link: base_link
+  model_name: mobile_companion
+
+robot:
+  id: cyanroot_nianzhu_1y_01
+  display_name: "CyanRoot Nianzhu-1Y (development preview)"
+  family: mobile_robot
+  root_part: base
+  dimensions: {length_m: 0.5, width_m: 0.5, height_m: 1.2}
+  footprint:
+    base_frame: base_link
+    points: [[0.25, 0.0], [0.18, 0.18], [0.0, 0.25], [-0.18, 0.18],
+             [-0.25, 0.0], [-0.18, -0.18], [0.0, -0.25], [0.18, -0.18]]
+  exports:
+    - provider_id: chassis
+      capabilities:
+        - {path: robonix/service/navigation/navigate, description: "Go to a map pose with the base's own planner."}
+        - {path: robonix/service/navigation/navigate/status, description: "Status of a navigation run."}
+        - {path: robonix/service/navigation/navigate/cancel, description: "Cancel a navigation run."}
+        - {path: robonix/service/navigation/set_speed_limit, description: "Set the navigation speed percentage."}
+        - {path: robonix/service/navigation/get_speed_limit, description: "Read the navigation speed limit."}
+        - {path: robonix/service/navigation/adjust_speed, description: "Make navigation faster or slower."}
+        - {path: robonix/service/map/pose, description: "Map-frame robot pose."}
+        - {path: robonix/service/map/occupancy_grid, description: "Live occupancy grid."}
+        - {path: robonix/service/map/get_pose, description: "Read the map pose."}
+        - {path: robonix/service/map/save_map, description: "Save the live map."}
+        - {path: robonix/service/map/load_map, description: "Load a saved map."}
+        - {path: robonix/service/map/list_maps, description: "List saved maps."}
+    - provider_id: speech
+      capabilities:
+        - {path: robonix/service/speech/speak, description: "Say a sentence."}
+    - provider_id: web_search
+      capabilities:
+        - {path: robonix/skill/web_search/search, description: "Search the web for current information."}
+  components:
+    - id: base
+      type: mobile_base
+      urdf_link: base_link
+      exports:
+        - provider_id: chassis
+          capabilities:
+            - {path: robonix/primitive/chassis/move, description: "Move the base a bounded step."}
+            - {path: robonix/primitive/chassis/odom, description: "Base odometry."}
+            - {path: robonix/primitive/chassis/twist_in, description: "Velocity input with a watchdog."}
+            - {path: robonix/primitive/health/state, description: "Base battery and faults."}
+      components:
+        - id: laser
+          type: lidar_2d
+          urdf_link: laser_link
+          exports:
+            - provider_id: chassis
+              capabilities:
+                - {path: robonix/primitive/lidar/lidar, description: "Planar laser scan."}
+        - id: imu
+          type: imu
+          urdf_link: imu_link
+          exports:
+            - provider_id: chassis
+              capabilities:
+                - {path: robonix/primitive/imu/imu, description: "Base IMU."}
+        - id: compute
+          type: compute
+          urdf_link: compute_link
+          exports:
+            - provider_id: board_health
+              capabilities:
+                - {path: robonix/primitive/health/state, description: "Board temperatures and power."}
+        - id: mast
+          type: mast
+          urdf_link: mast_link
+          components:
+            - id: front_rgbd
+              type: rgbd_camera
+              urdf_link: front_camera_link
+              exports:
+                - provider_id: front_camera
+                  capabilities:
+                    - {path: robonix/primitive/camera/rgb, description: "Front RGB stream."}
+                    - {path: robonix/primitive/camera/depth, description: "Aligned depth."}
+            - id: usb_camera
+              type: camera
+              urdf_link: usb_camera_link
+              exports:
+                - provider_id: usb_camera
+                  capabilities:
+                    - {path: robonix/primitive/camera/rgb, description: "USB camera stream."}
+                    - {path: robonix/primitive/camera/snapshot, description: "One USB camera frame."}
+            - id: mic_array
+              type: microphone_array
+              urdf_link: mic_array_link
+              exports:
+                - provider_id: voice_direction
+                  capabilities:
+                    - {path: robonix/primitive/xvf3800_doa/get_direction, description: "Direction of the current talker."}
+
+description:
+  summary: "CyanRoot Nianzhu-1Y development preview: native chassis navigation, RGB-D and USB cameras, and speaker direction. Geometry and installation transforms are illustrative; the complete deployment has not been verified on hardware."
+  can_do:
+    - "Drive short bounded steps and navigate to saved map poses."
+    - "Report battery, board health, laser, IMU and camera data."
+    - "Tell which direction a voice comes from."
+    - "Talk and search the web."
+  cannot_do:
+    - "Climb stairs or open doors."
+    - "Pick up objects (no arm)."

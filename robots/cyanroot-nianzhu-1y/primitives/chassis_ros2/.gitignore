@@ -1,0 +1,9 @@
+.venv/
+rbnx-build/
+__pycache__/
+*.egg-info/
+.pytest_cache/
+maps/
+*.stcm
+*.log
+.DS_Store

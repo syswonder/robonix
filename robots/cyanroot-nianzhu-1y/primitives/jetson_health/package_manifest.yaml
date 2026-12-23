@@ -1,0 +1,23 @@
+manifestVersion: 1
+
+package:
+  name: robonix.primitive.nvidia.jetson.health
+  version: 0.1.0
+  description: NVIDIA Jetson whole-board health (thermal zones and INA3221 power rails) via the standard Robonix health contracts; read-only sysfs.
+  tags: [primitive, health, jetson, nvidia, thermal, power]
+  maintainers:
+    - CyanRoot <hi@cyanroot.com>
+  license: Apache-2.0
+
+build: bash scripts/build.sh
+start: bash scripts/start.sh
+
+# Standard contracts under <robonix>/capabilities/primitive/health/.
+# Lifecycle uses the shared Robonix driver contract, so no driver is listed.
+capabilities:
+  - name: robonix/primitive/health/state
+    transport: grpc
+  - name: robonix/primitive/health/stream
+    transport: grpc
+
+depends: []

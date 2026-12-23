@@ -1,0 +1,47 @@
+<?xml version="1.0"?>
+<!-- Simplified example body: round numbers, not the dimensions of any product. -->
+<robot name="mobile_companion">
+  <link name="base_link">
+    <visual>
+      <origin xyz="0 0 0.15"/>
+      <geometry><cylinder radius="0.25" length="0.3"/></geometry>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0.15"/>
+      <geometry><cylinder radius="0.25" length="0.3"/></geometry>
+    </collision>
+  </link>
+  <link name="mast_link">
+    <visual>
+      <origin xyz="0 0 0.45"/>
+      <geometry><box size="0.1 0.1 0.9"/></geometry>
+    </visual>
+  </link>
+  <link name="laser_link"/>
+  <link name="imu_link"/>
+  <link name="compute_link"/>
+  <link name="front_camera_link"/>
+  <link name="usb_camera_link"/>
+  <link name="mic_array_link"/>
+  <joint name="mast_joint" type="fixed">
+    <parent link="base_link"/><child link="mast_link"/><origin xyz="0 0 0.3"/>
+  </joint>
+  <joint name="laser_joint" type="fixed">
+    <parent link="base_link"/><child link="laser_link"/><origin xyz="0.15 0 0.25"/>
+  </joint>
+  <joint name="imu_joint" type="fixed">
+    <parent link="base_link"/><child link="imu_link"/><origin xyz="0 0 0.1"/>
+  </joint>
+  <joint name="compute_joint" type="fixed">
+    <parent link="base_link"/><child link="compute_link"/><origin xyz="-0.1 0 0.2"/>
+  </joint>
+  <joint name="front_camera_joint" type="fixed">
+    <parent link="mast_link"/><child link="front_camera_link"/><origin xyz="0.05 0 0.7"/>
+  </joint>
+  <joint name="usb_camera_joint" type="fixed">
+    <parent link="mast_link"/><child link="usb_camera_link"/><origin xyz="0.05 0 0.8"/>
+  </joint>
+  <joint name="mic_array_joint" type="fixed">
+    <parent link="mast_link"/><child link="mic_array_link"/><origin xyz="0 0 0.9"/>
+  </joint>
+</robot>
