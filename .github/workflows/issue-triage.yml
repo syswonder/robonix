@@ -1,8 +1,8 @@
 name: Issue triage
 
-# On a new/edited issue, scan the title + body for component keywords and
+# On a new/edited issue, scan the title for component keywords and
 # (1) add the matching comp:* label(s) and (2) assign the component owner.
-# Untrusted text (title/body) is only ever read as a JS string from the
+# Untrusted text (title) is only ever read as a JS string from the
 # `context` object - never interpolated into a shell run: step.
 
 on:
@@ -20,29 +20,83 @@ jobs:
       - uses: actions/github-script@v7
         with:
           script: |
-            // keyword -> { label, owner }. owner "" = label only (e.g. chronos).
+            // keyword -> { label, owner }. owner "" = label only.
             const ROUTES = [
-              ["atlas",        { label: "comp:atlas",        owner: "enkerewpo" }],
-              ["executor",     { label: "comp:executor",     owner: "KouweiLee" }],
-              ["rtdl",         { label: "comp:executor",     owner: "KouweiLee" }],
-              ["pilot",        { label: "comp:pilot",        owner: "enkerewpo" }],
-              ["liaison",      { label: "comp:liaison",      owner: "kaileliu" }],
-              ["scene",        { label: "comp:scene",        owner: "HeartLinked" }],
-              ["soma",         { label: "comp:soma",         owner: "Chenyantt" }],
-              ["sentinel",     { label: "comp:sentinel",     owner: "HustWolfzzb" }],
-              ["scribe",       { label: "comp:scribe",       owner: "ohhhHwH" }],
-              ["vitals",       { label: "comp:vitals",       owner: "AuYang261" }],
-              ["keystone",     { label: "comp:keystone",     owner: "kaileliu" }],
-              ["nexus",        { label: "comp:nexus",        owner: "ZZJJWarth" }],
-              ["chronos",      { label: "comp:chronos",      owner: "" }],
-              ["memory",       { label: "comp:memory",       owner: "ohhhHwH" }],
-              ["memsearch",    { label: "comp:memory",       owner: "ohhhHwH" }],
-              ["speech",       { label: "comp:speech",       owner: "kaileliu" }],
-              ["voiceprint",   { label: "comp:voiceprint",   owner: "kaileliu" }],
-              ["rbnx",         { label: "comp:rbnx",         owner: "enkerewpo" }],
-              ["codegen",      { label: "comp:codegen",      owner: "enkerewpo" }],
-              ["robonix-api",  { label: "comp:api",          owner: "enkerewpo" }],
-              ["robonix_api",  { label: "comp:api",          owner: "enkerewpo" }],
+              // System
+              ["atlas",            { label: "comp:atlas",         owner: "enkerewpo" }],
+              ["executor",         { label: "comp:executor",      owner: "KouweiLee" }],
+              ["rtdl",             { label: "comp:executor",      owner: "KouweiLee" }],
+              ["pilot",            { label: "comp:pilot",         owner: "enkerewpo" }],
+              ["liaison",          { label: "comp:liaison",       owner: "kaileliu" }],
+              ["scene",            { label: "comp:scene",         owner: "HeartLinked" }],
+              ["soma",             { label: "comp:soma",          owner: "Chenyantt" }],
+              ["sentinel",         { label: "comp:sentinel",      owner: "HustWolfzzb" }],
+              ["scribe",           { label: "comp:scribe",        owner: "ohhhHwH" }],
+              ["vitals",           { label: "comp:vitals",        owner: "AuYang261" }],
+              ["keystone",         { label: "comp:keystone",      owner: "kaileliu" }],
+              ["nexus",            { label: "comp:nexus",         owner: "ZZJJWarth" }],
+              ["chronos",          { label: "comp:chronos",       owner: "" }],
+              ["llm-catalog",      { label: "comp:llm",           owner: "enkerewpo" }],
+              ["llm-metrics",      { label: "comp:llm",           owner: "enkerewpo" }],
+
+              // Services
+              ["memory",           { label: "comp:memory",        owner: "ohhhHwH" }],
+              ["memsearch",        { label: "comp:memory",        owner: "ohhhHwH" }],
+              ["speech",           { label: "comp:speech",        owner: "kaileliu" }],
+              ["voiceprint",       { label: "comp:voiceprint",    owner: "kaileliu" }],
+              ["verifier",         { label: "comp:verifier",      owner: "KouweiLee" }],
+              ["verifiers",        { label: "comp:verifier",      owner: "KouweiLee" }],
+              ["client_gateway",   { label: "comp:client",        owner: "" }],
+              ["client-gateway",   { label: "comp:client",        owner: "" }],
+              ["navigation",       { label: "comp:navigation",    owner: "enkerewpo" }],
+              ["nav2",             { label: "comp:navigation",    owner: "enkerewpo" }],
+              ["mapping",          { label: "comp:mapping",       owner: "Bunnycxk" }],
+              ["slam",             { label: "comp:mapping",       owner: "Bunnycxk" }],
+              ["rtabmap",          { label: "comp:mapping",       owner: "Bunnycxk" }],
+              ["localization",     { label: "comp:localization",  owner: "AuYang261" }],
+              ["arm_manipulation", { label: "comp:manipulation",  owner: "Chenyantt" }],
+              ["grasp_planning",   { label: "comp:manipulation",  owner: "Chenyantt" }],
+
+              // Primitives (routes to comp:primitives + hardware owner)
+              ["primitives",       { label: "comp:primitives",    owner: "" }],
+              ["robot_description",{ label: "comp:primitives",    owner: "enkerewpo" }],
+              ["alsa",             { label: "comp:primitives",    owner: "enkerewpo" }],
+              ["client_bridge",    { label: "comp:primitives",    owner: "enkerewpo" }],
+              ["orbbec",           { label: "comp:primitives",    owner: "Bunnycxk" }],
+              ["realsense",        { label: "comp:primitives",    owner: "enkerewpo" }],
+              ["hikrobot",         { label: "comp:primitives",    owner: "HeartLinked" }],
+              ["v4l2",             { label: "comp:primitives",    owner: "HKQX" }],
+              ["rtsp",             { label: "comp:primitives",    owner: "chenzk6" }],
+              ["livox",            { label: "comp:primitives",    owner: "enkerewpo" }],
+              ["mid360",           { label: "comp:primitives",    owner: "enkerewpo" }],
+              ["lslidar",          { label: "comp:primitives",    owner: "sherry-part" }],
+              ["gnss",             { label: "comp:primitives",    owner: "sherry-part" }],
+              ["jodell",           { label: "comp:primitives",    owner: "HeartLinked" }],
+              ["dexhand",          { label: "comp:primitives",    owner: "Ciliphen" }],
+              ["rh56",             { label: "comp:primitives",    owner: "HustWolfzzb" }],
+              ["linker_o6",        { label: "comp:primitives",    owner: "Ciliphen" }],
+              ["piper",            { label: "comp:primitives",    owner: "lhw2002426" }],
+              ["aubo",             { label: "comp:primitives",    owner: "HeartLinked" }],
+              ["arm7aix",          { label: "comp:primitives",    owner: "cloud666666666" }],
+              ["elite_ls65",       { label: "comp:primitives",    owner: "gaoyz1235" }],
+              ["agilex_nero",      { label: "comp:primitives",    owner: "Futaba19-c" }],
+              ["ranger",           { label: "comp:primitives",    owner: "enkerewpo" }],
+              ["lite3",            { label: "comp:primitives",    owner: "Bunnycxk" }],
+              ["lynx",             { label: "comp:primitives",    owner: "AuYang261" }],
+              ["sysfs",            { label: "comp:primitives",    owner: "AuYang261" }],
+
+              // Skills, robots & simulation
+              ["skills",           { label: "comp:skills",        owner: "" }],
+              ["explore",          { label: "comp:skills",        owner: "enkerewpo" }],
+              ["robots",           { label: "comp:robots",        owner: "" }],
+              ["mujoco",           { label: "comp:simulator",     owner: "Chenyantt" }],
+              ["webots",           { label: "comp:simulator",     owner: "" }],
+
+              // Tools & libraries
+              ["rbnx",             { label: "comp:rbnx",          owner: "enkerewpo" }],
+              ["codegen",          { label: "comp:codegen",       owner: "enkerewpo" }],
+              ["robonix-api",      { label: "comp:api",           owner: "enkerewpo" }],
+              ["robonix_api",      { label: "comp:api",           owner: "enkerewpo" }],
             ];
 
             const issue = context.payload.issue;
