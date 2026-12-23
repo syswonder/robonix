@@ -2075,7 +2075,6 @@ pub async fn run_turn(
                 });
                 anyhow::bail!("VLM response ended without a finish marker");
             }
-            debug!("[pilot/rtdl/raw] raw_content={}", parser.text());
             let parsed = parser.finish().inspect_err(|_| invalid_output = true)?;
             if let Some(op) = &parsed.1
                 && let Some(problem) = meta_op_problem(op, &forest.trees, &forest.kill_pending)
@@ -2090,6 +2089,18 @@ pub async fn run_turn(
             Ok(parsed)
         }
         .await;
+        match &generated {
+            Err(error) if invalid_output => debug!(
+                "[pilot/rtdl/raw] session={session_id:?} round={round} plan_id={} rejected={:?} raw_content={:?}",
+                live.plan.plan_id,
+                format!("{error:#}"),
+                parser.text()
+            ),
+            _ if !parser.text().is_empty() => {
+                debug!("[pilot/rtdl/raw] raw_content={}", parser.text())
+            }
+            _ => {}
+        }
         let (envelope, meta_op) = match generated {
             Ok(parsed) => parsed,
             Err(error) => {
@@ -3828,11 +3839,11 @@ mod tests {
     /// the task. `in_flight` is a read already running in an earlier tree, which
     /// finishes while the first reply streams. Returns the model requests, the
     /// arguments Executor received, and the events the client saw.
-    /// `drop_first` closes the first model connection instead of holding it open.
+    /// `tail` closes the first stream after an optional final delta. None holds it open.
     async fn turn_against_fakes(
         first_reply: &'static str,
         in_flight: Option<&str>,
-        drop_first: bool,
+        tail: Option<&'static str>,
     ) -> (Vec<String>, Vec<String>, Vec<super::PilotEvent>) {
         use crate::channel::test_support::{declare_executor, executor_conn, executor_registry};
         use crate::pb::executor::{SystemExecutorControlPlan, SystemExecutorExecuteStream};
@@ -3930,7 +3941,13 @@ mod tests {
                     socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n").await.unwrap();
                     socket.write_all(format!("{:x}\r\n{}\r\n",event.len(),event).as_bytes()).await.unwrap();
                     if index == 0 {
-                        if drop_first { return; }
+                        if let Some(tail) = tail {
+                            if !tail.is_empty() {
+                                let event = format!("data: {}\n\n", json!({"choices":[{"delta":{"content":tail}}]}));
+                                socket.write_all(format!("{:x}\r\n{}\r\n",event.len(),event).as_bytes()).await.unwrap();
+                            }
+                            return;
+                        }
                         std::future::pending::<()>().await;
                     }
                     let end = "data: [DONE]\n\n";
@@ -3985,11 +4002,16 @@ mod tests {
         http.abort();
         grpc.abort();
         let result = result.expect("generation must finish within its test bound");
-        if drop_first {
-            let error = result.expect_err("a dispatched plan must not restart after a disconnect");
+        if tail.is_some() {
+            let error =
+                result.expect_err("a dispatched plan must not restart after a stream error");
             let status = error.downcast_ref::<tonic::Status>().unwrap();
             assert_eq!(status.code(), tonic::Code::FailedPrecondition);
             assert!(status.message().contains("asking to continue"));
+            if tail != Some("") {
+                assert!(status.message().contains("invalid plan after dispatch"));
+                assert!(!status.message().contains("private-tail"));
+            }
             assert!(history.iter().any(|m| {
                 m.content
                     .as_deref()
@@ -4003,7 +4025,7 @@ mod tests {
             seen.push(event.unwrap());
         }
         let requests = requests.lock().await.clone();
-        assert_eq!(requests.len(), if drop_first { 1 } else { 2 });
+        assert_eq!(requests.len(), if tail.is_some() { 1 } else { 2 });
         assert!(
             requests
                 .iter()
@@ -4018,7 +4040,7 @@ mod tests {
         let (requests, calls, events) = turn_against_fakes(
             r#"{"content":"","rtdl_description":"recover file access","message_updates":[],"rtdl_parent_task_id":"T1","task_updates":[],"rtdl":{"op":"sequence","description":"recover file access","children":[{"op":"do","cap":"executor.builtin_read_file","args":{"path":"completed"}},{"op":"do","cap":"executor.builtin_read_file","args":{"path":"missing"}}"#,
             None,
-            false,
+            None,
         )
         .await;
         assert!(requests[1].contains("No such file or directory"));
@@ -4044,20 +4066,44 @@ mod tests {
         assert!(failed_leaf, "client retains exact failed leaf feedback");
     }
 
+    #[test]
+    fn rejected_reply_debug_log_includes_reason_and_received_tail() {
+        // Scribe reads the console level once per process.
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "planner::tests::a_stream_error_after_dispatch_retains_results_and_stops",
+                "--nocapture",
+            ])
+            .env("SCRIBE_CONSOLE_LEVEL", "debug")
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        assert!([output.stdout, output.stderr].iter().any(|stream| {
+            String::from_utf8_lossy(stream).lines().any(|line| {
+                line.contains("[pilot/rtdl/raw]")
+                    && line.contains("unknown RTDL operator")
+                    && line.contains("private-tail")
+            })
+        }));
+    }
+
     #[tokio::test]
-    async fn a_dropped_model_connection_after_dispatch_retains_results_and_stops() {
-        let (requests, calls, _) = turn_against_fakes(
-            r#"{"content":"","rtdl_description":"read one","message_updates":[],"rtdl_parent_task_id":"T1","task_updates":[],"rtdl":{"op":"sequence","description":"read one","children":[{"op":"do","cap":"executor.builtin_read_file","args":{"path":"first"}},"#,
-            None,
-            true,
-        )
-        .await;
-        assert_eq!(
-            calls.len(),
-            1,
-            "the completed call must not be redispatched"
-        );
-        assert_eq!(requests.len(), 1);
+    async fn a_stream_error_after_dispatch_retains_results_and_stops() {
+        for tail in ["", r#"{"op":"unknown","description":"private-tail"}]}}"#] {
+            let (requests, calls, _) = turn_against_fakes(
+                r#"{"content":"","rtdl_description":"read one","message_updates":[],"rtdl_parent_task_id":"T1","task_updates":[],"rtdl":{"op":"sequence","description":"read one","children":[{"op":"do","cap":"executor.builtin_read_file","args":{"path":"first"}},"#,
+                None,
+                Some(tail),
+            )
+            .await;
+            assert_eq!(
+                calls.len(),
+                1,
+                "the completed call must not be redispatched"
+            );
+            assert_eq!(requests.len(), 1);
+        }
     }
 
     #[tokio::test]
@@ -4065,7 +4111,7 @@ mod tests {
         let (requests, calls, _) = turn_against_fakes(
             r#"{"content":"","rtdl_description":"read both","message_updates":[],"rtdl_parent_task_id":"T1","task_updates":[],"rtdl":{"op":"sequence","description":"read both","children":[{"op":"do","cap":"executor.builtin_read_file","args":{"path":"new"}},{"op":"do","cap":"executor.builtin_read_file","args":{"path":"busy"}}"#,
             Some("busy"),
-            false,
+            None,
         )
         .await;
         assert_eq!(calls.len(), 1, "the repeated call must not be dispatched");
