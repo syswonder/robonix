@@ -160,9 +160,9 @@ class SpeakRunTest(unittest.TestCase):
         for patcher in speak_patches(backend, self.played):
             patcher.start()
             self.addCleanup(patcher.stop)
-        service_module._tts_servicer.prewarm(["我在"])
+        service_module._tts_servicer.prewarm(["我在"])  # i18n-ok: default Mandarin warm phrase
         response = asyncio.run(
-            speak(SimpleNamespace(text="我在", target="test-speaker"))
+            speak(SimpleNamespace(text="我在", target="test-speaker"))  # i18n-ok: default Mandarin acknowledgement
         )
         self.assertTrue(self.broker.wait_for_terminal(response.run_id, 5.0))
         known, state, _ = self.broker.status(response.run_id)
