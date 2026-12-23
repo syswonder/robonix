@@ -17,7 +17,7 @@ cd robots/unitree-go2
 ./go2 demo --full --client
 ```
 
-The demo runs in an isolated network namespace. It saves a partial map, restores a checkpoint, extends the map, updates a selected area and runs navigation. Check for `SIMULATION PASS` and inspect `navigation/events.jsonl` in the printed directory. To use the CLI alone, omit `--client`. Client voice input also needs the speech dependencies in the indoor guide.
+The demo runs in an isolated network namespace. It saves a partial map, restores a checkpoint, extends the map, updates a selected area and runs navigation. Check for `SIMULATION PASS` in the terminal. Under the printed directory, `navigation/client-events.jsonl` records the Client exchange and `routes/*/events.jsonl` records each route. Omit `--client` for the CLI demo, which writes `navigation/events.jsonl`. The [indoor guide](deploy/indoor/README.md#simulation-and-client) explains how to test voice input and find the preview.
 
 Setup reads the checked-out Robonix sources, including `services/mapping`, `services/navigation` and the shared robot description. It applies the [indoor patches](deploy/indoor/patches/) only to a private copy under `GO2_INDOOR_HOME`. Use a separate data directory for each active checkout. The [source list](deploy/indoor/sources.json) pins the scan converter, SLAM Toolbox and optional Client. [Third-party notices](THIRD_PARTY.md) cover the model, SDK and patches.
 

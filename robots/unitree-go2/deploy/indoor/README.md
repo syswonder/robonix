@@ -31,7 +31,12 @@ The first doctor run can report missing build products. Setup reads the shared m
 
 ## Simulation and Client
 
-The isolated simulation generates room scans and runs the scan converter, mapper, global localization, planner and navigation service. The chassis is simulated. `--full` also tests automatic checkpoints, rollback, continuation from a different known pose and a local rescan. Look for `SIMULATION PASS`, then inspect `navigation/route.html` and `navigation/events.jsonl` in the printed output directory.
+The isolated simulation generates room scans and runs the scan converter, mapper, global localization, planner and navigation service. The chassis is simulated. `--full` also tests automatic checkpoints, rollback, continuation from a different known pose and a local rescan. Look for `SIMULATION PASS`, then check the printed output directory.
+
+| Demo             | Record                                                                     | Preview                                       |
+| ---------------- | -------------------------------------------------------------------------- | --------------------------------------------- |
+| CLI              | `navigation/events.jsonl`                                                  | `navigation/route.html`                       |
+| Automated Client | `navigation/client-events.jsonl` and one `routes/*/events.jsonl` per route | `routes/*/route.html` for the preview request |
 
 For Client use Python 3.11 or later and `libportaudio2`. Set `GO2_CLIENT_PYTHON` to the interpreter path if needed. Keep ROS on its system Python.
 
@@ -41,6 +46,8 @@ For Client use Python 3.11 or later and `libportaudio2`. Set `GO2_CLIENT_PYTHON`
 ./go2 demo --full --client
 ./go2 demo --interactive
 ```
+
+The automated Client uses text by default. To replay recorded speech, set `GO2_DEMO_VOICE_DIR` to a folder with `single.wav`, `stations.wav` or `through.wav`. Use mono 16-bit PCM at 16 kHz. The demo uses text for missing samples. Check for `Voice test` and `ASR` in the terminal to confirm which recordings ran. The [sample phrases](README-zh.md#%E8%87%AA%E5%8A%A8%E9%AA%8C%E6%94%B6) must match the simulated room.
 
 Open the loopback Client and map URLs printed by the interactive demo. Use `list` to see saved names. The [Mandarin examples](README-zh.md) cover a single destination, sequential stops, continuous waypoints, a preview, stop and cancellation. Both text and final speech transcripts use the same map-specific names. Press Ctrl+C to end the demo.
 

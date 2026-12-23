@@ -103,6 +103,8 @@ sudo apt install git build-essential cmake pkg-config libssl-dev protobuf-compil
 
 第一条自动跑 Client 的未知地点、预览、取消、单点、三站和连续返程。第二条还会在导航前做检查点回退、换位置续建、区域重扫。默认使用文字，不打开桌面麦克风。自动验收看 `SIMULATION PASS`，交互模式按实际操作查看每条任务结果。
 
+带 `--client` 的自动验收会在终端打印输出目录。在该目录下查看 `navigation/client-events.jsonl` 中的对话记录和 `routes/*/events.jsonl` 中的每条路线。预览请求会生成 `routes/*/route.html`。`preview_complete` 表示规划完成，`route_complete` 表示路线执行完成。
+
 可用 `GO2_DEMO_VOICE_DIR="$HOME/go2-audio" ./go2 demo --client` 复测录音。提供下表中的一个或多个文件，16 kHz、单声道、16 位 PCM WAV，留少量首尾静音。示例通过官方 Client 音频服务的 `/inject_mic` 仅向下一次收音提供 PCM 样本，后续经过音频桥、语音识别与实际导航服务。未提供对应文件的步骤使用文字。`Voice test` 和 `ASR` 行给出实际使用的文件和识别结果。
 
 | 文件           | 录制内容                     |
