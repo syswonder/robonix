@@ -1,0 +1,126 @@
+manifestVersion: 1
+name: robot-inspire-rh56
+
+catalog:
+  name: robonix.robot.inspire.rh56
+  version: 0.1.0
+  description: Inspire Robots RH56DFX-2R standalone dexterous-hand deployment (right hand, six axes over Modbus RTU / USB serial).
+  license: MulanPSL-2.0
+  tags:
+    - robot
+    - deploy
+    - inspire
+    - rh56
+    - dexterous-hand
+    - hand
+  maintainers:
+    - zzb <1184827350@qq.com>
+
+env:
+  LOG: "INFO"
+
+# Robonix system services. atlas / executor / pilot / liaison / vitals ship
+# with robonix-cli; rbnx boot spawns them before any user package. pilot needs
+# an LLM/VLM upstream — fill the env vars in your shell (copy .env.example →
+# .env). There is no camera in this deployment, so the upstream is only ever
+# used as a text planner; a plain LLM endpoint is enough.
+system:
+  atlas:
+    listen: 127.0.0.1:50051
+    log: info
+  chronos: {}
+  executor:
+    listen: 127.0.0.1:50061
+    log: info
+  soma:
+    # RH56 body model, shipped next to this manifest (urdf under ./urdf/).
+    robot_yaml: ./soma.yaml
+    log: info
+  pilot:
+    listen: 127.0.0.1:50071
+    log: info
+    vlm:
+      upstream: ${VLM_BASE_URL}
+      api_key: ${VLM_API_KEY}
+      model: ${VLM_MODEL}
+      api_format: openai
+  liaison:
+    listen: 0.0.0.0:50081
+    log: info
+  vitals:
+    listen: 127.0.0.1:50093
+    log: info
+
+# ── Hardware primitives ──────────────────────────────────────────────
+# One primitive: the hand itself, resolved from the shared package directory
+# primitives/hand/inspire_rh56/ in this Robonix source tree. It owns the USB
+# serial port and is the only thing in this deployment that touches hardware.
+# The RH56 Modbus RTU backend is part of the package, so `rbnx build` needs no
+# vendor SDK download.
+#
+# Run from the Robonix repository root with:
+#   export ROBONIX_SOURCE_PATH="$(pwd -P)"
+#
+# Serial permissions: the primitive runs as the current user and needs r/w on
+# the CH340 device (/dev/ttyUSB0). Add the user to `dialout` (permanent) or
+# grant an ACL before boot:
+#   sudo setfacl -m u:$USER:rw /dev/ttyUSB0
+primitive:
+  - name: inspire_hand
+    path: ${ROBONIX_SOURCE_PATH}/primitives/hand/inspire_rh56
+    config:
+      # CH340 USB serial device of the RH56 hand.
+      port: /dev/ttyUSB0
+      # RH56 runs fixed 115200 8N1 (Modbus RTU, slave address 1).
+      baudrate: 115200
+      slave_id: 1
+      # State stream poll rate (state_joint / state_finger).
+      publish_rate_hz: 10.0
+      # Conservative startup force ceiling applied to FORCE_SET at init (g).
+      # Measured on this unit: 100 g stalled the pinky on large bends from
+      # fully open; 200 g reliably drives the full range (incl. finger dance).
+      # Set to null to leave the hand's current FORCE_SET untouched.
+      init_force_g: 200
+      # Upper bound for torque-limit mapping: normalized 1.0 → max_force_g (g).
+      # RH56 protocol maximum is 1000 g; lower it on weaker hand variants or
+      # for a tighter body-level safety envelope.
+      max_force_g: 1000
+      # Raw SPEED_SET value corresponding to normalized speed limit 1.0.
+      max_speed_raw: 1000
+      read_timeout_s: 0.5
+      # Optional per-axis raw ANGLE_SET endpoints [at_norm_0, at_norm_1].
+      # Defaults: bend axes [1000, 0] (0=open/1=closed), thumb_rotate [0, 1000]
+      # (0=neutral/1=opposition). Override per body/hand side to limit travel
+      # or flip polarity, e.g.:
+      # axis_angle_ranges:
+      #   thumb_rotate: [1000, 0]     # reversed rotation on this unit
+      #   index_bend: [900, 100]      # soft-travel restriction
+
+# ── Skills ───────────────────────────────────────────────────────────
+# The generic hand skills remain independently maintained packages fetched by
+# `url:` (they are not copied into the monorepo).
+#
+# hand_gesture: generic six-axis finger-dance skill, fetched from
+# https://github.com/syswonder/skill-hand-gesture-rbnx (adapted to current
+# package conventions upstream). One MCP tool (gesture_dance); consumes only
+# inspire_hand (hand/info + hand/move_joint) over gRPC; no tunable config.
+# The skill stays INACTIVE after boot and is activated just-in-time on its
+# first MCP call. Operator confirmation is required before invoking it on the
+# real hand.
+service: []
+
+skill:
+  - name: hand_gesture
+    url: https://github.com/syswonder/skill-hand-gesture-rbnx
+    branch: main
+    config: {}
+  # hand_pose: generic six-axis static-gesture skill, fetched from
+  # https://github.com/syswonder/skill-hand-pose-rbnx. One MCP tool
+  # (show_gesture) with nine conservative poses (open, fist, point, peace,
+  # three, thumbs_up, six, claw, relaxed), each held briefly then returning
+  # to open. Consumes only inspire_hand (hand/info + hand/move_joint) over
+  # gRPC; no tunable config. Stays INACTIVE until its first MCP call.
+  - name: hand_pose
+    url: https://github.com/syswonder/skill-hand-pose-rbnx
+    branch: main
+    config: {}

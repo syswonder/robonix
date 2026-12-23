@@ -1,0 +1,45 @@
+# Inspire Robots RH56 dexterous hand — primitive package (six-axis hand over
+# Modbus RTU / USB serial, direct/non-ROS).
+manifestVersion: 1
+
+package:
+  name: robonix.primitive.inspire.inspire_hand
+  version: 0.1.0
+  description: Inspire Robots RH56 dexterous-hand primitive — dual-layer hand contracts (info, move_finger, move_joint, per-axis/finger speed & torque limits, state streams) over Modbus RTU.
+  tags: [primitive, hand, dexterous, inspire, rh56, modbus]
+  maintainers:
+    - zzb <1184827350@qq.com>
+  license: MulanPSL-2.0
+
+build: bash scripts/build.sh
+start: bash scripts/start.sh
+
+# Shared lifecycle Driver is auto-provided by the framework (omitted here).
+#
+# All nine standard robonix/primitive/hand/* contracts, served over gRPC:
+#   info, move_finger, move_joint, set_{finger,joint}_{speed,torque}_limits  (rpc)
+#   state_finger, state_joint                                                 (topic_out, server-streaming)
+# The state topics are `topic_out` contracts; this deployment has no ROS 2
+# backend, so they use the gRPC transport (server-streaming RPC) supported by
+# the contract/transport matrix.
+capabilities:
+  - name: robonix/primitive/hand/info
+    transport: grpc
+  - name: robonix/primitive/hand/move_finger
+    transport: grpc
+  - name: robonix/primitive/hand/move_joint
+    transport: grpc
+  - name: robonix/primitive/hand/set_finger_speed_limits
+    transport: grpc
+  - name: robonix/primitive/hand/set_finger_torque_limits
+    transport: grpc
+  - name: robonix/primitive/hand/set_joint_speed_limits
+    transport: grpc
+  - name: robonix/primitive/hand/set_joint_torque_limits
+    transport: grpc
+  - name: robonix/primitive/hand/state_finger
+    transport: grpc
+  - name: robonix/primitive/hand/state_joint
+    transport: grpc
+
+depends: []
