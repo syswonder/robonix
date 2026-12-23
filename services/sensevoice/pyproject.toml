@@ -1,0 +1,30 @@
+# SPDX-License-Identifier: MulanPSL-2.0
+# Robonix system service: sensevoice (SenseVoice-small ASR).
+#
+# uv-managed: `uv sync` (called from scripts/build.sh) materialises the
+# local rbnx-build/venv/ from this file + the workspace uv.lock.
+
+[project]
+name = "robonix-system-sensevoice"
+version = "0.1.0"
+description = "Robonix SenseVoice ASR service — SenseVoice-small implementation of the speech ASR contracts."
+requires-python = ">=3.10"
+dependencies = [
+    "grpcio==1.80.0",
+    "grpcio-tools==1.76.0",
+    "protobuf==6.33.6",
+    "numpy>=1.24,<2",
+    "scipy>=1.10",
+    "funasr>=1.1",
+    "modelscope>=1.20",
+    "torch>=2.0; platform_machine != 'aarch64'",
+    "torchaudio>=2.0; platform_machine != 'aarch64'",
+    "robonix-api",
+]
+
+[tool.uv]
+package = false
+
+# Resolved through the workspace at the repo root (see /pyproject.toml).
+[tool.uv.sources]
+robonix-api = { workspace = true }

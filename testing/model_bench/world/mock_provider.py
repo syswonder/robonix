@@ -91,7 +91,11 @@ def answer(cid: str, args: dict) -> dict:
     if cid == "robonix/service/speech/list_speakers":
         return {"speakers": [{"provider_id": "audio_driver", "namespace": "robonix/primitive/audio", "description": "host speaker"}]}
     if cid == "robonix/service/speech/speak":
-        return {"ok": True, "detail": ""}
+        return {"accepted": True, "run_id": "speak-mock-0001", "detail": "queued on audio_driver", "ok": True}
+    if cid == "robonix/service/speech/speak/status":
+        return {"known": True, "state": "SUCCEEDED", "detail": "spoke 4 chars on audio_driver"}
+    if cid == "robonix/service/speech/speak/cancel":
+        return {"accepted": True, "detail": "cancel requested"}
     if cid in ("robonix/service/memory/search", "robonix/service/memory/hybrid_search"):
         return {"results": {"data": "[]"}}
     if cid.startswith("robonix/service/memory/"):

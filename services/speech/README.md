@@ -38,7 +38,7 @@ export TENCENTCLOUD_SECRET_ID=...
 export TENCENTCLOUD_SECRET_KEY=...
 ```
 
-Do not commit Tencent credentials. Put them in the operator shell, a local ignored env file, or a machine-local boot wrapper. The AppID and non-secret backend settings belong in the deployment manifest. Useful optional knobs: `TENCENT_ASR_ENGINE` (default `16k_zh`), `TENCENT_TTS_VOICE_TYPE` (default `1001`), `TENCENT_TTS_REGION` (default `ap-guangzhou`), `TENCENT_TTS_MAX_CHARS` (default `140`), and `TENCENT_TTS_MAX_TOTAL_CHARS` (default `5000`). The per-request setting accepts 1–150 characters, using Tencent's Chinese limit as a conservative ceiling for mixed text. Long input is split at sentence punctuation, commas or whitespace, and finally a hard boundary, with its PCM segments returned in order. The service rejects input above the configured total limit, input requiring more than 40 provider requests, and separator runs that cannot be sent without a punctuation-only request. The Speech contract requires `TENCENT_TTS_CODEC=pcm`; encoded formats such as WAV or MP3 are rejected because their independently wrapped segments cannot be exposed as one `pcm_s16le` response. One-shot synthesis and `speech/speak` also stop below 4 MiB of decoded PCM so the result fits the core client's default gRPC receive limit; use the streaming TTS capability for larger output.
+Do not commit Tencent credentials. Put them in the operator shell, a local ignored env file, or a machine-local boot wrapper. The AppID and non-secret backend settings belong in the deployment manifest. Useful optional knobs: `TENCENT_ASR_ENGINE` (default `16k_zh`), `TENCENT_TTS_VOICE_TYPE` (default `1001`), `TENCENT_TTS_REGION` (default `ap-guangzhou`), `TENCENT_TTS_MAX_CHARS` (default `140`), and `TENCENT_TTS_MAX_TOTAL_CHARS` (default `5000`). The per-request setting accepts 1–150 characters, using Tencent's Chinese limit as a conservative ceiling for mixed text. Long input is split at sentence punctuation, commas or whitespace, and finally a hard boundary, with its PCM segments returned in order. The service rejects input above the configured total limit, input requiring more than 40 provider requests, and separator runs that cannot be sent without a punctuation-only request. The Speech contract requires `TENCENT_TTS_CODEC=pcm`; encoded formats such as WAV or MP3 are rejected because their independently wrapped segments cannot be exposed as one `pcm_s16le` response. One-shot synthesis also stops below 4 MiB of decoded PCM so the result fits the core client's default gRPC receive limit; use the streaming TTS capability for larger output.
 
 With `SPEECH_BACKEND=tencent`, the build installs cloud client, audio adaptation and wake-word dependencies. It does not install or warm Whisper, Torch, CUDA, or Edge TTS. The `local` backend keeps those dependencies in the `local` optional dependency set and preloads its models during build.
 
@@ -127,3 +127,39 @@ Streaming partial events carry text deltas. The final event carries the full tra
 Model downloads honor RBNX_GH_MIRROR (empty selects GitHub directly). KWS and ASR release archives have pinned SHA256 checksums; only required runtime files are extracted into a staging directory. A failed transfer, checksum or extraction leaves the previous model directory intact. Verified runtime files are checked again before reuse. With ROBONIX_MODEL_CACHE_DIR set, verified archives are cached under its `speech/` directory by SHA256, checked again on each cache hit, and published atomically under a per-digest lock. A digest-keyed mirror request and KWS's official GitHub release asset API provide alternate downloads. KWS also tries gh-proxy.org after the official endpoints fail; every response must match the pinned archive checksum. Checksum failures report both expected and actual SHA256 values. ASR retains the int8 encoder and decoder; unused FP32 graphs are not extracted.
 
 At end of input, Paraformer receives lookahead padding before final decoding, following the [upstream streaming example](https://github.com/k2-fsa/sherpa-onnx/blob/v1.13.4/python-api-examples/online-decode-files.py). This flushes words near the end of a recording; it does not wait for additional microphone audio.
+
+## Speech runs
+
+`speech/speak` starts a **run** and returns immediately:
+
+```json
+{"accepted": true, "run_id": "speak-1a2b3c4d5e6f", "detail": "queued 42 chars on audio_driver", "ok": true}
+```
+
+`ok` is a deprecated alias of `accepted`, kept for callers written against the earlier synchronous contract. It reports the request as accepted for playback; the spoken outcome is in `speak/status`.
+
+The speech service is the only playback broker in the system. It owns a FIFO queue per speaker: one utterance plays at a time on a speaker, and a second utterance waits behind it instead of racing it. Runs on different speakers never block each other. If a speaker primitive is still releasing a just-cancelled stream, the next run retries briefly instead of failing, and replays any frames the rejected attempt had already pulled.
+
+| Contract                              | Purpose                                          |
+| ------------------------------------- | ------------------------------------------------ |
+| `robonix/service/speech/speak`        | Start a run.                                     |
+| `robonix/service/speech/set_volume`   | Set a speaker's playback volume percent (0–100). |
+| `robonix/service/speech/speak/status` | Read a run's `state` and `detail`.               |
+| `robonix/service/speech/speak/cancel` | Stop a run.                                      |
+
+`set_volume` takes a `target` (same resolution as `speak`: a speaker provider_id from `list_speakers`, or empty for the configured default) and a `volume_percent` from 0 to 100. The setting persists for later runs on that speaker and is applied as software gain on the PCM stream, so it works for every speaker primitive rather than depending on hardware mixer controls. `list_speakers` reports each speaker's current `volume_percent`.
+
+`speak/status` and `speak/cancel` take a `run_id`, and the field is always sent: an MCP tool call carries `{"run_id": ""}`, never `{}`. A cancel naming an explicit `run_id` stops exactly that run and leaves the queued ones alone; an empty `run_id` stops everything currently playing and discards everything queued — the "silence the robot" gesture. A status with an empty `run_id` reports the most recent run.
+
+States are the standard long-running-task states: `PENDING`, `RUNNING`, `SUCCEEDED`, `FAILED`, `CANCELED`.
+
+### Backend first-byte latency
+
+Synthesis streams into the speaker primitive, so playback starts on the first chunk the backend produces:
+
+| Backend            | First audio available                                                                                                                                                                                         |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `tencent`          | After the first segment (≤ 140 characters)                                                                                                                                                                    |
+| `local` (Edge TTS) | After the whole utterance — `EdgeTTSBackend.synthesize_stream` still decodes the complete mp3 in one pass. A cancel stops the download at the next chunk, but it cannot shorten the wait for the first audio. |
+
+The `local` backend shells out to `ffmpeg` for that mp3 → PCM decode, so `ffmpeg` must be on `PATH` for speech playback.

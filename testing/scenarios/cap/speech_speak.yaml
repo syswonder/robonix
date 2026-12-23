@@ -18,6 +18,6 @@ steps:
             success: true
             args: {target: "", text: "robonix continuous integration test"}
             output:
-              json: {ok: true}
-              text_regex: 'spoke [0-9]+ chars'
+              json: {accepted: true}
+              text_regex: 'queued [0-9]+ chars'
   - status: done

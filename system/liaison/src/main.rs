@@ -18,9 +18,10 @@
 //       speaker, wrapping every stage as a VoiceEvent. See `voice.rs`.
 //
 // Liaison itself does NOT contain ASR / TTS / voiceprint logic. Each is an
-// Atlas-registered system capability (robonix/service/speech/asr,
-// robonix/service/speech/tts, robonix/service/voiceprint/identify) discovered
-// and called via gRPC — same pattern as the VLM service in Pilot.
+// Atlas-registered system capability (robonix/service/speech/asr_stream,
+// robonix/service/speech/speak with its speak/status and speak/cancel
+// companions, robonix/service/voiceprint/identify) discovered and called
+// through Atlas — same pattern as the VLM service in Pilot.
 
 mod access;
 mod channel;
