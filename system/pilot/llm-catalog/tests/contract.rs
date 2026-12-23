@@ -45,7 +45,7 @@ struct CaseRequirements {
 
 fn contract_path() -> std::path::PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../pylib/robonix-api/robonix_api/llm/contract/resolve_cases.json")
+        .join("../../../pylib/robonix-api/robonix_api/llm/contract/resolve_cases.json")
 }
 
 #[test]
@@ -72,7 +72,7 @@ fn shared_resolve_cases() {
 #[test]
 fn loads_the_example_yaml_catalog() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../pylib/robonix-api/robonix_api/llm/catalog.example.yaml");
+        .join("../../../pylib/robonix-api/robonix_api/llm/catalog.example.yaml");
     let catalog = ModelCatalog::load(&path).expect("load catalog.example.yaml");
     assert_eq!(catalog.models.len(), 7);
     let deepseek = catalog
@@ -110,7 +110,7 @@ fn loads_the_example_yaml_catalog() {
 #[test]
 fn looks_up_a_model_by_id() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../pylib/robonix-api/robonix_api/llm/catalog.example.yaml");
+        .join("../../../pylib/robonix-api/robonix_api/llm/catalog.example.yaml");
     let catalog = ModelCatalog::load(&path).expect("load catalog.example.yaml");
     let deepseek = catalog.model("deepseek/flash").expect("deepseek entry");
     assert_eq!(deepseek.provider, "deepseek");

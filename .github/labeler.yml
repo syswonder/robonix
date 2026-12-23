@@ -26,18 +26,16 @@
   - changed-files: [{ any-glob-to-any-file: "system/nexus/**" }]
 "comp:chronos":
   - changed-files: [{ any-glob-to-any-file: "system/chronos/**" }]
-"comp:llm":
-  - changed-files: [{ any-glob-to-any-file: ["system/llm-catalog/**", "system/llm-metrics/**"] }]
 
 # --- Services ---
 "comp:memory":
-  - changed-files: [{ any-glob-to-any-file: ["services/memory/**", "services/memsearch/**"] }]
+  - changed-files: [{ any-glob-to-any-file: "services/memory/**" }]
 "comp:speech":
   - changed-files: [{ any-glob-to-any-file: "services/speech/**" }]
 "comp:voiceprint":
   - changed-files: [{ any-glob-to-any-file: "services/voiceprint/**" }]
 "comp:verifier":
-  - changed-files: [{ any-glob-to-any-file: ["services/verifier/**", "services/verifiers/**"] }]
+  - changed-files: [{ any-glob-to-any-file: "services/verifier/**" }]
 "comp:navigation":
   - changed-files: [{ any-glob-to-any-file: ["services/navigation/**", "services/navigation_outdoor/**"] }]
 "comp:mapping":

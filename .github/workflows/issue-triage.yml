@@ -36,16 +36,14 @@ jobs:
               ["keystone",         { label: "comp:keystone",      owner: "kaileliu" }],
               ["nexus",            { label: "comp:nexus",         owner: "ZZJJWarth" }],
               ["chronos",          { label: "comp:chronos",       owner: "" }],
-              ["llm-catalog",      { label: "comp:llm",           owner: "enkerewpo" }],
-              ["llm-metrics",      { label: "comp:llm",           owner: "enkerewpo" }],
+              ["llm-catalog",      { label: "comp:pilot",         owner: "enkerewpo" }],
+              ["llm-metrics",      { label: "comp:pilot",         owner: "enkerewpo" }],
 
               // Services
               ["memory",           { label: "comp:memory",        owner: "ohhhHwH" }],
-              ["memsearch",        { label: "comp:memory",        owner: "ohhhHwH" }],
               ["speech",           { label: "comp:speech",        owner: "kaileliu" }],
               ["voiceprint",       { label: "comp:voiceprint",    owner: "kaileliu" }],
               ["verifier",         { label: "comp:verifier",      owner: "KouweiLee" }],
-              ["verifiers",        { label: "comp:verifier",      owner: "KouweiLee" }],
               ["client_gateway",   { label: "comp:client",        owner: "" }],
               ["client-gateway",   { label: "comp:client",        owner: "" }],
               ["navigation",       { label: "comp:navigation",    owner: "enkerewpo" }],

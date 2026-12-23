@@ -30,10 +30,9 @@ Lead maintainer: Yulong Han ([@enkerewpo](https://github.com/enkerewpo), wheatfo
 | Service    | What it does                                   | Path                  | Maintainer(s)                                                                                                                           |
 | ---------- | ---------------------------------------------- | --------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
 | memory     | Structured memory graph built from Scribe logs | `services/memory`     | Yunlong Hou ([@ohhhHwH](https://github.com/ohhhHwH))                                                                                    |
-| memsearch  | Long-term memory: search / save / compact      | `services/memsearch`  | Yunlong Hou ([@ohhhHwH](https://github.com/ohhhHwH))                                                                                    |
 | speech     | ASR / TTS / dialogue (one-shot and streaming)  | `services/speech`     | Kaile Liu ([@kaileliu](https://github.com/kaileliu))                                                                                    |
 | voiceprint | Speaker enrollment and recognition             | `services/voiceprint` | Kaile Liu ([@kaileliu](https://github.com/kaileliu))                                                                                    |
-| verifiers  | Post-execution result checks (scene, VLM)      | `services/verifiers`  | Guowei Li ([@kouweilee](https://github.com/kouweilee), 2401213322@stu.pku.edu.cn); Longchun Zhao ([@1mujue](https://github.com/1mujue)) |
+| verifier   | Post-execution result checks (scene, VLM)      | `services/verifier`   | Guowei Li ([@kouweilee](https://github.com/kouweilee), 2401213322@stu.pku.edu.cn); Longchun Zhao ([@1mujue](https://github.com/1mujue)) |
 
 ## Tools and libraries
 

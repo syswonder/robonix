@@ -11,7 +11,7 @@ use serde_json::Value;
 #[test]
 fn usage_matches_the_shared_cases() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../pylib/robonix-api/robonix_api/llm/contract/usage_cases.json");
+        .join("../../../pylib/robonix-api/robonix_api/llm/contract/usage_cases.json");
     let fixture: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
     for case in fixture["cases"].as_array().unwrap() {
         let usage = serde_json::to_value(Usage::from_response(&case["body"])).unwrap();

@@ -23,7 +23,7 @@ system:
 
 service:
   - name: scene_verifier
-    path: ../../services/verifiers/scene_verifier
+    path: ../../services/verifier/scene_verifier
     config:
       distance_tolerance_m: 0.5
       yaw_tolerance_rad: 0.35
@@ -79,8 +79,8 @@ Unknown or stale poses, map mismatches, and errors outside the configured tolera
 With `uv` and `rbnx` available, run from the repository root:
 
 ```bash
-rbnx validate services/verifiers/scene_verifier
-rbnx build -p services/verifiers/scene_verifier
+rbnx validate services/verifier/scene_verifier
+rbnx build -p services/verifier/scene_verifier
 ```
 
 The build generates the `verifier_mcp` module. Do not edit generated files by hand.
@@ -88,7 +88,7 @@ The build generates the `verifier_mcp` module. Do not edit generated files by ha
 The unit tests do not require Atlas or ROS 2:
 
 ```bash
-cd services/verifiers/scene_verifier
+cd services/verifier/scene_verifier
 python3 -m unittest discover -s tests -v
 ```
 

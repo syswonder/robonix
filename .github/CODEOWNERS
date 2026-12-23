@@ -23,10 +23,9 @@
 
 # --- Services ---
 /services/memory/          @ohhhHwH
-/services/memsearch/       @ohhhHwH
 /services/speech/          @kaileliu
 /services/voiceprint/      @kaileliu
-/services/verifiers/       @kouweilee @1mujue
+/services/verifier/        @kouweilee @1mujue
 
 # --- Tools & libraries ---
 /tools/rbnx/               @enkerewpo

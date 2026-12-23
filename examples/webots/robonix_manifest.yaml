@@ -142,13 +142,6 @@ service:
     config:
       backend: memgraph
 
-  # memsearch — default reference long-term-memory service for the
-  # agent. Lives at services/memsearch in the robonix tree; pilot
-  # queries it for relevant past context when planning.
-  - name: memory
-    path: ${ROBONIX_SOURCE_PATH}/services/memsearch
-    config: {}
-
   # speech — ASR + TTS. Provides robonix/service/speech/asr_stream + tts that
   # liaison's voice loop connects to. The selected audio provider is supplied
   # by the client for F2, voice steer, and hands-free turns.
@@ -187,7 +180,7 @@ service:
         lidar2d: tiago_lidar
         odom: tiago_chassis
   - name: scene_verifier
-    path: ${ROBONIX_SOURCE_PATH}/services/verifiers/scene_verifier
+    path: ${ROBONIX_SOURCE_PATH}/services/verifier/scene_verifier
     config:
       distance_tolerance_m: 0.5
       yaw_tolerance_rad: 0.35

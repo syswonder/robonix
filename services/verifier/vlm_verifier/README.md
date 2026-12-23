@@ -13,7 +13,7 @@ With `ROBONIX_LLM_CATALOG` set, omit the endpoint fields to resolve a catalog ta
 ```yaml
 service:
   - name: vlm_verifier
-    path: ${ROBONIX_SOURCE_PATH}/services/verifiers/vlm_verifier
+    path: ${ROBONIX_SOURCE_PATH}/services/verifier/vlm_verifier
     config:
       vlm:
         base_url: ${VLM_BASE_URL}

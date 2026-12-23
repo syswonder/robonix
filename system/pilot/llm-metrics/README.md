@@ -1,6 +1,6 @@
 # robonix-llm-metrics
 
-Rust writer of the per-request model usage record described in [`robonix_api.llm`](../../pylib/robonix-api/robonix_api/llm/README.md). Pilot uses it for every model request, whichever protocol it speaks.
+Rust writer of the per-request model usage record described in [`robonix_api.llm`](../../../pylib/robonix-api/robonix_api/llm/README.md). Pilot uses it for every model request, whichever protocol it speaks.
 
 ```rust
 use robonix_llm_metrics::{Call, Status, directory_from_env};

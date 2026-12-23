@@ -44,7 +44,7 @@ struct CaseRequirements {
 
 fn contract_path() -> std::path::PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../pylib/robonix-api/robonix_api/llm/contract/across_cases.json")
+        .join("../../../pylib/robonix-api/robonix_api/llm/contract/across_cases.json")
 }
 
 #[test]

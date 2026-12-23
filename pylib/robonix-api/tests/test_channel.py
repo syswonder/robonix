@@ -514,8 +514,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             "ROBONIX_TEST_CONTROL": str(self.control)})
 
     def test_scene_verifier_consumer(self):
-        sys.path.insert(0, str(ROOT / "services/verifiers/scene_verifier"))
-        self.addCleanup(sys.path.remove, str(ROOT / "services/verifiers/scene_verifier"))
+        sys.path.insert(0, str(ROOT / "services/verifier/scene_verifier"))
+        self.addCleanup(sys.path.remove, str(ROOT / "services/verifier/scene_verifier"))
         from scene_verifier.scene_client import SCENE_CONTRACT, fetch_robot_context
 
         before = set(self.atlas.inspect()["channels"])

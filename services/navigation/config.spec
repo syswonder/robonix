@@ -330,7 +330,7 @@ properties:
   # the meaningful range.
   guard_terminal_xy_m:
     type: number
-    exclusiveMinimum: 0
+    minimum: 0
     x-group: Guard
     description: >-
       Distance, in metres, from the current global-plan endpoint within which

@@ -19,7 +19,7 @@ Tick the closest match — maintainers confirm the final `comp:*` label.
 - [ ] pilot (planner / VLM)
 - [ ] liaison (voice / user I/O)
 - [ ] scene (semantic + spatial map)
-- [ ] sentinel / soma / scribe / chronos / keystone / vitals / nexus / llm-catalog / llm-metrics
+- [ ] sentinel / soma / scribe / chronos / keystone / vitals / nexus
 
 **Services** (`services/*`)
 - [ ] mapping / mapping_outdoor
@@ -27,7 +27,7 @@ Tick the closest match — maintainers confirm the final `comp:*` label.
 - [ ] localization_outdoor
 - [ ] arm_manipulation / grasp_planning
 - [ ] speech (ASR / TTS) / voiceprint
-- [ ] memory / memsearch
+- [ ] memory
 - [ ] verifier / client_gateway
 
 **Primitives** (`primitives/*`)
