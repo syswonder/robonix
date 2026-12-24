@@ -67,6 +67,7 @@ primitive:
   - name: orbbec_wrist_camera
     path: ${ROBONIX_SOURCE_PATH}/primitives/camera/orbbec
     config:
+      camera_model: dabai_dcw
       serial_number: "CC15C4300F2"
       enable_depth: false
       depth_registration: false
