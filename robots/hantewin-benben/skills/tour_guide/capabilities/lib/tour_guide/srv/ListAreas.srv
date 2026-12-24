@@ -1,0 +1,3 @@
+# 返回导览路线: 按导览顺序返回所有站点的区域名和坐标.
+---
+AreaPoint[] areas   # 顺序即导览顺序; 每个站点是 {area, coordinate}

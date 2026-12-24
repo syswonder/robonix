@@ -1,0 +1,6 @@
+# 本地知识库查询: 传入问题或关键词, 返回置信度与检索到的原文内容.
+# codegen derives KbSearch_Request / KbSearch_Response from this file.
+string query       # 查询问题/关键词 (完整问句效果更好, 如「研究院的首席科学家有哪些」)
+---
+float64 confidence # 置信度 0~1; 低于 0.45 说明本地知识库覆盖不足, 建议改用 search() 联网搜索
+string content     # 检索到的知识库原文片段 (含来源标题 / 日期 / 链接)

@@ -1,0 +1,5 @@
+# Single-RPC service for the tour_guide skill's search MCP tool.
+# codegen derives WebSearch_Request / WebSearch_Response from this file.
+string query    # 搜索关键词
+---
+string results  # 搜索结果（每条: 标题 / URL / 摘要）

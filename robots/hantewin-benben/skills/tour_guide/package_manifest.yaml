@@ -1,0 +1,38 @@
+manifestVersion: 1
+
+package:
+  name: robonix.skill.tour_guide
+  version: 0.1.0
+  description: Tour guide skill — narrates the venue area by area, and searches the web for visitor questions.
+  tags: [skill, tour_guide, search]
+  maintainers:
+    - Syswonder <contact@syswonder.org>
+  license: MIT
+
+build: bash scripts/build.sh
+start: bash scripts/start.sh
+
+# Package contracts: skills own their interface (they ARE the new
+# capability, not an instance of an existing one) plus a `*/driver`
+# lifecycle contract (idl = lifecycle/srv/Driver.srv, resolved from the
+# robonix source tree). All are picked up by `rbnx codegen -p . --mcp`;
+# the driver one is what lets `rbnx boot` fire Driver(CMD_INIT/ACTIVATE)
+# so on_init actually parses `config.areas`.
+capabilities:
+  - name: robonix/skill/tour_guide/driver
+    path: capabilities/driver.v1.toml
+    transport: grpc
+  - name: robonix/skill/tour_guide/introduce
+    path: capabilities/tour_guide.v1.toml
+    transport: mcp
+  - name: robonix/skill/tour_guide/list_areas
+    path: capabilities/list_areas.v1.toml
+    transport: mcp
+  - name: robonix/skill/tour_guide/search
+    path: capabilities/search.v1.toml
+    transport: mcp
+  - name: robonix/skill/tour_guide/kb_search
+    path: capabilities/kb_search.v1.toml
+    transport: mcp
+
+depends: []

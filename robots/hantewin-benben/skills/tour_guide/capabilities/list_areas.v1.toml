@@ -1,0 +1,12 @@
+# MCP-callable area-list tool. The LLM picks this up via pilot when the
+# prompt matches the tool description — which comes from the handler
+# docstring in tour_guide_skill/main.py, not from this file.
+[contract]
+id          = "robonix/skill/tour_guide/list_areas"
+version     = "1"
+kind        = "skill"
+idl         = "tour_guide/srv/ListAreas.srv"
+description = "获取导览区域清单: 按导览顺序返回所有站点的区域名和坐标."
+
+[mode]
+type = "rpc"
