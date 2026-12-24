@@ -1,5 +1,5 @@
 ---
-description: Joint and Cartesian motion control for the CASS / CODESYS control cabinet: read measured pose, power on and enable, home, move to ACS or MCS targets; MCS targets outside the workspace are rejected before any frame is sent.
+description: "Joint and Cartesian motion control for the CASS / CODESYS control cabinet: read measured pose, power on and enable, home, move to ACS or MCS targets; MCS targets outside the workspace are rejected before any frame is sent."
 ---
 
 # PLC control cabinet primitive
@@ -12,13 +12,13 @@ This primitive describes only **what capabilities the control cabinet exposes** 
 
 The `mode` of all five contracts is `rpc` (one request, one response). The same contract can be bound to different transports; this primitive declares:
 
-| Contract | gRPC | MCP |
-|---|:---:|:---:|
-| `get_state` | ✅ | ✅ |
-| `move` | ✅ | ✅ |
-| `home` | ✅ | ✅ |
-| `power_on` | — | ✅ |
-| `power_off` | — | ✅ |
+| Contract    | gRPC | MCP |
+| ----------- | :--: | :-: |
+| `get_state` |  ✅  | ✅  |
+| `move`      |  ✅  | ✅  |
+| `home`      |  ✅  | ✅  |
+| `power_on`  |  —   | ✅  |
+| `power_off` |  —   | ✅  |
 
 The MCP tool name is the last segment of the contract ID (`get_state` / `move` / `home` / `power_on` / `power_off`), derived by the framework from the contract ID and not overridable. On the model side (Pilot → Executor), only MCP capabilities are visible; deterministic clients use gRPC. **`power_on` / `power_off` are MCP-only**; calling them over gRPC will find no provider.
 
@@ -41,10 +41,10 @@ power_on  →  home  →  move(target)  →  …  →  power_off
 
 ## Coordinate systems
 
-| `coord_system` | Meaning | `position` length |
-|---|---|---|
-| `0` = ACS | Joint angles, unit **degrees**, count = manifest `config.dof` | Must be `dof` |
-| `1` = MCS | x,y,z **mm** + rx,ry,rz **degrees**, base frame, Euler XYZ (`R = Rz·Ry·Rx`) | 3 or 6 |
+| `coord_system` | Meaning                                                                     | `position` length |
+| -------------- | --------------------------------------------------------------------------- | ----------------- |
+| `0` = ACS      | Joint angles, unit **degrees**, count = manifest `config.dof`               | Must be `dof`     |
+| `1` = MCS      | x,y,z **mm** + rx,ry,rz **degrees**, base frame, Euler XYZ (`R = Rz·Ry·Rx`) | 3 or 6            |
 
 When MCS gives only 3 values (x,y,z), the orientation rx,ry,rz are **zero-padded**. Note this differs from "keep the current orientation": to preserve the current orientation, call `get_state` first and copy the last three values back unchanged.
 
@@ -79,26 +79,26 @@ The two dimensions must not be confused:
 - `transport_ok=false` → the message was not delivered. `transport_error` explains why (see below); in this case `plc_status` is always `-1`.
 - `transport_ok=true` and `plc_status≠0` → the PLC received it but rejected it.
 
-| `transport_error` | Meaning | Where to check |
-|---|---|---|
-| 1 | Connection failed / channel invalidated | Control cabinet power, IP, whitelist, PLC needs power-cycle reset |
-| 2 | Send failed | Connection closed by the peer |
-| 3 | Timeout waiting for ACK | Action time exceeded the estimate |
-| 4 | Malformed reply | Firmware and protocol version mismatch |
-| 5 | Queue timeout (busy) | Too many concurrent commands on the same control cabinet |
-| 6 | Target not in whitelist | `workcell.yaml`'s `tcp.allowed_hosts` |
-| 7 | Invalid parameter (**no frame sent**) | Wrong length, coordinate system out of range, NaN, all-zero target |
-| 11 | Semantic layer not initialized | `on_init` failed |
-| 12 | **Outside workspace** (no frame sent) | `workcell.yaml`'s `workspace`; see `limit_detail` for details |
+| `transport_error` | Meaning                                 | Where to check                                                     |
+| ----------------- | --------------------------------------- | ------------------------------------------------------------------ |
+| 1                 | Connection failed / channel invalidated | Control cabinet power, IP, whitelist, PLC needs power-cycle reset  |
+| 2                 | Send failed                             | Connection closed by the peer                                      |
+| 3                 | Timeout waiting for ACK                 | Action time exceeded the estimate                                  |
+| 4                 | Malformed reply                         | Firmware and protocol version mismatch                             |
+| 5                 | Queue timeout (busy)                    | Too many concurrent commands on the same control cabinet           |
+| 6                 | Target not in whitelist                 | `workcell.yaml`'s `tcp.allowed_hosts`                              |
+| 7                 | Invalid parameter (**no frame sent**)   | Wrong length, coordinate system out of range, NaN, all-zero target |
+| 11                | Semantic layer not initialized          | `on_init` failed                                                   |
+| 12                | **Outside workspace** (no frame sent)   | `workcell.yaml`'s `workspace`; see `limit_detail` for details      |
 
-| `plc_status` | Meaning |
-|---|---|
-| 0 | OK |
-| 1 | Invalid parameter (TYPE/SYS mismatch, LEN too short) |
-| 2 | Motion error (`plc_err` is the motion block's `ErrorID`) |
-| 3 | Unknown command |
-| 4 | Not enabled / not ready (any action before `power_on` returns this) |
-| 5 | Internal PLC wait timeout (20 s for power-on, 120 s for motion) |
+| `plc_status` | Meaning                                                             |
+| ------------ | ------------------------------------------------------------------- |
+| 0            | OK                                                                  |
+| 1            | Invalid parameter (TYPE/SYS mismatch, LEN too short)                |
+| 2            | Motion error (`plc_err` is the motion block's `ErrorID`)            |
+| 3            | Unknown command                                                     |
+| 4            | Not enabled / not ready (any action before `power_on` returns this) |
+| 5            | Internal PLC wait timeout (20 s for power-on, 120 s for motion)     |
 
 `plc_status=2` means "link is fine, device explicitly reports an error"; `plc_status=4` usually just means power-on has not happened yet.
 

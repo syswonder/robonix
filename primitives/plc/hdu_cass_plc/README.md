@@ -4,13 +4,13 @@ A general-purpose communication primitive for the HDU (Hangzhou Dianzi Universit
 
 ## Capability surface
 
-| Contract | Mode | Transport | Source / handler |
-|---|---|---|---|
+| Contract                                   | Mode  | Transport | Source / handler                                       |
+| ------------------------------------------ | ----- | --------- | ------------------------------------------------------ |
 | `robonix/primitive/hdu_cass_plc/get_state` | `rpc` | gRPC, MCP | `hdu_cass_plc/main.py` — `get_state` / `get_state_mcp` |
-| `robonix/primitive/hdu_cass_plc/move` | `rpc` | gRPC, MCP | `hdu_cass_plc/main.py` — `move` / `move_mcp` |
-| `robonix/primitive/hdu_cass_plc/home` | `rpc` | gRPC, MCP | `hdu_cass_plc/main.py` — `home` / `home_mcp` |
-| `robonix/primitive/hdu_cass_plc/power_on` | `rpc` | MCP | `hdu_cass_plc/main.py` — `power_on_mcp` |
-| `robonix/primitive/hdu_cass_plc/power_off` | `rpc` | MCP | `hdu_cass_plc/main.py` — `power_off_mcp` |
+| `robonix/primitive/hdu_cass_plc/move`      | `rpc` | gRPC, MCP | `hdu_cass_plc/main.py` — `move` / `move_mcp`           |
+| `robonix/primitive/hdu_cass_plc/home`      | `rpc` | gRPC, MCP | `hdu_cass_plc/main.py` — `home` / `home_mcp`           |
+| `robonix/primitive/hdu_cass_plc/power_on`  | `rpc` | MCP       | `hdu_cass_plc/main.py` — `power_on_mcp`                |
+| `robonix/primitive/hdu_cass_plc/power_off` | `rpc` | MCP       | `hdu_cass_plc/main.py` — `power_off_mcp`               |
 
 Request and extra response fields per contract:
 
@@ -25,8 +25,7 @@ Request and extra response fields per contract:
 - `coord_system=1` is MCS (x,y,z in mm + rx,ry,rz in degrees, base frame, Euler XYZ, `R = Rz·Ry·Rx`).
 - `move.position` is variable-length: ACS has exactly `dof` entries; MCS has 6 (if only the first 3 are given, orientation is zero-padded).
 
-The on-wire payload is always 6-dimensional (the PLC firmware parses both ACS and MCS as 6 int32 values);
-targets are zero-padded to 6 before transmission. `get_state` truncates in the opposite direction: ACS returns `dof` values, MCS returns 6.
+The on-wire payload is always 6-dimensional (the PLC firmware parses both ACS and MCS as 6 int32 values); targets are zero-padded to 6 before transmission. `get_state` truncates in the opposite direction: ACS returns `dof` values, MCS returns 6.
 
 ## Driver-init lifecycle
 
@@ -35,6 +34,7 @@ targets are zero-padded to 6 before transmission. `get_state` truncates in the o
 - Single session: the PLC serves one connection at a time. Requests to the same `host:port` are serialized within the process; callers that cannot acquire the lock within `queue_timeout_s` get `transport_error=5` (busy).
 
 - No automatic reconnect after channel failure. If a frame has been sent and the channel then fails (connect / send / ACK timeout / malformed response, i.e. `transport_error` 1–4), that target is marked *poisoned*. Subsequent requests fail fast with `transport_error=1`; recovery is to power-cycle the PLC and restart the service.
+
   - Failure to merely *establish* a session is different: it only starts the `connect_backoff_s` cooldown, and the next request tries again after the cooldown.
   - The only in-session retry is `reconnect_grace_s`: if a freshly established connection does not answer PING, wait that long and retry once (the PLC needs about 8 s before it accepts connections again).
 
@@ -67,14 +67,14 @@ primitive-hdu-cass-plc/
 
 See [config.spec](config.spec) for details:
 
-| Key | Default | Meaning |
-|---|---|---|
-| `dof` | required | Number of joints (1..6); determines ACS length and `get_state` output count |
-| `supports_mcs` | `true` | When `false`, MCS requests return `transport_error=7` |
-| `reject_zero_target` | `true` | Rejects all-zero `move` targets |
-| `shutdown_power_off` | `true` | Sends `POWER_OFF` to connected targets before shutdown (disables, not an emergency stop) |
-| `workcell_file` | `config/workcell.yaml` | Location of the site configuration |
-| Transport tuning | see spec | `*_timeout_s`, `max_queue_depth`, cooldown, speed estimates |
+| Key                  | Default                | Meaning                                                                                  |
+| -------------------- | ---------------------- | ---------------------------------------------------------------------------------------- |
+| `dof`                | required               | Number of joints (1..6); determines ACS length and `get_state` output count              |
+| `supports_mcs`       | `true`                 | When `false`, MCS requests return `transport_error=7`                                    |
+| `reject_zero_target` | `true`                 | Rejects all-zero `move` targets                                                          |
+| `shutdown_power_off` | `true`                 | Sends `POWER_OFF` to connected targets before shutdown (disables, not an emergency stop) |
+| `workcell_file`      | `config/workcell.yaml` | Location of the site configuration                                                       |
+| Transport tuning     | see spec               | `*_timeout_s`, `max_queue_depth`, cooldown, speed estimates                              |
 
 ## Build
 
