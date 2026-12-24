@@ -199,11 +199,8 @@ def cmd_validate_all(args: argparse.Namespace) -> int:
         except Exception as exc:
             failures.append(f"YAML parse {rel}: {exc}")
             print(f"FAIL [robot-yaml] {rel}: {exc}")
-        if m.name == "robonix_manifest.yaml":
-            rc, out = run_cmd([rbnx, "validate", str(m.parent)], cwd=REPO_ROOT, timeout=30)
-            if rc != 0:
-                failures.append(f"rbnx validate {m.parent.relative_to(REPO_ROOT)}: {out.strip().splitlines()[-1] if out.strip() else rc}")
-                print(f"FAIL [robot] {m.parent.relative_to(REPO_ROOT)}\n{out}")
+        # Note: `rbnx validate` checks package_manifest.yaml (requires package.name);
+        # robot deployment manifests are validated via YAML syntax, local path checks, and schema checks below.
         # Verify local relative package paths referenced by the robot manifest exist
         try:
             doc = yaml.safe_load(m.read_text(encoding="utf-8")) or {}
