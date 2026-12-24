@@ -1,0 +1,67 @@
+# Ranger Mini V3 navigation entry for a Robonix robot manifest.
+# Place the service at services/navigation_outdoor in the Robonix source tree.
+# Replace the existing outdoor_execution entry. Do not start a second instance.
+service:
+  - name: outdoor_execution
+    path: ${ROBONIX_SOURCE_PATH}/services/navigation_outdoor
+    manifest: package_manifest.jetson-native.yaml
+    config:
+      params_file: config/nav2_params.ranger.yml
+      provider_ids:
+        cloud: mid360_lidar
+        localization: localization_outdoor
+      topic_remap:
+        tf: /outdoor/tf
+        tf_static: /tf_static
+      # Atlas resolves cloud, localization status and odometry from the providers above.
+      velocity_output_topic: /robonix/nomotion/outdoor_cmd_vel
+      gait_switching_enabled: false
+      global_grid:
+        rolling: true
+        origin: [-100.0, -100.0]
+        width: 200
+        height: 200
+        resolution: 0.1
+      policy:
+        # Keep motion disabled and leave commissioning checks unset on a new robot.
+        motion_enabled: false
+        calibrated: false
+        antenna_offset_confirmed: false
+        footprint_confirmed: false
+        cloud_frame_confirmed: false
+        feedback_confirmed: false
+        # The recorded Ranger has no separate chassis status provider.
+        require_chassis_ready: false
+        localization_mode: rtk_imu
+        heading_source: wit_imu
+        low_latency_inputs: true
+        ranger_mid360: true
+        max_speed_mps: 0.3
+        max_angular_speed_rps: 0.4
+        # Guard floor for nonzero turns only. Preserve small DWB corrections.
+        min_angular_speed_rps: 0.01
+        nav2_angular_deadband_rps: 0.0
+        # Worker stop check and cloud projection. Nav2 has separate thresholds.
+        stopped_linear_mps: 0.10
+        stopped_angular_rps: 0.06
+        stop_hold_s: 1.0
+        transform_tolerance_s: 3.0
+        sensor_timeout_s: 1.0
+        localization_timeout_s: 3.0
+        command_timeout_s: 0.5
+        footprint_radius_m: 0.6
+        obstacle_layer_enabled: true
+        inflation_padding_m: 0.1
+        inflation_cost_scaling: 5.0
+        scan_range_min_m: 0.5
+        cloud_min_height_near_m: 0.2
+        cloud_min_height_far_m: 0.5
+        cloud_height_ramp_m: 8.0
+        cloud_max_height_m: 0.7
+        planner_tolerance_m: 0.2
+      record:
+        enabled: true
+        state_hz: 10.0
+        scan_hz: 2.0
+        imu_enabled: true
+        imu_topic: /wit_10axis/data
