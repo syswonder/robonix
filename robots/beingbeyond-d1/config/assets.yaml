@@ -1,0 +1,27 @@
+# Robonix Hub assets for BeingBeyond D1.
+# STL meshes and YOLO weights are not committed to git. Upload the packaged
+# zips to https://hub.robonix.cn (kind / asset_id / robot / version below),
+# then fill in the public `url` and `sha256` (published versions are
+# immutable; bump the version to update). `local_sha256` is the checksum of
+# the packaged archive built for the first upload, kept as a reference until
+# the Hub SHA-256 is filled in.
+# Fetch with: bash robots/beingbeyond-d1/scripts/fetch_assets.sh [--meshes|--weights]
+meshes:
+  file: beingbeyond-d1-meshes-v1.zip
+  kind: robot_mesh
+  asset_id: beingbeyond-d1-meshes
+  robot: beingbeyond-d1
+  version: v1
+  local_sha256: 0df74fce170ab428e073238960e346cbef457d11b42344e948adb51d91109a5e
+  url: ""
+  sha256: ""
+
+yolo_weights:
+  file: beingbeyond-d1-yolo-weights-v1.zip
+  kind: ai_weights
+  asset_id: beingbeyond-d1-yolo-weights
+  robot: beingbeyond-d1
+  version: v1
+  local_sha256: 65012e6f455cb5a5f1137ea396126143571ee2a6f1d1bcca36c2f02296ba11e6
+  url: ""
+  sha256: ""

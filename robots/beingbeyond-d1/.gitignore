@@ -1,0 +1,40 @@
+# Local env / secrets
+.env
+.*env
+
+# Robonix codegen + build output
+**/rbnx-build/
+**/__pycache__/
+*.pyc
+
+# Robonix runtime logs
+logs/
+**/logs/
+
+# Editor / OS
+.vscode/
+.idea/
+.DS_Store
+
+rbnx-boot/
+
+# YOLO weights + hand-eye calibration — large / robot-specific binaries.
+# Provide these locally (see models/README.md); intentionally NOT committed.
+models/*.pt
+models/*.npz
+
+# URDF STL meshes — fetched from Robonix Hub via scripts/fetch_assets.sh.
+urdf/meshes/
+
+# Vendor SDK wheel — not committed (see README.md for how to obtain it).
+tools/func_verify/lib/*.whl
+
+# YOLO training datasets / runs — large, local only.
+tools/yolo_train/dataset/
+tools/yolo_train/runs/
+
+tools/yolo_train/train.log
+
+# Local agent guidelines — personal working notes, not part of the deployment.
+CLAUDE.md
+
