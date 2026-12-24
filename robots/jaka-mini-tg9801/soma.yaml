@@ -1,0 +1,134 @@
+# Body description for the fixed-base JAKA Mini arm + TG-9801 gripper.
+#
+# urdf.path points at the JAKA app export (urdf/robot.urdf), post-processed:
+# the 6 arm joints were renamed link_002_joint..link_007_joint ->
+# joint_1..joint_6 so they match the joint_states names published by the
+# jaka_arm provider (robot_state_publisher matches by exact name). If the
+# URDF is re-exported from the JAKA app, re-apply this rename.
+# The export's bare two-finger model was replaced on 2026-11-03 by the flange +
+# drive disc + connecting rods + jaws chain (gripper_flange .. gripper_finger_r),
+# the same one the Lumi deployment uses. Gripper state comes from the separate
+# jaka_gripper primitive through the standard robonix/primitive/gripper/state
+# contract; `gripper_joint` is no longer published in the arm joint stream.
+urdf:
+  path: ./urdf/robot.urdf
+  root_link: base_link
+  model_name: jaka_mini
+
+robot:
+  id: jaka_mini_01
+  display_name: "JAKA Mini"
+  family: manipulator
+  root_part: arm
+  exports:
+  - provider_id: pick
+    capabilities:
+    - path: robonix/skill/pick/pick
+      description: Pick a target. Deployment policy is auto_place=false, so a successful
+        pick leaves the object held with no automatic place or home. Read
+        robonix/skill/pick/destinations for the configured destination (box) and
+        profile_execution before planning.
+    - path: robonix/skill/pick/place
+      description: Place a confirmed held object at a configured destination or explicit
+        pose_json. Placement does not return home automatically; call robonix/skill/pick/home
+        separately when the user asks to return, after the object is released.
+    - path: robonix/skill/pick/home
+      description: Return the empty arm to the taught ready pose. Calling home while holding
+        an object is rejected; place the held object first.
+    - path: robonix/skill/pick/destinations
+      description: Read configured destinations (currently box), aliases, profile_execution
+        and automatic_actions (auto_place=false, auto_enable_arm=false) before planning a
+        sequence; no movement.
+    - path: robonix/skill/pick/status
+      description: Read the current or specified pick operation status.
+    - path: robonix/skill/pick/cancel
+      description: Cancel the current or specified pick operation.
+  - provider_id: object_detect_for_arm
+    capabilities:
+    - path: robonix/service/perception/object_detect_for_arm/detect
+      description: Detect a named object in a calibrated camera frame and return its calibrated planar geometry.
+    - path: robonix/service/perception/object_detect_for_arm/verify
+      description: Verify a held object in a fresh calibrated frame.
+  - provider_id: grasp_planning
+    capabilities:
+    - path: robonix/service/grasp_planning/plan
+      description: Plan grasp candidates from an observation, detection and the tabletop profile.
+    - path: robonix/service/grasp_planning/plan_place
+      description: Plan a place/release pose from an observation and detection.
+  - provider_id: arm_manipulation
+    capabilities:
+    - path: robonix/service/arm_manipulation/inspect
+      description: Read measured arm readiness, motion state and supported motion backend.
+    - path: robonix/service/arm_manipulation/plan_motion
+      description: Check poses and paths with the configured motion backend without moving.
+    - path: robonix/service/arm_manipulation/move_to_pose
+      description: Move to a Cartesian base-frame pose with the configured path semantics.
+    - path: robonix/service/arm_manipulation/move_to_joints
+      description: Move to a joint target.
+    - path: robonix/service/arm_manipulation/move_to_named
+      description: Move to a deployment named pose (home/observe) with optional clearance constraints.
+    - path: robonix/service/arm_manipulation/status
+      description: Read an asynchronous motion operation status.
+    - path: robonix/service/arm_manipulation/stop
+      description: Stop arm motion and verify measured stillness.
+    - path: robonix/service/arm_manipulation/cancel
+      description: Cancel an active motion operation.
+    - path: robonix/service/arm_manipulation/ensure_ready
+      description: Optionally enable the arm once and verify measured readiness.
+  components:
+    - id: arm
+      type: manipulator
+      urdf_link: base_link
+      urdf_joint: joint_1
+      exports:
+        - provider_id: jaka_arm
+          capabilities:
+            - { path: robonix/primitive/arm/joint_states, description: "Read arm joints." }
+            - { path: robonix/primitive/arm/joint_command, description: "Command arm joints." }
+            - { path: robonix/primitive/arm/pos_command, description: "Command a Cartesian end-effector target; the provider performs IK." }
+            - { path: robonix/primitive/arm/end_pose, description: "Read the end-effector pose." }
+            - { path: robonix/primitive/arm/state_snapshot, description: "Read measured pose, joints, readiness, faults and motion state." }
+            - { path: robonix/primitive/arm/arm_capabilities, description: "Read the arm's motion capabilities and base frame." }
+            - { path: robonix/primitive/arm/check_pose, description: "Check IK and joint limits for a target pose without moving." }
+            - { path: robonix/primitive/arm/native_move_pose, description: "Move the controller to an SI Cartesian pose." }
+            - { path: robonix/primitive/arm/native_move_joints, description: "Move the controller to a joint target." }
+            - { path: robonix/primitive/arm/native_motion_status, description: "Read a motion operation's terminal state." }
+            - { path: robonix/primitive/arm/stop_motion, description: "Abort motion and verify the arm is stationary." }
+            - { path: robonix/primitive/arm/ensure_enabled, description: "Enable a disabled arm once." }
+      components:
+        - id: gripper
+          type: parallel_jaw_gripper
+          urdf_link: gripper_base
+          # Standard gripper contracts (gripper/state, info, grip, open) are
+          # served by the separate `jaka_gripper` provider, which reaches the
+          # hardware through jaka_arm's controller RS485 transport. Soma reads
+          # gripper status from the standard gripper/state stream; `gripper_joint`
+          # is no longer part of the arm joint stream.
+          # `gripper/move` and `gripper/stop` are intentionally not exported:
+          # the TG-9801 has neither a verified absolute-width command nor a
+          # halt command.
+          exports:
+            - provider_id: jaka_gripper
+              capabilities:
+                - { path: robonix/primitive/gripper/state, description: "Read the measured opening, holding state and jaw motion." }
+                - { path: robonix/primitive/gripper/state_snapshot, description: "Read the measured gripper state snapshot used by the pick stack." }
+                - { path: robonix/primitive/gripper/info, description: "Read the gripper's width range and accepted grip forms." }
+                - { path: robonix/primitive/gripper/grip, description: "Close the gripper adaptively (grip the object)." }
+                - { path: robonix/primitive/gripper/open, description: "Open the gripper to its endpoint." }
+        - id: camera
+          type: rgbd_camera
+          # Overhead/fixed Orbbec Gemini 336L. Fixed relative to the base;
+          # the pick skill maps RGB pixels to arm base_link XY via a 2D
+          # hand-eye homography (no TF edge / depth needed for that path).
+          urdf_link: base_link
+          exports:
+            - provider_id: orbbec_camera
+              capabilities:
+                - { path: robonix/primitive/camera/rgb, description: "Color image stream (1280x720)." }
+                - { path: robonix/primitive/camera/camera_info, description: "Color stream intrinsics." }
+                - { path: robonix/primitive/camera/calibrated_snapshot, description: "Full-resolution undistorted frame for planar detection." }
+
+description:
+  summary: "Fixed-base JAKA 6-DOF arm with TG-9801 adaptive gripper and an overhead Orbbec Gemini 336L camera (RGB stream; depth disabled in this deployment)."
+  can_do: ["joint control", "cartesian motion", "gripping", "gripper grip/open/state through the standard robonix/primitive/gripper contracts", "camera-driven pick of a named object through the generic pick stack (VLM detection, planar hand-eye calibration, arm motion service)"]
+  cannot_do: ["mobile navigation", "operate without a fixed base", "grasp objects off the calibrated table plane (pick z is a fixed configured height)", "verify a grasp visually (verification uses gripper feedback only; TG-9801 readback refreshes at ~0.3 Hz and can be invalid)", "use camera depth (depth stream is disabled in this deployment)", "position the jaws at an absolute width (no gripper/move) or halt them mid-travel (no gripper/stop)"]

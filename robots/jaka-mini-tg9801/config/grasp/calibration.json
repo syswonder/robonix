@@ -1,0 +1,55 @@
+{
+  "format": "jaka-planar-handeye-v1",
+  "id": "jaka-mini-handeye-2026-09-23",
+  "units": {
+    "pixel": "px",
+    "robot": "mm",
+    "angle": "deg"
+  },
+  "frames": {
+    "user": 0,
+    "tool": 0
+  },
+  "camera": {
+    "backend": "orbbec",
+    "processing": "undistorted_color_same_K_v1",
+    "device": "Orbbec Gemini 336L",
+    "K": [
+      [606.7899169921875, 0.0, 639.11328125],
+      [0.0, 606.9068603515625, 358.1773681640625],
+      [0.0, 0.0, 1.0]
+    ],
+    "D": [
+      -0.03052361309528351,
+      0.03451476991176605,
+      0.00041998623055405915,
+      0.0002993865346070379,
+      -0.01212006900459528,
+      0.0,
+      0.0,
+      0.0
+    ],
+    "width": 1280,
+    "height": 720,
+    "format": "OBFormat.MJPG"
+  },
+  "camera_key": "b7d0eb72e5c2228e2491a565f52a9714b1ac0caeb15473db2a2c42743af27089",
+  "image_size": [1280, 720],
+  "pixel_to_xy": [
+    [-1.2014607200399041, 0.012334616258158349, 936.3192319869995],
+    [-0.017852291421149857, 1.0392841650173068, 102.09435969591141],
+    [0.0001262559526367113, -0.0004248072800692171, 1.0]
+  ],
+  "z_mm": 125.0,
+  "orientation_rxryrz_deg": [180.0, 0.0, 0.0],
+  "quaternion_xyzw": [1.0, 0.0, 0.0, 0.0],
+  "valid_pixel_polygon": [
+    [963.2, 45.6],
+    [602.9, 43.9],
+    [622.5, 281.6],
+    [947.5, 291.3]
+  ],
+  "max_error_mm": 6.9,
+  "accepted": true,
+  "source": "JAKA real-arm hand-eye run 2026-09-23 (10 points; reprojection 1.1-6.9 mm, mean 4.5 mm; tools/calibration README). pixel_to_xy: old manifest homography in mm; undistorted 1280x720, K/D above. valid_pixel_polygon: conservative gate for x[-0.20,0.20] y[0.12,0.40] @ z=125 mm, not the exact inverse homography; verify on site. workcell y-min -0.05 contains home TCP, not the pick area."
+}

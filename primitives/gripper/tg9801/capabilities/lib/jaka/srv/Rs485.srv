@@ -1,0 +1,7 @@
+# JSON request/response envelope for the JAKA controller RS485 channel.
+# Ops: configure, clear_signals, write (payload_hex), read_register.
+string request_json
+---
+bool ok
+string message
+string result_json

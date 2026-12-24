@@ -9,6 +9,7 @@
 # Exempt:
 #   - docs/                                       developer manual (separate submodule)
 #   - capabilities/lib/{common,rcl}_interfaces/   vendored upstream ROS 2 IDL
+#   - Minecraft bot Gradle Wrapper binary and Simplified Chinese localization
 #   - **/LICENSE                                  Mulan PSL is legally bilingual
 #   - *-zh.* / *_zh.*                             intentional translations
 #   - tools/codegen/src/codegen/docs_gen.rs       the Chinese-doc generator
@@ -23,7 +24,10 @@
 set -uo pipefail
 cd "$(git rev-parse --show-toplevel)"
 
+minecraft_bot=robots/syswonder-minecraft-bot/primitives/minecraft_bot
 mapfile -t files < <(git ls-files \
+  | grep -vFx "$minecraft_bot/gradle/wrapper/gradle-wrapper.jar" \
+  | grep -vFx "$minecraft_bot/src/main/resources/assets/robonix_minecraft/lang/zh_cn.json" \
   | grep -vE '^docs/' \
   | grep -vE '^capabilities/lib/(common_interfaces|rcl_interfaces)/' \
   | grep -vE '^tools/codegen/src/codegen/docs_gen\.rs$' \

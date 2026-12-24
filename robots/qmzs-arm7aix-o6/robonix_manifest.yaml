@@ -121,7 +121,7 @@ primitive:
     config:
       camera_name: camera
       # Gemini 336L is in the 330 series; use dabai_dcw.launch.py for Dabai DCW.
-      launch_file: gemini_330_series.launch.py
+      camera_model: gemini330_series
       depth_registration: true
       enable_d2c_viewer: false
       color_width: 640

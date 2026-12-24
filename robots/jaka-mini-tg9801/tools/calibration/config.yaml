@@ -1,0 +1,27 @@
+# Configuration for the jaka-mini-tg9801 2D hand-eye calibration tool — each key notes who reads it.
+# Data paths are not here: intrinsics live in intrinsics-data/, artifacts are written to artifacts/.
+
+# ===== Arm =====
+# JAKA controller IP (calib_arm.py passes it to the arm package's JakaDriver for login;
+# tools/jaka_estop_recover.py also reads this key for a direct bare-jkrc connection)
+arm_port: 10.5.5.100
+# Root of the arm package containing jaka_arm/rs485.py; empty = auto-detect
+# (${ROBONIX_SOURCE_PATH}/primitives/arm/jaka_mini
+#   → rbnx-boot/cache/*)
+jaka_arm_package_path: ""
+# Root of the gripper package containing jaka_gripper/gripper.py; empty = auto-detect
+# (${ROBONIX_SOURCE_PATH}/primitives/gripper/tg9801 → rbnx-boot/cache/*)
+jaka_gripper_package_path: ""
+# JakaDriver motion parameters (lower them if calibration should be slower and steadier)
+joint_speed_rad_s: 1.0
+linear_speed_mm_s: 100.0
+# RZ offset (degrees) for move_to — same source as skill.jaka.config.grasp_yaw_offset_deg in the manifest
+jaka_catch_rot_offset_deg: -90
+
+# ===== Hand-eye calibration =====
+# z (metres) of the mapped point in test mode
+default_desktop_height: 0.125
+
+# ===== Camera and display =====
+# Web display port for utils/cv2_display.py; empty = OpenCV window (fails in headless environments)
+cv2_headless_port: 8079

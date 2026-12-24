@@ -1,0 +1,33 @@
+manifestVersion: 1
+package:
+  name: robonix.primitive.orbbec.camera
+  version: 0.2.0
+  description: Orbbec RGB-D streams, snapshots and calibrated capture over ROS 2 and MCP.
+  license: Apache-2.0
+  tags: [primitive, camera, orbbec, rgbd, ros2]
+  maintainers:
+    - Felix <xi.lifeng@qq.com>
+    - lhw2002426 <lhw2002426@users.noreply.github.com>
+    - Bunnycxk <2501213313@stu.pku.edu.cn>
+
+build: bash scripts/build.sh
+start: bash scripts/start.sh
+
+capabilities:
+  - name: robonix/primitive/camera/intrinsics
+    transport: ros2
+  - name: robonix/primitive/camera/extrinsics
+    transport: ros2
+  - name: robonix/primitive/camera/rgb
+    transport: ros2
+  - name: robonix/primitive/camera/depth
+    transport: ros2
+  - name: robonix/primitive/camera/camera_info
+    transport: ros2
+    path: capabilities/primitive/camera/camera_info.v1.toml
+  - name: robonix/primitive/camera/snapshot
+    transport: mcp
+  - name: robonix/primitive/camera/depth_snapshot
+    transport: mcp
+  - name: robonix/primitive/camera/capture
+    transport: mcp

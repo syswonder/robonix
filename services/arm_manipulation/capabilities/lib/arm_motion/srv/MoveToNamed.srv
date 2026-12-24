@@ -1,0 +1,19 @@
+string request_id
+float64 deadline_unix_s
+float64 speed_scale
+float64[] attached_box_m
+string tool_revision
+string pose_name
+string minimum_motion_check
+bool clearance_valid
+Clearance clearance
+---
+bool ok
+string message
+string error_code
+string operation_id
+string state
+string outcome
+string phase
+string check_level
+Pose pose

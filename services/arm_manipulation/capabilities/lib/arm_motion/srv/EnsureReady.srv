@@ -1,0 +1,24 @@
+bool auto_enable
+float64 timeout_s
+---
+bool ok
+string message
+string error_code
+bool available
+bool ready
+bool stationary
+bool enabled
+bool enable_supported
+bool enable_attempted
+bool named_motion_constraints_supported
+bool pose_move_supported
+bool linear_move_supported
+string motion_backend
+string check_level
+string[] faults
+float64[] joints_rad
+Pose pose
+bool pose_valid
+string pose_source
+bool joint_move_supported
+string[] joint_names
