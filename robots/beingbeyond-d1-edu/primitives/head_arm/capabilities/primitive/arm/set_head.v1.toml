@@ -1,0 +1,14 @@
+# Timeout returns ok=false; a previously dispatched command is not cancelled.
+# Move the 2 head joints (pan/tilt) to absolute angles (radians) and block until
+# reached; the 6 arm joints sharing the serial link are held at their current
+# pose. Positions the head to a fixed posture (e.g. the hand-eye calibration
+# pose) before perception. ok=true means reached; ok=false with a reason in
+# message on failure (non-finite value, driver not ready, hardware error).
+[contract]
+id      = "robonix/primitive/beingbeyond/d1_edu/arm/set_head"
+version = "1"
+kind    = "primitive"
+idl     = "d1_edu_arm/srv/SetHead.srv"
+
+[mode]
+type = "rpc"

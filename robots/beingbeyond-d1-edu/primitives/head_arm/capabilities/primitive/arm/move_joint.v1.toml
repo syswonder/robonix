@@ -1,0 +1,16 @@
+# Joint-level position command: set every arm joint to an absolute angle in
+# radians. This is the direct, full-spectrum path — a thin pass-through to the
+# arm driver's joint interface. The request carries one value per joint, in
+# info's `joint_names` order; length MUST equal info's num_joints. ok=true means
+# the command was accepted and dispatched, NOT that the arm reached the target
+# — observe get_state; ok=false with a reason in message on rejection (wrong
+# length, non-finite value, hardware error). Joints not owned by this primitive
+# (e.g. the head pan/tilt sharing the same bus) are held at their current pose.
+[contract]
+id      = "robonix/primitive/beingbeyond/d1_edu/arm/move_joint"
+version = "1"
+kind    = "primitive"
+idl     = "d1_edu_arm/srv/MoveJoint.srv"
+
+[mode]
+type = "rpc"
