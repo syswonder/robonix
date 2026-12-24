@@ -1,0 +1,13 @@
+[project]
+name = "slamware-ros2-chassis"
+version = "0.1.0"
+description = "Robonix chassis primitive for Slamware bases via the vendor ROS 2 SDK node."
+requires-python = ">=3.10"
+dependencies = ["pyyaml>=6"]
+
+[tool.setuptools]
+packages = ["slamware_ros2_chassis"]
+
+[tool.pytest.ini_options]
+pythonpath = [".", "tests"]
+testpaths = ["tests"]

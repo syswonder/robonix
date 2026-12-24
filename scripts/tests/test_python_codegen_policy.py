@@ -10,14 +10,13 @@ import unittest
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 VENV_BACKED_BUILDS = (
-    "services/memsearch/scripts/build.sh",
     "services/voiceprint/scripts/build.sh",
     "services/speech/scripts/build.sh",
     "services/memory/scripts/build.sh",
     "examples/webots/primitives/audio_driver/scripts/build.sh",
     "examples/webots/primitives/audio_client_bridge/scripts/build.sh",
-    "services/verifiers/vlm_verifier/scripts/build.sh",
-    "services/verifiers/scene_verifier/scripts/build.sh",
+    "services/verifier/vlm_verifier/scripts/build.sh",
+    "services/verifier/scene_verifier/scripts/build.sh",
 )
 DIRECT_CODEGEN = re.compile(
     r"^[ \t]*(?:[A-Za-z_][A-Za-z0-9_]*=[^ \t\n]+[ \t]+)*"

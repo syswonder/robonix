@@ -2155,6 +2155,8 @@ pub async fn run_turn(
                     "The model returned an empty reply"
                 } else if error.to_string().starts_with("response requires ") {
                     "The model omitted a required field (content, rtdl_description or rtdl)"
+                } else if !parser.starts_with_json_object() {
+                    "The model returned non-JSON text instead of an RTDL plan"
                 } else {
                     "The model returned an invalid plan"
                 };
@@ -2163,7 +2165,7 @@ pub async fn run_turn(
                     report(format!(
                         "{problem}. Requesting a correction ({output_retries}/2)."
                     ));
-                    if parser.text().trim().is_empty() {
+                    if parser.text().trim().is_empty() || !parser.starts_with_json_object() {
                         reply_shape = ReplyShape::RtdlJsonObject;
                     }
                     history.push(Message::user(&format!(
@@ -2194,7 +2196,6 @@ pub async fn run_turn(
         };
         output_retries = 0;
         retries.used = 0;
-        reply_shape = ReplyShape::RtdlEnvelope;
         if live.plan.nodes.is_empty()
             && forest.revision.load(Ordering::Acquire) != planning_revision
         {

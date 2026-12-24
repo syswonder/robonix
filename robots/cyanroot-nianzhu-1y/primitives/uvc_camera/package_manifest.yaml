@@ -1,0 +1,37 @@
+# Generic USB (UVC / V4L2) colour camera primitive.
+#
+#   robonix/primitive/camera/rgb       topic_out  ROS 2 topic, sensor_msgs/Image (rgb8)
+#   robonix/primitive/camera/snapshot  rpc        gRPC, GetCameraImage -> one Image
+#
+# The lifecycle Driver is the shared robonix/lifecycle/driver; it is not
+# listed here (rbnx and robonix-api select it automatically).
+# The device is opened only while the topic has subscribers or a snapshot
+# is running, and closed after `idle_close_s` (see README).
+
+manifestVersion: 1
+
+package:
+  name: robonix.primitive.generic.uvc.camera
+  version: 0.1.0
+  vendor: generic
+  description: Generic USB (UVC / V4L2) colour camera primitive; opens the camera only on demand.
+  tags: [primitive, camera, uvc, v4l2]
+  maintainers:
+    - CyanRoot <hi@cyanroot.com>
+  license: Apache-2.0
+
+build: bash scripts/build.sh
+
+start: bash scripts/start.sh
+
+# TERM only: rbnx follows with its own grace period and KILL, and an early
+# KILL would cut on_shutdown (which closes the device) short.
+# Shutdown is handled by the lifecycle Driver and rbnx process group.
+
+capabilities:
+  - name: robonix/primitive/camera/rgb
+    transport: ros2
+  - name: robonix/primitive/camera/snapshot
+    transport: grpc
+
+depends: []

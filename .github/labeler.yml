@@ -1,6 +1,7 @@
 # Path -> component label config for actions/labeler@v5.
 # Applied to PRs by .github/workflows/pr-triage.yml.
 
+# --- System ---
 "comp:atlas":
   - changed-files: [{ any-glob-to-any-file: "system/atlas/**" }]
 "comp:executor":
@@ -26,13 +27,37 @@
 "comp:chronos":
   - changed-files: [{ any-glob-to-any-file: "system/chronos/**" }]
 
+# --- Services ---
 "comp:memory":
-  - changed-files: [{ any-glob-to-any-file: "services/memsearch/**" }]
+  - changed-files: [{ any-glob-to-any-file: "services/memory/**" }]
 "comp:speech":
   - changed-files: [{ any-glob-to-any-file: "services/speech/**" }]
 "comp:voiceprint":
   - changed-files: [{ any-glob-to-any-file: "services/voiceprint/**" }]
+"comp:verifier":
+  - changed-files: [{ any-glob-to-any-file: "services/verifier/**" }]
+"comp:navigation":
+  - changed-files: [{ any-glob-to-any-file: ["services/navigation/**", "services/navigation_outdoor/**"] }]
+"comp:mapping":
+  - changed-files: [{ any-glob-to-any-file: ["services/mapping/**", "services/mapping_outdoor/**"] }]
+"comp:localization":
+  - changed-files: [{ any-glob-to-any-file: "services/localization_outdoor/**" }]
+"comp:manipulation":
+  - changed-files: [{ any-glob-to-any-file: ["services/arm_manipulation/**", "services/grasp_planning/**"] }]
+"comp:client":
+  - changed-files: [{ any-glob-to-any-file: "services/client_gateway/**" }]
 
+# --- Primitives, skills, robots & simulation ---
+"comp:primitives":
+  - changed-files: [{ any-glob-to-any-file: "primitives/**" }]
+"comp:skills":
+  - changed-files: [{ any-glob-to-any-file: "skills/**" }]
+"comp:robots":
+  - changed-files: [{ any-glob-to-any-file: "robots/**" }]
+"comp:simulator":
+  - changed-files: [{ any-glob-to-any-file: ["robots/**/deploy/mujoco/**", "robots/**/deploy/webots/**", "robots/**/deploy/simulation/**", "examples/webots/**"] }]
+
+# --- Tools & libraries ---
 "comp:rbnx":
   - changed-files: [{ any-glob-to-any-file: "tools/rbnx/**" }]
 "comp:codegen":
@@ -40,6 +65,7 @@
 "comp:api":
   - changed-files: [{ any-glob-to-any-file: "pylib/robonix-api/**" }]
 
+# --- Contracts / docs / ci ---
 "comp:capabilities":
   - changed-files: [{ any-glob-to-any-file: "capabilities/**" }]
 "comp:docs":

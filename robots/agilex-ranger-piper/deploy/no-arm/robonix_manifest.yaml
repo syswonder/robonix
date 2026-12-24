@@ -1,0 +1,221 @@
+manifestVersion: 1
+name: robonix-ranger-mini-v3-deploy-no-arm
+
+# Persistent chassis-validation profile. The Ranger chassis is enabled, while
+# wrist camera, Piper controller, arm perception/IK, and the pick skill remain
+# completely absent. Use robonix_manifest.yaml to restore the complete robot.
+
+catalog:
+  name: robonix.robot.agilex.ranger_mini_v3
+  version: 0.2.0
+  description: Robonix deployment for the AgileX Ranger Mini v3 robot.
+  license: Apache-2.0
+  tags: [robot, deploy, agilex, ranger_mini_v3, jetson, lidar, rgbd, scene, mapping, navigation]
+  maintainers:
+    - wheatfox <wheatfox17@icloud.com>
+
+env:
+  # Single-host ROS 2 transport. scripts/start.sh owns the local rmw_zenohd;
+  # native packages inherit the standard ROS 2 selector from rbnx boot.
+  ROS_DOMAIN_ID: "0"
+  RMW_IMPLEMENTATION: rmw_zenoh_cpp
+
+  MAPPING_MAPS_DIR: ${HOME}/.robonix/maps
+  SCENE_OBJECT_MEMORY_DB: ${HOME}/.robonix/scene/objects.db
+  SCENE_GRAPH_CACHE_DIR: ${HOME}/.robonix/scene/graph
+  SCENE_ANNOTATIONS_DIR: ${HOME}/.robonix/scene/annotations
+
+  # Build-time mirrors only. All model weights are prepared by build scripts;
+  # start must not download models.
+  HF_ENDPOINT: https://hf-mirror.com
+  PIP_INDEX_URL: https://pypi.tuna.tsinghua.edu.cn/simple
+
+  # Cloud speech requires no local ASR/TTS models or GPU runtime. SecretId and
+  # SecretKey are supplied only through the operator environment.
+  SPEECH_BACKEND: tencent
+
+system:
+  atlas:
+    listen: 0.0.0.0:50051
+  executor:
+    listen: 0.0.0.0:50061
+  pilot:
+    listen: 127.0.0.1:50071
+    vlm:
+      upstream: ${VLM_BASE_URL}
+      api_key: ${VLM_API_KEY}
+      model: ${VLM_MODEL}
+      api_format: openai
+  liaison:
+    listen: 0.0.0.0:50081
+  soma:
+    listen: 127.0.0.1:50091
+    robot_yaml: ${ROBONIX_DEPLOY_DIR}/../../soma.yaml
+  vitals:
+    # Vitals consumes Soma's body-health stream and aggregates Robonix module
+    # health. Bind externally so trusted operator clients can read dashboards.
+    listen: 0.0.0.0:50093
+  scene:
+    manifest: package_manifest.jetson-native.yaml
+    camera_provider_id: orbbec_camera
+    web_port: 50107
+
+primitive:
+  # Publishes the Soma-owned URDF as /robot_description and the standard TF
+  # tree. This has no body config of its own; Soma is the only URDF source.
+  - name: robot_description
+    path: ${ROBONIX_SOURCE_PATH}/primitives/description/robot_description
+    manifest: package_manifest.native.yaml
+
+  # Keep providers before consumers: the lidar process also publishes the
+  # MID-360 IMU stream consumed by the next package.
+  - name: mid360_lidar
+    path: ${ROBONIX_SOURCE_PATH}/primitives/lidar/livox_mid360
+    config:
+      lidar_ip: 192.168.1.161
+      host_ip: 192.168.1.50
+      xfer_format: 0
+      # Three attempts including cleanup stay below Soma's 90 s INIT deadline.
+      sentinel_timeout_s: 20.0
+
+  - name: mid360_imu
+    path: ${ROBONIX_SOURCE_PATH}/primitives/imu/livox_mid360
+    config:
+      sentinel_timeout_s: 45.0
+
+  # Intel RealSense D435i disabled for the no-arm profile after the front
+  # RGB-D sensor was replaced by an Orbbec Gemini 330-series camera.
+  # - name: realsense_camera
+  #   url: https://github.com/syswonder/primitives/camera/realsense
+  #   branch: main
+  #   config:
+  #     depth_profile: 640x480x30
+  #     enable_imu: false
+  #     sentinel_timeout_s: 45.0
+
+  - name: orbbec_camera
+    path: ${ROBONIX_SOURCE_PATH}/primitives/camera/orbbec
+    config:
+      # Keep only the Robonix provider id stable. ROS names and frames identify
+      # the actual Gemini front camera rather than the removed RealSense.
+      camera_name: camera_gemini330
+      camera_model: gemini330_series
+      serial_number: CPC85630010A
+      color_profile: 640x480x30
+      depth_profile: 640x480x30
+      depth_registration: true
+      enable_color: true
+      enable_depth: true
+      enable_point_cloud: false
+      enable_imu: false
+      base_frame: base_link
+      cam_frame: camera_gemini330_color_optical_frame
+      sentinel_timeout_s: 45.0
+
+  # Chassis motion is enabled for the supervised Ranger acceptance run. No arm
+  # provider or arm skill is present anywhere in this manifest.
+  - name: ranger_chassis
+    path: ${ROBONIX_SOURCE_PATH}/primitives/chassis/agilex_ranger_mini_v3
+    config:
+      port_name: can_ranger
+      publish_odom_tf: true
+
+  # The robot's USB audio device. This is the default mic/speaker provider for
+  # onboard speech; client-side audio is a separate, session-bound path.
+  - name: audio_driver
+    path: ${ROBONIX_SOURCE_PATH}/primitives/audio/alsa
+    config:
+      mic_device: plughw:CARD=Plus,DEV=0
+      mic_sample_rate: 16000
+      speaker_device: plughw:CARD=Plus,DEV=0
+      speaker_sample_rate: 16000
+
+  # Client-side audio is a separate provider. The client discovers this
+  # listener through Atlas and connects outward, so deployment never stores a
+  # client address or a client-owned port. Speech/speak remains pinned to the
+  # robot USB provider unless a caller explicitly selects this provider.
+  - name: audio_client_bridge
+    path: ${ROBONIX_SOURCE_PATH}/primitives/audio/client_bridge
+    config: {}
+
+service:
+  - name: memory
+    path: ${ROBONIX_SOURCE_PATH}/services/memory
+    config: {}
+
+  - name: speech
+    path: ${ROBONIX_SOURCE_PATH}/services/speech
+    config:
+      speech_backend: tencent
+      default_speaker_provider_id: audio_driver
+      tencent_asr_appid: ${TENCENT_ASR_APPID}
+      tencent_tts_voice_type: 502003
+
+  - name: voiceprint
+    path: ${ROBONIX_SOURCE_PATH}/services/voiceprint
+    config: {}
+
+  - name: mapping
+    path: ${ROBONIX_SOURCE_PATH}/services/mapping
+    manifest: package_manifest.jetson-native.yaml
+    config:
+      webui_port: 8091
+      # Production localization uses chassis odometry. The timestamped Mid360
+      # cloud is deskewed against odom before RTAB-Map consumes it.
+      # Use RGB for visual constraints and fuse depth with Mid360 occupancy.
+      # Camera data stays inside RTAB-Map; Nav2 LaserScan remains lidar-only.
+      # Use the chassis odom until a separately declared Mid360 LIO provider
+      # passes the static-drift gate. RTAB-Map still fuses RGB-D and Mid360.
+      deskew_lidar: true
+      # Fuse the Gemini depth projection with Mid360 in the 2D occupancy grid.
+      # The deployment-owned RTAB-Map parameters below keep the grid z-up,
+      # ray-traced, and 2D; Nav2's LaserScan input remains lidar-only.
+      occupancy_sources: [lidar, depth]
+      params_file: ../../config/rtabmap_params.yaml
+      sensor_providers:
+        lidar3d: mid360_lidar
+        odom: ranger_chassis
+        rgb: orbbec_camera
+        depth: orbbec_camera
+
+  - name: nav2
+    path: ${ROBONIX_SOURCE_PATH}/services/navigation
+    manifest: package_manifest.jetson-native.yaml
+    config:
+      params_file: ../../config/nav2_params.yaml
+      bt_xml_file: ../../config/navigate.xml
+      dynamic_speed:
+        max_linear_speed_mps: 0.3
+      scan_projection:
+        enabled: true
+        min_height_m: 0.30
+        max_height_m: 1.40
+        range_max_m: 12.0
+        self_filter_margin_m: 0.05
+      action_wait_s: 90.0
+      provider_ids:
+        map: mapping
+        # Canonical odom owner. Replace with a declared Mid360 LIO provider
+        # only after that provider exists and passes the static-drift gate.
+        odom: ranger_chassis
+        scan_cloud: mid360_lidar
+
+skill:
+  - name: explore
+    path: ${ROBONIX_SOURCE_PATH}/skills/explore
+    config: {}
+
+  # Long-lived passerby greeting watch. Its Qwen3 VLM configuration is
+  # independent from Pilot, and the skill never commands robot motion.
+  - name: greet
+    path: ../../skills/greet
+    config:
+      # Bind the front RGB stream explicitly so Atlas ordering cannot select a
+      # different camera when the full arm profile is restored.
+      camera_provider_id: orbbec_camera
+      soma_provider_id: soma
+      chassis_provider_id: ranger_chassis
+      vlm:
+        upstream: ${GREET_VLM_BASE_URL}
+        api_key: ${GREET_VLM_API_KEY}
+        model: ${GREET_VLM_MODEL}

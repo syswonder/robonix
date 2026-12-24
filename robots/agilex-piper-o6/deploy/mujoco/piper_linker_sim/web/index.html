@@ -1,0 +1,268 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="data:,">
+<title>Robonix | Piper + Linker Hand O6 | WebGL Live Simulation</title>
+<style>
+  :root{--bg:#07111d;--panel:rgba(12,25,39,.86);--line:rgba(112,164,184,.23);--txt:#e9f2f7;--dim:#88a8b9;--mint:#4fe0c7;--amber:#ffc266;--blue:#6aa9ff}
+  *{box-sizing:border-box}
+  html,body{margin:0;width:100%;height:100%;overflow:hidden;background:var(--bg);color:var(--txt);font-family:"Segoe UI","Microsoft YaHei",system-ui,sans-serif}
+  #view{position:absolute;inset:0;width:100%;height:100%;display:block;outline:none;cursor:grab}
+  #view:active{cursor:grabbing}
+  .vignette{position:absolute;inset:0;pointer-events:none;background:radial-gradient(ellipse at 50% 44%,transparent 45%,rgba(3,9,16,.58) 100%)}
+  header{position:absolute;left:0;right:0;top:0;height:75px;padding:0 30px;display:flex;align-items:center;justify-content:space-between;background:linear-gradient(180deg,rgba(5,13,23,.96),rgba(5,13,23,.55) 72%,transparent);pointer-events:none}
+  .brand{display:flex;align-items:center;gap:15px}
+  .mark{width:39px;height:39px;border-radius:11px;background:linear-gradient(145deg,#27b6a5,#176078);display:grid;place-items:center;box-shadow:0 0 22px rgba(79,224,199,.24)}
+  .mark svg{width:25px;height:25px}
+  .brand h1{margin:0;font-size:23px;font-weight:700;letter-spacing:.4px}
+  .brand small{display:block;margin-top:2px;color:var(--dim);font-size:12.5px;letter-spacing:.4px}
+  .chips{display:flex;gap:9px;align-items:center}
+  .chip{font-size:12px;color:var(--dim);border:1px solid var(--line);background:rgba(12,27,42,.65);border-radius:20px;padding:6px 11px;letter-spacing:.2px}
+  .chip b{color:var(--txt);font-weight:600}
+  #conn{color:#8be8cb;border-color:rgba(79,224,199,.35)}
+  #conn.offline{color:#ff9d9d;border-color:rgba(255,110,110,.45)}
+  .dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:currentColor;margin-right:6px;box-shadow:0 0 9px currentColor;vertical-align:1px}
+  .top-caption{position:absolute;left:32px;top:95px;pointer-events:none}
+  .eyebrow{font-size:12px;letter-spacing:2.4px;color:var(--mint);font-weight:700;text-transform:uppercase}
+  .top-caption h2{margin:8px 0 0;font-size:31px;line-height:1.25;font-weight:650;text-shadow:0 2px 18px rgba(0,0,0,.5)}
+  .top-caption p{margin:8px 0 0;color:#9dbac9;font-size:14px}
+  .presets{position:absolute;right:28px;top:95px;display:flex;flex-direction:column;gap:8px;align-items:flex-end}
+  .presets .label{font-size:11px;letter-spacing:1.6px;color:var(--dim);margin-bottom:2px}
+  .presets button{appearance:none;border:1px solid var(--line);background:rgba(12,27,42,.78);color:#c6d9e4;border-radius:9px;padding:8px 15px;font:inherit;font-size:13px;cursor:pointer;transition:.16s;min-width:112px;text-align:center;backdrop-filter:blur(7px)}
+  .presets button:hover,.presets button.on{border-color:rgba(79,224,199,.65);color:var(--mint);background:rgba(18,56,67,.82)}
+  .hud{position:absolute;left:28px;bottom:28px;width:305px;padding:18px 20px 17px;border:1px solid var(--line);border-radius:17px;background:var(--panel);backdrop-filter:blur(12px);box-shadow:0 16px 46px rgba(0,0,0,.28);pointer-events:none}
+  .hud-title{display:flex;justify-content:space-between;align-items:center;font-size:13px;font-weight:650;color:#d7e7ef;padding-bottom:12px;border-bottom:1px solid var(--line)}
+  .hud-title span{font-size:11px;font-weight:500;color:var(--mint)}
+  .stats{display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px;padding:14px 0 12px}
+  .stat label{display:block;color:var(--dim);font-size:11px;margin-bottom:4px}
+  .stat b{font-size:19px;font-family:"Cascadia Mono",Consolas,monospace;font-weight:600;color:#f3f9fc}
+  .stat b small{font-size:11px;color:var(--dim);font-weight:400;margin-left:2px}
+  .joints{display:grid;grid-template-columns:repeat(6,1fr);gap:4px;padding-top:11px;border-top:1px solid var(--line)}
+  .joint{text-align:center}
+  .joint label{display:block;color:#6f91a4;font-size:9.5px;margin-bottom:2px}
+  .joint b{font-family:"Cascadia Mono",Consolas,monospace;font-weight:500;font-size:11px;color:#c5dce8}
+  .foot{position:absolute;right:30px;bottom:28px;text-align:right;color:var(--dim);font-size:12px;line-height:1.8;pointer-events:none;text-shadow:0 1px 8px rgba(0,0,0,.8)}
+  .foot b{color:#bfe9e1;font-weight:600}
+  #loading{position:absolute;inset:0;background:radial-gradient(ellipse at 50% 45%,#102c3b,#07111d 70%);display:flex;align-items:center;justify-content:center;flex-direction:column;z-index:10;transition:opacity .45s}
+  #loading.hidden{opacity:0;pointer-events:none}
+  .spinner{width:44px;height:44px;border-radius:50%;border:3px solid rgba(79,224,199,.18);border-top-color:var(--mint);animation:spin 1s linear infinite;margin-bottom:20px}
+  @keyframes spin{to{transform:rotate(360deg)}}
+  #loadText{font-size:16px;color:#dbeeef}
+  #loadSub{margin-top:8px;color:var(--dim);font-size:12px}
+  #error{max-width:720px;color:#ffb4b4;white-space:pre-wrap;font:14px/1.6 Consolas,monospace;text-align:left}
+  .hud-off .top-caption,.hud-off .presets,.hud-off .hud,.hud-off .foot,.hud-off header{display:none}
+  .hud-off .vignette{opacity:.2}
+  @media(max-width:1050px){.chips .hide-sm{display:none}.top-caption h2{font-size:25px}.hud{width:275px}.presets{top:88px}.top-caption{top:88px}}
+</style>
+<script type="importmap">{"imports":{"three":"/web/vendor/three.module.min.js"}}</script>
+</head>
+<body>
+<canvas id="view" aria-label="WebGL live 3D view of Piper and Linker Hand O6"></canvas>
+<div class="vignette"></div>
+<header>
+  <div class="brand">
+    <div class="mark"><svg viewBox="0 0 24 24" fill="none" stroke="#eafffb" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8.5 12 4l8 4.5v7L12 20l-8-4.5z"/><path d="m4 8.5 8 4.5 8-4.5M12 13v7"/></svg></div>
+    <div><h1>Robonix <span style="color:#8fb6c8;font-weight:400">/</span> WebGL Live Simulation</h1><small>agilex.piper_linkerhand_mujoco | Piper 6-DoF + Linker Hand O6</small></div>
+  </div>
+  <div class="chips">
+    <span class="chip hide-sm"><b>Three.js r180</b> | WebGL2</span>
+    <span class="chip hide-sm">Physics | <b>MuJoCo native</b></span>
+    <span class="chip" id="conn"><i class="dot"></i><span id="connText">Connecting</span></span>
+  </div>
+</header>
+<div class="top-caption">
+  <div class="eyebrow">LIVE | DIGITAL TWIN</div>
+  <h2>Dexterous Hand Manipulation Simulation</h2>
+  <p>Model, physics, and skill execution are driven in real time by the same MuJoCo instance</p>
+</div>
+<div class="presets">
+  <div class="label">CAMERA</div>
+  <button data-view="overview" class="on">Overview</button>
+  <button data-view="hand">Hand Close-up</button>
+  <button data-view="top">Top View</button>
+  <button data-view="side">Side View</button>
+</div>
+<div class="hud">
+  <div class="hud-title">Live Status <span id="engineState">WebGL: rendering</span></div>
+  <div class="stats">
+    <div class="stat"><label>Simulation Time</label><b id="simTime">--<small>s</small></b></div>
+    <div class="stat"><label>UI Refresh</label><b id="uiFps">--<small>fps</small></b></div>
+    <div class="stat"><label>Contacts</label><b id="ncon">--</b></div>
+  </div>
+  <div class="joints" id="joints">
+    <div class="joint"><label>J1</label><b>--</b></div><div class="joint"><label>J2</label><b>--</b></div><div class="joint"><label>J3</label><b>--</b></div><div class="joint"><label>J4</label><b>--</b></div><div class="joint"><label>J5</label><b>--</b></div><div class="joint"><label>J6</label><b>--</b></div>
+  </div>
+</div>
+<div class="foot"><b>Live WebGL rendering in the browser</b> | Not a video stream<br>Left-drag: orbit | Right-drag: pan | Scroll: zoom</div>
+<div id="loading"><div class="spinner"></div><div id="loadText">Assembling WebGL scene...</div><div id="loadSub">Reading geometry and materials from the current MuJoCo model</div><div id="error"></div></div>
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from '/web/vendor/OrbitControls.js';
+
+const $=id=>document.getElementById(id), canvas=$('view');
+if(new URLSearchParams(location.search).get('hud')==='off')document.body.classList.add('hud-off');
+const renderer=new THREE.WebGLRenderer({canvas,antialias:true,alpha:false,powerPreference:'high-performance',preserveDrawingBuffer:false});
+renderer.setPixelRatio(Math.min(window.devicePixelRatio||1,1.5));
+renderer.outputColorSpace=THREE.SRGBColorSpace;
+renderer.toneMapping=THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure=1.03;
+const scene=new THREE.Scene();
+scene.background=new THREE.Color(0x08131f);
+const camera=new THREE.PerspectiveCamera(36,1,0.025,12); camera.up.set(0,0,1);
+const controls=new OrbitControls(camera,canvas);
+controls.enableDamping=true; controls.dampingFactor=.085; controls.rotateSpeed=.72; controls.zoomSpeed=.9; controls.panSpeed=.72;
+controls.minDistance=.18; controls.maxDistance=3.6; controls.maxPolarAngle=Math.PI*.505;
+const VIEWS={
+  overview:{pos:[.98,-1.04,.68],target:[.29,0,.12],fov:36},
+  hand:{pos:[.73,-.65,.335],target:[.405,-.045,.115],fov:38},
+  top:{pos:[.30,-.055,1.18],target:[.30,0,.055],fov:35},
+  side:{pos:[.93,-.10,.355],target:[.38,-.008,.13],fov:36}
+};
+function setView(name,instant=true){
+  const v=VIEWS[name]||VIEWS.overview; camera.position.set(...v.pos); camera.fov=v.fov; camera.updateProjectionMatrix(); controls.target.set(...v.target); controls.update();
+  document.querySelectorAll('.presets button').forEach(b=>b.classList.toggle('on',b.dataset.view===name));
+}
+document.querySelectorAll('.presets button').forEach(b=>b.addEventListener('click',()=>setView(b.dataset.view)));
+
+// Soft studio lighting for the silver arm and graphite dexterous hand.
+scene.add(new THREE.HemisphereLight(0xe7f3ff,0x253445,1.65));
+const key=new THREE.DirectionalLight(0xfff4e6,2.55); key.position.set(.35,-.9,1.55); scene.add(key);
+const fill=new THREE.DirectionalLight(0x88caff,1.15); fill.position.set(-1.0,.4,1.0); scene.add(fill);
+const rim=new THREE.DirectionalLight(0x9efbea,1.15); rim.position.set(.9,.8,.75); scene.add(rim);
+const warm=new THREE.PointLight(0xffcb8e,.62,.9,2); warm.position.set(.55,-.18,.25); scene.add(warm);
+
+let defs=[],meshGeoms=[],stateOK=false,pendingState=null;
+// The panel reports two independent clocks: actual WebGL frames submitted to
+// the display and completed state syncs.  Neither is a hard-coded animation.
+const RENDER_INTERVAL_MS=1000/60, STATE_INTERVAL_MS=1000/60;
+let perf={renderFps:0,stateFps:0,appliedFps:0,stateMs:0,stateMsMax:0,renderFrames:0,stateFrames:0};
+let lastFpsAt=performance.now(),lastReadoutAt=0,renderCount=0,stateCount=0,appliedCount=0,stateLatencySum=0,stateLatencyMax=0;
+let frameBudget=0,lastFrameClock=0;
+window.__PERF=perf;
+const geoCache=new Map(),tmpM=new THREE.Matrix4();
+function geometryFor(d){
+  if(d.type==='mesh'){
+    if(geoCache.has(d.mesh))return geoCache.get(d.mesh);
+    const src=window.__meshData[d.mesh]; if(!src)throw Error('missing mesh '+d.mesh);
+    const b64=s=>{const bin=atob(s),u=new Uint8Array(bin.length);for(let i=0;i<bin.length;i++)u[i]=bin.charCodeAt(i);return u.buffer};
+    const g=new THREE.BufferGeometry();
+    g.setAttribute('position',new THREE.BufferAttribute(new Float32Array(b64(src.vertices)),3));
+    g.setIndex(new THREE.BufferAttribute(new Uint32Array(b64(src.faces)),1));
+    g.computeVertexNormals(); g.computeBoundingSphere();
+    geoCache.set(d.mesh,g); return g;
+  }
+  const [a,b,c]=d.size; let g;
+  if(d.type==='box')g=new THREE.BoxGeometry(a*2,b*2,c*2);
+  else if(d.type==='cylinder'){g=new THREE.CylinderGeometry(a,a,b*2,48,1,false);g.rotateX(Math.PI/2)}
+  else if(d.type==='sphere')g=new THREE.SphereGeometry(a,32,20);
+  else if(d.type==='ellipsoid'){g=new THREE.SphereGeometry(1,32,20);g.scale(a,b,c)}
+  else if(d.type==='plane'){g=new THREE.PlaneGeometry(a*2,b*2)}
+  else throw Error('unsupported geometry '+d.type);
+  return g;
+}
+function materialFor(d){
+  const [r,g,b,a]=d.rgba,isRobot=d.type==='mesh';
+  // The compiled robot materials are neutral gray. Lift them slightly so the
+  // metallic links read clearly against the dark studio background.
+  const k=isRobot?1.2:1.0, col=new THREE.Color().setRGB(Math.min(1,r*k),Math.min(1,g*k),Math.min(1,b*k),THREE.SRGBColorSpace);
+  if(d.type==='plane')return new THREE.MeshStandardMaterial({color:col,roughness:.86,metalness:.02,side:THREE.DoubleSide});
+  return new THREE.MeshStandardMaterial({color:col,roughness:isRobot?.42:.66,metalness:isRobot?.3:.02,transparent:a<.999,opacity:a,side:isRobot?THREE.DoubleSide:THREE.FrontSide});
+}
+function resize(){
+  const w=window.innerWidth,h=window.innerHeight; renderer.setSize(w,h,false); camera.aspect=w/h; camera.updateProjectionMatrix();
+}
+window.addEventListener('resize',resize);
+
+async function boot(){
+  const t0=performance.now();
+  const res=await fetch('/web/scene.json',{cache:'no-cache'}); if(!res.ok)throw Error('scene.json HTTP '+res.status);
+  const sceneDef=await res.json(); window.__meshData=sceneDef.meshes; delete sceneDef.meshes;
+  defs=sceneDef.geoms;
+  $('loadSub').textContent=`Loaded ${Object.keys(window.__meshData).length} meshes | ${sceneDef.triangleCount.toLocaleString()} triangles | Uploading to GPU`;
+  for(const d of defs){
+    try{
+      const obj=new THREE.Mesh(geometryFor(d),materialFor(d)); obj.matrixAutoUpdate=false; obj.frustumCulled=true; obj.name=d.name||d.body||d.type;
+      obj.renderOrder=d.rgba[3]<.999?1:0; scene.add(obj); meshGeoms.push({obj,id:d.id});
+    }catch(e){console.warn('skip geom',d,e)}
+  }
+  resize(); const requested=new URLSearchParams(location.search).get('view'); setView(VIEWS[requested]?requested:'overview'); renderer.compile(scene,camera); renderer.render(scene,camera);
+  window.__WEBGL_INFO={renderer:renderer.getContext().getParameter(renderer.getContext().VERSION),defs:defs.length,rendered:meshGeoms.length,triangles:sceneDef.triangleCount,loadMs:Math.round(performance.now()-t0)};
+  window.__debug={setView,camera,controls,scene,renderer,geoms:meshGeoms};
+  $('loading').classList.add('hidden');
+  setTimeout(()=>$('loading').style.display='none',550);
+  lastFpsAt=performance.now();
+  poll();
+}
+function applyState(s){
+  // Float32 views point at the little-endian binary frame received from
+  // /web/state.bin.  No JSON parse or per-geometry objects are created.
+  const box=s.poses,n=meshGeoms.length;
+  for(let i=0;i<n;i++){
+    const o=box[i*12],p=i*12, obj=meshGeoms[i].obj;
+    tmpM.set(box[p+3],box[p+4],box[p+5],box[p+0], box[p+6],box[p+7],box[p+8],box[p+1], box[p+9],box[p+10],box[p+11],box[p+2], 0,0,0,1);
+    obj.matrix.copy(tmpM); obj.matrixWorldNeedsUpdate=true;
+  }
+}
+function updateReadout(s,now){
+  if(now-lastReadoutAt<100)return;
+  lastReadoutAt=now;
+  $('simTime').innerHTML=s.time.toFixed(2)+'<small>s</small>';
+  $('ncon').textContent=s.ncon;
+  if(s.arm_rad){const cells=$('joints').children;s.arm_rad.forEach((v,i)=>{if(cells[i])cells[i].lastElementChild.textContent=(v*180/Math.PI).toFixed(1)+' deg'})}
+}
+function updatePerf(now){
+  const dt=(now-lastFpsAt)/1000;
+  if(dt<.5)return;
+  perf.renderFps=renderCount/dt;
+  perf.stateFps=stateCount/dt;
+  perf.appliedFps=appliedCount/dt;
+  perf.stateMs=stateCount?stateLatencySum/stateCount:0;
+  perf.stateMsMax=stateLatencyMax;
+  perf.renderFrames+=renderCount;
+  perf.stateFrames+=stateCount;
+  $('uiFps').innerHTML=Math.round(perf.renderFps)+'<small>fps</small>';
+  $('uiFps').title=`WebGL render ${perf.renderFps.toFixed(1)} fps | state sync ${perf.stateFps.toFixed(1)} Hz | UI apply ${perf.appliedFps.toFixed(1)} Hz`;
+  $('engineState').textContent=`WebGL: sync ${Math.round(perf.stateFps)} Hz`;
+  renderCount=stateCount=appliedCount=0;stateLatencySum=stateLatencyMax=0;lastFpsAt=now;
+  window.__PERF={...perf};
+}
+function decodeState(buffer){
+  if(buffer.byteLength<48)throw Error('short state frame');
+  const v=new DataView(buffer);
+  if(v.getUint8(0)!==82||v.getUint8(1)!==66||v.getUint8(2)!==83||v.getUint8(3)!==49)throw Error('bad state magic');
+  const n=v.getUint32(4,true);
+  if(n!==meshGeoms.length||buffer.byteLength!==48+n*48)throw Error('state frame size mismatch');
+  return {time:v.getFloat64(16,true),ncon:v.getUint32(8,true),arm_rad:new Float32Array(buffer,24,6),poses:new Float32Array(buffer,48,n*12),receivedAt:performance.now()};
+}
+async function poll(){
+  let ok=false,elapsed=0;
+  const t0=performance.now();
+  try{
+    const r=await fetch('/web/state.bin',{cache:'no-store'});if(!r.ok)throw Error(r.status);
+    const s=decodeState(await r.arrayBuffer());
+    elapsed=performance.now()-t0;
+    pendingState=s;stateCount++;stateLatencySum+=elapsed;stateLatencyMax=Math.max(stateLatencyMax,elapsed);ok=true;
+    if(!stateOK){stateOK=true;$('conn').classList.remove('offline');$('connText').textContent='Live connection';$('engineState').textContent='WebGL: live sync'}
+  }catch(e){stateOK=false;$('conn').classList.add('offline');$('connText').textContent='Connection lost';$('engineState').textContent='Waiting for simulation service'}
+  // One request in flight; poll at a bounded cadence on timers rather than on
+  // requestAnimationFrame, so a slow/composited frame cannot starve the data.
+  setTimeout(poll,ok?Math.max(0,STATE_INTERVAL_MS-elapsed):250);
+}
+renderer.setAnimationLoop(()=>{
+  const now=performance.now();
+  if(!lastFrameClock)lastFrameClock=now;
+  frameBudget=Math.min(frameBudget+Math.min(now-lastFrameClock,100),RENDER_INTERVAL_MS);
+  lastFrameClock=now;
+  if(frameBudget+.5<RENDER_INTERVAL_MS)return;
+  frameBudget=Math.max(0,Math.min(frameBudget-RENDER_INTERVAL_MS,RENDER_INTERVAL_MS));
+  if(stateOK&&pendingState){const s=pendingState;pendingState=null;applyState(s);updateReadout(s,now);appliedCount++}
+  controls.update();renderer.render(scene,camera);renderCount++;
+  updatePerf(now);
+});
+document.addEventListener('visibilitychange',()=>{lastFpsAt=performance.now();renderCount=stateCount=appliedCount=0;stateLatencySum=stateLatencyMax=0;frameBudget=0;lastFrameClock=0});
+boot().catch(e=>{console.error(e);$('loadText').textContent='WebGL scene failed to load';$('error').textContent=String(e?.stack||e);document.querySelector('.spinner').style.display='none'});
+</script>
+</body>
+</html>

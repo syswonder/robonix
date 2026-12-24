@@ -1,0 +1,22 @@
+# Deterministic integration test: "What skills do you have?" -> piper_linker.list_skills
+# Driven by robonix/testing/fake_vlm; the leaf still goes through the real skill -> simulation HTTP path.
+name: piper_list_skills
+task: "What skills do you have?"
+steps:
+  - content: Let me list the skills that are currently available.
+    rtdl_description: List skills
+    status: in_progress
+    rtdl:
+      op: sequence
+      id: list_skills_step
+      children:
+        - op: do
+          id: list_skills
+          cap: piper_linker.manipulation_list_skills
+          args: {}
+          description: List the skills available on this robot
+          expect:
+            contract: robonix/skill/manipulation/list_skills
+            success: true
+  - content: The skill list has been shown.
+    status: done

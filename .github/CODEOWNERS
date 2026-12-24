@@ -23,12 +23,100 @@
 
 # --- Services ---
 /services/memory/          @ohhhHwH
-/services/memsearch/       @ohhhHwH
 /services/speech/          @kaileliu
 /services/voiceprint/      @kaileliu
-/services/verifiers/       @kouweilee @1mujue
+/services/verifier/        @kouweilee @1mujue
 
 # --- Tools & libraries ---
 /tools/rbnx/               @enkerewpo
 /tools/codegen/            @enkerewpo
 /pylib/robonix-api/        @enkerewpo @kouweilee
+
+# --- Primitives (monorepo migration) ---
+/primitives/arm/agilex_nero/                             @Futaba19-c
+/primitives/arm/agilex_piper/                            @lhw2002426
+/primitives/arm/aubo_arcs/                               @HeartLinked
+/primitives/arm/beingbeyond_d1/                          @Ciliphen
+/primitives/arm/elite_ls65/                              @gaoyz1235
+/primitives/arm/jaka_mini/
+primitives/gripper/tg9801/    @Ciliphen
+/primitives/arm/jaka_mini/
+primitives/hand/linker_o6/    @Ciliphen
+/primitives/arm/qmzs_arm7aix/                            @cloud666666666
+/primitives/audio/alsa/                                  @enkerewpo
+/primitives/audio/client_bridge/                         @enkerewpo
+/primitives/camera/hikrobot_mv/                          @HeartLinked
+/primitives/camera/orbbec/                               @Bunnycxk
+/primitives/camera/realsense/                            @Ciliphen @enkerewpo
+/primitives/camera/rtsp/                                 @chenzk6
+/primitives/camera/v4l2/                                 @HKQX
+/primitives/chassis/agilex_ranger_mini_v3/               @enkerewpo
+/primitives/chassis/deep_robotics_lite3/                 @Bunnycxk
+/primitives/chassis/deep_robotics_lynx_s10/ros2/         @AuYang261
+/primitives/chassis/deep_robotics_lynx_s10/udp/          @1mujue
+/primitives/chassis/jaka_lumi/                           @Ciliphen
+/primitives/chassis/wheeltec_r550/                       @sherry-part
+/primitives/description/robot_description/               @enkerewpo
+/primitives/gnss/g70/                                    @sherry-part
+/primitives/gripper/jodell_rg/                           @HeartLinked
+/primitives/hand/beingbeyond_dexhand/                    @Ciliphen @HKQX
+/primitives/hand/inspire_rh56/                           @HustWolfzzb
+/primitives/hand/linker_o6/                              @Ciliphen
+/primitives/health/linux_sysfs/                          @AuYang261
+/primitives/imu/livox_mid360/                            @enkerewpo
+/primitives/imu/wit/                                     @sherry-part
+/primitives/lidar/livox_mid360/                          @enkerewpo
+/primitives/lidar/lslidar_n10p/                          @sherry-part
+/primitives/plc/hdu_cass_plc/                            @shadosider
+
+# --- Services (monorepo migration) ---
+/services/arm_manipulation/                              @Chenyantt
+/services/grasp_planning/                                @Chenyantt
+/services/localization_outdoor/                          @AuYang261
+/services/mapping/                                       @Bunnycxk
+/services/mapping_outdoor/                               @sherry-part
+/services/navigation/                                    @enkerewpo
+/services/navigation_outdoor/                            @AuYang261
+/services/object_detect/                                 @lhw2002426
+
+# --- Skills (monorepo migration) ---
+/skills/explore/                                         @enkerewpo
+/skills/pick/                                            @Chenyantt
+
+# --- Robots & Deployments (monorepo migration) ---
+/robots/agilex-dual-piper/                               @LittleRookie1115
+/robots/agilex-piper-o6/deploy/mujoco/                   @cloud666666666
+/robots/agilex-piper-o6/urdf/                            @cloud666666666
+/robots/agilex-piper-pick/                               @lhw2002426
+/robots/agilex-piper-pick/config/handeye/                @lhw2002426
+/robots/agilex-piper-pick/deploy/rk3588/                 @kaileliu
+/robots/agilex-piper-pick/services/piper_moveit/         @lhw2002426
+/robots/agilex-piper-pick/urdf/                          @lhw2002426
+/robots/agilex-ranger-piper/                             @enkerewpo
+/robots/agilex-ranger-piper/deploy/mujoco/               @Chenyantt
+/robots/aubo-i10h-b0/                                    @HeartLinked
+/robots/aubo-i5h/                                        @gaoyz1235
+/robots/beingbeyond-d1-edu/                              @HKQX
+/robots/beingbeyond-d1-edu/primitives/head_arm/          @HKQX
+/robots/beingbeyond-d1/                                  @Ciliphen
+/robots/cyanroot-nianzhu-1y/                             @enkerewpo
+/robots/deep-robotics-lite3/                             @Bunnycxk
+/robots/deep-robotics-lite3/urdf/                        @Bunnycxk
+/robots/deep-robotics-lynx-s10/                          @AuYang261
+/robots/deep-robotics-lynx-s10/primitives/lidar/         @chenzk6
+/robots/dobot-nova2/                                     @Chenyantt
+/robots/hantewin-benben/                                 @Futaba19-c
+/robots/inspire-rh56-standalone/                         @HustWolfzzb
+/robots/jaka-lumi-tg9801/                                @Ciliphen
+/robots/linker-o6-standalone/                            @Ciliphen
+/robots/pal-tiago/deploy/webots/                         @enkerewpo
+/robots/qmzs-arm7aix-o6/                                 @cloud666666666
+/robots/syswonder-gta-bot/                               @ZZJJWarth
+/robots/syswonder-minecraft-bot/                         @ZZJJWarth
+/robots/syswonder-minecraft-bot/primitives/minecraft_bot/ @ZZJJWarth
+/robots/unitree-go2/                                     @Origamii520
+/robots/unitree-go2/deploy/mujoco/                       @Chenyantt
+/robots/unitree-go2w/                                    @Origamii520
+/robots/unitree-r1/                                      @LittleRookie1115
+/robots/wheeltec-r550-nav/                               @sherry-part
+/robots/wowrobo-roboarm/                                 @gaoyz1235

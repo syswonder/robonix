@@ -1,0 +1,10 @@
+{
+  "captured_at": "2026-09-23T00:00:00+08:00",
+  "user": 0,
+  "tool": 0,
+  "joint_names": ["joint_1", "joint_2", "joint_3", "joint_4", "joint_5", "joint_6"],
+  "joints_rad": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+  "joints_deg": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+  "pose_mm_deg": [0.0, -6.0, 767.5, 0.0, 0.0, 0.0],
+  "source": "Actual read-only feedback at start of grasp implementation request; ready/return pose, not grasp orientation."
+}

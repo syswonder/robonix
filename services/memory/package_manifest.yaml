@@ -1,5 +1,5 @@
 # Memgraph MCP server — structured CKG memory (Scribe Mem), runs in
-# parallel with memsearch. Control plane: robonix/service/memory/{remember,hybrid_search,promote}.
+# Control plane: robonix/service/memory/{remember,hybrid_search,promote}.
 # Exposes MCP tools only; no robonix_contracts gRPC servicer.
 manifestVersion: 1
 

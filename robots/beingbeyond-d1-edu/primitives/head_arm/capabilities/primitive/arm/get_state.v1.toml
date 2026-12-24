@@ -1,0 +1,13 @@
+# Read the arm's current joint positions and velocities (absolute radians and
+# rad/s), one value per joint in info's `joint_names` order. On-demand rpc — the
+# D1 EDU deployment has no ROS backend, so this replaces the usual state_joint
+# topic_out stream. ok=false with a reason in message when the driver is not
+# ready.
+[contract]
+id      = "robonix/primitive/beingbeyond/d1_edu/arm/get_state"
+version = "1"
+kind    = "primitive"
+idl     = "d1_edu_arm/srv/GetJointState.srv"
+
+[mode]
+type = "rpc"

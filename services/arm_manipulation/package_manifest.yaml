@@ -1,0 +1,47 @@
+manifestVersion: 1
+package:
+  name: robonix.service.arm_manipulation
+  version: 0.3.0
+  description: Hardware-independent arm motion planning and verified execution through
+    standard arm primitives.
+  tags:
+  - service
+  - manipulation
+  - arm
+  maintainers:
+  - Chenyantt <101006730+Chenyantt@users.noreply.github.com>
+  license: MIT
+build: bash scripts/build.sh
+start: bash scripts/start.sh
+capabilities:
+- name: robonix/service/manipulation/inspect
+  path: capabilities/canonical/inspect.v2.toml
+  transport: mcp
+- name: robonix/service/manipulation/plan_motion
+  path: capabilities/canonical/plan_motion.v2.toml
+  transport: mcp
+- name: robonix/service/manipulation/move_to_pose
+  path: capabilities/canonical/move_to_pose.v2.toml
+  transport: mcp
+- name: robonix/service/manipulation/move_to_joints
+  path: capabilities/canonical/move_to_joints.v2.toml
+  transport: mcp
+- name: robonix/service/manipulation/move_to_named
+  path: capabilities/canonical/move_to_named.v2.toml
+  transport: mcp
+- name: robonix/service/manipulation/status
+  path: capabilities/canonical/status.v2.toml
+  transport: mcp
+- name: robonix/service/manipulation/stop
+  path: capabilities/canonical/stop.v2.toml
+  transport: mcp
+- name: robonix/service/manipulation/cancel
+  path: capabilities/canonical/cancel.v2.toml
+  transport: mcp
+- name: robonix/service/manipulation/ensure_ready
+  path: capabilities/canonical/ensure_ready.v2.toml
+  transport: mcp
+depends:
+- name: robonix/primitive/arm/info
+- name: robonix/primitive/arm/get_state
+- name: robonix/primitive/arm/stop

@@ -1,0 +1,28 @@
+# Robonix skill: web search for the model, served as one MCP tool. Defines
+# its own contract under capabilities/; the lifecycle Driver is omitted, so
+# the shared lifecycle contract is used.
+manifestVersion: 1
+
+package:
+  name: robonix.skill.web_search
+  version: 0.1.0
+  description: >-
+    Web search tool for the model, backed by the DeepSeek Search API, with a
+    total deadline, a daily request cap and prompt-injection-safe output.
+  tags: [skill, mcp, web-search]
+  maintainers:
+    - CyanRoot <hi@cyanroot.com>
+  license: Apache-2.0
+
+build: bash scripts/build.sh
+
+start: bash scripts/start.sh
+
+# Shutdown is handled by the lifecycle Driver and rbnx process group.
+
+capabilities:
+  - name: robonix/skill/web_search/search
+    transport: mcp
+    path: capabilities/skill/web_search/search.v1.toml
+
+depends: []

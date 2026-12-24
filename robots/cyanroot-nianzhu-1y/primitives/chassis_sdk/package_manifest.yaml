@@ -1,0 +1,74 @@
+manifestVersion: 1
+
+package:
+  name: robonix.primitive.slamtec.slamware_sdk.chassis
+  version: 0.1.0
+  description: >-
+    Chassis primitive for Slamtec Slamware robot bases through the vendor
+    C++ SDK. Provides bounded moves, velocity input, odometry, lidar, IMU,
+    health, and the base's native navigation and map services through
+    standard Robonix contracts.
+  tags: [primitive, chassis, slamtec, slamware, lidar, imu, navigation, map]
+  maintainers:
+    - CyanRoot <hi@cyanroot.com>
+  license: Apache-2.0
+
+build: bash scripts/build.sh
+
+start: bash scripts/start.sh
+
+# Shutdown is handled by the lifecycle Driver and rbnx process group.
+
+# Standard Robonix contracts only. No Driver entry: the framework supplies
+# the shared lifecycle contract.
+capabilities:
+  - name: robonix/primitive/chassis/move
+    transport: [grpc, mcp]
+  - name: robonix/primitive/chassis/odom
+    transport: ros2
+  - name: robonix/primitive/chassis/twist_in
+    transport: ros2
+  - name: robonix/primitive/lidar/lidar
+    transport: ros2
+  - name: robonix/primitive/imu/imu
+    transport: ros2
+  - name: robonix/primitive/health/state
+    transport: grpc
+  - name: robonix/primitive/health/stream
+    transport: grpc
+  - name: robonix/service/navigation/navigate
+    transport: grpc
+  - name: robonix/service/navigation/navigate/status
+    transport: grpc
+  - name: robonix/service/navigation/navigate/cancel
+    transport: grpc
+  - name: robonix/service/navigation/set_speed_limit
+    transport: grpc
+  - name: robonix/service/navigation/get_speed_limit
+    transport: grpc
+  - name: robonix/service/navigation/adjust_speed
+    transport: grpc
+  - name: robonix/service/map/pose
+    transport: ros2
+  - name: robonix/service/map/occupancy_grid
+    transport: ros2
+  - name: robonix/service/map/save_map
+    transport: grpc
+  - name: robonix/service/map/load_map
+    transport: grpc
+  - name: robonix/service/map/list_maps
+    transport: grpc
+  - name: robonix/service/map/delete_map
+    transport: grpc
+  - name: robonix/service/map/switch_mode
+    transport: grpc
+  - name: robonix/service/map/get_mode
+    transport: grpc
+  - name: robonix/service/map/get_pose
+    transport: grpc
+  - name: robonix/service/map/pose_estimate
+    transport: grpc
+  - name: robonix/service/map/reset_map
+    transport: grpc
+
+depends: []

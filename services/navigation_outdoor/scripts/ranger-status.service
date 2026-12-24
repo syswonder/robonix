@@ -1,0 +1,13 @@
+[Unit]
+Description=Ranger read-only chassis status for outdoor navigation
+StartLimitIntervalSec=0
+
+[Service]
+WorkingDirectory=%h/xiangruicheng/robot-agilex-ranger_mini_v3-outdoor/packages/navigation
+Environment=ROS_DOMAIN_ID=0 ROS_LOCALHOST_ONLY=0 RMW_IMPLEMENTATION=rmw_zenoh_cpp
+ExecStart=/bin/bash -ec 'source /opt/ros/humble/setup.bash; source ../../.run/camera/rbnx-boot/cache/primitive-agilex-ranger_mini_v3-chassis-rbnx/rbnx-build/ws/install/local_setup.bash; exec /usr/bin/python3 -B -m outdoor_nav.ranger_status'
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target

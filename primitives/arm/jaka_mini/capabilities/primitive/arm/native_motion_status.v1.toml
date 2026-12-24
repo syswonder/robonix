@@ -1,0 +1,10 @@
+# Local definition of the standard pick-stack motion status contract.
+[contract]
+id = "robonix/primitive/arm/native_motion_status"
+version = "1"
+kind = "primitive"
+idl = "pick_pilot/srv/Exchange.srv"
+description = "Read the terminal state of a controller motion operation."
+
+[mode]
+type = "rpc"

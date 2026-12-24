@@ -1,0 +1,222 @@
+# Source scripts/environment.sh before using rbnx.
+manifestVersion: 1
+name: lynx-outdoor
+system:
+  atlas:
+    listen: 127.0.0.1:51551
+  soma:
+    listen: 127.0.0.1:51591
+    robot_yaml: ${OUTDOOR_DEPLOY_ROOT}/config/soma.yaml
+primitive:
+- name: lynx_camera
+  path: ${ROBONIX_SOURCE_PATH}/primitives/camera/rtsp
+  config:
+    channels:
+    - {name: video4, url: 'rtsp://10.21.33.103:8554/video4', primary: true}
+    publish_hz: 5.0
+    frame_timeout_s: 5.0
+    sentinel_timeout_s: 0.0  # Camera loss must not block outdoor planning.
+- name: lynx_chassis
+  path: ${ROBONIX_SOURCE_PATH}/primitives/chassis/deep_robotics_lynx_s10/ros2
+  config:
+    allow_motion: &motion_enabled true
+    max_speed_mps: &linear_ceiling 1.0
+    max_angular_speed_rps: &angular_ceiling 0.4
+    allow_gait: true
+    allow_manual: true
+    robot_domain_id: 0
+    robot_ip: 10.21.33.103
+    robot_port: 30004
+    run_dir: ${OUTDOOR_DEPLOY_ROOT}/run/chassis
+- name: lynx_lidar
+  path: ../../primitives/lidar
+  config:
+    managed_driver: true
+    points_topic: /airy_201/points
+    qos: reliable
+    sentinel_timeout_s: 10.0
+    lidar_executable: ${RSLIDAR_WS}/install/rslidar_sdk/lib/rslidar_sdk/rslidar_sdk_node
+    lidar_config: ${OUTDOOR_DEPLOY_ROOT}/config/front_lidar.yaml
+    run_dir: ${OUTDOOR_DEPLOY_ROOT}/run/lidar
+- name: g70_gnss
+  path: ${ROBONIX_SOURCE_PATH}/primitives/gnss/g70
+  manifest: package_manifest.namespace-driver.yaml
+  config:
+    driver_config: ${OUTDOOR_DEPLOY_ROOT}/config/gnss.base.yaml
+    receiver_protocol: ubx_nav_pvt
+    serial:
+      port: /dev/serial/by-id/usb-u-blox_AG_-_www.u-blox.com_u-blox_GNSS_receiver-if00
+      baud: 115200
+    # Without a fixed solution the receiver emits no velocity samples; startup is not blocked by this, and fix/velocity status is shown in the front end and logs.
+    require_velocity: false
+    ntrip:
+      password_env: NTRIP_PASSWORD
+- name: wit_imu
+  path: ${ROBONIX_SOURCE_PATH}/primitives/imu/wit
+  manifest: package_manifest.namespace-driver.yaml
+  config:
+    serial:
+      port: /dev/serial/by-id/usb-Silicon_Labs_CP2102_USB_to_UART_Bridge_Controller_0001-if00-port0
+      baud: 115200
+    device_profile: inertial
+service:
+- name: localization_outdoor
+  path: ${ROBONIX_SOURCE_PATH}/services/localization_outdoor
+  config:
+    origin: &outdoor_origin
+      latitude: 30.224331799999998
+      longitude: 120.26083
+    provider_ids:
+      gnss: g70_gnss
+      imu: wit_imu
+    # Antenna position relative to the robot center: X forward, Y left, in meters.
+    antenna_xy_m:
+    - -0.11
+    - 0.0
+    map_offset_xy_m:
+    - 0.0
+    - 0.0
+    calibrated: true
+    antenna_offset_confirmed: true
+    feedback_confirmed: true
+    velocity_accuracy_confirmed: false
+    imu:
+      base_from_imu_rotation:
+      - - 0.0
+        - -1.0
+        - 0.0
+      - - 1.0
+        - 0.0
+        - 0.0
+      - - 0.0
+        - 0.0
+        - 1.0
+      mounting_confirmed: true
+      reference_confirmed: true
+      magnetic_declination_rad: -0.0995
+      yaw_std_deg: 20
+      course_heading: true
+      timeout_s: 3.0
+    output_topics:
+      odom: /localization/odom
+      pose: /localization/pose
+      status: /localization/status
+      tf: /outdoor/tf
+      tf_static: /tf_static
+    run_dir: ${OUTDOOR_DEPLOY_ROOT}/run/localization
+    http_port: 19980
+    worker_python: ${OUTDOOR_DEPLOY_ROOT}/.venv/bin/python
+    # New surveys start with the survey-area origin; after loading a map, bind that map's origin.
+    require_map_reference: false
+    publish_imu_tf: true
+    # Position uses RTK antenna coordinates directly; the IMU only provides heading and angular velocity.
+    estimator_mode: rtk
+    sensor_timeout_s: 3.0
+    fusion:
+      auto_heading_calibration: true
+      stationary_s: 5.0
+      history_s: 3.0
+      imu_xyz_m:
+      - 0.0
+      - 0.0
+      - 0.0
+      max_horizontal_2sigma_m: 3.0
+      max_yaw_2sigma_deg: 45.0
+- name: outdoor_mapping
+  path: ${ROBONIX_SOURCE_PATH}/services/mapping_outdoor
+  config:
+    data_dir: ${OUTDOOR_DEPLOY_ROOT}/data/outdoor_mapping
+    seed_example_map: false
+    gnss_provider_id: g70_gnss
+    # Mapping records only raw RTK antenna coordinates, without fused localization or heading compensation.
+    reference_point: gnss_antenna
+    origin_wgs84: *outdoor_origin
+    gait:
+      contract: robonix/primitive/chassis/status
+      provider_id: lynx_chassis
+    lifecycle_topic: /robonix/outdoor_map/lifecycle
+- name: scene
+  path: ${ROBONIX_SOURCE_PATH}/system/scene
+  manifest: package_manifest.annotate-native.yaml
+  config:
+    perception:
+      profile: annotate
+    web_host: 127.0.0.1
+    web_port: ${SCENE_WEB_PORT}
+    web_viewer: 'off'
+    map_providers:
+      outdoor: outdoor_mapping
+    outdoor_navigation:
+      provider_id: outdoor_execution
+      chassis_provider_id: lynx_chassis
+      run_dir: ${OUTDOOR_DEPLOY_ROOT}/run/scene_requests
+      policy:
+        fixed_arrival_m: &fixed_arrival_m 1.0
+        float_arrival_m: &float_arrival_m 1.0
+      execution_enabled: true
+      localization_config_path: ${OUTDOOR_DEPLOY_ROOT}/run/localization/config.json
+    observations:
+    - kind: rgb
+      contract: robonix/primitive/camera/rgb
+      provider_id: lynx_camera
+      msg_type: Image
+    - kind: occupancy_grid
+      contract: robonix/service/navigation_outdoor/costmap
+      provider_id: outdoor_execution
+      msg_type: OccupancyGrid
+    camera_provider_id: lynx_camera
+- name: outdoor_execution
+  path: ${ROBONIX_SOURCE_PATH}/services/navigation_outdoor
+  config:
+    params_file: ${OUTDOOR_DEPLOY_ROOT}/config/outdoor_nav2.yaml
+    provider_ids:
+      cloud: lynx_lidar
+      localization: localization_outdoor
+      chassis: lynx_chassis
+    topic_remap:
+      odom: /localization/odom
+      localization: /localization/status
+      tf: /outdoor/tf
+      tf_static: /tf_static
+    global_grid: {origin: [-10.0, -10.0], width: 20.0, height: 20.0, resolution: 0.1, rolling: true}
+    gait_switching_enabled: true
+    velocity_output_topic: /cmd_vel
+    action_wait_s: 120.0
+    run_dir: ${OUTDOOR_DEPLOY_ROOT}/run/navigation
+    record:
+      enabled: true
+    http_port: 19985
+    policy:
+      motion_enabled: *motion_enabled
+      calibrated: true
+      antenna_offset_confirmed: true
+      footprint_confirmed: true
+      # Overall diameter is about 0.5 m; a 0.6 m circular footprint would treat waypoints near flower beds as inscribed obstacles.
+      footprint_radius_m: 0.5
+      cloud_frame_confirmed: true
+      feedback_confirmed: true
+      require_chassis_ready: true
+      max_speed_mps: *linear_ceiling
+      max_angular_speed_rps: *angular_ceiling
+      flat_speed_mps: 0.4
+      stairs_speed_mps: 0.15
+      flat_lookahead_min_m: 2.0
+      flat_lookahead_max_m: 20.0
+      flat_cut_tolerance_m: 0.5
+      min_angular_speed_rps: 0.1
+      # Only filter small angular velocities while moving forward; in-place turning and alignment are unaffected
+      nav2_angular_deadband_rps: 0.15
+      lidar_height_m: 0.42
+      stopped_linear_mps: 0.10
+      stopped_angular_rps: 0.06
+      stop_hold_s: 1.0
+      navigation_recovery_timeout_s: 15.0
+      fixed_arrival_m: *fixed_arrival_m
+      float_arrival_m: *float_arrival_m
+      gait_switch_timeout_s: 10.0
+      gait_boundary_tolerance_m: 0.25
+      # When an intermediate point falls in the inflated area, allow the planner to substitute a free cell within 0.6 m as the endpoint.
+      planner_tolerance_m: 0.6
+      align_yaw_tolerance_rad: 0.17453292519943295
+      sensor_timeout_s: 2.0
+    worker_python: ${OUTDOOR_DEPLOY_ROOT}/.venv/bin/python

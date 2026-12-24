@@ -1,0 +1,18 @@
+# Package-local D1 EDU contract. Position and orientation error are checked using FK.
+# Cartesian end-effector command: move the arm so its end-effector reaches a
+# target pose in the arm base frame, solved by the driver's built-in inverse
+# kinematics (arm joints only; joints shared with the head are held). Position
+# is metres; orientation is roll/pitch/yaw in radians (fixed-axis xyz euler).
+# ok=true = an IK solution within tolerance was found and dispatched; ok=false
+# with a reason in message on IK failure / out-of-reach / driver not ready. The
+# response reports the achieved position error and the solved joint angles. This
+# is a single-shot solve+move — for long travels the consumer should step the
+# target so the arm does not swing through a distant configuration.
+[contract]
+id      = "robonix/primitive/beingbeyond/d1_edu/arm/move_pose"
+version = "1"
+kind    = "primitive"
+idl     = "d1_edu_arm/srv/MovePose.srv"
+
+[mode]
+type = "rpc"

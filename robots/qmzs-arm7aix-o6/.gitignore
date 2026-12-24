@@ -1,0 +1,34 @@
+# -- Python environment ----------------------------------------------
+.venv/
+.venv*/
+__pycache__/
+*.py[cod]
+*.egg-info/
+
+# -- Local private config (VLM credentials, etc.); do not commit -----
+.env
+.vlmkey
+.vlmkey.*
+
+# -- Robonix runtime/build artifacts ---------------------------------
+rbnx-boot/
+rbnx-build/
+.run/
+logs/
+*.log
+services/*/logs/
+services/*/rbnx-build/
+services/*/build/
+services/*/install/
+
+# -- On-site hand-eye calibration artifacts: generated per machine, not committed
+config/handeye/*.json
+config/handeye/*.npy
+config/handeye/*.yaml
+
+# -- Editor and OS files ---------------------------------------------
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+.dsh-code-index/

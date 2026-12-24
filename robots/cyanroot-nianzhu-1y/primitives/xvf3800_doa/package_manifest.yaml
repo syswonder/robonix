@@ -1,0 +1,23 @@
+manifestVersion: 1
+
+package:
+  name: robonix.primitive.xmos.xvf3800.doa
+  version: 0.1.0
+  description: Read-only speaker direction and voice energy from an XMOS XVF3800 microphone array.
+  tags: [primitive, audio, doa, xmos, xvf3800]
+  maintainers:
+    - CyanRoot <hi@cyanroot.com>
+  license: Apache-2.0
+
+build: bash scripts/build.sh
+
+start: bash scripts/start.sh
+
+# Shutdown is handled by the lifecycle Driver and rbnx process group.
+
+capabilities:
+  - name: robonix/primitive/xvf3800_doa/get_direction
+    transport: grpc
+    path: capabilities/primitive/xvf3800_doa/get_direction.v1.toml
+
+depends: []

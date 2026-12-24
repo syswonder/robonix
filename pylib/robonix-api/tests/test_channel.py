@@ -514,8 +514,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             "ROBONIX_TEST_CONTROL": str(self.control)})
 
     def test_scene_verifier_consumer(self):
-        sys.path.insert(0, str(ROOT / "services/verifiers/scene_verifier"))
-        self.addCleanup(sys.path.remove, str(ROOT / "services/verifiers/scene_verifier"))
+        sys.path.insert(0, str(ROOT / "services/verifier/scene_verifier"))
+        self.addCleanup(sys.path.remove, str(ROOT / "services/verifier/scene_verifier"))
         from scene_verifier.scene_client import SCENE_CONTRACT, fetch_robot_context
 
         before = set(self.atlas.inspect()["channels"])
@@ -826,7 +826,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     @unittest.skipUnless((ROOT / "target/debug/robonix-executor").exists(), "build Executor first")
     def test_executor_cancellation_race_and_uncertain_termination(self):
         import grpc
-        sources = sorted((ROOT / "target/debug/build").glob("robonix-executor-*/out/robonix_contracts.proto"),
+        build_dir = ROOT / "target/debug/build"
+        sources = sorted([*build_dir.glob("robonix-executor-*/out/robonix_contracts.proto"), *build_dir.glob("robonix-executor/*/out/robonix_contracts.proto")],
                          key=lambda path: path.stat().st_mtime, reverse=True)
         proto = sources[0].parent
         subprocess.run([sys.executable, "-m", "grpc_tools.protoc", f"-I{proto}",

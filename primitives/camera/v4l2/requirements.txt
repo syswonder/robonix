@@ -1,0 +1,9 @@
+# grpcio, grpcio-tools and protobuf are the versions the Robonix repo's
+# `rbnx codegen` requires from an interpreter selected with RBNX_CODEGEN_PYTHON;
+# scripts/build.sh hands it this environment. numpy and opencv-python are
+# pinned to versions verified on x86_64 and aarch64 with Python 3.10.
+grpcio==1.80.0
+grpcio-tools==1.76.0
+protobuf==6.33.6
+numpy==1.26.4
+opencv-python==4.10.0.84

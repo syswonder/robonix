@@ -1,0 +1,67 @@
+# Intel RealSense D435i RGBD camera primitive for Ranger Mini.
+#
+# Wraps the upstream `realsense2_camera` (fetched at build time into rbnx-build/ws/src/realsense-ros).
+# Atlas-registers the streams it produces under generic
+# `primitive/camera/*` contracts. Consumers (mapping_rbnx, scene, any
+# vision skill) discover the topic names via atlas — no hardcoded
+# `/camera_435i/...` paths on the consumer side.
+#
+# Lifecycle: start.sh launches the atlas bridge ONLY (no ROS spawn).
+# `rbnx boot` then calls `Driver(CMD_INIT, config_json)` on the
+# primitive/camera/driver gRPC interface — that handler parses config,
+# starts the upstream rs_launch.py, waits for the first RGB frame,
+# and only THEN declares rgb / depth data interfaces on atlas.
+#
+# Capability surface (mode = abstract pattern, transport = wire):
+#   primitive/camera/driver         mode=rpc        transport=gRPC
+#   primitive/camera/rgb            mode=topic_out  transport=ROS2  sensor_msgs/Image (RGB8)
+#   primitive/camera/depth          mode=topic_out  transport=ROS2  sensor_msgs/Image (16UC1)
+#   primitive/camera/extrinsics     mode=topic_out  transport=ROS2  TransformStamped (TODO)
+#   primitive/camera/snapshot       mode=rpc        transport=MCP   one-shot RGB (TODO)
+#   primitive/camera/depth_snapshot mode=rpc        transport=MCP   one-shot depth (TODO)
+#
+# The D435i has an internal IMU (BMI055). We deliberately do NOT
+# register it under `primitive/imu/imu` because the Ranger Mini's
+# MID-360 IMU is canonical (better noise, co-located with the lidar
+# for SLAM). Anyone who needs the camera IMU directly can subscribe
+# to `/<camera_name>/imu`.
+#
+# Config (passed via `Driver(CMD_INIT, config_json)`):
+#   camera_name        default "camera_435i"           — ROS namespace
+#   rgb_profile        default "640x480x30"            — color stream
+#   depth_profile      default "848x480x30"            — depth stream
+#   align_depth        default true                    — depth → color frame
+#   spatial_filter     default true                    — reduce local disparity noise
+#   temporal_filter    default true                    — stabilize depth across frames
+#   hole_filling_filter default false                  — avoid inventing SLAM geometry
+#   enable_imu         default true                    — published, not atlas-routed
+#   sentinel_timeout_s default 30.0
+manifestVersion: 1
+
+package:
+  name: robonix.primitive.intel.realsense.camera
+  version: 0.1.0
+  description: >-
+    Intel RealSense RGB-D camera driver wrapper declaring standard RGB, depth,
+    and extrinsics contracts. Supports Intel RealSense D400-series cameras
+    (D405, D415, D435, D435i, D455, D435if) via ROS 2 realsense2_camera or
+    direct librealsense2 (D1) mode; configure via mode, serial_no, camera_name,
+    and stream profiles in config.spec. Verified on Intel RealSense D435i
+    (ROS 2 Humble on Jetson AGX Orin and direct D1 mode on x86_64).
+  tags: [primitive, camera, intel, realsense, rgbd]
+  maintainers: [wheatfox <wheatfox17@icloud.com>]
+  license: Apache-2.0
+
+build: bash scripts/build.sh
+start: bash scripts/start.sh
+
+capabilities:
+  - name: robonix/primitive/camera/rgb
+    transport: ros2
+  - name: robonix/primitive/camera/depth
+    transport: ros2
+  - name: robonix/primitive/camera/extrinsics
+  - name: robonix/primitive/camera/snapshot
+    transport: mcp
+  - name: robonix/primitive/camera/depth_snapshot
+    transport: mcp

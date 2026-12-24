@@ -1,0 +1,5 @@
+# No request fields: stop motion and disable all seven drives.
+---
+# True only when the canonical enable RPC reports both handled and measured-confirmed.
+bool accepted
+string detail

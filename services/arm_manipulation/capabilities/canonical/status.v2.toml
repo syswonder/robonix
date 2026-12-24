@@ -1,0 +1,8 @@
+[contract]
+id = "robonix/service/manipulation/status"
+version = "2"
+kind = "service"
+idl = "arm_motion/srv/Status.srv"
+cross_namespace = true
+[mode]
+type = "rpc"

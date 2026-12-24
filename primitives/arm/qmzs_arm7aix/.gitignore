@@ -1,0 +1,25 @@
+# Python caches and local virtual environments
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# Robonix and ROS 2 build products
+rbnx-build/
+build/
+install/
+log/
+logs/
+
+# Local secrets and machine-local environment (never commit)
+.env
+.env.*
+!.env.example
+
+# Runtime output and editor/OS noise
+*.log
+.DS_Store
+.idea/
+.vscode/
+*.swp

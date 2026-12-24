@@ -1,0 +1,37 @@
+# SPDX-License-Identifier: MulanPSL-2.0
+# Merge these entries into the existing robot deployment; do not boot a second GNSS driver.
+# Set ROBONIX_SOURCE_PATH to the Robonix checkout. Set GNSS and chassis provider IDs before use.
+service:
+  - name: outdoor_mapping
+    path: ${ROBONIX_SOURCE_PATH}/services/mapping_outdoor
+    config:
+      data_dir: /data/robonix/outdoor_mapping
+      seed_example_map: false
+      gnss_provider_id: g70_gnss
+      locomotion_mode: legged # Use wheeled for wheels; omit the entire gait block.
+      gait:
+        contract: robonix/primitive/chassis/status
+        provider_id: lynx_chassis
+      lifecycle_topic: /robonix/outdoor_map/lifecycle
+      limits:
+        input_timeout_s: 2.0
+        join_radius_m: 2.0
+  - name: scene
+    path: ${ROBONIX_SOURCE_PATH}/system/scene
+    manifest: package_manifest.annotate-native.yaml
+    config:
+      perception:
+        profile: annotate
+      web_host: 127.0.0.1
+      web_port: 50108
+      # camera_viewer_port: 8080  # Optional existing local four-camera viewer.
+      web_viewer: "off"
+      map_providers:
+        outdoor: outdoor_mapping
+        # indoor: mapping  # Set only if this indoor service actually runs.
+      # Scene's optional navigation consumer comes from the navigation package.
+      # Include navigation/localization contracts in Scene's generated bindings.
+      # outdoor_navigation:
+      #   run_dir: /data/robonix/scene_requests
+      #   localization_config_path: /data/robonix/localization/config.json
+      #   execution_enabled: false

@@ -1,0 +1,88 @@
+# Robonix deploy manifest - Piper + LinkerHand O6 MuJoCo simulation body
+#
+# References:
+#   my_arm_deploy/robonix_manifest.yaml - skill-driven deployment without primitives
+#   Robonix "Integrating a MuJoCo simulation body" guide - robot package / environment package separation
+#
+# Startup order:
+#   start.sh
+#     -> 1. ensure the piper_linker_sim simulation service is running (health check GET /state)
+#     -> 2. rbnx boot
+#          -> system stage (atlas, executor, pilot, liaison, soma)
+#          -> primitive stage:
+#               - robot_description: publishes the canonical Soma URDF as the robot TF tree
+#               - piper_linker_arm: ROS 2 arm/hand primitive driven through the bridge
+#          -> service stage (client_gateway)
+#          -> skill stage (piper_linker - CMD_INIT after Soma starts, stays INACTIVE)
+#
+# The skill is auto CMD_ACTIVATE'd by Executor on its first MCP call (lazy activate).
+
+manifestVersion: 1
+name: piper-linker-mujoco-deploy
+
+catalog:
+  # Format: robonix.robot.<vendor>.<model>_<usage>
+  name: robonix.robot.agilex.piper_linkerhand_mujoco
+  version: 0.1.0
+  description: >-
+    AgileX Piper 6-DOF arm + LinkerHand O6 dexterous hand (right),
+    MuJoCo simulation body package for Robonix. The skill drives the
+    sim process via its HTTP API (control/state/sim endpoints).
+  license: MulanPSL-2.0
+  tags: [robot, deploy, simulation, mujoco, agilex, piper, linkerhand, dexterous-hand, manipulation]
+  maintainers:
+    - Joker.Yun <2353493891@qq.com>
+    - jokeryun <jokeryun@users.noreply.github.com>
+
+env:
+  ROS_DOMAIN_ID: "23"                    # isolate from other robonix instances on this host
+  RMW_IMPLEMENTATION: rmw_fastrtps_cpp
+  ROBONIX_SIM_CONTAINER: robonix-ros-humble # target container for primitive processes
+
+system:
+  atlas:
+    listen: 0.0.0.0:50051                 # service discovery (allows local Robonix clients to connect via the robot IP)
+  executor:
+    listen: 127.0.0.1:50061               # execution engine (local)
+  pilot:
+    listen: 127.0.0.1:50071               # VLM brain (local)
+    vlm:
+      upstream: ${VLM_BASE_URL}
+      api_key: ${VLM_API_KEY}
+      model: ${VLM_MODEL}
+      api_format: openai
+  liaison:
+    listen: 0.0.0.0:50081                 # interaction gateway (allows local Robonix clients to connect via the robot IP)
+  soma:
+    listen: 127.0.0.1:50091               # body model service (local)
+    robot_yaml: ${ROBONIX_DEPLOY_DIR}/soma.yaml
+
+# Shared robot description primitive. It reads the canonical URDF from Soma
+# (soma.yaml urdf.path -> robots/agilex-piper-o6/urdf/roboarm.urdf) and
+# publishes the complete robot TF tree through robot_state_publisher, replacing
+# the local robot_state_publisher this deployment used to start.
+primitive:
+  - name: robot_description
+    path: ${ROBONIX_SOURCE_PATH}/primitives/description/robot_description
+  # ROS 2 primitive: runs in the robonix-ros-humble container and drives the
+  # simulation through the bridge's ROS topics.
+  # (The piper_linker skill remains as an HTTP direct-drive fallback; the two do not conflict.)
+  - name: piper_linker_arm
+    path: ./primitives/arm
+    config:
+      joint_states_topic: /arm/joint_states_single
+      joint_command_topic: /arm/joint_command
+      end_pose_topic: /arm/end_pose
+      pos_command_topic: /arm/pos_command
+      sentinel_timeout_s: 90
+
+service:
+  - name: client_gateway
+    path: ${ROBONIX_SOURCE_PATH}/services/client_gateway
+
+skill:
+  - name: piper_linker                    # must match soma.yaml exports[].provider_id
+    path: ./skills/piper_linker
+    config:
+      # Simulation service address (start.sh ensures it is running; 8010 avoids the local port 8000)
+      sim_url: http://127.0.0.1:8010

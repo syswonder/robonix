@@ -1,0 +1,11 @@
+# Web search for the model (MCP tool). Defined by this package; the IDL is
+# in capabilities/lib/web_search/srv/Search.srv.
+[contract]
+id      = "robonix/skill/web_search/search"
+version = "1"
+kind    = "skill"
+idl     = "web_search/srv/Search.srv"
+description = "Search the web; returns success and a short plain-text result list."
+
+[mode]
+type = "rpc"

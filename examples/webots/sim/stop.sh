@@ -47,13 +47,12 @@ echo "[sim/stop] killing host-side robonix processes of $WEBOTS_DIR (atlas / exe
 # system-bin table AND to this regex.
 kill_ours "rbnx boot|rbnx deploy|rbnx start -p|robonix-atlas|robonix-executor|robonix-soma|robonix-pilot|robonix-vitals|robonix-liaison"
 
-echo "[sim/stop] killing host-side python service zombies (speech / memsearch / scene / audio drivers / nav bridges)..."
+echo "[sim/stop] killing host-side python service zombies (speech / memory / scene / audio drivers / nav bridges)..."
 # Host-side packages spawn long-lived Python processes in their own
 # rbnx-build/venv. `rbnx shutdown` SIGTERMs the rbnx-cli wrapper, but if
 # the wrapper dies first (or boot races), the Python child outlives it
 # and keeps model memory and TCP ports alive across the next boot.
 kill_ours "speech_service\\.service"
-kill_ours "memsearch_service\\.service"
 kill_ours "scene_service\\.service"
 kill_ours "audio_driver\\.main|audio_driver\\.node"
 kill_ours "audio_client_bridge\\.main|audio_client_bridge\\.node"
@@ -95,7 +94,7 @@ EXPLORE_CT="${ROBONIX_EXPLORE_CONTAINER:-robonix_explore}"
 # its gRPC port (50212/50122/...), making the next boot fail with
 # "address already in use".
 docker exec "$SIM_CT" sh -c \
-  'pkill -9 -f "_driver\\.driver|simple_nav\\.atlas_bridge|nav2_bringup|memsearch_service|rviz2 -d" 2>/dev/null || true' \
+  'pkill -9 -f "_driver\\.driver|simple_nav\\.atlas_bridge|nav2_bringup|rviz2 -d" 2>/dev/null || true' \
   2>/dev/null || true
 
 echo "[sim/stop] removing per-package containers (mapping/scene/explore)..."

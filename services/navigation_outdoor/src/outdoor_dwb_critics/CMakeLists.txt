@@ -1,0 +1,33 @@
+cmake_minimum_required(VERSION 3.14)
+project(outdoor_dwb_critics)
+
+find_package(ament_cmake REQUIRED)
+set(dependencies builtin_interfaces dwb_core dwb_msgs dwb_plugins geometry_msgs nav_2d_msgs
+  nav2_core nav2_costmap_2d pluginlib rclcpp rclcpp_lifecycle)
+foreach(dependency IN LISTS dependencies)
+  find_package(${dependency} REQUIRED)
+endforeach()
+
+add_library(${PROJECT_NAME} SHARED src/straight_preview_critic.cpp src/delay_aware_controller.cpp)
+target_compile_features(${PROJECT_NAME} PRIVATE cxx_std_17)
+ament_target_dependencies(${PROJECT_NAME} ${dependencies})
+pluginlib_export_plugin_description_file(dwb_core critics.xml)
+pluginlib_export_plugin_description_file(nav2_core controllers.xml)
+install(TARGETS ${PROJECT_NAME} LIBRARY DESTINATION lib)
+
+if(BUILD_TESTING)
+  enable_testing()
+  add_executable(test_preview test/test_preview.cpp)
+  target_compile_features(test_preview PRIVATE cxx_std_17)
+  target_include_directories(test_preview PRIVATE src)
+  add_test(NAME straight_preview COMMAND test_preview)
+  add_executable(test_steering_prediction test/test_steering_prediction.cpp)
+  target_compile_features(test_steering_prediction PRIVATE cxx_std_17)
+  target_include_directories(test_steering_prediction PRIVATE src)
+  add_test(NAME steering_prediction COMMAND test_steering_prediction)
+  add_executable(load_critic test/load_critic.cpp)
+  ament_target_dependencies(load_critic ${dependencies})
+  add_test(NAME load_dwb_plugins COMMAND load_critic)
+endif()
+
+ament_package()

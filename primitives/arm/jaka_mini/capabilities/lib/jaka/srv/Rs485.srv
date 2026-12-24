@@ -1,0 +1,10 @@
+# JSON request/response envelope for the JAKA controller RS485 channel and
+# extended-IO analog channels.
+# Ops: configure, clear_signals, write (payload_hex), read_register,
+# extio_is_running, extio_read_ai (channel, submodule_id),
+# extio_write_ao (channel, value, submodule_id).
+string request_json
+---
+bool ok
+string message
+string result_json
