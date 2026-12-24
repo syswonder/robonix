@@ -1,0 +1,5 @@
+# No request fields: enable all seven drives at their measured positions.
+---
+# True only when the canonical enable RPC reports both handled and measured-confirmed.
+bool accepted
+string detail

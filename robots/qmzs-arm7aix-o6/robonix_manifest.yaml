@@ -1,0 +1,235 @@
+manifestVersion: 1
+name: robonix-qmzs-arm7aix
+
+# Catalog metadata (https://packages.robonix.ai).
+# All six fields are required; maintainers must use the "Name <email@domain>" form,
+# otherwise CI validation fails.
+catalog:
+  name: robonix.robot.qmzs.arm7aix
+  version: 0.1.0
+  description: >-
+    Full-robot deployment for the qmzs ARM7AIX seven-axis arm (Damiao motors + U2CAN serial),
+    LinkerHand O6 dexterous hand, and Orbbec Gemini 336L RGB-D camera: joint/TCP motion,
+    dexterous-hand postures, and VLM-assisted pick and place.
+  license: MulanPSL-2.0
+  tags: [robot, arm, manipulator, arm7aix, qmzs, damiao, u2can, linkerhand, o6, orbbec, grasp]
+  maintainers:
+    - Joker.Yun <2353493891@qq.com>
+
+env:
+  ROS_DOMAIN_ID: "0"
+  RMW_IMPLEMENTATION: rmw_zenoh_cpp
+  # The default interpreters used by the package start.sh scripts may not exist on a
+  # generic host, so point them all at the deployment root's .venv.
+  # ROBONIX_DEPLOY_DIR is exported by ros2_env.sh, which ./build.sh and ./start.sh
+  # source. Export it first when running `rbnx build` / `rbnx boot` directly, so
+  # these paths resolve independently of the caller's cwd.
+  # VLM_* comes from .env (not committed), see .env.example.
+  RBNX_PYTHON: "${ROBONIX_DEPLOY_DIR}/.venv/bin/python"
+  RBNX_CODEGEN_PYTHON: "${ROBONIX_DEPLOY_DIR}/.venv/bin/python"
+  LINKERHAND_O6_PYTHON: "${ROBONIX_DEPLOY_DIR}/.venv/bin/python"
+  HAND_GESTURE_PYTHON: "${ROBONIX_DEPLOY_DIR}/.venv/bin/python"
+
+# rbnx boot only starts the built-in services declared here:
+#   - atlas / executor / pilot / liaison are required by `rbnx chat` / `rbnx ask`
+#     (chat -> liaison -> pilot, ask -> pilot). VLM credentials are injected from
+#     .env, see start.sh.
+#   - soma provides the robot description (soma.yaml).
+system:
+  atlas:
+    listen: 127.0.0.1:50051
+    log: info
+  executor:
+    listen: 127.0.0.1:50061
+    log: info
+  soma:
+    listen: 127.0.0.1:50091
+    robot_yaml: ${ROBONIX_DEPLOY_DIR}/soma.yaml
+    log: info
+  pilot:
+    listen: 127.0.0.1:50071
+    log: info
+    vlm:
+      upstream: ${VLM_BASE_URL}
+      api_key: ${VLM_API_KEY}
+      model: ${VLM_MODEL}
+      api_format: openai
+  liaison:
+    listen: 127.0.0.1:50081
+    log: info
+
+# -- Primitives ---------------------------------------------------------------
+# All primitives live in the Robonix source tree (${ROBONIX_SOURCE_PATH}, taken
+# from the `rbnx setup` source root); this deployment repo does not copy their code.
+# robot_description is already merged into the source tree. arm7aix_controller
+# targets our pending PR (primitives/arm/qmzs_arm7aix); o6_hand and orbbec_camera
+# target other pending primitive PRs (primitives/hand/linker_o6,
+# primitives/camera/orbbec). Those paths resolve only once the PRs land or are
+# present in the local source tree.
+primitive:
+  - name: robot_description
+    path: ${ROBONIX_SOURCE_PATH}/primitives/description/robot_description
+    manifest: package_manifest.native.yaml
+
+  # Seven-axis arm primitive (pending PR: primitives/arm/qmzs_arm7aix).
+  # ROS 2 topics expose joint feedback/commands (joint_states / end_pose /
+  # joint_command / pos_command); drive enable/disable uses the canonical
+  # robonix/primitive/arm/enable gRPC contract. The package bundles the SDK/URDF.
+  - name: arm7aix_controller
+    path: ${ROBONIX_SOURCE_PATH}/primitives/arm/qmzs_arm7aix
+    config:
+      # Do not override sdk_config: the primitive package ships config/arm7aix.yaml
+      # (serial port /dev/ttyACM0, kinematics.urdf pointing into the package's
+      # models/), and it resolves config from the package root first, so a
+      # same-named file on the deploy side is silently ignored. If the serial port
+      # or motor IDs must change on site, override with a uniquely named file, e.g.:
+      #   sdk_config: config/arm7aix.deploy.yaml
+      state_topic: /arm7aix/joint_states
+      end_pose_topic: /arm7aix/end_pose
+      joint_command_topic: /arm7aix/joint_command
+      pos_command_topic: /arm7aix/pos_command
+      joint_command_speed_rad_s: 0.5
+      pos_command_linear_speed_m_s: 0.15
+      state_period_sec: 0.05
+      feedback_timeout_sec: 2.0
+      pose_frame: base_link
+
+  # LinkerHand O6 dexterous hand (six axes, five fingers, direct SocketCAN, no ROS
+  # backend). Pending PR: primitives/hand/linker_o6.
+  # Bring the interface up before boot:
+  #   sudo ip link set can2 type can bitrate 1000000 && sudo ip link set can2 up
+  # Only one CAN writer is allowed: stop the vendor GUI / LinkerHand ROS SDK first.
+  - name: o6_hand
+    path: ${ROBONIX_SOURCE_PATH}/primitives/hand/linker_o6
+    config:
+      # right -> arbitration ID 0x27; left -> 0x28. A wrong value makes the hand silent.
+      hand_type: left
+      can_iface: can2
+      baudrate: 1000000
+
+  # Orbbec Gemini 336L RGB-D camera primitive (pending PR:
+  # primitives/camera/orbbec). Supplies RGB frames to qmzs_grasp snapshot /
+  # detect_object.
+  # Resolution must match the handeye-calibration resolution, otherwise pixel
+  # coordinates will not match the homography.
+  # Only one process may hold the camera at a time; do not boot this deployment
+  # while the calibration web page is running.
+  # The first `./build.sh` clones and colcon-builds the vendored OrbbecSDK_ROS2,
+  # which takes a while (one time only).
+  - name: orbbec_camera
+    path: ${ROBONIX_SOURCE_PATH}/primitives/camera/orbbec
+    config:
+      camera_name: camera
+      # Gemini 336L is in the 330 series; use dabai_dcw.launch.py for Dabai DCW.
+      launch_file: gemini_330_series.launch.py
+      depth_registration: true
+      enable_d2c_viewer: false
+      color_width: 640
+      color_height: 480
+      color_fps: 15
+      color_format: MJPG
+      depth_width: 640
+      depth_height: 480
+      depth_fps: 15
+      sentinel_timeout_s: 60
+
+# -- Services -----------------------------------------------------------------
+# Both services ship in this repository (path dependencies; the catalog page lists
+# them as deployment-repository dependencies):
+#   arm7aix_control     wraps the arm primitive's topic interface as MCP tools
+#                       move_joint / move_pose / enable_joints / disable_joints / get_state
+#   linker_hand_control wraps o6_hand hand/move_joint as fist / open presets
+# Hardware, limits, trajectory planning, and fault protection stay in the primitives.
+service:
+  - name: arm7aix_control
+    path: ./services/arm7aix_control
+    config:
+      # true = tools only record and do not publish (no hardware bring-up); for the
+      # first on-site bring-up, starting with true is recommended.
+      dry_run: false
+      joint_names: [joint1, joint2, joint3, joint4, joint5, joint6, joint7]
+      feedback_stale_sec: 1.0
+      # Upper bound on waiting for feedback to reach the target after move_joint /
+      # move_pose publishes; 0 = return immediately without waiting.
+      motion_timeout_sec: 30.0
+      joint_tolerance_rad: 0.02
+      pose_position_tolerance_m: 0.005
+      pose_angle_tolerance_rad: 0.03
+
+  - name: linker_hand_control
+    path: ./services/linker_hand_control
+    config: {}
+
+# -- Skills -------------------------------------------------------------------
+skill:
+  # Dexterous-hand gesture skill: MCP tool gesture_dance ("dance / wiggle fingers
+  # for N seconds"). A pure consumer: it discovers o6_hand's contract through
+  # atlas and never opens the CAN bus directly.
+  - name: hand_gesture
+    url: https://github.com/syswonder/skill-hand-gesture-rbnx
+    branch: main
+    config: {}
+
+  # ARM7AIX seven-axis + LinkerHand O6 grasping skill:
+  # high-level grab / pick / release / place / home; low-level pixel_to_pose /
+  # move_to_pixel / detect_object / move_to_object / calibration_status / snapshot.
+  # Pinned to a tag instead of main so the whole robot stays reproducible (change
+  # this when upgrading).
+  - name: qmzs_grasp
+    url: https://github.com/syswonder/skill-qmzs-grasp-rbnx
+    branch: v0.1.3
+    config:
+      arm_provider_id: arm7aix_controller
+      camera_provider_id: orbbec_camera
+      hand_provider_id: o6_hand
+      # Hand-eye calibration artifacts are not committed (config/handeye/ is in
+      # .gitignore). Export calibration.json / grasp_orientation.json with
+      # handeye-calibration and copy them in; without calibration pixel_to_pose /
+      # pick report an error, while detect_object still works.
+      calibration_path: config/handeye/calibration.json
+      orientation_path: config/handeye/grasp_orientation.json
+      # Target used when orientation_path has no valid value (z in meters + xyzw
+      # quaternion, base_link).
+      default_z_m: 0.110
+      default_quaternion_xyzw: [-0.39929801572830265, -0.7452551369053023, 0.10514658698768016, 0.5235456721209157]
+      # First bring-up: true = compute only, do not publish. Check X/Y/Z and the
+      # quaternion against the annotated image, then set false to allow motion.
+      dry_run: true
+      feedback_timeout_s: 2.0
+      motion_timeout_s: 30.0
+      position_tolerance_m: 0.005
+      angle_tolerance_rad: 0.03
+      # Maximum single-move displacement (meters); 0 = no check. After on-site
+      # verification, 0.4-0.6 is recommended.
+      max_travel_m: 0.0
+      # Two-stage approach: hover directly above the target first, then descend
+      # vertically so the hand does not sweep an object sideways.
+      approach_height_m: 0.10
+      hand_open_settle_s: 1.0
+      hand_close_settle_s: 3.0
+      joint_names: [joint1, joint2, joint3, joint4, joint5, joint6, joint7]
+      joint_tolerance_rad: 0.02
+      # Fixed grasp/place poses [x, y, z] in meters (base_link); when empty, grab
+      # reports an error and place releases in place.
+      grasp_pose: []
+      place_pose: []
+      # Reset joint targets (rad); when empty, Robonix resolves the zero pose
+      # (initial state) as the home target.
+      home_joints: []
+      # base_link workspace bounds; empty means unlimited. Example:
+      # workspace: {x_min: -0.7, x_max: 0.7, y_min: -0.7, y_max: 0.7, z_min: 0.02, z_max: 0.85}
+      workspace: {}
+      # Default false: ignore z/quaternion arguments from tool calls and only use
+      # orientation_path and the defaults.
+      allow_tool_overrides: false
+      # VLM open-vocabulary detection (detect_object / move_to_object). When empty,
+      # falls back to the VLM_BASE_URL / VLM_API_KEY / VLM_MODEL environment
+      # variables (supplied by .env).
+      vlm_base_url: ""
+      vlm_api_key: ""
+      vlm_model: ""
+      vlm_timeout_s: 60.0
+      # Grasp point: interpolation from oriented-box center (0) to bottom midpoint
+      # (1); for tilted objects, 0.3-0.7 is recommended.
+      vlm_contact_ratio: 0.5
+      vlm_save_annotated: true
