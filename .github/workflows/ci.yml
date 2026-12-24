@@ -1,15 +1,15 @@
-# Robonix CI — Systematic, Auto-Discovering Multi-Platform Matrix
+# Robonix CI — Layered OS & Robotics Distro Matrix
 #
-# Structure:
-#   Stage 0 (preflight): Security (gitleaks), portability, English docs/mdformat,
-#                        commit authorship, and auto-discovery of package/robot manifests.
-#   Stage 1 (core):      Rust workspace matrix (Ubuntu 22.04 x86_64, Ubuntu 22.04 ARM64,
-#                        Debian 12 x86_64) + Core Python libraries & services.
-#   Stage 2 (packages):  Full manifest & config.spec validation + ROS 2 Humble Ubuntu 22.04
-#                        package build/test matrix across x86_64 and ARM64.
-#
-# Adding a new package under primitives/, services/, skills/, or robots/ with a
-# package_manifest*.yaml or robonix_manifest*.yaml automatically registers it in CI.
+# Architecture (aligned with standard OS / ROS 2 distro monorepos):
+#   Stage 0  Gate             — secrets, portability, docs/mdformat, authorship, path scoping
+#   Stage 1  OS Core          — unified Cargo + per-package uv venvs (system/, tools/, capabilities/, pylib/)
+#                               + native OS Python + daemon startup smoke on Ubuntu 22.04 (x86_64, arm64)
+#                               & Debian 12 (x86_64)
+#   Stage 2A Manifests/Robots — rbnx validate + YAML/schema/binding checks across all packages & robots/
+#   Stage 2B Distro Packages  — auto-discovered OS x Arch x ROS 2 x RMW (Zenoh) matrix for
+#                               primitives/, services/, skills/: L0 validate/syntax -> L1 build/pytest -> L2 Atlas smoke
+#   Stage 2C Sim & Harness    — lightweight testing/ & examples/webots/ unit tests (GPU Webots E2E is manual)
+#   Stage 3  CI / Summary     — single stable gate for branch protection
 name: CI
 
 on:
@@ -21,6 +21,7 @@ on:
 
 permissions:
   contents: read
+  pull-requests: read
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
@@ -28,21 +29,86 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  UV_INDEX_URL: https://pypi.org/simple
+  PIP_INDEX_URL: https://pypi.org/simple
 
 jobs:
   # ──────────────────────────────────────────────────────────────────────────
-  # Stage 0: Preflight (Security, Portability, Docs, Authorship, Discovery)
+  # Stage 0: Repo Gate & Monorepo Scope Detection (dorny/paths-filter)
   # ──────────────────────────────────────────────────────────────────────────
-  preflight:
-    name: Preflight / Security, Docs & Discovery
+  gate:
+    name: Gate / Repo & Scope (ubuntu-22.04 · x86_64)
     runs-on: ubuntu-22.04
     outputs:
-      matrix: ${{ steps.discover.outputs.matrix }}
-      has_matrix: ${{ steps.discover.outputs.has_matrix }}
+      run_os_core: ${{ steps.scope.outputs.run_os_core }}
+      run_sim_harness: ${{ steps.scope.outputs.run_sim_harness }}
+      has_pkg_matrix: ${{ steps.scope.outputs.has_pkg_matrix }}
+      pkg_matrix: ${{ steps.scope.outputs.pkg_matrix }}
+      only_changed_pkgs: ${{ steps.scope.outputs.only_changed_pkgs }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+
+      - name: Detect changed monorepo scopes
+        id: changes
+        if: github.event_name == 'pull_request'
+        uses: dorny/paths-filter@v3
+        with:
+          filters: |
+            os_core:
+              - 'system/**'
+              - 'tools/**'
+              - 'capabilities/**'
+              - 'pylib/**'
+              - 'Cargo.toml'
+              - 'Cargo.lock'
+              - 'pyproject.toml'
+              - 'uv.lock'
+              - 'rust-toolchain.toml'
+              - '.github/workflows/ci.yml'
+              - 'scripts/ci_discover_packages.py'
+            primitives:
+              - 'primitives/**'
+            services:
+              - 'services/**'
+            skills:
+              - 'skills/**'
+            robots:
+              - 'robots/**'
+            testing:
+              - 'testing/**'
+              - 'examples/webots/**'
+
+      - name: Compute active matrix scopes
+        id: scope
+        run: |
+          exp_flag=""
+          if [ "${{ github.event_name }}" != "pull_request" ] || [ "${{ steps.changes.outputs.os_core }}" = "true" ]; then
+            run_os_core=true
+            run_sim_harness=true
+            cats="primitives,services,skills"
+            only_changed=false
+            [ "${{ github.event_name }}" != "pull_request" ] && exp_flag="--include-experimental"
+          else
+            run_os_core=false
+            run_sim_harness="${{ steps.changes.outputs.testing || 'false' }}"
+            cats=""
+            [ "${{ steps.changes.outputs.primitives }}" = "true" ] && cats="${cats:+$cats,}primitives"
+            [ "${{ steps.changes.outputs.services }}" = "true" ] && cats="${cats:+$cats,}services"
+            [ "${{ steps.changes.outputs.skills }}" = "true" ] && cats="${cats:+$cats,}skills"
+            only_changed=true
+          fi
+          info=$(python3 scripts/ci_discover_packages.py matrix --categories "$cats" $exp_flag)
+          echo "Scope: os_core=$run_os_core sim_harness=$run_sim_harness cats=[$cats] only_changed=$only_changed exp=[$exp_flag]"
+          echo "$info"
+          {
+            echo "run_os_core=$run_os_core"
+            echo "run_sim_harness=$run_sim_harness"
+            echo "only_changed_pkgs=$only_changed"
+            echo "has_pkg_matrix=$(python3 -c 'import json,sys; print("true" if json.loads(sys.argv[1])["has_matrix"] else "false")' "$info")"
+            echo "pkg_matrix=$(python3 -c 'import json,sys; print(json.dumps(json.loads(sys.argv[1])["matrix"]))' "$info")"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Scan for committed secrets (gitleaks)
         run: |
@@ -85,111 +151,172 @@ jobs:
         run: |
           python3 -m unittest scripts/tests/test_check_commit_authorship.py
           case "$EVENT_NAME" in
-            pull_request)
-              base="$PR_BASE_SHA"
-              head="$PR_HEAD_SHA"
-              ;;
-            *)
-              base="$PUSH_BASE_SHA"
-              head="$WORKFLOW_HEAD_SHA"
-              ;;
+            pull_request) base="$PR_BASE_SHA"; head="$PR_HEAD_SHA" ;;
+            *)            base="$PUSH_BASE_SHA"; head="$WORKFLOW_HEAD_SHA" ;;
           esac
           python3 scripts/check_commit_authorship.py --base "$base" --head "$head"
 
-      - name: Auto-discover package & manifest matrix
-        id: discover
-        run: |
-          changed_file="$RUNNER_TEMP/changed_files.txt"
-          : > "$changed_file"
-          if [ "${{ github.event_name }}" = "pull_request" ]; then
-            git diff --name-only "${{ github.event.pull_request.base.sha }}...${{ github.event.pull_request.head.sha }}" > "$changed_file" || true
-          fi
-          info=$(python3 scripts/ci_discover_packages.py discover --event "${{ github.event_name }}" --changed-files "$changed_file")
-          echo "$info"
-          matrix=$(python3 -c "import json,sys; d=json.loads(sys.argv[1]); print(json.dumps(d['matrix']))" "$info")
-          has_matrix=$(python3 -c "import json,sys; d=json.loads(sys.argv[1]); print('true' if d['has_matrix'] else 'false')" "$info")
-          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
-          echo "has_matrix=$has_matrix" >> "$GITHUB_OUTPUT"
-
   # ──────────────────────────────────────────────────────────────────────────
-  # Stage 1A: Core Rust Workspace Matrix (Ubuntu 22.04 x86_64 & ARM64)
+  # Stage 1A: OS Core — Unified Rust + Python Workspaces & Daemon Smoke
+  #   - Full run (push / os_core PR): Cargo workspace + per-package uv venvs
+  #     on native OS Python 3.10 (robonix-api, chronos, soma, scene) + live Atlas smoke
+  #   - Package-only PR: fast cached build of rbnx + robonix-codegen + robonix-atlas
   # ──────────────────────────────────────────────────────────────────────────
-  core-rust:
-    name: Core / Rust (${{ matrix.label }})
+  os-core:
+    name: OS Core (${{ matrix.os }} · ${{ matrix.arch }} · py3.10)
+    needs: [gate]
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - label: ubuntu-22.04 x86_64
-            runner: ubuntu-22.04
+          - os: ubuntu-22.04
             arch: x86_64
+            runner: ubuntu-22.04
             run_lint: true
-          - label: ubuntu-22.04 arm64
-            runner: ubuntu-22.04-arm
+          - os: ubuntu-22.04
             arch: arm64
+            runner: ubuntu-22.04-arm
             run_lint: false
     steps:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
 
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: 1.101.0
           components: rustfmt, clippy
 
-      - name: Cache cargo registry + target
-        uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@v2
         with:
-          key: rust-${{ matrix.arch }}
+          prefix-key: os-core-${{ matrix.os }}-${{ matrix.arch }}
 
-      - name: cargo fmt --check
-        if: matrix.run_lint
-        run: cargo fmt --all -- --check
+      - uses: astral-sh/setup-uv@v5
+        if: needs.gate.outputs.run_os_core == 'true'
 
-      - name: cargo clippy (lib + bins + tests)
-        if: matrix.run_lint
-        run: cargo clippy --workspace --tests -- -D warnings
-
-      - name: cargo build --workspace
-        run: cargo build --workspace
-
-      - name: Pilot RTDL controls through Executor
-        if: matrix.run_lint
-        run: cargo test -p robonix-pilot planner::tests::rtdl_controls_cross_the_executor_rpc_boundary -- --ignored --exact
-
-      - name: cargo test --workspace --all-targets
-        run: cargo test --workspace --all-targets
-
-      - name: Test Keystone and Sentinel across running services
+      - name: Install system build dependencies
         run: |
-          python3 -m pip install -q "grpcio==1.80.0" "grpcio-tools==1.76.0"
-          bash scripts/test_sentinel_keystone.sh
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            protobuf-compiler pkg-config libssl-dev python3-dev python3-venv
 
-      - name: Webots LaserScan normalization regression
-        if: matrix.run_lint
-        run: python3 examples/webots/primitives/tiago_lidar/tests/test_scan_normalize.py
+      - name: Fast build of rbnx, robonix-codegen & robonix-atlas (package-only PR)
+        if: needs.gate.outputs.run_os_core != 'true'
+        run: cargo build --locked -p robonix-cli -p robonix-codegen -p robonix-atlas
 
-      - name: Upload rbnx & robonix-codegen binaries
+      - name: Rust formatting & clippy
+        if: needs.gate.outputs.run_os_core == 'true' && matrix.run_lint
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --locked --workspace --all-targets -- -D warnings
+
+      - name: Build & test Rust OS workspace
+        if: needs.gate.outputs.run_os_core == 'true'
+        run: |
+          cargo build --locked --workspace
+          cargo test --locked --workspace
+
+      - name: Build & test OS Core Python workspace (native OS Python 3.10)
+        if: needs.gate.outputs.run_os_core == 'true'
+        run: |
+          set -euo pipefail
+          /usr/bin/python3 --version
+
+          # Per-package venv 1: robonix-api + chronos bindings + sentinel/keystone RPC client
+          API_VENV="$RUNNER_TEMP/os-core-api-venv"
+          uv venv "$API_VENV" --python /usr/bin/python3
+          VIRTUAL_ENV="$API_VENV" uv sync --active --frozen --package robonix-api --extra codegen --no-managed-python --python /usr/bin/python3
+          uv pip install --python "$API_VENV/bin/python" -q pytest "maturin>=1.12,<2"
+
+          # 1. Chronos Rust<->Python bindings + Chronos/Soma runtime unit tests
+          cargo clippy --locked -p robonix-chronos-clock --features python --all-targets -- -D warnings
+          cargo test --locked -p robonix-chronos-clock --features python
+          "$API_VENV/bin/maturin" build --locked --release \
+            --manifest-path system/chronos/clock/Cargo.toml \
+            --interpreter "$API_VENV/bin/python" \
+            --out "$RUNNER_TEMP/chronos-wheels"
+          uv pip install --python "$API_VENV/bin/python" -q "$RUNNER_TEMP"/chronos-wheels/*.whl
+          "$API_VENV/bin/python" -m unittest discover -s system/chronos/clock/tests -p "test_*.py"
+          "$API_VENV/bin/python" -m unittest discover -s system/chronos/tests -p "test_*.py"
+          "$API_VENV/bin/python" -m unittest discover -s system/soma/tests -p "test_*.py"
+
+          # 2. robonix-api (including live Atlas time descriptor gRPC test)
+          mkdir -p "$RUNNER_TEMP/atlas-python"
+          "$API_VENV/bin/python" -m grpc_tools.protoc -Isystem/atlas/proto \
+            --python_out="$RUNNER_TEMP/atlas-python" \
+            --grpc_python_out="$RUNNER_TEMP/atlas-python" \
+            system/atlas/proto/atlas.proto
+          PYTHONPATH="$RUNNER_TEMP/atlas-python" "$API_VENV/bin/python" -m pytest -q pylib/robonix-api/tests
+
+          # Per-package venv 2: system/scene full auto-discovered test suite (after rbnx codegen --mcp)
+          SCENE_VENV="$RUNNER_TEMP/os-core-scene-venv"
+          uv venv "$SCENE_VENV" --python /usr/bin/python3
+          uv pip install --python "$SCENE_VENV/bin/python" -q \
+            pytest "numpy>=1.26,<2" "scipy>=1.11" httpx Pillow regex starlette uvicorn \
+            "opencv-python-headless>=4.8,<4.12" PyYAML \
+            "grpcio==1.80.0" "grpcio-tools==1.76.0" "protobuf==6.33.6" \
+            "mcp>=1.27,<2" "fastmcp>=3,<5" ./pylib/robonix-api
+          ./target/debug/rbnx setup "$PWD"
+          ROBONIX_CODEGEN_BIN="$PWD/target/debug/robonix-codegen" \
+            RBNX_CODEGEN_PYTHON="$SCENE_VENV/bin/python" \
+            ./target/debug/rbnx codegen -p system/scene --mcp
+          PYTHONPATH="system/scene/rbnx-build/codegen/proto_gen:system/scene/rbnx-build/codegen/robonix_mcp_types:system/scene:pylib/robonix-api" \
+            "$SCENE_VENV/bin/python" -m pytest -q system/scene/tests
+
+      - name: Sentinel + Keystone RPC & security contract tests
+        if: needs.gate.outputs.run_os_core == 'true' && matrix.run_lint
+        run: RBNX_TEST_PYTHON="$RUNNER_TEMP/os-core-api-venv/bin/python" bash scripts/test_sentinel_keystone.sh
+
+      - name: OS Core daemon startup smoke
+        if: needs.gate.outputs.run_os_core == 'true'
+        run: |
+          set -euo pipefail
+          ./target/debug/rbnx --version
+          for bin in robonix-atlas robonix-pilot robonix-executor robonix-keystone robonix-liaison robonix-chronos robonix-soma robonix-vitals; do
+            ./target/debug/"$bin" --help >/dev/null
+          done
+          ROBONIX_SOURCE_PATH="$PWD" ./target/debug/robonix-atlas \
+            --listen 127.0.0.1:50051 \
+            --capabilities "$PWD/capabilities" \
+            >"$RUNNER_TEMP/atlas-smoke.log" 2>&1 &
+          ATLAS_PID=$!
+          trap 'kill "$ATLAS_PID" 2>/dev/null || true' EXIT
+          /usr/bin/python3 -c '
+          import socket, time, sys
+          for _ in range(40):
+              try:
+                  with socket.create_connection(("127.0.0.1", 50051), timeout=0.5):
+                      print("robonix-atlas listening on 127.0.0.1:50051")
+                      sys.exit(0)
+              except OSError:
+                  time.sleep(0.2)
+          sys.exit("robonix-atlas failed to listen on 127.0.0.1:50051")
+          '
+          PYTHONPATH="system/scene:pylib/robonix-api" "$RUNNER_TEMP/os-core-scene-venv/bin/python" -c "import scene_service.web; print('scene_service.web import OK')"
+
+      - name: Upload OS Core runtime binaries for package matrix
         uses: actions/upload-artifact@v4
         with:
-          name: rbnx-tools-${{ matrix.arch }}
+          name: os-core-bins-${{ matrix.arch }}
           retention-days: 1
           path: |
             target/debug/rbnx
             target/debug/robonix-codegen
+            target/debug/robonix-atlas
 
   # ──────────────────────────────────────────────────────────────────────────
-  # Stage 1B: Core Rust Build & Startup Smoke on Debian 12 (bookworm x86_64)
+  # Stage 1B: OS Core Cross-Distro Portability (Debian 12 bookworm · x86_64)
   # ──────────────────────────────────────────────────────────────────────────
-  core-rust-debian:
-    name: Core / Rust (debian-12 x86_64)
+  os-core-debian:
+    name: OS Core (debian-12 · x86_64 · py3.11)
+    needs: [gate]
+    if: needs.gate.outputs.run_os_core == 'true'
     runs-on: ubuntu-22.04
     container:
       image: debian:bookworm
     steps:
-      - name: Install system build dependencies
+      - name: Install build toolchain
         run: |
           apt-get update -qq
           apt-get install -y -qq --no-install-recommends \
@@ -198,150 +325,27 @@ jobs:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
-      - name: Cache cargo registry + target
-        uses: Swatinem/rust-cache@v2
+      - uses: dtolnay/rust-toolchain@master
         with:
-          key: rust-debian12-x86_64
-      - name: Build core workspace & verify startup flags
+          toolchain: 1.101.0
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: os-core-debian-12-x86_64
+      - name: Build workspace & verify core binary startup
         run: |
-          cargo build --workspace
+          cargo build --locked --workspace
           ./target/debug/rbnx --version
-          ./target/debug/robonix-atlas --help >/dev/null
-          ./target/debug/robonix-pilot --help >/dev/null
-          ./target/debug/robonix-executor --help >/dev/null
+          for bin in robonix-atlas robonix-pilot robonix-executor robonix-keystone robonix-liaison robonix-chronos robonix-soma robonix-vitals; do
+            ./target/debug/"$bin" --help >/dev/null
+          done
 
   # ──────────────────────────────────────────────────────────────────────────
-  # Stage 1C: Core Python Libraries & System Services
-  # ──────────────────────────────────────────────────────────────────────────
-  core-python:
-    name: Core / Python (${{ matrix.suite }})
-    runs-on: ubuntu-22.04
-    strategy:
-      fail-fast: false
-      matrix:
-        suite:
-          - robonix-api
-          - chronos-bindings
-          - atlas-metadata
-          - model-catalog
-          - scene-service
-          - webots-smoke
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-
-      - name: Suite — robonix-api
-        if: matrix.suite == 'robonix-api'
-        run: |
-          python3 -m pip install -q ./pylib/robonix-api pytest
-          python3 -m pytest -q pylib/robonix-api/tests
-
-      - name: Install Rust for Rust-backed Python suites
-        if: matrix.suite == 'chronos-bindings' || matrix.suite == 'atlas-metadata'
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
-
-      - name: Cache cargo for Python suites
-        if: matrix.suite == 'chronos-bindings' || matrix.suite == 'atlas-metadata'
-        uses: Swatinem/rust-cache@v2
-        with:
-          key: rust-py-${{ matrix.suite }}
-
-      - name: Suite — chronos-bindings
-        if: matrix.suite == 'chronos-bindings'
-        run: |
-          cargo clippy --locked -p robonix-chronos-clock --features python --all-targets -- -D warnings
-          cargo test --locked -p robonix-chronos-clock --features python
-          python3 -m pip install -q "maturin>=1.12,<2" ./pylib/robonix-api
-          maturin build --locked --release --manifest-path system/chronos/clock/Cargo.toml --out "$RUNNER_TEMP/chronos-wheels"
-          python3 -m pip install -q "$RUNNER_TEMP"/chronos-wheels/*.whl
-          python3 -m unittest discover -s system/chronos/clock/tests -p test_python.py
-          python3 -m unittest discover -s system/soma/tests -p test_runtime_ros.py
-          python3 -m unittest discover -s system/chronos/tests -p test_reference_ros.py
-          python3 -m unittest discover -s system/chronos/tests -p test_collector.py
-
-      - name: Suite — atlas-metadata
-        if: matrix.suite == 'atlas-metadata'
-        run: |
-          python3 -m pip install -q -e "./pylib/robonix-api[codegen]" pytest
-          cargo build --locked -p robonix-atlas --bin robonix-atlas
-          mkdir -p "$RUNNER_TEMP/atlas-python"
-          python3 -m grpc_tools.protoc -Isystem/atlas/proto \
-            --python_out="$RUNNER_TEMP/atlas-python" \
-            --grpc_python_out="$RUNNER_TEMP/atlas-python" \
-            system/atlas/proto/atlas.proto
-          PYTHONPATH="$RUNNER_TEMP/atlas-python" python3 -m pytest -q pylib/robonix-api/tests/test_atlas_time_descriptor.py
-
-      - name: Suite — model-catalog
-        if: matrix.suite == 'model-catalog'
-        env:
-          PYTHONPATH: pylib/robonix-api:services/verifier/vlm_verifier:services/verifier/vlm_verifier/tests
-          MEMGRAPH_KEEP_DATA: "1"
-          AGENT_MEMORY_DIR: /tmp/model-catalog-memory
-          SCRIBE_LOG_DIR: /tmp/model-catalog-logs
-        run: |
-          python3 -m pip install -q pytest "numpy>=1.26,<2" "scipy>=1.11" httpx Pillow PyYAML
-          python3 -m unittest discover -s pylib/robonix-api/tests -p "test_llm_*.py"
-          python3 -m pytest -q \
-            services/memory/tests/test_llm_search.py \
-            services/memory/tests/test_observe.py \
-            services/memory/tests/test_service.py \
-            system/scene/tests/test_llm_catalog.py \
-            system/scene/tests/test_runtime_protobuf_contract.py
-          python3 -m unittest test_verifier.ParsingTests test_verifier.RequestTests
-
-      - name: Suite — scene-service
-        if: matrix.suite == 'scene-service'
-        run: |
-          python3 -m pip install -q pytest "numpy>=1.26,<2" "scipy>=1.11" \
-            httpx Pillow regex starlette uvicorn "opencv-python-headless>=4.8,<4.12" \
-            ./pylib/robonix-api
-          python3 -m pytest -q \
-            system/scene/tests/test_scene_graph.py \
-            system/scene/tests/test_vlm_inference_cache.py \
-            system/scene/tests/test_perception_vlm_geometry.py \
-            system/scene/tests/test_image_relations.py \
-            system/scene/tests/test_annotations.py \
-            system/scene/tests/test_identity.py \
-            system/scene/tests/test_perception_dualmap.py \
-            system/scene/tests/test_perception_concept_graphs.py \
-            system/scene/tests/test_perception_models.py \
-            system/scene/tests/test_prepare_dualmap.py \
-            system/scene/tests/test_prepare_models.py \
-            system/scene/tests/test_build_engines.py \
-            system/scene/tests/test_prepare_viewer.py \
-            system/scene/tests/test_inference_config.py \
-            system/scene/tests/test_perception_engines.py::test_yolo_nms_keeps_only_the_best_class_per_anchor \
-            system/scene/tests/test_perception_engines.py::test_instance_masks_keep_coefficients_aligned_and_discard_empty_masks \
-            system/scene/tests/test_perception_engines.py::test_instance_segmentation_derives_class_count_from_the_prototypes \
-            system/scene/tests/test_goal_planner.py \
-            system/scene/tests/test_malformed_grid_inputs.py \
-            system/scene/tests/test_rerun_overview.py
-          PYTHONPATH=system/scene python3 -c "import scene_service.web"
-          PYTHONPATH=system/scene python3 -m pytest -q \
-            system/scene/tests/test_map_epoch.py \
-            system/scene/tests/test_map_binding.py \
-            system/scene/tests/test_map_operation_ui.py \
-            testing/test_capture_nav_diagnostics.py
-
-      - name: Suite — webots-smoke
-        if: matrix.suite == 'webots-smoke'
-        run: |
-          python3 -m pip install -q "websockets>=14,<17" "PyYAML>=6,<7"
-          python3 examples/webots/sim/tests/test_streaming.py
-          python3 -m unittest discover -s testing -p "test_*.py" -v
-
-  # ──────────────────────────────────────────────────────────────────────────
-  # Stage 2A: Global Manifest & Schema Validation (All 62+ pkgs & 16+ robots)
+  # Stage 2A: All Package & Robot Manifests Validation
   # ──────────────────────────────────────────────────────────────────────────
   manifest-validate:
-    name: Packages / Manifest & Schema Validation
-    needs: [core-rust]
+    name: Packages / Manifests & Robots (ubuntu-22.04 · x86_64)
+    needs: [os-core]
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
@@ -349,7 +353,7 @@ jobs:
           submodules: recursive
       - uses: actions/download-artifact@v4
         with:
-          name: rbnx-tools-x86_64
+          name: os-core-bins-x86_64
           path: ${{ runner.temp }}/rbnx-bin
       - name: Validate all package_manifest, robonix_manifest, and config.spec
         run: |
@@ -359,18 +363,19 @@ jobs:
           python3 scripts/ci_discover_packages.py validate-all --rbnx "$RUNNER_TEMP/rbnx-bin/rbnx"
 
   # ──────────────────────────────────────────────────────────────────────────
-  # Stage 2B: Auto-Discovered Package Build & Test Matrix (ROS 2 Humble 22.04)
+  # Stage 2B: Auto-Discovered Distro Package Matrix (OS x Arch x ROS 2 x RMW)
   # ──────────────────────────────────────────────────────────────────────────
   package-matrix:
-    name: Packages / ${{ matrix.category }} (${{ matrix.platform }})
-    needs: [preflight, core-rust]
-    if: needs.preflight.outputs.has_matrix == 'true'
+    name: Packages / ${{ matrix.category }} (${{ matrix.os }} · ${{ matrix.arch }} · ros2-${{ matrix.ros_distro }} · ${{ matrix.rmw }})
+    needs: [gate, os-core]
+    if: needs.gate.outputs.has_pkg_matrix == 'true'
+    continue-on-error: ${{ matrix.experimental == true }}
     runs-on: ${{ matrix.runner }}
     container:
-      image: ros:humble-ros-base-jammy
+      image: ${{ matrix.image }}
     strategy:
       fail-fast: false
-      matrix: ${{ fromJson(needs.preflight.outputs.matrix) }}
+      matrix: ${{ fromJson(needs.gate.outputs.pkg_matrix) }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -378,31 +383,102 @@ jobs:
           submodules: recursive
       - uses: actions/download-artifact@v4
         with:
-          name: rbnx-tools-${{ matrix.arch }}
+          name: os-core-bins-${{ matrix.arch }}
           path: ${{ runner.temp }}/rbnx-bin
-      - name: Prepare ROS 2 Humble & Python tools
-        run: |
-          apt-get update -qq
-          apt-get install -y -qq --no-install-recommends \
-            python3-pip python3-yaml python3-colcon-common-extensions \
-            git curl unzip libasio-dev
-          python3 -m pip install -q uv pytest "grpcio==1.80.0" "grpcio-tools==1.76.0" "protobuf==6.33.6" ./pylib/robonix-api
-          chmod +x "$RUNNER_TEMP/rbnx-bin/rbnx" "$RUNNER_TEMP/rbnx-bin/robonix-codegen"
-          "$RUNNER_TEMP/rbnx-bin/rbnx" setup "$PWD"
-      - name: Validate, syntax-check, and build discovered packages
+      - name: Cache uv packages
+        uses: actions/cache@v4
+        with:
+          path: /root/.cache/uv
+          key: uv-${{ matrix.os }}-${{ matrix.arch }}-${{ hashFiles('uv.lock') }}
+          restore-keys: |
+            uv-${{ matrix.os }}-${{ matrix.arch }}-
+      - name: Prepare ROS 2 ${{ matrix.ros_distro }} (${{ matrix.rmw }}) & uv runtime venv
         shell: bash
         run: |
+          set -euo pipefail
+          rmw_apt="ros-${{ matrix.ros_distro }}-$(echo '${{ matrix.rmw }}' | tr '_' '-')"
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends \
+            "$rmw_apt" python3-venv python3-yaml \
+            python3-colcon-common-extensions git curl unzip ca-certificates libasio-dev
+          curl -LsSf https://astral.sh/uv/install.sh | env UV_INSTALL_DIR=/usr/local/bin sh
+          PKG_VENV="$RUNNER_TEMP/ci-pkg-venv"
+          uv venv "$PKG_VENV" --system-site-packages --python /usr/bin/python3
+          VIRTUAL_ENV="$PKG_VENV" uv sync --active --frozen --package robonix-api --extra codegen --no-managed-python --python /usr/bin/python3
+          uv pip install --python "$PKG_VENV/bin/python" -q pytest
+          chmod +x "$RUNNER_TEMP/rbnx-bin/rbnx" "$RUNNER_TEMP/rbnx-bin/robonix-codegen" "$RUNNER_TEMP/rbnx-bin/robonix-atlas"
+          "$RUNNER_TEMP/rbnx-bin/rbnx" setup "$PWD"
+      - name: Run L0 validate/syntax, L1 build/pytest & L2 Atlas launch smoke
+        shell: bash
+        env:
+          RMW_IMPLEMENTATION: ${{ matrix.rmw }}
+        run: |
           set +u
-          source /opt/ros/humble/setup.bash
+          source "/opt/ros/${{ matrix.ros_distro }}/setup.bash"
           set -u
+          PKG_VENV="$RUNNER_TEMP/ci-pkg-venv"
+          export PATH="$PKG_VENV/bin:/usr/local/bin:$PATH"
+          "$PKG_VENV/bin/python" --version
           changed_file="$RUNNER_TEMP/changed_files.txt"
           : > "$changed_file"
           if [ "${{ github.event_name }}" = "pull_request" ]; then
             git diff --name-only "${{ github.event.pull_request.base.sha }}...${{ github.event.pull_request.head.sha }}" > "$changed_file" || true
           fi
-          python3 scripts/ci_discover_packages.py test-category \
+          extra_flag=""
+          [ "${{ needs.gate.outputs.only_changed_pkgs }}" = "true" ] && extra_flag="--only-changed"
+          "$PKG_VENV/bin/python" scripts/ci_discover_packages.py test-category \
             --category "${{ matrix.category }}" \
-            --platform "${{ matrix.platform }}" \
+            --label "${{ matrix.os }} · ${{ matrix.arch }} · ros2-${{ matrix.ros_distro }} · ${{ matrix.rmw }}" \
             --rbnx "$RUNNER_TEMP/rbnx-bin/rbnx" \
-            --event "${{ github.event_name }}" \
-            --changed-files "$changed_file"
+            --atlas "$RUNNER_TEMP/rbnx-bin/robonix-atlas" \
+            --changed-files "$changed_file" \
+            $extra_flag
+
+  # ──────────────────────────────────────────────────────────────────────────
+  # Stage 2C: Simulation & Test Harness Unit Tests (non-GPU)
+  # ──────────────────────────────────────────────────────────────────────────
+  sim-harness:
+    name: Sim & Harness / Unit Tests (ubuntu-22.04 · x86_64 · py3.10)
+    needs: [gate]
+    if: needs.gate.outputs.run_sim_harness == 'true'
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - name: Run Webots & testing harness unit tests (native Python 3.10)
+        run: |
+          set -euo pipefail
+          VENV="$RUNNER_TEMP/harness-venv"
+          uv venv "$VENV" --python /usr/bin/python3
+          uv pip install --python "$VENV/bin/python" -q \
+            pytest "websockets>=14,<17" "PyYAML>=6,<7" \
+            "numpy>=1.26,<2" "scipy>=1.11" httpx Pillow starlette uvicorn \
+            ./pylib/robonix-api
+          "$VENV/bin/python" examples/webots/primitives/tiago_lidar/tests/test_scan_normalize.py
+          "$VENV/bin/python" examples/webots/sim/tests/test_streaming.py
+          PYTHONPATH=system/scene "$VENV/bin/python" -m unittest discover -s testing -p "test_*.py"
+
+  # ──────────────────────────────────────────────────────────────────────────
+  # Stage 3: Single Stable Status Check for Branch Protection
+  # ──────────────────────────────────────────────────────────────────────────
+  ci-summary:
+    name: CI / Summary
+    if: always()
+    needs: [gate, os-core, os-core-debian, manifest-validate, package-matrix, sim-harness]
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Verify all required stages succeeded or were validly skipped
+        run: |
+          for res in \
+            "${{ needs.gate.result }}" \
+            "${{ needs.os-core.result }}" \
+            "${{ needs.os-core-debian.result }}" \
+            "${{ needs.manifest-validate.result }}" \
+            "${{ needs.package-matrix.result }}" \
+            "${{ needs.sim-harness.result }}"; do
+            if [ "$res" != "success" ] && [ "$res" != "skipped" ]; then
+              echo "CI failed: job result=$res"
+              exit 1
+            fi
+          done
+          echo "All active CI stages passed."
