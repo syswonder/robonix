@@ -1,0 +1,10 @@
+# Cancel endpoint for pick_object
+[contract]
+id      = "robonix/skill/manipulation/pick_object/cancel"
+version = "1"
+kind    = "skill"
+idl     = "piper_linker/srv/CancelTask.srv"
+description = "Cancel an in-progress pick task"
+
+[mode]
+type = "rpc"

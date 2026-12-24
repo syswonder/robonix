@@ -1,0 +1,9 @@
+# robonix/skill/manipulation/set_joint -- set a single joint target
+string joint                   # joint name: joint1..joint6 (arm) or
+                                # rh_thumb_cmc_yaw / rh_thumb_cmc_pitch /
+                                # rh_index_mcp_pitch / rh_middle_mcp_pitch /
+                                # rh_ring_mcp_pitch / rh_pinky_mcp_pitch (hand)
+float64 value                  # target angle (radians); clipped to the joint limits
+---
+bool ok                        # whether the command was dispatched successfully
+string message                 # result description

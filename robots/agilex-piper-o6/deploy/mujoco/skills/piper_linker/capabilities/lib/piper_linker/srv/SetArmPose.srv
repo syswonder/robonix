@@ -1,0 +1,5 @@
+# robonix/skill/manipulation/arm_pose -- preset arm poses
+string pose                    # pose name: home/forward/side/low
+---
+bool ok                        # whether the command was dispatched successfully
+string message                 # result description

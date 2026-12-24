@@ -1,0 +1,6 @@
+# robonix/skill/manipulation/pick_object -- pick up an object on the tabletop (async)
+string target                  # object name; accepts Chinese or English names and colors, e.g. "red cube"
+---
+bool accepted                  # whether the request was accepted (does not mean completed)
+string run_id                  # task ID; the executor polls /status automatically
+string message                 # acceptance note or rejection reason

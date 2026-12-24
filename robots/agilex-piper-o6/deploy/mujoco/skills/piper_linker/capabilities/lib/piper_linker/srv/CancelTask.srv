@@ -1,0 +1,4 @@
+# Cancel the current pick/place task (no request fields: only one task runs at a time)
+---
+bool ok                        # whether the cancellation was accepted
+string message

@@ -1,0 +1,7 @@
+# robonix/skill/manipulation/scene_query -- tabletop scene query (which objects / where)
+# No request fields: codegen marks every request field as required, so keeping an unused
+# query term would only make a {} call fail validation directly.
+---
+string summary                 # human-readable summary: object name/position/grasped state + placement zones
+string objects_json            # structured object list (with world coordinates and dimensions)
+string camera_url              # live camera snapshot URL (JPEG) for visual verification by a human

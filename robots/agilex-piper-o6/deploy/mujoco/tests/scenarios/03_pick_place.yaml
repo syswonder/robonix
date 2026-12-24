@@ -1,0 +1,31 @@
+# Deterministic integration test: "Put the red cube on the right" -> pick_object -> place_object
+# Both are async capabilities: the call returns run_id immediately, and Executor automatically polls <id>/status to a terminal state;
+# sequence guarantees place is only issued after pick.
+name: piper_pick_and_place
+task: "Put the red cube on the right"
+steps:
+  - content: First pick up the red cube, then place it in the right-hand place zone.
+    rtdl_description: Pick and place
+    status: in_progress
+    rtdl:
+      op: sequence
+      id: pick_place_step
+      children:
+        - op: do
+          id: pick_object
+          cap: piper_linker.manipulation_pick_object
+          args: {target: "red cube"}
+          description: Pick up the red cube
+          expect:
+            contract: robonix/skill/manipulation/pick_object
+            success: true
+        - op: do
+          id: place_object
+          cap: piper_linker.manipulation_place_object
+          args: {location: "right"}
+          description: Place it in the right-hand place zone
+          expect:
+            contract: robonix/skill/manipulation/place_object
+            success: true
+  - content: The red cube has been placed on the right.
+    status: done

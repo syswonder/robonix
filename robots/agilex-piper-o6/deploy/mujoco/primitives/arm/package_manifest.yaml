@@ -1,0 +1,30 @@
+# piper_linker_arm primitive - simulated Piper + LinkerHand O6 arm/dexterous-hand capability primitives.
+#
+# Reference: reference/primitives/arm (syswonder reference package), differences:
+#   - the body is a 17-joint arm + dexterous hand (no gripper channel)
+#   - the process runs inside the robonix-ros-humble container (see scripts/start-primitive.sh)
+manifestVersion: 1
+
+package:
+  name: com.robonix.sim.piper_linker_arm
+  version: 0.1.0
+  vendor: jokeryun
+  description: >-
+    Simulated AgileX Piper 6-DOF arm with LinkerHand O6 right dexterous hand.
+    Exposes joint feedback, named joint commands and end-effector pose over
+    ROS 2 topics bridged from the MuJoCo simulation.
+  tags: [primitive, arm, dexterous-hand, simulation, mujoco, piper, linkerhand]
+  maintainers:
+    - jokeryun <jokeryun@users.noreply.github.com>
+  license: MulanPSL-2.0
+
+build: bash ../../scripts/build-primitive.sh primitives/arm
+start: bash ../../scripts/start-primitive.sh primitives/arm primitives.common.arm piper_linker_arm
+stop: bash ../../scripts/stop-primitive.sh piper_linker_arm
+
+capabilities:
+  - name: robonix/primitive/arm/joint_states
+  - name: robonix/primitive/arm/joint_command
+  - name: robonix/primitive/arm/end_pose
+  - name: robonix/primitive/arm/pos_command
+  - name: robonix/primitive/arm/driver
