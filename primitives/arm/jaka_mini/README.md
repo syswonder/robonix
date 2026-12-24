@@ -32,14 +32,21 @@ Moves are executed synchronously inside the MCP call. The standard arm gRPC RPCs
 
 ## Internal RS485 transport
 
-`robonix/primitive/jaka/rs485` (gRPC, JSON request/response envelope) exposes the controller end RS485 channel to end-effector primitives:
+`robonix/primitive/jaka/rs485` (gRPC, JSON request/response envelope) exposes the controller end RS485 channel and the extended-IO analog channels to end-effector primitives:
 
 - `configure`: set the channel to Modbus RTU master mode and clear the global signal table (must run after every controller `power_on`);
 - `clear_signals`: remove all signal-table entries;
 - `write`: send one raw frame (`payload_hex`) and return the SDK status code;
-- `read_register`: one 16-bit register via the single-entry signal-table path, suppressed with `BUSY` while an arm motion is active.
+- `read_register`: one 16-bit register via the single-entry signal-table path, suppressed with `BUSY` while an arm motion is active;
+- `extio_is_running`: report whether the controller's extended-IO Modbus slave is running;
+- `extio_read_ai`: read one extended-IO analog input (`channel`, optional `submodule_id`), returning `{code, value}`;
+- `extio_write_ao`: write one extended-IO analog output (`channel`, `value`, optional `submodule_id`), returning `{code}`.
 
-The arm does not define gripper register semantics; the gripper primitive builds its own Modbus frames and reads registers through this contract.
+The arm does not define gripper register semantics; the gripper primitive builds its own Modbus frames and reads registers (or extended-IO channels) through this contract.
+
+## Extended-IO session configuration
+
+The fixed-base JAKA Mini deployment keeps the legacy session by default: leave `sdk_password` empty and connect calls `login()`. For deployments whose gripper uses the controller extended-IO channels (for example the JAKA Lumi), set `sdk_password` (plus `sdk_user`) so connect uses the gRPC session `login(1, sdk_user, sdk_password)`; the extended-IO SDK calls abort on a legacy session. With `extio_autostart: true` and a non-empty `sdk_password`, a stopped extended-IO slave (`extio_submodule_id`, default `1`) is started through the controller App (`web_user` / `web_password`, bounded by `extio_start_timeout_s`) after `power_on()` and before `enable_robot()`. All of these keys default to values that preserve backward compatibility; see [config.spec](config.spec).
 
 ## Safety gate
 
@@ -60,5 +67,5 @@ Creates a package-local venv (`--system-site-packages`, so system rclpy is visib
 ## Tests
 
 ```bash
-.venv/bin/python -m unittest jaka_arm.tests.test_driver jaka_arm.tests.test_rs485
+.venv/bin/python -m unittest jaka_arm.tests.test_driver jaka_arm.tests.test_rs485 jaka_arm.tests.test_extio_bringup
 ```

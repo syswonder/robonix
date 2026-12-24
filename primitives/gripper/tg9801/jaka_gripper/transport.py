@@ -4,8 +4,10 @@
 
 The JAKA controller allows one active jkrc session, so the gripper primitive
 never logs in itself. The arm primitive owns the session and serves the raw
-RS485 operations (configure/clear_signals/write/read_register) over gRPC; this
-client is the gripper's only path to the controller's end RS485 channel.
+RS485 operations (configure/clear_signals/write/read_register) and the
+extended-IO analog operations (extio_is_running/extio_read_ai/extio_write_ao)
+over gRPC; this client is the gripper's only path to the controller's end
+RS485 channel and extended-IO channels.
 """
 from __future__ import annotations
 
@@ -115,3 +117,28 @@ class ArmRs485Client:
         })
         value = result.get("value")
         return None if value is None else int(value)
+
+    def extio_is_running(self) -> bool:
+        result = self._call({"op": "extio_is_running"})
+        return bool(result.get("running", False))
+
+    def extio_read_ai(self, channel: int, submodule_id: int = 1) -> int | None:
+        result = self._call({
+            "op": "extio_read_ai",
+            "channel": int(channel),
+            "submodule_id": int(submodule_id),
+        })
+        if int(result.get("code", 0)) != 0:
+            return None
+        value = result.get("value")
+        return None if value is None else int(value)
+
+    def extio_write_ao(self, channel: int, value: float,
+                       submodule_id: int = 1) -> int:
+        result = self._call({
+            "op": "extio_write_ao",
+            "channel": int(channel),
+            "value": float(value),
+            "submodule_id": int(submodule_id),
+        })
+        return int(result.get("code", 0))
