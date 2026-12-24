@@ -75,10 +75,10 @@ jobs:
               apt-get install -y -qq --no-install-recommends \
                 ros-humble-rmw-cyclonedds-cpp python3-pip python3-venv python3-yaml \
                 python3-colcon-common-extensions git curl unzip libasio-dev
-              python3 -m pip install -q uv pytest "grpcio==1.80.0" "grpcio-tools==1.76.0" "protobuf==6.33.6" ./pylib/robonix-api
+              curl -LsSf https://astral.sh/uv/install.sh | env UV_INSTALL_DIR=/usr/local/bin sh && uv venv /tmp/ci-pkg-venv --system-site-packages --python /usr/bin/python3 && VIRTUAL_ENV=/tmp/ci-pkg-venv uv sync --active --frozen --package robonix-api --extra codegen --no-managed-python --python /usr/bin/python3 && uv pip install --python /tmp/ci-pkg-venv/bin/python -q pytest && export PATH="/tmp/ci-pkg-venv/bin:/usr/local/bin:$PATH"
               /repo/target/debug/rbnx setup /repo
               set +u; source /opt/ros/humble/setup.bash; set -u
-              python3 scripts/ci_discover_packages.py test-category \
+              /tmp/ci-pkg-venv/bin/python scripts/ci_discover_packages.py test-category \
                 --category services \
                 --label "ubuntu-22.04 · x86_64 · ros2-humble · rmw_cyclonedds_cpp" \
                 --rbnx /repo/target/debug/rbnx \

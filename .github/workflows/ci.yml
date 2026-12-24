@@ -385,19 +385,20 @@ jobs:
         with:
           name: os-core-bins-${{ matrix.arch }}
           path: ${{ runner.temp }}/rbnx-bin
-      - name: Prepare ROS 2 ${{ matrix.ros_distro }} (${{ matrix.rmw }}) & native Python tools
+      - name: Prepare ROS 2 ${{ matrix.ros_distro }} (${{ matrix.rmw }}) & uv runtime venv
         shell: bash
         run: |
           set -euo pipefail
           rmw_apt="ros-${{ matrix.ros_distro }}-$(echo '${{ matrix.rmw }}' | tr '_' '-')"
           apt-get update -qq
           apt-get install -y -qq --no-install-recommends \
-            "$rmw_apt" python3-pip python3-venv python3-yaml \
-            python3-colcon-common-extensions git curl unzip libasio-dev
-          pip_extra=""
-          python3 -m pip install --help | grep -q -- --break-system-packages && pip_extra="--break-system-packages"
-          python3 -m pip install -q $pip_extra \
-            uv pytest "grpcio==1.80.0" "grpcio-tools==1.76.0" "protobuf==6.33.6" ./pylib/robonix-api
+            "$rmw_apt" python3-venv python3-yaml \
+            python3-colcon-common-extensions git curl unzip ca-certificates libasio-dev
+          curl -LsSf https://astral.sh/uv/install.sh | env UV_INSTALL_DIR=/usr/local/bin sh
+          PKG_VENV="$RUNNER_TEMP/ci-pkg-venv"
+          uv venv "$PKG_VENV" --system-site-packages --python /usr/bin/python3
+          VIRTUAL_ENV="$PKG_VENV" uv sync --active --frozen --package robonix-api --extra codegen --no-managed-python --python /usr/bin/python3
+          uv pip install --python "$PKG_VENV/bin/python" -q pytest
           chmod +x "$RUNNER_TEMP/rbnx-bin/rbnx" "$RUNNER_TEMP/rbnx-bin/robonix-codegen" "$RUNNER_TEMP/rbnx-bin/robonix-atlas"
           "$RUNNER_TEMP/rbnx-bin/rbnx" setup "$PWD"
       - name: Run L0 validate/syntax, L1 build/pytest & L2 Atlas launch smoke
@@ -408,7 +409,9 @@ jobs:
           set +u
           source "/opt/ros/${{ matrix.ros_distro }}/setup.bash"
           set -u
-          python3 --version
+          PKG_VENV="$RUNNER_TEMP/ci-pkg-venv"
+          export PATH="$PKG_VENV/bin:/usr/local/bin:$PATH"
+          "$PKG_VENV/bin/python" --version
           changed_file="$RUNNER_TEMP/changed_files.txt"
           : > "$changed_file"
           if [ "${{ github.event_name }}" = "pull_request" ]; then
@@ -416,7 +419,7 @@ jobs:
           fi
           extra_flag=""
           [ "${{ needs.gate.outputs.only_changed_pkgs }}" = "true" ] && extra_flag="--only-changed"
-          python3 scripts/ci_discover_packages.py test-category \
+          "$PKG_VENV/bin/python" scripts/ci_discover_packages.py test-category \
             --category "${{ matrix.category }}" \
             --label "${{ matrix.os }} · ${{ matrix.arch }} · ros2-${{ matrix.ros_distro }} · ${{ matrix.rmw }}" \
             --rbnx "$RUNNER_TEMP/rbnx-bin/rbnx" \

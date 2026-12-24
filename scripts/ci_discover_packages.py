@@ -232,21 +232,24 @@ def cmd_matrix(args: argparse.Namespace) -> int:
 
 
 def run_cmd(
-    cmd: list[str], cwd: Path, env: dict[str, str] | None = None, timeout: int = 240
+    cmd: list[str], cwd: Path, env: dict[str, str] | None = None, timeout: int = 120
 ) -> tuple[int, str]:
     try:
-        proc = subprocess.run(
+        proc = subprocess.Popen(
             cmd,
             cwd=str(cwd),
             env=env,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
-            timeout=timeout,
+            start_new_session=True,
         )
-        return proc.returncode, proc.stdout
-    except subprocess.TimeoutExpired:
-        return 124, f"TIMEOUT after {timeout}s"
+        try:
+            out, _ = proc.communicate(timeout=timeout)
+            return proc.returncode, out
+        except subprocess.TimeoutExpired:
+            kill_process_group(proc)
+            return 124, f"TIMEOUT after {timeout}s"
     except FileNotFoundError as exc:
         return 127, str(exc)
 
@@ -418,12 +421,12 @@ def _select_test_python(pkg_dir: Path, base_env: dict[str, str]) -> tuple[str, d
         if not vpy.is_file():
             continue
         chk_rc, _ = run_cmd([str(vpy), "-m", "pytest", "--version"], cwd=pkg_dir, env=env, timeout=15)
+        if chk_rc != 0:
+            run_cmd(["uv", "pip", "install", "--python", str(vpy), "-q", "pytest"], cwd=pkg_dir, env=env, timeout=45)
+            chk_rc, _ = run_cmd([str(vpy), "-m", "pytest", "--version"], cwd=pkg_dir, env=env, timeout=15)
         if chk_rc == 0:
             chosen_py = str(vpy)
             break
-        for sp in glob.glob(str(venv / "lib" / "python*" / "site-packages")):
-            py_paths.append(sp)
-        break
 
     if env.get("PYTHONPATH"):
         py_paths.append(env["PYTHONPATH"])
@@ -538,6 +541,11 @@ def cmd_test_category(args: argparse.Namespace) -> int:
         env["ROBONIX_CODEGEN_BIN"] = str(codegen_bin)
     env.setdefault("UV_INDEX_URL", "https://pypi.org/simple")
     env.setdefault("PIP_INDEX_URL", "https://pypi.org/simple")
+    env["DEBIAN_FRONTEND"] = "noninteractive"
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    ci_sp = glob.glob(str(Path(sys.executable).resolve().parent.parent / "lib" / "python*" / "site-packages"))
+    if ci_sp:
+        env["PYTHONPATH"] = ":".join([*ci_sp, env["PYTHONPATH"]] if env.get("PYTHONPATH") else ci_sp)
 
     bg_procs: list[subprocess.Popen[str]] = []
     atlas_ready = False
@@ -629,8 +637,9 @@ def cmd_test_category(args: argparse.Namespace) -> int:
                 if docker_wrapped and not has_docker:
                     build_status = "SKIP (docker-wrapped)"
                 else:
+                    print(f"==> [{category}] building {rel_dir} ...", flush=True)
                     rc, out = run_cmd(
-                        [rbnx, "build", "--path", str(d)], cwd=REPO_ROOT, env=env, timeout=240
+                        [rbnx, "build", "--path", str(d)], cwd=REPO_ROOT, env=env, timeout=120
                     )
                     if rc == 0:
                         build_status = "PASS"
