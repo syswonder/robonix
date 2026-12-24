@@ -1,0 +1,68 @@
+# piper_linker skill - Piper + LinkerHand O6 MuJoCo simulation control
+# User-callable capabilities: robonix/skill/manipulation/hand_gesture("fist"), etc.
+#
+# Reference:
+#   my_arm_deploy/skills/grasp_cube/package_manifest.yaml - skill package declaration format
+
+manifestVersion: 1
+
+package:
+  name: com.robonix.skill.piper_linker
+  version: 0.1.0
+  vendor: jokeryun
+  description: >-
+    Piper + LinkerHand O6 (right) MuJoCo simulation body. Pick-and-place on
+    a workbench: scene_query() reports what is on the table, pick_object()
+    grasps a named object, place_object() puts it in a named zone. Plus hand
+    gestures, arm poses, per-joint targets, sim state query and reset.
+    Drives the sim process via its HTTP API; callable via MCP, e.g.
+    pick_object(target="red cube"), place_object(location="right").
+  license: MulanPSL-2.0
+
+build: bash scripts/build.sh
+start: bash scripts/start.sh
+
+capabilities:
+  # -- Grasp tasks (async: executor decides using <id>/status + <id>/cancel) --
+  - name: robonix/skill/manipulation/scene_query
+    transport: mcp
+    path: capabilities/scene_query.v1.toml
+  - name: robonix/skill/manipulation/pick_object
+    transport: mcp
+    path: capabilities/pick_object.v1.toml
+  - name: robonix/skill/manipulation/pick_object/status
+    transport: mcp
+    path: capabilities/pick_object_status.v1.toml
+  - name: robonix/skill/manipulation/pick_object/cancel
+    transport: mcp
+    path: capabilities/pick_object_cancel.v1.toml
+  - name: robonix/skill/manipulation/place_object
+    transport: mcp
+    path: capabilities/place_object.v1.toml
+  - name: robonix/skill/manipulation/place_object/status
+    transport: mcp
+    path: capabilities/place_object_status.v1.toml
+  - name: robonix/skill/manipulation/place_object/cancel
+    transport: mcp
+    path: capabilities/place_object_cancel.v1.toml
+  # -- Self-inspection + low-level control --
+  - name: robonix/skill/manipulation/list_skills
+    transport: mcp
+    path: capabilities/list_skills.v1.toml
+  - name: robonix/skill/manipulation/hand_gesture
+    transport: mcp
+    path: capabilities/hand_gesture.v1.toml
+  - name: robonix/skill/manipulation/arm_pose
+    transport: mcp
+    path: capabilities/arm_pose.v1.toml
+  - name: robonix/skill/manipulation/set_joint
+    transport: mcp
+    path: capabilities/set_joint.v1.toml
+  - name: robonix/skill/manipulation/sim_state
+    transport: mcp
+    path: capabilities/sim_state.v1.toml
+  - name: robonix/skill/manipulation/sim_reset
+    transport: mcp
+    path: capabilities/sim_reset.v1.toml
+  - name: robonix/lifecycle/driver
+    transport: grpc

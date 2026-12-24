@@ -1,0 +1,13 @@
+# robonix/skill/manipulation/pick_object -- pick (async)
+[contract]
+id      = "robonix/skill/manipulation/pick_object"
+version = "1"
+kind    = "skill"
+idl     = "piper_linker/srv/PickObject.srv"
+description = "Pick up the specified object on the workbench (async: returns run_id immediately; the executor automatically polls /status until a terminal state)."
+
+[mode]
+type = "rpc"
+
+[semantics]
+user_invocable = true

@@ -1,0 +1,13 @@
+# robonix/skill/manipulation/place_object -- place (async)
+[contract]
+id      = "robonix/skill/manipulation/place_object"
+version = "1"
+kind    = "skill"
+idl     = "piper_linker/srv/PlaceObject.srv"
+description = "Place the object in hand into the specified placement zone (left/center/right). Async: returns run_id immediately; the executor automatically polls /status."
+
+[mode]
+type = "rpc"
+
+[semantics]
+user_invocable = true

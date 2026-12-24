@@ -1,0 +1,10 @@
+# Status polling endpoint for place_object
+[contract]
+id      = "robonix/skill/manipulation/place_object/status"
+version = "1"
+kind    = "skill"
+idl     = "piper_linker/srv/GetTaskStatus.srv"
+description = "Place task status: {known, state, detail}"
+
+[mode]
+type = "rpc"

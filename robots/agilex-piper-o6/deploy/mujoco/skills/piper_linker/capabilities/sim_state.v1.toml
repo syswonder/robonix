@@ -1,0 +1,12 @@
+# robonix/skill/manipulation/sim_state -- query simulation state.
+[contract]
+id      = "robonix/skill/manipulation/sim_state"
+version = "1"
+kind    = "skill"
+idl     = "piper_linker/srv/GetSimState.srv"
+
+[mode]
+type = "rpc"
+
+[semantics]
+user_invocable = true
