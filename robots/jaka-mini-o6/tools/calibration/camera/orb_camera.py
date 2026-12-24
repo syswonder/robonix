@@ -1,6 +1,6 @@
-# Description: 奥比中光的深度相机控制
-# 安装pyorbbecsdk库见https://orbbec.github.io/pyorbbecsdk/source/2_installation/install_the_package.html
-# 此外还需注册元数据，见https://orbbec.github.io/pyorbbecsdk/source/2_installation/registration_script.html
+# Description: Orbbec depth camera control
+# For installing the pyorbbecsdk library see https://orbbec.github.io/pyorbbecsdk/source/2_installation/install_the_package.html
+# Metadata registration is also required, see https://orbbec.github.io/pyorbbecsdk/source/2_installation/registration_script.html
 # ******************************************************************************
 
 from pyorbbecsdk import (
@@ -19,9 +19,11 @@ import cv2
 import numpy as np
 from utils.cv2_display import show_image, poll_key, destroy_all_windows
 
-# 彩色流的像素口径必须与运行时一致（清单里的 homography 是按 1280x720 标定的，
-# 换分辨率必须重标）——档位写死在这里，不跟着默认档漂。MJPG 优先（这台机的
-# 彩色流在 SDK 下跑 MJPG 最稳），没有就依次退回。
+# The color stream's pixel convention must match the runtime (the homography in
+# the manifest is calibrated for 1280x720; changing resolution requires
+# recalibration) — pin the profile here so it does not drift with the default.
+# MJPG is preferred (on this machine the color stream is most stable with MJPG
+# in the SDK), with fallbacks in order.
 PINNED_WIDTH = 1280
 PINNED_HEIGHT = 720
 PINNED_FPS = 30
@@ -39,9 +41,9 @@ def _pinned_color_profile(pipeline: Pipeline):
             continue
     profile = profile_list.get_default_video_stream_profile()
     print(
-        f"[orb_camera] 警告: 拿不到 {PINNED_WIDTH}x{PINNED_HEIGHT} 彩色档位，"
-        f"退回默认档 {profile.get_width()}x{profile.get_height()} —— "
-        f"与运行时像素口径不一致，标定结果无效，请勿继续！",
+        f"[orb_camera] WARNING: cannot get the {PINNED_WIDTH}x{PINNED_HEIGHT} color profile, "
+        f"falling back to the default {profile.get_width()}x{profile.get_height()} — "
+        f"this does not match the runtime pixel convention, calibration is invalid, do not continue!",
         flush=True,
     )
     return profile
@@ -72,7 +74,7 @@ def open_camera(color: bool, depth: bool) -> Pipeline:
     pipeline.start(config)
     if color_profile is not None:
         print(
-            f"[orb_camera] 彩色流档位: {color_profile.get_width()}x"
+            f"[orb_camera] color stream profile: {color_profile.get_width()}x"
             f"{color_profile.get_height()} @ {color_profile.get_fps()}fps",
             flush=True,
         )

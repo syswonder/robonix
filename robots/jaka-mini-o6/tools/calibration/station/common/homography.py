@@ -1,19 +1,19 @@
-# Description: 图像平面 ↔ 机械臂平面之间的纯数学（2D 手眼标定用的单应变换）。
-# （从 agilex common/homography.py 移植；本部署只有 JAKA 一种，RANSAC 判据取像素 5.0
-#   的历史默认值——与旧 CLI 工具的 calibrate_2d_from_correspondences 完全一致。）
+# Description: pure math between image plane and arm plane (homography for 2D hand-eye calibration).
+# (Ported from agilex common/homography.py; this deployment only has JAKA, RANSAC threshold uses the historical
+#   default 5.0 pixels — identical to the legacy CLI tool's calibrate_2d_from_correspondences.)
 import cv2
 import numpy as np
 
 
 def image_to_robot_xy(homography_matrix: np.ndarray, image_point) -> np.ndarray:
-    """把图像像素点映射到机械臂平面的 (x, y)。
+    """Map an image pixel point to arm-plane (x, y).
 
     Args:
-        homography_matrix: 3x3 单应性矩阵（图像平面 → 机械臂平面）。
-        image_point: 像素坐标，形如 (u, v)。
+        homography_matrix: 3x3 homography (image plane → arm plane).
+        image_point: pixel coordinates as (u, v).
 
     Returns:
-        机械臂基座系下的 (x, y)，单位为米。
+        (x, y) in the arm base frame, in metres.
     """
     image_point_homogeneous = np.array([image_point[0], image_point[1], 1.0], dtype=np.float64)
     robot_point_homogeneous = homography_matrix @ image_point_homogeneous
@@ -27,33 +27,33 @@ def calibrate_2d_from_correspondences(
     max_iters: int = 2000,
     confidence: float = 0.995,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """由成对的图像点/机械臂点拟合单应性矩阵（RANSAC）。
+    """Fit a homography (RANSAC) from paired image points / arm points.
 
     Args:
-        image_points: Nx2 像素坐标。
-        robot_points: Nx2 机械臂平面坐标，单位为米，与 image_points 一一对应。
-        ransac_threshold: RANSAC 内点判据；单位随传进来的点走（像素或米）。
-        max_iters: RANSAC 最大迭代次数。
-        confidence: RANSAC 置信度。
+        image_points: Nx2 pixel coordinates.
+        robot_points: Nx2 arm-plane coordinates in metres, paired with image_points.
+        ransac_threshold: RANSAC inlier threshold; unit follows the input points (pixels or metres).
+        max_iters: RANSAC max iterations.
+        confidence: RANSAC confidence.
 
     Returns:
-        (3x3 单应性矩阵 float32, 长度为 N 的内点掩码 bool)。
+        (3x3 homography float32, length-N bool inlier mask).
 
     Raises:
-        ValueError: 点的形状不对，或两边的数量不一致，或不足 4 对点。
-        RuntimeError: OpenCV 求解失败。
+        ValueError: bad point shapes, mismatched counts, or fewer than 4 pairs.
+        RuntimeError: OpenCV failed to solve.
     """
     image_points = np.asarray(image_points, dtype=np.float32)
     robot_points = np.asarray(robot_points, dtype=np.float32)
 
     if image_points.ndim != 2 or image_points.shape[1] != 2:
-        raise ValueError("图片点数据格式错误，应该是Nx2")
+        raise ValueError("invalid image point data format, expected Nx2")
     if robot_points.ndim != 2 or robot_points.shape[1] != 2:
-        raise ValueError("机械臂平面点数据格式错误，应该是Nx2")
+        raise ValueError("invalid arm-plane point data format, expected Nx2")
     if image_points.shape[0] != robot_points.shape[0]:
-        raise ValueError("图片点和机械臂平面点数量不匹配")
+        raise ValueError("image point and arm-plane point counts do not match")
     if image_points.shape[0] < 4:
-        raise ValueError("标定点数量不足，至少需要4个点")
+        raise ValueError("not enough calibration points, at least 4 required")
 
     homography_matrix, inlier_mask = cv2.findHomography(
         image_points,
@@ -64,12 +64,12 @@ def calibrate_2d_from_correspondences(
         confidence=float(confidence),
     )
     if homography_matrix is None or inlier_mask is None:
-        raise RuntimeError("计算单应性矩阵失败")
+        raise RuntimeError("failed to compute the homography")
     return homography_matrix.astype(np.float32), inlier_mask.reshape(-1).astype(bool)
 
 
 def compute_reprojection_errors(homography_matrix: np.ndarray, image_points: np.ndarray, robot_points: np.ndarray) -> np.ndarray:
-    """逐点重投影误差：图像点映射到臂平面后，与实测臂坐标的欧氏距离（米）。"""
+    """Per-point reprojection error: Euclidean distance (metres) between mapped arm point and measured arm point."""
     projected_points = np.array(
         [image_to_robot_xy(homography_matrix, point) for point in image_points],
         dtype=np.float32,
@@ -79,28 +79,28 @@ def compute_reprojection_errors(homography_matrix: np.ndarray, image_points: np.
 
 def format_report(homography_matrix: np.ndarray, image_points: np.ndarray, robot_points: np.ndarray,
                   inlier_mask: np.ndarray) -> str:
-    """把拟合结果写成一段人能读的报告（含可直贴清单的 YAML 块）。"""
+    """Format the fit as a human-readable report (including a ready-to-paste manifest YAML block)."""
     errors = compute_reprojection_errors(homography_matrix, image_points, robot_points)
     inlier_errors = errors[inlier_mask]
     lines = [
-        f"总点数: {len(image_points)}",
-        f"RANSAC内点数: {int(inlier_mask.sum())}",
-        f"全部点平均误差: {float(errors.mean()):.6f} m / 最大 {float(errors.max()):.6f} m",
+        f"Total points: {len(image_points)}",
+        f"RANSAC inliers: {int(inlier_mask.sum())}",
+        f"Mean error over all points: {float(errors.mean()):.6f} m / max {float(errors.max()):.6f} m",
     ]
     if len(inlier_errors) > 0:
-        lines.append(f"内点平均误差: {float(inlier_errors.mean()):.6f} m"
-                     f" / 最大 {float(inlier_errors.max()):.6f} m")
-    lines.append("单应性矩阵:")
+        lines.append(f"Mean inlier error: {float(inlier_errors.mean()):.6f} m"
+                     f" / max {float(inlier_errors.max()):.6f} m")
+    lines.append("Homography matrix:")
     lines.append(str(homography_matrix))
     lines.append("")
-    lines.append("抄进 robonix_manifest.yaml 与 robonix_manifest.local.yaml"
-                 "（skill: name: jaka 下）:")
+    lines.append("Copy into robonix_manifest.yaml and robonix_manifest.local.yaml"
+                 " (under skill: name: jaka):")
     lines.append(format_manifest_yaml(homography_matrix))
     return "\n".join(lines)
 
 
 def format_manifest_yaml(homography_matrix: np.ndarray) -> str:
-    """生成可直贴的 YAML 块（6 空格键 / 8 空格列表项，对齐 skill: jaka 的嵌套）。"""
+    """Generate a ready-to-paste YAML block (6-space key / 8-space list items, matching skill: jaka nesting)."""
     rows = "\n".join(
         "        - [" + ", ".join(repr(float(v)) for v in row) + "]"
         for row in np.asarray(homography_matrix, dtype=np.float64)

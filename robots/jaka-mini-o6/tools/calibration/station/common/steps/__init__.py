@@ -1,1 +1,1 @@
-# Description: 网页标定台的步骤集合（内参 → 手眼 → 验证）。
+# Description: step set of the web calibration station (intrinsics → hand-eye → verify).

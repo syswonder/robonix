@@ -106,7 +106,7 @@ primitive:
       baudrate: 115200
       # Direct USB-RS485 (CH340 adapter plugged into the NX) alternative: swap
       # the transport block above for the two keys below (see
-      # docs/hand-usb-migration.md and setup-native-boot.sh's udev rule):
+      # docs/hand-usb-migration-zh.md and setup-native-boot.sh's udev rule):
       # transport: rs485
       # modbus_port: /dev/serial/by-id/usb-1a86_USB_Serial-if00-port0
 
@@ -247,9 +247,9 @@ skill:
       # User phrasing (incl. Chinese) -> yolo class name; substring match
       # already covers the English names.
       yolo_class_aliases:
-        胡萝卜: carrot
-        土豆: potato
-        西红柿: tomato
+        "\u80e1\u841d\u535c": carrot
+        "\u571f\u8c46": potato
+        "\u897f\u7ea2\u67ff": tomato
       # rz = radians(grasp_yaw_offset_deg - deg(yaw)). -90 = AIIT's tuned
       # JAKA value (jaka_catch_rot_offset_deg) translated to this skill's
       # euler family. If the fingers land 90/180 deg off the long edge,

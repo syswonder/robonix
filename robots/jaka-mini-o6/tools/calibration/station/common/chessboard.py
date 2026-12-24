@@ -1,12 +1,12 @@
-# Description: 棋盘格检测与相机内参求解（从 agilex common/chessboard.py 移植；纯 OpenCV，不碰硬件）。
+# Description: chessboard detection and camera intrinsics solving (ported from agilex common/chessboard.py; pure OpenCV, no hardware).
 #
-# 采集由各自的 app 负责（浏览器点一下存一张），这里只管"算"。
+# Capture is handled by each app (click in the browser to save one image); this module only computes.
 import cv2
 import numpy as np
 
 
 def detect_chessboard_points(color_image: np.ndarray, pattern_size: tuple[int, int]) -> np.ndarray | None:
-    """检测棋盘格内角点并做亚像素细化；没检测到完整棋盘格时返回 None。"""
+    """Detect chessboard inner corners and refine to subpixel; return None when no complete board is found."""
     gray = cv2.cvtColor(color_image, cv2.COLOR_BGR2GRAY)
     found, corners = cv2.findChessboardCorners(gray, pattern_size, None)
     if not found or corners is None:
@@ -21,11 +21,11 @@ def detect_chessboard_points(color_image: np.ndarray, pattern_size: tuple[int, i
 
 
 def make_object_points(pattern_size: tuple[int, int], square_size: float) -> np.ndarray:
-    """棋盘格角点在标定板坐标系下的理论坐标（z=0 的平面点阵）。
+    """Theoretical chessboard corner coordinates in the board frame (a planar point grid at z=0).
 
-    square_size 只影响解出来的棋盘位姿（每张图的 tvec）的尺度：把物点整体放大 s 倍，
-    K/D 一模一样，只是 tvec 也放大 s 倍。所以内参标定填错格子尺寸没关系，
-    真要拿相机量实际距离时才依赖它。
+    square_size only scales the solved board poses (each image's tvec): scaling all object points by s leaves
+    K/D identical and only scales tvec by s. So a wrong square size does not affect intrinsics calibration;
+    it only matters when measuring real distances with the camera.
     """
     cols, rows = pattern_size
     points = []
@@ -37,13 +37,13 @@ def make_object_points(pattern_size: tuple[int, int], square_size: float) -> np.
 
 def calibrate_from_images(image_paths: list[str], pattern_size: tuple[int, int],
                           square_size: float = 1.0) -> tuple[np.ndarray, np.ndarray, float]:
-    """由采集到的图片求解内参。
+    """Solve intrinsics from captured images.
 
     Returns:
-        (内参矩阵 K, 畸变系数 D, 总体重投影误差 RMS（像素）)。
+        (camera matrix K, distortion coefficients D, overall reprojection error RMS in pixels).
 
     Raises:
-        RuntimeError: 有效图片不足 3 张。
+        RuntimeError: fewer than 3 valid images.
     """
     objp = make_object_points(pattern_size, square_size)
     object_points: list[np.ndarray] = []
@@ -53,20 +53,20 @@ def calibrate_from_images(image_paths: list[str], pattern_size: tuple[int, int],
     for image_path in image_paths:
         image = cv2.imread(str(image_path))
         if image is None:
-            print(f"无法读取图片: {image_path}，已跳过")
+            print(f"cannot read image: {image_path}, skipped")
             continue
         corners = detect_chessboard_points(image, pattern_size)
         if corners is None:
-            print(f"图片 {image_path} 未检测到完整棋盘格，已跳过")
+            print(f"no complete chessboard detected in image {image_path}, skipped")
             continue
         object_points.append(objp)
         image_points.append(corners)
         image_size = (image.shape[1], image.shape[0])
 
     if image_size is None or len(object_points) < 3:
-        raise RuntimeError("有效标定图片不足，至少需要3张检测到棋盘格的图片")
+        raise RuntimeError("not enough valid calibration images; need at least 3 images with a detected chessboard")
 
-    # 这批照片量得出焦距吗？量不出就别让焦距乱跑（钉住它），报出来的数才稳定
+    # Do these photos constrain the focal length? If not, pin it so the reported values stay stable
     scan_rms = [r for _, r in _focal_rms_scan(object_points, image_points, image_size)]
     free_focal = max(scan_rms) - min(scan_rms) >= 0.05
     camera_matrix, dist_coeffs, rms = _calibrate_robust(object_points, image_points,
@@ -76,16 +76,18 @@ def calibrate_from_images(image_paths: list[str], pattern_size: tuple[int, int],
 
 def _calibrate_robust(object_points: list, image_points: list, image_size: tuple[int, int],
                       free_focal: bool = True) -> tuple[np.ndarray, np.ndarray, float]:
-    """两段式解内参：先给"正常镜头"的初值解一遍，再以它为初值精修。
+    """Two-stage intrinsics solve: first solve with a "normal lens" initial guess, then refine from it.
 
-    为什么不直接 cv2.calibrateCamera(K=None)：焦距和畸变有一处等价的坑——"焦距超大 + 畸变超大"
-    与"焦距正常 + 畸变小"在同一组照片上的重投影误差几乎一样（实测 0.612 vs 0.623 px，画面只差几个像素），
-    从无初值起步会落进前面那个坑：fx 能离谱到十几倍，误差却很好看。第一段用
-    fx=fy=max(w,h)、主点居中、只放开 k1/k2，把解带回正常那一支；第二段放开全部参数精修，
-    精修要是跑偏（焦距超出合理范围或误差变差）就退回第一段的结果。
+    Why not cv2.calibrateCamera(K=None) directly: focal length and distortion have an equivalence trap —
+    "huge focal + huge distortion" and "normal focal + small distortion" give nearly identical reprojection
+    error on the same photos (measured 0.612 vs 0.623 px, only a few pixels apart on screen). Starting without
+    an initial guess falls into the first trap: fx can be off by 10x while the error still looks good. Stage 1 uses
+    fx=fy=max(w,h), centered principal point, releasing only k1/k2, to bring the solution back to the normal branch;
+    stage 2 releases all parameters to refine; if refinement drifts (focal out of a sane range or error worsens),
+    fall back to start-1's result.
 
-    free_focal=False（照片量不出焦距时）直接跳过第二段的焦距自由度：反正怎么解都一样准，
-    钉住比让它随机漂到一个等价解上更好交代。
+    When free_focal=False (photos cannot constrain focal length), skip stage 2's focal freedom: it is equally
+    accurate either way, and pinning it is easier to justify than letting it drift to an equivalent solution.
     """
     w, h = image_size
     guess = np.array([[max(w, h), 0.0, w / 2.0],
@@ -99,7 +101,7 @@ def _calibrate_robust(object_points: list, image_points: list, image_size: tuple
         rms2, K2, D2, _, _ = cv2.calibrateCamera(object_points, image_points, image_size,
                                                  K1.copy(), D1.copy(),
                                                  flags=cv2.CALIB_USE_INTRINSIC_GUESS)
-        # 只在初值附近有意义的范围内采纳：跑太远说明本来就没约束住，退回钉住焦距的那一版
+        # Accept only within a meaningful range around the initial guess: drifting far means it was never constrained; fall back to the pinned-focal version
         if 0.6 * K1[0][0] <= K2[0][0] <= 1.6 * K1[0][0] and rms2 <= rms1 * 1.05:
             return K2, D2, float(rms2)
     stage2b_flags = (cv2.CALIB_USE_INTRINSIC_GUESS | cv2.CALIB_FIX_FOCAL_LENGTH)
@@ -109,7 +111,7 @@ def _calibrate_robust(object_points: list, image_points: list, image_size: tuple
 
 
 def _collect_corners(image_paths: list[str], pattern_size: tuple[int, int]):
-    """把每张图检测到的角点收成 (物点, 像点, 图像尺寸)。"""
+    """Collect each image's detected corners into (object points, image points, image size)."""
     object_points: list[np.ndarray] = []
     image_points: list[np.ndarray] = []
     size: tuple[int, int] | None = None
@@ -127,10 +129,11 @@ def _collect_corners(image_paths: list[str], pattern_size: tuple[int, int]):
 
 
 def _focal_rms_scan(object_points, image_points, size) -> list[tuple[float, float]]:
-    """把焦距钉在一串固定值上各解一遍，返回 [(fx, RMS)]。
+    """Solve once per fixed focal value and return [(fx, RMS)].
 
-    焦距和畸变会互相顶班：板子在画面里小、姿态又单调时，fx 差十几倍的两组参数在同一批照片上
-    几乎一样准（实测 0.543~0.554 px）。误差不随焦距变，就说明这批照片量不出焦距。
+    Focal length and distortion trade off against each other: when the board is small in frame and poses are
+    monotonous, two parameter sets with 10x different fx are nearly equally accurate on the same photos
+    (measured 0.543~0.554 px). If error does not change with focal length, these photos cannot constrain it.
     """
     w, h = size
     out: list[tuple[float, float]] = []
@@ -144,7 +147,7 @@ def _focal_rms_scan(object_points, image_points, size) -> list[tuple[float, floa
 
 
 def focal_uncertainty_warning(image_paths: list[str], pattern_size: tuple[int, int]) -> str | None:
-    """这批照片量得出焦距吗——用"钉住焦距扫一遍、看误差变不变"来量。"""
+    """Do these photos constrain focal length — measure by pinning focal across a sweep and checking if error changes."""
     object_points, image_points, size = _collect_corners(image_paths, pattern_size)
     if size is None or len(object_points) < 5:
         return None
@@ -154,15 +157,15 @@ def focal_uncertainty_warning(image_paths: list[str], pattern_size: tuple[int, i
     if hi - lo >= 0.05:
         return None
     f_lo, f_hi = scan[0][0], scan[-1][0]
-    return (f"⚠️ 这批照片量不出焦距：把 fx 钉在 {f_lo:.0f}~{f_hi:.0f}（{f_hi / f_lo:.0f} 倍范围）里逐点解，"
-            f"重投影误差只在 {lo:.3f}~{hi:.3f} px 之间变——焦距被畸变顶班了，报出来的值只是众多等价解之一。"
-            "重拍：板子拿近些（占画面 1/4 以上）、每次明显倾斜 ±20~30°、远近也变一变，采 15 张以上再解。")
+    return (f"⚠️ These photos cannot constrain focal length: pinning fx anywhere in {f_lo:.0f}~{f_hi:.0f} ({f_hi / f_lo:.0f}x range) "
+            f"keeps reprojection error within {lo:.3f}~{hi:.3f} px — distortion compensates for focal length, so the reported value is one of many equivalent solutions. "
+            "Reshoot: bring the board closer (cover >1/4 of the frame), tilt noticeably ±20~30° each shot, vary distance, capture 15+ images, then solve.")
 
 
 def compute_per_view_errors(image_paths: list[str], pattern_size: tuple[int, int],
                             camera_matrix: np.ndarray, dist_coeffs: np.ndarray) -> list[float]:
-    """逐张图片的重投影误差（像素），用来看是哪几张拖了后腿。"""
-    objp = make_object_points(pattern_size, 1.0)  # 误差与格子实际尺寸无关
+    """Per-image reprojection error (pixels) to see which images drag the result down."""
+    objp = make_object_points(pattern_size, 1.0)  # error is independent of the real square size
     errors: list[float] = []
     for image_path in image_paths:
         image = cv2.imread(str(image_path))

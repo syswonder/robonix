@@ -1,4 +1,4 @@
-# Description: 负责配置参数的读取，以免要在各个模块中重复编写相同的load代码
+# Description: reads configuration parameters so modules don't duplicate the same load code
 
 import os
 import yaml
@@ -7,11 +7,11 @@ from pathlib import Path
 
 def load_config(config_file: str) -> dict:
     """
-    加载 YAML 配置文件
+    Load the YAML configuration file
     """
     if not os.path.exists(config_file):
         raise FileNotFoundError(
-            f"配置文件未找到: {config_file}。请按 {config_file}.example 创建配置文件{config_file}"
+            f"configuration file not found: {config_file}. Create the configuration file {config_file} from {config_file}.example"
         )
 
     with open(config_file, "r", encoding="utf-8") as f:
@@ -24,8 +24,8 @@ CONFIG = load_config((Path(__file__).parent.parent / "config.yaml").as_posix())
 
 def get_config_value(key: str, default=None, raise_if_missing: bool = True) -> Any:
     """
-    获取配置文件中的值
+    Get a value from the configuration file
     """
     if raise_if_missing and key not in CONFIG:
-        raise KeyError(f"配置项未找到: {key}")
+        raise KeyError(f"configuration key not found: {key}")
     return CONFIG.get(key, default)

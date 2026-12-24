@@ -33,9 +33,9 @@ class Camera:
                 intrinsics_dir, "dist_coeffs.npy"
             )
             if not os.path.exists(camera_matrix_path):
-                raise FileNotFoundError(f"相机内参文件不存在: {camera_matrix_path}")
+                raise FileNotFoundError(f"camera intrinsics file not found: {camera_matrix_path}")
             if not os.path.exists(dist_coeffs_path):
-                raise FileNotFoundError(f"相机畸变参数文件不存在: {dist_coeffs_path}")
+                raise FileNotFoundError(f"camera distortion coefficient file not found: {dist_coeffs_path}")
             self.camera_matrix = np.load(camera_matrix_path)
             self.dist_coeffs = np.load(dist_coeffs_path)
         self.pipeline = None

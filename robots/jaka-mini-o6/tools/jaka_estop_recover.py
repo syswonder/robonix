@@ -1,12 +1,14 @@
-# Description: 急停后的机械臂复位。急停释放（旋钮拔起）后运行本脚本：
-# 清除错误 -> 上电 -> 使能 -> 人工确认后慢速回 Home。
+# Description: Arm recovery after an emergency stop. Run this script after the e-stop is released (knob pulled up):
+# clear errors -> power on -> enable -> after manual confirmation, slowly return Home.
 #
-# 与 AIIT-Roboarm/tools/jaka_estop_recover.py 同源，差异只在取依赖：直连控制器
-# 裸 jkrc（不经 robonix，motion_enabled 门不适用）——复位期间 robonix 应停机。
-# 臂驱动不随工具分发：臂包探测复用 tools/calibration/calib_arm（jkrc SDK 随之经
-# 包内平台加载器就绪），控制器 IP 复用清单 primitive: name: jaka_arm → config: ip
-# （utils.deploy_manifest.read_arm_ip）。
-# 用标定 venv 跑（Python 3.10，jkrc.so 只认 3.10）：
+# Same lineage as AIIT-Roboarm/tools/jaka_estop_recover.py; the only difference is
+# dependency resolution: it talks to the controller with bare jkrc (not through
+# robonix, so the motion_enabled gate does not apply) — robonix should be stopped
+# during recovery. The arm driver is not shipped with this tool: the arm package
+# probe reuses tools/calibration/calib_arm (jkrc SDK becomes available through the
+# in-package platform loader), and the controller IP comes from the manifest
+# primitive: name: jaka_arm → config: ip (utils.deploy_manifest.read_arm_ip).
+# Run with the calibration venv (Python 3.10; jkrc.so only accepts 3.10):
 #   tools/calibration/.venv/bin/python tools/jaka_estop_recover.py
 import os
 import sys
@@ -17,14 +19,16 @@ CALIB_ROOT = os.path.join(
 )
 sys.path.insert(0, CALIB_ROOT)
 
-# 导入 calib_arm 即完成臂包探测、sys.path 注入与包内 jkrc 平台加载器的执行，
-# jkrc 随之就绪；找不到臂包会给出补救指引（jkrc 二进制在臂包里，不随本工具分发）。
+# Importing calib_arm performs the arm package probe, sys.path injection and the
+# in-package jkrc platform loader, so jkrc is ready afterwards; if the arm package
+# is missing it gives remedial guidance (the jkrc binary lives in the arm package
+# and is not shipped with this tool).
 import calib_arm  # noqa: F401
 import jkrc
 from utils.deploy_manifest import read_arm_ip, read_shutdown_home_joints
 
-ABS = 0  # jkrc 绝对运动
-HOME_SPEED_RAD_S = 0.3  # 回零速度，慢速防止急停后姿态异常时扫到物体
+ABS = 0  # jkrc absolute motion
+HOME_SPEED_RAD_S = 0.3  # homing speed; slow so an abnormal post-e-stop pose doesn't sweep into objects
 
 
 def main():
@@ -32,60 +36,60 @@ def main():
     robot = jkrc.RC(arm_ip)
     ret = robot.login()
     if ret[0] != 0:
-        raise ConnectionError(f"JAKA 控制器登录失败 ({arm_ip}): {ret}")
-    print(f"已连接控制器 {arm_ip}")
+        raise ConnectionError(f"JAKA controller login failed ({arm_ip}): {ret}")
+    print(f"Connected to controller {arm_ip}")
 
-    print("清除错误状态...")
+    print("Clearing error state...")
     robot.clear_error()
     time.sleep(1)
 
-    # 急停后通常整体断电；若已上电，重复调用无副作用（仅返回非 0 错误码）
-    print("上电...")
+    # An e-stop usually cuts all power; if already powered, calling it again is harmless (only returns a non-zero status code)
+    print("Powering on...")
     ret = robot.power_on()
     while ret[0] != 0:
-        print(f"power_on 返回码: {ret[0]}（非 0）")
+        print(f"power_on returned code: {ret[0]} (non-zero)")
         ans = input(
-            "请检查急停按钮是否已释放（旋钮顺时针拔起），"
-            "释放后按回车重试；确认急停已释放则输入 s 跳过: "
+            "Make sure the e-stop button is released (pull the knob up clockwise); "
+            "press Enter to retry after releasing it, or enter s to skip if you are sure it is released: "
         )
         if ans.strip().lower() == "s":
             break
         robot.clear_error()
         time.sleep(1)
-        print("重试上电...")
+        print("Retrying power on...")
         ret = robot.power_on()
     time.sleep(1)
 
-    print("使能...")
+    print("Enabling...")
     ret = robot.enable_robot()
     while ret[0] != 0:
-        print(f"enable_robot 返回码: {ret[0]}（非 0）")
+        print(f"enable_robot returned code: {ret[0]} (non-zero)")
         ans = input(
-            "请确认急停已释放、上电已成功，"
-            "处理后按回车重试；确认无问题则输入 s 跳过: "
+            "Make sure the e-stop is released and power-on succeeded; "
+            "press Enter to retry after handling it, or enter s to skip if everything looks fine: "
         )
         if ans.strip().lower() == "s":
             break
         robot.clear_error()
         time.sleep(1)
-        print("重试使能...")
+        print("Retrying enable...")
         ret = robot.enable_robot()
     time.sleep(1)
 
-    home = read_shutdown_home_joints()  # 清单 primitive: jaka_arm → shutdown_home_joints（弧度）
-    input(f"\n确认机械臂回 Home 路径无障碍后按回车（将慢速回零位 {[round(v, 4) for v in home]} rad）...")
+    home = read_shutdown_home_joints()  # manifest primitive: jaka_arm → shutdown_home_joints (radians)
+    input(f"\nAfter confirming the path for the arm to return Home is clear, press Enter (it will home slowly to {[round(v, 4) for v in home]} rad)...")
     ret = robot.joint_move(home, ABS, True, HOME_SPEED_RAD_S)
     if ret[0] != 0:
-        print(f"回 Home 失败，错误码 {ret[0]}，运动状态: {robot.get_motion_status()}")
+        print(f"Failed to return Home, error code {ret[0]}, motion state: {robot.get_motion_status()}")
     else:
-        print("已回到 Home 位。")
+        print("Returned to Home.")
 
-    print("断使能并断电...")
+    print("Disabling and powering off...")
     robot.disable_robot()
     time.sleep(0.5)
     robot.power_off()
     robot.logout()
-    print("复位完成，机械臂已断使能断电。")
+    print("Recovery complete; the arm is disabled and powered off.")
 
 
 if __name__ == "__main__":

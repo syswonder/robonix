@@ -1,19 +1,19 @@
 #!/usr/bin/env python3
-"""JAKA 网页标定台：一个 Flask 服务，把标定流程的每一步挂成一页（宿主上跑，不用 ROS）。
+"""JAKA web calibration station: one Flask service mounting each calibration step as a page (runs on the host, no ROS).
 
-    bash tools/calibration/setup_venv.sh        # 必须 Python 3.10（jkrc.so）
+    bash tools/calibration/setup_venv.sh        # requires Python 3.10 (jkrc.so)
     cd tools/calibration
     .venv/bin/python station/app.py --port 8080
-    # 浏览器打开 http://<本机IP>:8080
+    # open http://<host-ip>:8080 in a browser
 
-页面：
-    /            总览：每一步的产物状态，从这里进各个步骤
-    /intrinsics  相机内参（棋盘格；画面是原始的，不去畸变；也可从清单导入）
-    /handeye     手眼标定（2D 单应；画面已按内参去畸变）
-    /verify      验证：点一个点，让臂尖移过去，肉眼看对不对
+Pages:
+    /            overview: artifact status for each step; enter steps from here
+    /intrinsics  camera intrinsics (chessboard; raw image, no undistortion; can also import from manifest)
+    /handeye     hand-eye calibration (2D homography; image already undistorted with intrinsics)
+    /verify      verify: click a point, move the arm tip there, eyeball whether it lands right
 
-标定期间 **robonix 必须停机**（相机/控制器独占；直连 jkrc），急停在手、工作区清空。
-退出用 Ctrl-C（别 kill：UVC 不释放会"能开但不出帧"）。
+During calibration **robonix must be stopped** (camera/controller exclusive; jkrc direct), e-stop at hand, workspace clear.
+Exit with Ctrl-C (not kill: unreleased UVC leads to "opens but produces no frames").
 """
 import argparse
 import os
@@ -21,7 +21,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent          # tools/calibration/station
-TOOL = ROOT.parent                              # tools/calibration（calib_arm / config.yaml / camera 在这）
+TOOL = ROOT.parent                              # tools/calibration (calib_arm / config.yaml / camera live here)
 sys.path.insert(0, str(ROOT))                   # common/ paths/ steps/ vision/
 sys.path.insert(0, str(TOOL))                   # calib_arm / utils / camera
 
@@ -35,7 +35,7 @@ from steps import STEP_CLASSES  # noqa: E402
 from vision.orb import OrbCamera  # noqa: E402
 
 app = Flask(__name__)
-app.site_name = "JAKA 标定台"
+app.site_name = "JAKA Calibration Station"
 rig = Rig(camera_factory=OrbCamera, arm_factory=JakaArm, paths=paths)
 STEPS = [cls() for cls in STEP_CLASSES]
 
@@ -52,18 +52,18 @@ def home():
     rig_status = rig.status()
     cards = [card_html(step) for step in STEPS]
     head = (
-        f'<h1>JAKA 标定台</h1><div class="desc">三步：内参 → 手眼 → 验证。'
-        f"标定期间 robonix 必须停机（相机/控制器独占），急停在手、工作区清空。"
-        f"标定完把数值抄进两份清单（robonix_manifest.yaml 与 .local.yaml）。"
-        f"手眼那步用的画面一定是去畸变后的，与运行时一致。</div>"
-        f'<div class="status">硬件占用：<b>{rig_status["owner"] or "空闲"}</b>　'
-        f'相机：<b>{"已打开" if rig_status["camera_open"] else "未打开"}</b>　'
-        f'内参：<b>{"已标" if rig_status["has_intrinsics"] else "未标"}</b>'
-        + ('　（已结束本步骤，相机/臂已释放；进任意步骤做动作即重新开始）'
+        f'<h1>JAKA Calibration Station</h1><div class="desc">Steps: intrinsics → hand-eye → measure_z → verify. '
+        f"While calibrating, robonix must be stopped (camera/controller exclusive), e-stop at hand, workspace clear. "
+        f"After calibrating, copy the values into both manifests (robonix_manifest.yaml and .local.yaml). "
+        f"The hand-eye step always uses the undistorted image, matching runtime.</div>"
+        f'<div class="status">Hardware owner: <b>{rig_status["owner"] or "idle"}</b> '
+        f'camera: <b>{"open" if rig_status["camera_open"] else "closed"}</b> '
+        f'intrinsics: <b>{"calibrated" if rig_status["has_intrinsics"] else "not calibrated"}</b>'
+        + (' (step ended, camera/arm released; do any action on a step to restart)'
            if rig_status["released"] else "") +
         '</div>'
     )
-    return page("总览", f'{head}<div class="grid">{"".join(cards)}</div>', STEPS, active="")
+    return page("Overview", f'{head}<div class="grid">{"".join(cards)}</div>', STEPS, active="")
 
 
 @app.get("/api/rig")
@@ -73,11 +73,11 @@ def api_rig():
 
 @app.post("/rig/take")
 def rig_take():
-    """强制接管硬件（页面上那个按钮）：把别的步骤挤掉，自己占上。"""
+    """Force-takeover hardware (the page button): push out another step and take ownership."""
     owner = (request.get_json(silent=True) or {}).get("owner", "")
     step = _step_by_owner(owner)
     if step is None:
-        return jsonify({"ok": False, "error": f"未知步骤: {owner}"}), 400
+        return jsonify({"ok": False, "error": f"unknown step: {owner}"}), 400
     try:
         rig.acquire(owner, force=True)
     except Exception as e:  # noqa: BLE001
@@ -101,20 +101,20 @@ def favicon():
 
 
 def parse_args() -> argparse.Namespace:
-    ap = argparse.ArgumentParser(description="JAKA 网页标定台（Flask 一体服务，宿主上跑）")
-    ap.add_argument("--host", default="0.0.0.0", help="绑定地址；默认全网卡（局域网/手机可开）")
+    ap = argparse.ArgumentParser(description="JAKA web calibration station (single Flask service on the host)")
+    ap.add_argument("--host", default="0.0.0.0", help="bind address; default all interfaces (reachable from LAN/phone)")
     ap.add_argument("--port", type=int, default=8080)
-    ap.add_argument("--debug", action="store_true", help="Flask 调试模式（会重启进程）")
+    ap.add_argument("--debug", action="store_true", help="Flask debug mode (restarts the process)")
     return ap.parse_args()
 
 
 def main():
     args = parse_args()
     print("=" * 56, flush=True)
-    print("JAKA 标定台: http://<本机IP>:%d（本机打开用 http://127.0.0.1:%d）"
+    print("JAKA calibration station: http://<host-ip>:%d (open locally at http://127.0.0.1:%d)"
           % (args.port, args.port), flush=True)
-    print("产物目录: %s" % os.path.relpath(TOOL, os.getcwd()), flush=True)
-    print("提醒: robonix 必须停机（相机/控制器独占）；退出用 Ctrl-C，别 kill。", flush=True)
+    print("Artifacts dir: %s" % os.path.relpath(TOOL, os.getcwd()), flush=True)
+    print("Reminder: robonix must be stopped (camera/controller exclusive); exit with Ctrl-C, not kill.", flush=True)
     print("=" * 56, flush=True)
     app.run(host=args.host, port=args.port, threaded=True, debug=args.debug, use_reloader=False)
 

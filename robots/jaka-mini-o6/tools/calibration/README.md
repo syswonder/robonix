@@ -1,142 +1,106 @@
-# JAKA Mini 2D 手眼标定台（tools/calibration）
+# JAKA Mini 2D hand-eye calibration bench (tools/calibration)
 
-宿主直连硬件的标定工具，两套入口并存：
+A calibration tool that drives the hardware directly from the host. Two entry points coexist:
 
-- **网页标定台**（推荐，`station/`，默认 `:8080`）：内参 → 手眼 → 验证 三页，按钮操作，
-  移植自 `robot-agilex-robonix` 的标定台（公共层 `common/` 原样，臂侧换成 JAKA）。
-- **旧 CLI 工具**（`calibrate_handeye_2d.py`，cv2 窗口镜像到 `:8079`）：保留作回退路径。
+- **Web station** (recommended, `station/`, default `:8080`): intrinsics → hand-eye → measure_z → verify pages, button-driven, ported from the `robot-agilex-robonix` station (the shared layer `common/` is unchanged; the arm side is JAKA).
+- **Legacy CLI tool** (`calibrate_handeye_2d.py`, cv2 window mirrored to `:8079`): kept as the fallback path.
 
-两者共用 `intrinsics-data/` 与 `artifacts/` 的产物文件，互操作。
+Both share the artifact files under `intrinsics-data/` and `artifacts/` and interoperate.
 
-宿主直连硬件的标定小工具：**点画面 → 按住末端 free 键把夹爪尖拖到该点 → 空格记录**，
-采够点后 RANSAC 拟合"像素 → 臂基座平面"的单应矩阵，即 `jaka_pick` 消费的
-`homography_matrix`。无头机器上画面走浏览器（Flask MJPEG，`:8079`）。
+Host-direct calibration tool: **click on the image → hold the end-effector free button and drag the gripper tip to that point → press Space to record**. Once enough points are collected, RANSAC fits a homography from "pixels → arm base plane", which is the `homography_matrix` consumed by `jaka_pick`. On headless machines the image is served to a browser (Flask MJPEG, `:8079`).
 
-- **臂**：直连控制器（IP 取自清单 `jaka_arm` → `config.ip`，jkrc）；驱动不随工具
-  分发，复用臂包 `primitive-jaka-mini_with_tg9801_gripper-arm_gripper-rbnx` 的 `JakaDriver`。
-- **相机**：宿主 `pyorbbecsdk` 直连 Gemini 336L，**钉死 1280×720**（与运行时相机原语
-  同口径；退默认档会大声警告——那意味着标定作废）。
-- **内参**：`intrinsics-data/` 不入库（值与清单 `camera_matrix`/`dist_coeffs` 相同）；
-  首次克隆或换相机后，按清单数值存成 `intrinsics-data/{camera_matrix,dist_coeffs}.npy`
-  （numpy 数组，形状 3×3 / `(8,)`）即可。本工具**不标内参**。
+- **Arm**: connects directly to the controller (IP from the manifest `jaka_arm` → `config.ip`, jkrc); the driver is not shipped with this tool and reuses the `JakaDriver` from the arm package `primitive-jaka-mini_with_linker_hand_o6-arm_hand-rbnx`.
+- **Camera**: host `pyorbbecsdk` connects directly to the Gemini 336L, **pinned at 1280×720** (the same pixel convention as the runtime camera primitive; falling back to the default profile prints a loud warning — that means the calibration is invalid).
+- **Intrinsics**: `intrinsics-data/` is not checked in (the values match `camera_matrix`/`dist_coeffs` in the manifest); after the first clone or a camera swap, save the manifest values as `intrinsics-data/{camera_matrix,dist_coeffs}.npy` (numpy arrays with shapes 3×3 / `(8,)`). This tool **does not calibrate intrinsics**.
 
-## 网页标定台（station/）
+## Web station (station/)
 
 ```bash
-bash tools/calibration/setup_venv.sh      # 已有 .venv 则复用（flask/scipy 等已含）
+bash tools/calibration/setup_venv.sh      # reuses an existing .venv (flask/scipy etc. already included)
 cd tools/calibration
 .venv/bin/python station/app.py --port 8080
-# 浏览器打开 http://<本机IP>:8080
+# open http://<host-ip>:8080 in a browser
 ```
 
-同样要求 robonix 停机、急停在手、工作区清空；退出用 Ctrl-C（别 kill）。
-前置：Orbbec 相机需要 udev 规则，否则相机打不开（表现与 `rbnx boot` 的相机超时同源）：
+It also requires robonix to be stopped, the e-stop at hand, and the workspace clear; exit with Ctrl-C (not kill). Prerequisite: the Orbbec camera needs the udev rule, otherwise the camera fails to open (same symptom as the `rbnx boot` camera timeout):
 
 ```bash
 sudo bash rbnx-boot/cache/primitive-orbbec-camera-rbnx/src/OrbbecSDK_ROS2/orbbec_camera/scripts/install_udev_rules.sh
 ```
 
-三个页面：
+The pages:
 
-| 页面 | 干什么 | 产物 |
-|---|---|---|
-| 内参 | 棋盘格采图 → 解算 K/D → 「写入清单」写回 `camera_matrix` / `dist_coeffs`；或「从清单导入内参」沿用清单现值 | `intrinsics-data/{camera_matrix,dist_coeffs}.npy` + 两份清单 |
-| 手眼 | 点画面 → 按 free 键拖夹爪尖对准 → 记录 → 松开 → 回起始位姿；≥4 点后拟合 | `artifacts/2d_homography.npy` 等 + 报告 |
-| 测高 | 六指 0.2 手型下指尖碰桌面的 z；另可手填抓取/悬停 z → 写入清单 | `artifacts/heights.json` |
-| 验证 | 点一个点 → 臂尖移过去，肉眼看落点 | 无 |
+| page       | what it does                                                                                                                                                       | artifacts                                                          |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------ |
+| intrinsics | capture chessboard images → solve K/D → "write to manifest" writes `camera_matrix` / `dist_coeffs`; or "import intrinsics from manifest" keeps the manifest values | `intrinsics-data/{camera_matrix,dist_coeffs}.npy` + both manifests |
+| hand-eye   | click image → hold free button and align the gripper tip → record → release → back to start pose; fit after ≥4 points                                              | `artifacts/2d_homography.npy` etc. + report                        |
+| measure_z  | fingertip-touches-table z with the six-finger 0.2 hand pose; also lets you enter grasp/hover z → write to manifest                                                 | `artifacts/heights.json`                                           |
+| verify     | click a point → the arm tip moves there; eyeball the landing                                                                                                       | none                                                               |
 
-测高页的取值规则：
+Height rules on the measure_z page:
 
-- **桌面 z**：指尖刚好触桌面时的 TCP z（六指 0.2 手型），写 `desktop_height`（place 用）。
-- **抓取 z / 悬停 z**：抓取时手是张开的，指尖位置与 0.2 手型不同，所以页面上
-  单独给两个输入框，可点「填入清单现值」后改，随同一次「写入清单」写进
-  `grasp_pose[2]` / `hover_pose[2]`。
+- **desktop z**: TCP z when the fingertip just touches the table (six-finger 0.2 hand pose), written to `desktop_height` (used by place).
+- **grasp z / hover z**: the hand is open when grasping, so the fingertip position differs from the 0.2 hand pose; the page therefore has two separate inputs, prefilled via "fill manifest values" and written by the same "write to manifest" click into `grasp_pose[2]` / `hover_pose[2]`.
 
-写入是**行级替换**：只改这三个 z 数值，清单里的注释、x/y/rpy 都原样保留。
+Writes are **line-level replacements**: only these three z values change; manifest comments and x/y/rpy are kept verbatim.
 
-内参页的「写入清单（K / D）」同理：把 `intrinsics-data/` 里的 K/D 行级写回两份清单的
-`skill: name: jaka` 段（K 保持多行、D 保持原写法，注释不动）；解算结果被判为不可信
-（焦距与画面宽度明显不符）时拒绝写入。
+The intrinsics page's "write to manifest (K / D)" works the same way: it writes the K/D from `intrinsics-data/` back into both manifests' `skill: name: jaka` section at line level (K stays multiline, D keeps its original style, comments untouched); it refuses to write when the solved result is deemed implausible (focal length clearly inconsistent with image width).
 
-要点：
+Key points:
 
-- 「一键」指网页按钮（记录 / 拟合 / 移过去 / 解算），**采集仍是人工拖拽示教**——
-  agilex 参考实现也没有自动采点。
-- 手眼页被内参 guard：没有内参不能开始（画面必须先去畸变，与运行时一致）。
-  清单里已有 AIIT 内参时，直接在内参页点「从清单导入内参」。
-- 起始位姿 = `CalibArm.prepare_for_manual_teach()`（xyz 读清单 `skill.jaka.config.hover_pose`，
-  夹爪朝下），与旧工具一致；自动回位失败时用 free 按钮手拖回观察位即可。
-- 每页底部有「结束本步骤（释放相机/臂）」：标定台占着相机时，`rbnx boot` 的相机
-  原语会在 30 s sentinel 超时后整栈失败。**注意这会断开控制器并把臂回零**（与旧工具
-  ESC 退出同一条收尾路径），确认臂周围无人再点。
-- 手眼拟合与内参仍需手动确认后才进清单：手眼页给出**可直贴的 YAML 块**，仍需手工抄进
-  `robonix_manifest.yaml` 与 `robonix_manifest.local.yaml`（手眼不改清单）；内参点
-  「写入清单（K / D）」即可。
-- 端口：网页标定台 `8080`，旧 CLI 的 cv2 镜像 `8079`，两者可同时开（但硬件仍是独占）。
+- "One click" means the web button (record / fit / move there / solve); **acquisition is still manual drag teaching** — the agilex reference implementation has no automatic point collection either.
+- The hand-eye page is guarded by intrinsics: it cannot start without intrinsics (the image must be undistorted first, matching runtime). When the manifest already has AIIT intrinsics, click "import intrinsics from manifest" on the intrinsics page.
+- Start pose = `CalibArm.prepare_for_manual_teach()` (xyz from manifest `skill.jaka.config.hover_pose`, gripper down), matching the legacy tool; if automatic return fails, drag the arm back to the observation pose with the free button.
+- Every page has "end this step (release camera/arm)" at the bottom: while the station holds the camera, `rbnx boot`'s camera primitive fails the whole stack after the 30 s sentinel timeout. **Note this disconnects the controller and homes the arm** (the same teardown path as exiting the legacy tool with ESC); confirm nobody is near the arm before clicking.
+- Hand-eye fit and intrinsics still require manual confirmation before entering the manifest: the hand-eye page gives a **ready-to-paste YAML block** that still has to be hand-copied into `robonix_manifest.yaml` and `robonix_manifest.local.yaml` (hand-eye does not edit the manifest); intrinsics can be applied with "write to manifest (K / D)".
+- Ports: web station `8080`, legacy CLI cv2 mirror `8079`; both may run at once (but hardware is still exclusive).
 
-页面里的硬件独占由 `Rig` 管理：同一时刻只有一个步骤能用相机/臂，别的步骤会显示
-「谁占着」，可强制接管。
+Hardware exclusivity inside the pages is managed by `Rig`: only one step can use the camera/arm at a time; other steps show who holds it, and you can force takeover.
 
-
-标定期间 **robonix 必须停机**（相机/控制器独占；直连 jkrc，`motion_enabled` 门不适用），
-急停在手、工作区清空。
+During calibration **robonix must be stopped** (camera/controller used exclusively; jkrc is used directly, so the `motion_enabled` gate does not apply), with the e-stop at hand and the workspace clear.
 
 ```bash
-bash tools/calibration/setup_venv.sh    # 必须 Python 3.10：jkrc.so 是 3.10 扩展
+bash tools/calibration/setup_venv.sh    # requires Python 3.10: jkrc.so is a 3.10 extension
 cd tools/calibration
-.venv/bin/python calibrate_handeye_2d.py                # 默认 = 标定
-.venv/bin/python calibrate_handeye_2d.py --mode test    # 仅验证
-.venv/bin/python calibrate_handeye_2d.py --mode calibrate_board   # 棋盘格
-# 浏览器打开 http://<本机IP>:8079
+.venv/bin/python calibrate_handeye_2d.py                # default = calibrate
+.venv/bin/python calibrate_handeye_2d.py --mode test    # verify only
+.venv/bin/python calibrate_handeye_2d.py --mode calibrate_board   # chessboard
+# open http://<host-ip>:8079 in a browser
 ```
 
-## 三个模式
+## Three modes
 
-| 模式 | 干什么 | 产物（`artifacts/`） |
-|---|---|---|
-| `calibrate`（默认） | 点画面 → 拖臂对点 → 空格记录（≥4 点，建议 ≥6、散布开）→ ESC 拟合 → 打误差 + 自动验证 | `2d_image_points.npy`、`2d_end_poses.npy`、`2d_homography.npy` |
-| `calibrate_board` | 棋盘格回车锁定，按提示示教 9 个角点；`--capture-count` 多轮拼接（`--pattern-cols/rows` 填**内角点数**） | 上述 + `2d_robot_points.npy` 等 3 个 |
-| `test` | 载入现有矩阵，点图 → 臂移到映射点（z = `default_desktop_height`） | 无 |
+| Mode                  | What it does                                                                                                                                                                        | Artifacts (`artifacts/`)                                       |
+| --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------- |
+| `calibrate` (default) | click on the image → drag the arm to the point → press Space to record (≥4 points; ≥6 spread out recommended) → ESC to fit → print errors + automatic verification                  | `2d_image_points.npy`, `2d_end_poses.npy`, `2d_homography.npy` |
+| `calibrate_board`     | lock the chessboard with Enter, then teach the 9 corner points as prompted; `--capture-count` stitches multiple rounds (`--pattern-cols/rows` take the **number of inner corners**) | the above + 3 more files including `2d_robot_points.npy`       |
+| `test`                | load the existing matrix, click on the image → the arm moves to the mapped point (z = `default_desktop_height`)                                                                     | none                                                           |
 
-画面是**去畸变后**的；拖臂时夹爪保持垂直桌面（倾斜是主要误差源）。
+The image is **already undistorted**; keep the gripper vertical to the table while dragging the arm (tilt is the main source of error).
 
-## 产物怎么进部署清单
+## How artifacts get into the deployment manifest
 
-工具打印**可直贴的 YAML 行**，手工抄进 `skill: name: jaka` 的 `homography_matrix`——
-**`robonix_manifest.yaml` 和 `robonix_manifest.local.yaml` 两个都要改**；误差打印留档即可。
-`camera_matrix` / `dist_coeffs` 与 `desktop_height`（手工测量，必须等于
-config 的 `default_desktop_height`）本 CLI **不产出**；数值以清单为准，
-网页标定台可点「从清单导入内参」生成 `.npy`（`intrinsics-data/` 不入库）。
+The tool prints **ready-to-paste YAML lines** to hand-copy into `homography_matrix` under `skill: name: jaka` — **both `robonix_manifest.yaml` and `robonix_manifest.local.yaml` must be updated**; error output is for the record only. `camera_matrix` / `dist_coeffs` and `desktop_height` (measured by hand, must equal config's `default_desktop_height`) are **not produced** by this CLI; the manifest values are authoritative, and the web station's "import intrinsics from manifest" generates the `.npy` files (`intrinsics-data/` is not checked in).
 
-## 臂包依赖
+## Arm package dependencies
 
-需要含 `jaka_arm/driver.py` 的包根，按序探测：config `jaka_arm_package_path` →
-`../primitive-jaka-mini_with_linker_hand_o6-arm_hand-rbnx`（部署根同级）→
-`../primitive-jaka-mini_with_tg9801_gripper-arm_gripper-rbnx`（旧臂包）→
-`rbnx-boot/cache/*/` → 部署根同级其它目录；
-找不到会列出尝试过的路径（先跑 `bash build.sh` 或 `rbnx boot` 把包拉进 cache）。
+Need a package root containing `jaka_arm/driver.py`, probed in order: config `jaka_arm_package_path` → `../primitive-jaka-mini_with_linker_hand_o6-arm_hand-rbnx` (sibling of the deploy root) → `../primitive-jaka-mini_with_tg9801_gripper-arm_gripper-rbnx` (legacy arm package) → `rbnx-boot/cache/*/` → other sibling directories of the deploy root; when nothing is found the attempted paths are listed (run `bash build.sh` or `rbnx boot` first to bring the packages into the cache).
 
-## 行为说明（有意为之）
+## Behaviour notes (intentional)
 
-启动**不回零**：连接后第一个动作是 prepare 位姿 `[0.2, 0, 0.25]`，别当故障处理。
+Startup **does not home**: the first action after connecting is the prepare pose `[0.2, 0, 0.25]`; do not treat it as a fault.
 
-**保真保留，勿"顺手清理"**：死代码 `make_board_index_points` / `test_homography`；
-board 模式 ESC 抛未捕获 KeyboardInterrupt（清扫靠 `finally`，traceback 属预期）；
-`2d_reference_robot_points.npy` 重复写（历史行为）。
+**Kept on purpose, do not "tidy up"**: the dead code `make_board_index_points` / `test_homography`; in board mode ESC raises an uncaught KeyboardInterrupt (cleanup goes through `finally`, so the traceback is expected); `2d_reference_robot_points.npy` is written redundantly (legacy behaviour).
 
-## 现场注意
+## Field notes
 
-- 采点手拖**必须按住末端 free 按钮**；软件拖拽模式会超时自锁，不用。
-- **别用 kill 结束工具**（UVC 不释放 → "能开但不出帧"）；用 ESC 退出，噎住了拔插 USB。
-- 夹爪读一次约 1.3s（RS485 半双工），移动偏慢属正常；Orbbec SDK 在 cwd 写 `Log/`（已 ignore）。
-- 别用仓库根 `.venv`（numpy 1.23/grpcio）或 pyenv 3.11 跑工具——jkrc.so 只认 3.10。
+- During manual point collection you **must hold down the end-effector free button**; software drag mode times out and locks itself, so it is not used.
+- **Do not stop the tool with kill** (UVC is not released → "opens but produces no frames"); exit with ESC, and unplug/replug USB if it hangs.
+- A gripper read takes about 1.3 s (RS485 half-duplex), so slow motion is normal; the Orbbec SDK writes `Log/` into the cwd (git-ignored).
+- Do not run the tool with the repo-root `.venv` (numpy 1.23/grpcio) or pyenv 3.11 — jkrc.so only accepts 3.10.
 
-## 实机情况
+## Real-hardware status
 
-2026-09-23 的 10 点数据（即当前清单现值）于本臂实机采得；重投影 1.1–6.9mm、
-均值 4.5mm。2026-10-13 本工具预检通过：相机 1280×720@30；CalibArm 全链路
-（connect / prepare 毫米级到位 / 回零 / 断电）；`--mode test` 点击 (629, 219) →
-`(0.1858, 0.3229, 0.125)`，落点目检准确。未现场重标（清单未变）；`--mode
-calibrate` 的采集环待下次现场重标时验证并补记录。
+The 10-point dataset from 2026-09-23 (the current manifest values) was collected on this arm; reprojection error 1.1–6.9 mm, mean 4.5 mm. On 2026-10-13 this tool passed preflight: camera 1280×720@30; the full CalibArm chain (connect / prepare millimetre-accurate / home / power off); `--mode test` clicking (629, 219) → `(0.1858, 0.3229, 0.125)` landed accurately on visual inspection. Not recalibrated on site (the manifest is unchanged); the acquisition loop of `--mode calibrate` is to be verified and recorded at the next on-site recalibration.
 
-第三方代码归属见 `NOTICE`。
+Third-party code attribution is in `NOTICE`.

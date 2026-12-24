@@ -1,4 +1,4 @@
-# Description: 网页标定台的公共层（从 robot-agilex-robonix 移植，只服务于本部署）。
+# Description: shared layer of the web calibration station (ported from robot-agilex-robonix, this deployment only).
 #
-# 与旧 CLI 工具（calibrate_handeye_2d.py）并存：旧工具走 cv2 窗口镜像（:8079），
-# 这里是一套独立的 Flask 页面（默认 :8080），按钮化内参/手眼/验证三步。
+# Coexists with the legacy CLI tool (calibrate_handeye_2d.py): the legacy tool uses the cv2 window mirror (:8079),
+# while this is a separate Flask site (default :8080) with button-driven intrinsics/hand-eye/verify steps.

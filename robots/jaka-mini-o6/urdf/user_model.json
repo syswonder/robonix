@@ -91,7 +91,7 @@
         "shapes": [
           {
             "id": "2d84cad7-24db-4811-b979-698a7aae3461",
-            "name": "圆柱体 1",
+            "name": "cylinder 1",
             "enabled": true,
             "geometry": {
               "type": "cylinder",
@@ -113,7 +113,7 @@
           },
           {
             "id": "12cfd1b9-e68e-4735-bdc8-3103f0c60d02",
-            "name": "圆柱体 2",
+            "name": "cylinder 2",
             "enabled": true,
             "geometry": {
               "type": "cylinder",

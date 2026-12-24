@@ -12,44 +12,44 @@ The TG-9801 gripper variant of this deployment lives at `robots/jaka-mini-tg9801
 
 ## Hardware & platform
 
-| item | value |
-|---|---|
-| arm | JAKA Mini, controller at `10.5.5.100` (config `jaka_arm.ip`) |
+| item         | value                                                                                                                           |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------------- |
+| arm          | JAKA Mini, controller at `10.5.5.100` (config `jaka_arm.ip`)                                                                    |
 | end effector | LinkerHand O6 six-axis dexterous hand, RS485 Modbus RTU via the controller end channel (slave `0x27` right; config `o6_hand.*`) |
-| camera | Orbbec Gemini 336L (USB `2bc5:0807`), overhead/fixed — RGBD, 1280×720 |
-| audio | USB UGREEN CM564 (ALSA card `Audio`), 16 kHz over `plughw` in both directions |
-| platform | Jetson Orin, JetPack 6 (aarch64), ROS 2 Humble + `rmw_zenoh_cpp`, docker-free |
-| base | fixed (no mobile base, no navigation) |
+| camera       | Orbbec Gemini 336L (USB `2bc5:0807`), overhead/fixed — RGBD, 1280×720                                                           |
+| audio        | USB UGREEN CM564 (ALSA card `Audio`), 16 kHz over `plughw` in both directions                                                   |
+| platform     | Jetson Orin, JetPack 6 (aarch64), ROS 2 Humble + `rmw_zenoh_cpp`, docker-free                                                   |
+| base         | fixed (no mobile base, no navigation)                                                                                           |
 
 ## Packages
 
 `jaka_arm`, `o6_hand`, `robot_description`, `orbbec_camera`, `audio_driver`, `audio_client_bridge`, and `speech` resolve from the main-repo source tree via `path: ${ROBONIX_SOURCE_PATH}/...`; the `jaka` skill is the only package fetched via `url:` + `branch:` into `rbnx-boot/cache/` at boot.
 
-| component | package | role |
-|---|---|---|
-| `jaka_arm` | `primitives/arm/jaka_mini` (main repo) | Arm primitive and the single jkrc session owner: `robonix/primitive/arm/*` plus the internal `robonix/primitive/jaka/rs485` transport |
-| `o6_hand` | `primitives/hand/linker_o6` (main repo) | LinkerHand O6 hand primitive: `hand/{info,move_joint,set_joint_speed_limits,set_joint_torque_limits,get_state,state_joint}`, using the arm's RS485 transport by default (`transport: jaka_rs485`) |
-| `robot_description` | `primitives/description/robot_description` (main repo, `package_manifest.native.yaml`) | Native `robot_state_publisher`; whole-body URDF from Soma |
-| `orbbec_camera` | `primitives/camera/orbbec` (main repo) | Camera primitive: `camera/{rgb,depth,camera_info}` (Gemini 336L via `gemini_330_series.launch.py`) |
-| `audio_driver` | `primitives/audio/alsa` (main repo) | Robot-side USB sound card — mic and headphone jack, 16 kHz both ways |
-| `audio_client_bridge` | `primitives/audio/client_bridge` (main repo) | Operator PC mic/speaker over `ws://<robot>:60002` (`transport: reverse`); the current TTS sink |
-| `speech` | `services/speech` (main repo) | ASR + TTS + wake word, `speech_backend: tencent`, `default_speaker_provider_id: audio_client_bridge` |
-| `jaka` | [syswonder/skill-jaka-grasp-rbnx](https://github.com/syswonder/skill-jaka-grasp-rbnx) | Grab/release/home/place/pick + `jaka_fixed_grasp`; unchanged by the hand swap |
+| component             | package                                                                                | role                                                                                                                                                                                              |
+| --------------------- | -------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `jaka_arm`            | `primitives/arm/jaka_mini` (main repo)                                                 | Arm primitive and the single jkrc session owner: `robonix/primitive/arm/*` plus the internal `robonix/primitive/jaka/rs485` transport                                                             |
+| `o6_hand`             | `primitives/hand/linker_o6` (main repo)                                                | LinkerHand O6 hand primitive: `hand/{info,move_joint,set_joint_speed_limits,set_joint_torque_limits,get_state,state_joint}`, using the arm's RS485 transport by default (`transport: jaka_rs485`) |
+| `robot_description`   | `primitives/description/robot_description` (main repo, `package_manifest.native.yaml`) | Native `robot_state_publisher`; whole-body URDF from Soma                                                                                                                                         |
+| `orbbec_camera`       | `primitives/camera/orbbec` (main repo)                                                 | Camera primitive: `camera/{rgb,depth,camera_info}` (Gemini 336L via `gemini_330_series.launch.py`)                                                                                                |
+| `audio_driver`        | `primitives/audio/alsa` (main repo)                                                    | Robot-side USB sound card — mic and headphone jack, 16 kHz both ways                                                                                                                              |
+| `audio_client_bridge` | `primitives/audio/client_bridge` (main repo)                                           | Operator PC mic/speaker over `ws://<robot>:60002` (`transport: reverse`); the current TTS sink                                                                                                    |
+| `speech`              | `services/speech` (main repo)                                                          | ASR + TTS + wake word, `speech_backend: tencent`, `default_speaker_provider_id: audio_client_bridge`                                                                                              |
+| `jaka`                | [syswonder/skill-jaka-grasp-rbnx](https://github.com/syswonder/skill-jaka-grasp-rbnx)  | Grab/release/home/place/pick + `jaka_fixed_grasp`; unchanged by the hand swap                                                                                                                     |
 
-> **Hand link.** `o6_hand` defaults to `transport: jaka_rs485` (controller end RS485L, `rs485_chn: 1`, `baudrate: 115200`), riding `jaka_arm`'s session. A direct USB-RS485/CH340 alternative (`transport: rs485`, `modbus_port: /dev/serial/by-id/usb-1a86_USB_Serial-if00-port0`) is documented in `docs/hand-usb-migration.md` and commented in the manifest; it needs the `ch341` kernel module (`tools/ch340-driver/`) and the udev rule from `setup-native-boot.sh`.
+> **Hand link.** `o6_hand` defaults to `transport: jaka_rs485` (controller end RS485L, `rs485_chn: 1`, `baudrate: 115200`), riding `jaka_arm`'s session. A direct USB-RS485/CH340 alternative (`transport: rs485`, `modbus_port: /dev/serial/by-id/usb-1a86_USB_Serial-if00-port0`) is documented in `docs/hand-usb-migration-zh.md` and commented in the manifest; it needs the `ch341` kernel module (`tools/ch340-driver/`) and the udev rule from `setup-native-boot.sh`.
 
 ## Hand interface
 
 `o6_hand` serves the global hand contracts:
 
-| capability | transport | what |
-|---|---|---|
-| `hand/info` | gRPC | six control axes with finger/type/description |
-| `hand/move_joint` | gRPC | position by axis name, normalized `[0,1]` (1 = flexed) |
-| `hand/set_joint_speed_limits` | gRPC | per-axis speed ceilings |
-| `hand/set_joint_torque_limits` | gRPC | per-axis torque ceilings |
-| `hand/get_state` | gRPC | fresh measured round: positions, moving, faults, timestamp |
-| `hand/state_joint` | ROS 2 | `/hand/state_joint`, normalized positions |
+| capability                     | transport | what                                                       |
+| ------------------------------ | --------- | ---------------------------------------------------------- |
+| `hand/info`                    | gRPC      | six control axes with finger/type/description              |
+| `hand/move_joint`              | gRPC      | position by axis name, normalized `[0,1]` (1 = flexed)     |
+| `hand/set_joint_speed_limits`  | gRPC      | per-axis speed ceilings                                    |
+| `hand/set_joint_torque_limits` | gRPC      | per-axis torque ceilings                                   |
+| `hand/get_state`               | gRPC      | fresh measured round: positions, moving, faults, timestamp |
+| `hand/state_joint`             | ROS 2     | `/hand/state_joint`, normalized positions                  |
 
 The six axes are `thumb_cmc_pitch`, `thumb_cmc_yaw`, `index_mcp_pitch`, `middle_mcp_pitch`, `ring_mcp_pitch`, `pinky_mcp_pitch` — the same names the URDF uses, so the hand joints match by name. The distal joints are mechanically coupled and are not separate axes. Positions are normalized (0 = extended, 1 = fully flexed; thumb opposition 0 = neutral, 1 = full); limits are 0 = minimum, 1 = maximum. On the JAKA controller link a six-axis acquisition takes ~1–2.3 s, so the state stream is slower than the arm's 50 Hz; a lost answer reads as closed, so judge a grasp after a settled reading.
 
@@ -89,7 +89,7 @@ cd tools/calibration && .venv/bin/python calibrate_handeye_2d.py            # de
 cd tools/calibration && .venv/bin/python calibrate_handeye_2d.py --mode test
 ```
 
-The tool prints the fitted matrix as ready-to-paste YAML rows; hand-copy it into `homography_matrix` in `robonix_manifest.yaml`. `desktop_height` is *not* produced by the tool; it must stay 0.14 m (and in sync with `tools/calibration/config.yaml`'s `default_desktop_height`). The matrix is only valid at 1280×720 on undistorted frames. Full flow and gotchas: `tools/calibration/README.md` (Chinese).
+The tool prints the fitted matrix as ready-to-paste YAML rows; hand-copy it into `homography_matrix` in `robonix_manifest.yaml`. `desktop_height` is *not* produced by the tool; it must stay 0.14 m (and in sync with `tools/calibration/config.yaml`'s `default_desktop_height`). The matrix is only valid at 1280×720 on undistorted frames. Full flow and gotchas: `tools/calibration/README.md`.
 
 ## Estop recovery
 
@@ -144,6 +144,7 @@ To publish or update the asset:
 ## Prerequisites
 
 - Robonix tooling: `make install` from this main-repo checkout, then `rbnx setup <main repo dir>`; `build.sh` / `start.sh` default `ROBONIX_SOURCE_PATH` to the repo root for the in-tree primitives and `speech` service.
+
 - One-time host setup (installs ROS 2 runtime deps and the systemd-owned Zenoh router):
 
   ```bash
@@ -151,9 +152,13 @@ To publish or update the asset:
   ```
 
   The ROS 2 runtime also needs `ros-humble-rclpy` and `ros-humble-rmw-zenoh-cpp`; install them if missing.
+
 - Camera C++ build deps (native Orbbec driver) — once per machine, needs sudo: run the Orbbec camera primitive's `scripts/install_deps.sh` (see that package's README).
+
 - Secrets in `robots/jaka-mini-o6/.vlmkey` (copy `.vlmkey.example`): `VLM_BASE_URL` / `VLM_API_KEY` / `VLM_MODEL` for Pilot and the pick skill; optional Tencent speech keys.
+
 - Meshes: `bash robots/jaka-mini-o6/scripts/fetch_meshes.sh` once `config/assets.yaml` is filled in (needed by `robot_state_publisher`/RViz).
+
 - First-time build: `bash robots/jaka-mini-o6/build.sh`.
 
 ## Build
@@ -190,17 +195,17 @@ The pre-boot freshness check only *reports*; it never pulls. When it marks a pac
 
 ## Acceptance record
 
-| stage | command | expected |
-|---|---|---|
-| static | `bash robots/jaka-mini-o6/build.sh` | all packages built; codegen uses the deploy venv interpreter |
-| unit | `cd primitives/arm/jaka_mini && .venv/bin/python -m unittest discover -s jaka_arm/tests -t .` and `cd primitives/hand/linker_o6 && .venv/bin/python -m unittest discover -s tests -t .` | tests pass |
-| read-only body | `motion_enabled: false`, `bash robots/jaka-mini-o6/start.sh` | `joint_states` has 6 arm joints; `hand/info` answers 6 axes; `hand/get_state`/`state_joint` stream; no second jkrc client |
-| hand move | enable motion, `hand/move_joint` | named-axis moves execute; out-of-range/unknown/empty/dup rejected with a reason |
-| arm + hand health | move a finger, watch `joint_states`/vitals | arm feedback keeps streaming; body state NORMAL |
-| single joint | small joint delta on `joint_command` | joints follow, limits hold, estop works |
-| camera | `bash robots/jaka-mini-o6/start.sh`, `rbnx caps -v` | `orbbec_camera` ACTIVE; `camera/rgb` streams 1280×720 |
-| pick (dry) | set VLM + homography, `jaka_pick {object}` before enabling motion | detect + geometry resolve; motion times out with the `motion_enabled` hint |
-| pick (live) | motion enabled, calibrated | arm descends on the detected object, hand closes, lifts |
-| shutdown | Ctrl-C | hand opens first, then arm returns to `shutdown_home_joints` (all-zeros), motion stops, arm powered off, logs clean |
+| stage             | command                                                                                                                                                                                 | expected                                                                                                                  |
+| ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| static            | `bash robots/jaka-mini-o6/build.sh`                                                                                                                                                     | all packages built; codegen uses the deploy venv interpreter                                                              |
+| unit              | `cd primitives/arm/jaka_mini && .venv/bin/python -m unittest discover -s jaka_arm/tests -t .` and `cd primitives/hand/linker_o6 && .venv/bin/python -m unittest discover -s tests -t .` | tests pass                                                                                                                |
+| read-only body    | `motion_enabled: false`, `bash robots/jaka-mini-o6/start.sh`                                                                                                                            | `joint_states` has 6 arm joints; `hand/info` answers 6 axes; `hand/get_state`/`state_joint` stream; no second jkrc client |
+| hand move         | enable motion, `hand/move_joint`                                                                                                                                                        | named-axis moves execute; out-of-range/unknown/empty/dup rejected with a reason                                           |
+| arm + hand health | move a finger, watch `joint_states`/vitals                                                                                                                                              | arm feedback keeps streaming; body state NORMAL                                                                           |
+| single joint      | small joint delta on `joint_command`                                                                                                                                                    | joints follow, limits hold, estop works                                                                                   |
+| camera            | `bash robots/jaka-mini-o6/start.sh`, `rbnx caps -v`                                                                                                                                     | `orbbec_camera` ACTIVE; `camera/rgb` streams 1280×720                                                                     |
+| pick (dry)        | set VLM + homography, `jaka_pick {object}` before enabling motion                                                                                                                       | detect + geometry resolve; motion times out with the `motion_enabled` hint                                                |
+| pick (live)       | motion enabled, calibrated                                                                                                                                                              | arm descends on the detected object, hand closes, lifts                                                                   |
+| shutdown          | Ctrl-C                                                                                                                                                                                  | hand opens first, then arm returns to `shutdown_home_joints` (all-zeros), motion stops, arm powered off, logs clean       |
 
 Fill in the robot revision, Robonix commit (`git -C <robonix> rev-parse HEAD`) and measured readings here after acceptance.

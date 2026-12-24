@@ -1,13 +1,10 @@
 # 灵巧手接线：从控制器末端改为 USB
 
-把 LinkerHand O6 从 JAKA 控制器末端 RS485L 改接到 NX 的 USB 口。软件侧只改
-`robonix_manifest.yaml` 里 `o6_hand` 的配置（`transport: rs485` + `modbus_port`），
-控制器侧的那套 RS485 路径原样保留。
+把 LinkerHand O6 从 JAKA 控制器末端 RS485L 改接到 NX 的 USB 口。软件侧只改 `robonix_manifest.yaml` 里 `o6_hand` 的配置（`transport: rs485` + `modbus_port`）， 控制器侧的那套 RS485 路径原样保留。
 
 ## 1. 改接线
 
-O6 的 RS485（A/B 两线）接到 CH340 转接板的 RS485 端，转接板 USB 端插 NX。
-转接板芯片确认是 CH340：
+O6 的 RS485（A/B 两线）接到 CH340 转接板的 RS485 端，转接板 USB 端插 NX。 转接板芯片确认是 CH340：
 
 ```bash
 lsusb | grep 7523        # 1a86:7523 QinHeng Electronics CH340
@@ -36,8 +33,7 @@ sudo apt-get remove -y brltty
 sudo bash robots/jaka-mini-o6/setup-native-boot.sh
 ```
 
-这会装一条 udev 规则：设备组给到 `plugdev`（登录用户默认就在这个组），并创建
-固定软链 `/dev/ttyO6`，免得每次重新登录才拿到 `dialout` 权限。
+这会装一条 udev 规则：设备组给到 `plugdev`（登录用户默认就在这个组），并创建 固定软链 `/dev/ttyO6`，免得每次重新登录才拿到 `dialout` 权限。
 
 确认：
 
@@ -48,24 +44,20 @@ ls -l /dev/ttyO6               # -> ttyUSB0，组为 plugdev
 
 ## 4. 改 deployment 配置
 
-`robonix_manifest.yaml` 里 `o6_hand.config` 把默认的控制器链路
-（`transport: jaka_rs485`）换成：
+`robonix_manifest.yaml` 里 `o6_hand.config` 把默认的控制器链路 （`transport: jaka_rs485`）换成：
 
 ```yaml
       transport: rs485
       modbus_port: /dev/serial/by-id/usb-1a86_USB_Serial-if00-port0
 ```
 
-`modbus_port` 用 by-id 路径（`ls /dev/serial/by-id/`），避免 ttyUSB 编号变化。
-`hand_type` / `baudrate` 等其余键不变。原语来自 `primitives/hand/linker_o6`。
+`modbus_port` 用 by-id 路径（`ls /dev/serial/by-id/`），避免 ttyUSB 编号变化。 `hand_type` / `baudrate` 等其余键不变。原语来自 `primitives/hand/linker_o6`。
 
 ## 5. 验证
 
-boot 后确认 `o6_hand` 启动日志里读到正确的 slave/方向，然后读 `hand/info`
-与 `hand/get_state`：`dof 6`、`hand_type right`，六个角度值持续更新。
+boot 后确认 `o6_hand` 启动日志里读到正确的 slave/方向，然后读 `hand/info` 与 `hand/get_state`：`dof 6`、`hand_type right`，六个角度值持续更新。
 
-首次 boot 建议先把 `jaka_arm.config.motion_enabled` 设为 `false`，确认
-`hand/info` 和 `hand/get_state` 有数据后再打开。
+首次 boot 建议先把 `jaka_arm.config.motion_enabled` 设为 `false`，确认 `hand/info` 和 `hand/get_state` 有数据后再打开。
 
 ## 回退
 

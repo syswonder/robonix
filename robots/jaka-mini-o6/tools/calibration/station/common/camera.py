@@ -1,5 +1,5 @@
-# Description: 相机侧的两件共用东西——取图接口、去畸变包装、JPEG 编码。
-# （从 agilex common/camera.py 移植；具体相机类由本部署注入，见 station/vision/orb.py。）
+# Description: shared camera-side pieces — frame source interface, undistortion wrapper, JPEG encoding.
+# (Ported from agilex common/camera.py; the concrete camera class is injected by this deployment, see station/vision/orb.py.)
 from typing import Protocol
 
 import cv2
@@ -7,7 +7,7 @@ import numpy as np
 
 
 class FrameSource(Protocol):
-    """取图接口：各部署的相机类都满足它（get_frames 返回 {"color": bgr}）。"""
+    """Frame source interface: each deployment's camera class satisfies it (get_frames returns {"color": bgr})."""
 
     def get_frames(self) -> dict: ...
 
@@ -15,10 +15,10 @@ class FrameSource(Protocol):
 
 
 class UndistortCamera:
-    """给任意相机套一层去畸变（K/D 来自内参标定产物）。
+    """Wrap any camera with undistortion (K/D from intrinsics calibration artifacts).
 
-    不直接改相机类，是为了让"取图"和"畸变修正"两件事分得开：内参标定本身
-    就要看原始画面，不能套这一层。手眼标定则必须套上——标定输入要与运行时一致。
+    Not modifying the camera class keeps "capture" and "distortion correction" separate: intrinsics calibration
+    itself needs the raw image and must not use this layer. Hand-eye calibration must use it — inputs must match runtime.
     """
 
     def __init__(self, cam: FrameSource, k_path, d_path):
@@ -37,17 +37,17 @@ class UndistortCamera:
 
 
 def encode_jpeg(frame: np.ndarray, quality: int = 70) -> bytes | None:
-    """把一帧编码成 JPEG（各页面的 MJPEG 流都走它）。"""
+    """Encode one frame as JPEG (all pages' MJPEG streams go through it)."""
     ok, buf = cv2.imencode(".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), int(quality)])
     return buf.tobytes() if ok else None
 
 
 def mjpeg_stream(frames_fn, fps: float = 25.0):
-    """把一个"取当前帧"的回调变成 MJPEG 分块流（Flask Response 的生成器）。
+    """Turn a "get current frame" callback into an MJPEG multipart stream (generator for Flask Response).
 
     Args:
-        frames_fn: 无参回调，返回 BGR 帧或 None（None 表示这一拍没图，跳过）。
-        fps: 每秒最多推几帧。
+        frames_fn: no-arg callback returning a BGR frame or None (None = no frame this tick, skip).
+        fps: maximum frames pushed per second.
     """
     import time
 

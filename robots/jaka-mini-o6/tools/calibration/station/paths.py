@@ -1,8 +1,8 @@
-# Description: 网页标定台的产物路径——与旧 CLI 工具共用 tools/calibration/ 下的
-# intrinsics-data/ 与 artifacts/，两套入口互操作（旧工具 --mode test 直接复用新矩阵）。
+# Description: artifact paths for the web calibration station — shares intrinsics-data/ and artifacts/
+# under tools/calibration/ with the legacy CLI tool; the two entry points interoperate (legacy --mode test reuses the new matrix).
 #
-# 属性名与 agilex 的 paths 约定对齐（公共代码 common/ 认的就是这些名字），另加
-# read_manifest_intrinsics() 供“从清单导入内参”按钮使用。
+# Attribute names align with agilex's paths convention (the shared code in common/ uses these names), plus
+# read_manifest_intrinsics() for the "import intrinsics from manifest" button.
 from pathlib import Path
 import re
 
@@ -10,48 +10,48 @@ import numpy as np
 import yaml
 
 TOOL_ROOT = Path(__file__).resolve().parent.parent      # tools/calibration
-DEPLOY_ROOT = TOOL_ROOT.parent.parent                   # 部署根
+DEPLOY_ROOT = TOOL_ROOT.parent.parent                   # deploy root
 
-# 内参：沿用旧工具的 intrinsics-data/（旧 Camera(undistort=True) 读的也是这里）
+# Intrinsics: reuse the legacy tool's intrinsics-data/ (legacy Camera(undistort=True) also reads here)
 INTRINSICS_DIR = TOOL_ROOT / "intrinsics-data"
 CAMERA_MATRIX = INTRINSICS_DIR / "camera_matrix.npy"
 DIST_COEFFS = INTRINSICS_DIR / "dist_coeffs.npy"
 
-# 内参标定的采集图
+# Captured images for intrinsics calibration
 ARTIFACTS = TOOL_ROOT / "artifacts"
 INTRINSICS_IMAGES = ARTIFACTS / "intrinsics" / "images"
 
-# 手眼标定（沿用旧工具的文件名：calibrate_handeye_2d.py 的产物就是这几个）
+# Hand-eye calibration (reuses legacy file names: these are what calibrate_handeye_2d.py produces)
 HANDEYE_DIR = ARTIFACTS
 HOMOGRAPHY = HANDEYE_DIR / "2d_homography.npy"
 HANDEYE_IMAGE_POINTS = HANDEYE_DIR / "2d_image_points.npy"
 HANDEYE_ROBOT_POINTS = HANDEYE_DIR / "2d_robot_points.npy"
 
-# 测高（station/steps/measure_z.py 产出）：指尖碰桌面时的 TCP z 记录
+# Height measurement (produced by station/steps/measure_z.py): recorded TCP z when the fingertip touches the table
 HEIGHTS = ARTIFACTS / "heights.json"
 
-# 验证（station/steps/verify.py 产出）：最近一次「移过去」的记录。
-# 首页卡片靠它判断"验证过了"——验证本身没有产物文件，只有这一条运行记录。
+# Verify (produced by station/steps/verify.py): the latest "move there" record.
+# The home card uses it to decide "verified" — verify has no artifact file, only this run record.
 VERIFY_LAST = ARTIFACTS / "verify_last.json"
 
-# 工具自己的 config.yaml（旧 CLI 与验证页共用；写 default_desktop_height）
+# The tool's own config.yaml (shared by legacy CLI and verify page; writes default_desktop_height)
 CONFIG_YAML = TOOL_ROOT / "config.yaml"
 
 
 def _manifest_candidates() -> list[Path]:
-    """清单查找顺序：本地覆盖优先，其次入库版本（与 build.sh/start.sh 的选择一致）。"""
+    """Manifest lookup order: local override first, then the checked-in one (same as build.sh/start.sh)."""
     return [DEPLOY_ROOT / "robonix_manifest.local.yaml",
             DEPLOY_ROOT / "robonix_manifest.yaml"]
 
 
 def read_manifest_intrinsics() -> tuple[np.ndarray, np.ndarray, str]:
-    """读清单 skill: name: jaka 下的 camera_matrix / dist_coeffs。
+    """Read camera_matrix / dist_coeffs under manifest skill: name: jaka.
 
     Returns:
-        (K 3x3, D, 清单相对路径字符串)
+        (K 3x3, D, manifest file name)
 
     Raises:
-        FileNotFoundError / KeyError / ValueError: 清单或字段缺失、形状不对。
+        FileNotFoundError / KeyError / ValueError: missing manifest/fields or bad shapes.
     """
     for path in _manifest_candidates():
         if not path.exists():
@@ -63,19 +63,19 @@ def read_manifest_intrinsics() -> tuple[np.ndarray, np.ndarray, str]:
                 continue
             cfg = skill.get("config") or {}
             if "camera_matrix" not in cfg or "dist_coeffs" not in cfg:
-                raise KeyError(f"{path.name}: skill jaka 缺少 camera_matrix / dist_coeffs")
+                raise KeyError(f"{path.name}: skill jaka is missing camera_matrix / dist_coeffs")
             K = np.array(cfg["camera_matrix"], dtype=np.float64)
             D = np.array(cfg["dist_coeffs"], dtype=np.float64)
             if K.shape != (3, 3):
-                raise ValueError(f"camera_matrix 形状是 {K.shape}，应为 (3, 3)")
+                raise ValueError(f"camera_matrix shape is {K.shape}, expected (3, 3)")
             if D.ndim != 1:
-                raise ValueError(f"dist_coeffs 应为 1 维，收到形状 {D.shape}")
+                raise ValueError(f"dist_coeffs must be 1-D, got shape {D.shape}")
             return K, D, path.name
-    raise FileNotFoundError("找不到 robonix_manifest.yaml / robonix_manifest.local.yaml")
+    raise FileNotFoundError("robonix_manifest.yaml / robonix_manifest.local.yaml not found")
 
 
 def read_manifest_jaka_config() -> tuple[dict, str]:
-    """读清单 skill: name: jaka 的 config 块（测高页要显示 grasp_pose 等高度）。"""
+    """Read the manifest skill: name: jaka config block (the measure_z page shows grasp_pose heights etc.)."""
     for path in _manifest_candidates():
         if not path.exists():
             continue
@@ -84,11 +84,11 @@ def read_manifest_jaka_config() -> tuple[dict, str]:
         for skill in data.get("skill") or []:
             if skill.get("name") == "jaka":
                 return (skill.get("config") or {}), path.name
-    raise FileNotFoundError("找不到含 skill: jaka 的清单")
+    raise FileNotFoundError("no manifest with skill: jaka found")
 
 
 def _height_line(key: str) -> re.Pattern:
-    """匹配单行 `key: 数值`（保留缩进；数值后可带行尾注释）。"""
+    """Match a single-line `key: value` (keeps indentation; trailing comments allowed after the number)."""
     return re.compile(
         rf"^([ \t]*{re.escape(key)}:[ \t]*)([-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)(.*)$",
         re.M,
@@ -96,10 +96,10 @@ def _height_line(key: str) -> re.Pattern:
 
 
 def _rewrite_line(path: Path, key: str, value: float) -> bool:
-    """把单行 `key: 数值` 原地替换（保留缩进与行尾注释）。
+    """Replace a single-line `key: value` in place (keeps indentation and trailing comment).
 
-    只做行级替换、不 dump 整份 YAML——清单里大量人工注释必须原样保留。
-    找不到该键或文件不存在时返回 False。
+    Line-level replacement only, no full YAML dump — the manifest has many hand-written comments that must stay intact.
+    Returns False if the key is missing or the file does not exist.
     """
     if not path.exists():
         return False
@@ -114,9 +114,9 @@ def _rewrite_line(path: Path, key: str, value: float) -> bool:
 
 
 def _rewrite_pose_z(path: Path, key: str, z: float) -> bool:
-    """把单行 `key: [x, y, z, rx, ry, rz]` 的第三个数（z）替换，其余原样保留。
+    """Replace the third number (z) of the single-line `key: [x, y, z, rx, ry, rz]`, keeping the rest.
 
-    只改 z：姿态的 x/y/rpy 是各自标定的，不能跟着桌面值一起动。
+    Only z changes: the pose x/y/rpy are calibrated separately and must not move with the desktop value.
     """
     if not path.exists():
         return False
@@ -142,18 +142,18 @@ def _fmt_yaml_value(value) -> str:
     if isinstance(value, (list, tuple)):
         return "[" + ", ".join(_fmt_yaml_value(v) for v in value) + "]"
     s = repr(float(value))
-    # repr 可能给出 `2e-05` 这种尾数不带小数点的指数写法，PyYAML（YAML 1.1）
-    # 会按字符串读回；补成 `2.0e-05`，PyYAML 与 rbnx 的 JSON 序列化都认作浮点。
+    # repr may emit exponent forms like `2e-05` without a decimal point; PyYAML (YAML 1.1)
+    # would read that back as a string; pad it to `2.0e-05` so both PyYAML and rbnx JSON treat it as float.
     if "e" in s and "." not in s.split("e", 1)[0]:
         s = s.replace("e", ".0e", 1)
     return s
 
 
 def _rewrite_list(path: Path, key: str, values) -> bool:
-    """把单行 `key: [..]` 或多行 `key:` + `- ...` 的列表值原地替换。
+    """Replace a single-line `key: [..]` or multiline `key:` + `- ...` list value in place.
 
-    只改这一个键的值行：缩进、其它内容原样保留（同 `_rewrite_line`）。
-    找不到该键或文件不存在时返回 False。
+    Only changes this key's value lines: indentation and everything else stay intact (like `_rewrite_line`).
+    Returns False if the key is missing or the file does not exist.
     """
     if not path.exists():
         return False
@@ -165,10 +165,10 @@ def _rewrite_list(path: Path, key: str, values) -> bool:
             continue
         ind, rest = m.group("ind"), m.group("rest")
         if rest.split("#", 1)[0].strip().startswith("["):
-            # 行内写法：整行替换
+            # Inline style: replace the whole line
             lines[i] = f"{ind}{key}: {_fmt_yaml_value(list(values))}"
         else:
-            # 多行写法：吃掉本键下方缩进更深的 `- ...` 行
+            # Multiline style: consume the deeper-indented `- ...` lines under this key
             j = i + 1
             while j < len(lines):
                 mv = re.match(r"^([ \t]*)-", lines[j])
@@ -185,15 +185,15 @@ def _rewrite_list(path: Path, key: str, values) -> bool:
 
 
 def write_manifest_intrinsics(camera_matrix, dist_coeffs) -> list[str]:
-    """把 camera_matrix / dist_coeffs 写进两份清单（存在的那份/那几份），返回改写的文件。
+    """Write camera_matrix / dist_coeffs into both manifests (whichever exist), returning the written files.
 
-    行级替换，只动这两个键的值；K 保持多行、D 保持原写法（行内/多行）。
-    一处都没改到时抛 RuntimeError。
+    Line-level replacement touching only these two keys; K stays multiline, D keeps its original style (inline/multiline).
+    Raises RuntimeError if nothing changed.
     """
     K = np.asarray(camera_matrix, dtype=np.float64)
     D = np.asarray(dist_coeffs, dtype=np.float64).ravel()
     if K.shape != (3, 3):
-        raise ValueError(f"camera_matrix 形状是 {K.shape}，应为 (3, 3)")
+        raise ValueError(f"camera_matrix shape is {K.shape}, expected (3, 3)")
     written: list[str] = []
     for path in (DEPLOY_ROOT / "robonix_manifest.local.yaml",
                  DEPLOY_ROOT / "robonix_manifest.yaml"):
@@ -204,15 +204,15 @@ def write_manifest_intrinsics(camera_matrix, dist_coeffs) -> list[str]:
         if changed:
             written.append(path.name)
     if not written:
-        raise RuntimeError("两份清单里都没找到 camera_matrix / dist_coeffs")
+        raise RuntimeError("camera_matrix / dist_coeffs not found in either manifest")
     return written
 
 
 def _write_manifests(edits: list[tuple[str, str, float]]) -> list[str]:
-    """对两份清单（存在的那份/那几份）执行 [(kind, key, value)] 行级改写。
+    """Apply [(kind, key, value)] line-level edits to both manifests (whichever exist).
 
-    kind: "scalar" = `key: 数值`；"pose_z" = 六元状态列表只换 z。
-    返回实际改写的文件清单；一处都没改到时抛 RuntimeError。
+    kind: "scalar" = `key: value`; "pose_z" = 6-element pose list, only z changes.
+    Returns the files actually changed; raises RuntimeError if nothing changed.
     """
     written: list[str] = []
     for path in (DEPLOY_ROOT / "robonix_manifest.local.yaml",
@@ -228,22 +228,22 @@ def _write_manifests(edits: list[tuple[str, str, float]]) -> list[str]:
         if changed:
             written.append(path.name)
     if not written:
-        raise RuntimeError("两份清单里都没找到要改的行")
+        raise RuntimeError("no editable lines found in either manifest")
     return written
 
 
 def write_desktop_height(desktop_z: float, tool_z: float | None = None,
                          grasp_z: float | None = None,
                          hover_z: float | None = None) -> list[str]:
-    """把桌面/抓取/悬停高度写进消费它们的地方，返回实际改写的文件清单。
+    """Write the desktop/grasp/hover heights where they are consumed; returns the files actually changed.
 
-    1. 两份清单的 skill: jaka → desktop_height = 六指 0.2 手型下指尖碰桌面的 z
-    2. grasp_z 给定时 → grasp_pose[2]（只改 z，x/y/rpy 不动）
-    3. hover_z 给定时 → hover_pose[2]（同理）
-    4. tools/calibration/config.yaml → default_desktop_height = tool_z（给定时）
+    1. both manifests' skill: jaka → desktop_height = fingertip-touches-table z at six-finger 0.2 hand pose
+    2. when grasp_z given → grasp_pose[2] (only z changes, x/y/rpy untouched)
+    3. when hover_z given → hover_pose[2] (same)
+    4. tools/calibration/config.yaml → default_desktop_height = tool_z (when given)
 
-    grasp/hover 不自动从 desktop 推导：抓取时手是张开的，指尖位置与测高
-    手型（0.2）不同，具体值由操作员在测高页填写。
+    grasp/hover are not derived from desktop: the hand is open when grasping, so the fingertip
+    position differs from the measure_z hand pose (0.2); the operator fills the exact values on the measure_z page.
     """
     edits: list[tuple[str, str, float]] = [("scalar", "desktop_height", float(desktop_z))]
     if grasp_z is not None:

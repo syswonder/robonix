@@ -1,7 +1,7 @@
-# JAKA Mini 手眼标定工具的运行依赖（宿主上直接跑；不需要 ROS，也不需要 robonix）。
-# 版本取自实机验证过的 AIIT-Roboarm/.venv（Python 3.10.12 / Jetson aarch64）——
-# 标定结果对像素口径敏感，这里按实测版本钉死，不做浮动。
-# 必须 Python 3.10：臂包里的 jkrc.so 是 3.10 构建的扩展（见 setup_venv.sh 的断言）。
+# Runtime dependencies for the JAKA Mini hand-eye calibration tool (runs directly on the host; no ROS, no robonix).
+# Versions come from the AIIT-Roboarm/.venv validated on real hardware (Python 3.10.12 / Jetson aarch64) —
+# calibration results are sensitive to the pixel convention, so they are pinned to the measured versions here, no floats.
+# Python 3.10 is required: jkrc.so in the arm package is a 3.10-built extension (see the assertion in setup_venv.sh).
 numpy==2.2.6
 opencv-python==5.0.0.93
 pyorbbecsdk2==2.0.18

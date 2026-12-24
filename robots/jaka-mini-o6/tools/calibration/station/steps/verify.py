@@ -1,9 +1,9 @@
-# Description: 验证——点画面上的一个点，让臂把夹爪尖移到那个点，人看对不对。
+# Description: verify — click a point on the image, let the arm move the gripper tip there, and eyeball whether it is right.
 #
-# 标定本身只能验"点对得上"（重投影误差）；这一步是拿真臂走一遍：像素 → 单应 → 臂平面
-# (x, y) → 移到 (x, y, z)。不经过 robonix 栈（原语那套是运行时的事，标定时不必起）。
-# 与 agilex 版的差异：JAKA 用控制器自带 IK（JakaDriver.move_pose 的直线 + IK 回退），
-# 不需要 SLSQP/URDF 那套本地 IK。
+# Calibration itself only verifies 'the points match' (reprojection error); this step runs the real arm once: pixel → homography → arm plane
+# (x, y) → move to (x, y, z). Does not go through the robonix stack (primitives are for runtime; not needed during calibration).
+# Difference from the agilex version: JAKA uses controller-side IK (JakaDriver.move_pose linear + IK fallback),
+# no SLSQP/URDF local IK needed.
 import json
 import threading
 import time
@@ -19,21 +19,21 @@ from common.ui import Step, stream_response
 
 class VerifyStep(Step):
     name = "verify"
-    title = "验证"
-    desc = ("点画面上的一个点 → 臂把夹爪尖移到该点（像素经单应映射成臂坐标）。"
-            "人看一眼夹爪尖是不是正好落在点的那件东西上。会动臂。")
+    title = "Verify"
+    desc = ("Click a point on the image → the arm moves the gripper tip there (pixel mapped via homography to arm coordinates). "
+            "Eyeball whether the gripper tip lands exactly on that object. Moves the arm.")
     needs = ("camera", "arm")
     paths = paths
 
     def __init__(self):
         super().__init__()
         self.selected = None
-        self.last = None          # 最近一次「移过去」的展示串（从 VERIFY_LAST 恢复）
-        self.hint = "先在画面里点一个点，再点「移过去」。"
+        self.last = None          # latest "move there" display string (restored from VERIFY_LAST)
+        self.hint = "Click a point on the image first, then click Move there."
         self._lock = threading.Lock()
         self._load_last()
 
-    # ---------- 验证记录 ----------
+    # ---------- verify records ----------
 
     def _load_last(self) -> None:
         rec = self._last_record()
@@ -41,7 +41,7 @@ class VerifyStep(Step):
             self.last = self._format_record(rec)
 
     def _last_record(self) -> dict | None:
-        """上次验证记录；文件缺失/损坏时返回 None。"""
+        """Last verify record; returns None when the file is missing/corrupt."""
         try:
             with open(self.paths.VERIFY_LAST, encoding="utf-8") as f:
                 rec = json.load(f)
@@ -54,8 +54,8 @@ class VerifyStep(Step):
     def _format_record(rec: dict) -> str:
         px = rec["pixel"]
         xyz = rec["xyz"]
-        return (f"像素 ({px[0]:.0f}, {px[1]:.0f}) → 臂 ({xyz[0]:.4f}, {xyz[1]:.4f}, "
-                f"{xyz[2]:.4f})，已移过去；看夹爪尖对不对得上（{rec.get('ts', '')}）")
+        return (f"pixel ({px[0]:.0f}, {px[1]:.0f}) → arm ({xyz[0]:.4f}, {xyz[1]:.4f}, "
+                f"{xyz[2]:.4f}), moved there; check whether the gripper tip matches ({rec.get('ts', '')})")
 
     def _save_record(self, sel, xyz) -> dict:
         rec = {"pixel": [float(sel[0]), float(sel[1])],
@@ -73,7 +73,7 @@ class VerifyStep(Step):
             return None
 
     def _measured_record(self) -> dict | None:
-        """测高记录（含可用的 desktop_z）；文件缺失/损坏时返回 None。"""
+        """measure_z record (with usable desktop_z); returns None when missing/corrupt."""
         try:
             with open(self.paths.HEIGHTS, encoding="utf-8") as f:
                 rec = json.load(f)
@@ -83,7 +83,7 @@ class VerifyStep(Step):
             return None
 
     def _measured_z(self) -> float | None:
-        """测高页记录的桌面 z（六指 0.2 手型下指尖碰桌面）；无效记录返回 None。"""
+        """Desktop z recorded by the measure_z page (fingertip touches table at six-finger 0.2 pose); None if invalid."""
         rec = self._measured_record()
         if rec is None:
             return None
@@ -93,25 +93,25 @@ class VerifyStep(Step):
             return None
 
     def guard(self) -> str | None:
-        """验证会让臂移动到 (x, y, z)：内参、单应、测高缺一样都不许进。
+        """Verify moves the arm to (x, y, z): missing any of intrinsics, homography, or measure_z blocks entry.
 
-        测高记录必须**能读出 z**，而不只是文件存在——损坏的记录会让 z 静默
-        回退到配置默认值，臂按错误高度下降就是撞机。
+        The measure_z record must **yield a readable z**, not merely exist — a corrupt record would silently
+        fall back to the config default and the arm would descend at the wrong height and crash.
         """
-        missing = [name for name, p in (("内参", self.paths.CAMERA_MATRIX),
-                                        ("单应矩阵", self.paths.HOMOGRAPHY),
-                                        ("测高", self.paths.HEIGHTS)) if not p.exists()]
+        missing = [name for name, p in (("intrinsics", self.paths.CAMERA_MATRIX),
+                                        ("homography", self.paths.HOMOGRAPHY),
+                                        ("measure_z", self.paths.HEIGHTS)) if not p.exists()]
         if missing:
-            return "缺" + "、".join(missing) + "，先把前几步做完（验证用的 z 来自测高页的记录）。"
+            return "missing " + ", ".join(missing) + "; finish earlier steps first (verify z comes from the measure_z record)."
         if self._measured_z() is None:
-            return ("测高记录读不出桌面高度（artifacts/heights.json 损坏或不完整）——"
-                    "先去测高页重新记录，验证才能动臂。")
+            return ("measure_z record yields no desktop height (artifacts/heights.json corrupt or incomplete) — "
+                    "re-record on the measure_z page before verify can move the arm.")
         return None
 
-    # ---------- 工具 ----------
+    # ---------- helpers ----------
 
     def _frame(self):
-        """相机不可用时返回 None（MJPEG 生成器里抛异常会断流）。"""
+        """Returns None when the camera is unavailable (throwing in the MJPEG generator drops the stream)."""
         try:
             frame = self.rig.camera().get_frames()["color"]
         except Exception:  # noqa: BLE001
@@ -123,14 +123,14 @@ class VerifyStep(Step):
         return frame
 
     def _default_z(self) -> float:
-        # guard() 已保证记录有效；这里不做"回退到配置默认值"——那会让臂按
-        # 未标定的高度下降（撞机风险）。
+        # guard() already ensures the record is valid; do not "fall back to the config default" — that would
+        # let the arm descend at an uncalibrated height (crash risk).
         measured = self._measured_z()
         if measured is None:
-            raise RuntimeError("测高记录无效，拒绝以默认 z 动臂")
+            raise RuntimeError("measure_z record invalid; refusing to move the arm with a default z")
         return measured
 
-    # ---------- 页面 ----------
+    # ---------- page ----------
 
     def html(self) -> str:
         default_z = self._default_z()
@@ -138,19 +138,19 @@ class VerifyStep(Step):
 <div class="row">
   <div class="col"><img class="stream" src="/{self.name}/stream" alt="camera"></div>
   <div class="col">
-    <!-- 两块分开：msg=按钮动作的结果（一直留到下次动作），hint=每秒轮询的状态 -->
+    <!-- Two separate blocks: msg=button action result (stays until the next action), hint=polled status -->
     <div id="msg" class="status" style="display:none"></div>
     <div id="hint" class="status">{self.hint}</div>
-    <div class="kv">已选点：<b id="sel">-</b>　·　映射到的臂坐标：<b id="xy">-</b>　·
-      内参：<b id="intr">-</b></div>
+    <div class="kv">Selected point: <b id="sel">-</b> · mapped arm coordinates: <b id="xy">-</b> ·
+      intrinsics: <b id="intr">-</b></div>
     <p>
-      目标 z（臂基座系，米）<input id="z" type="number" step="0.005" value="{default_z}" style="width:7em">
-      <button class="primary" onclick="act('move')">移过去</button>
-      <button onclick="act('pose')">回起始位姿</button>
+      target z (arm base frame, metres) <input id="z" type="number" step="0.005" value="{default_z}" style="width:7em">
+      <button class="primary" onclick="act('move')">Move there</button>
+      <button onclick="act('pose')">Back to start pose</button>
     </p>
-    <div class="kv">做的是：像素 → 单应 → 臂平面 (x, y) → 末端移到 (x, y, z)，末端垂直朝下。
-      臂会动，确认周围没人再点。</div>
-    <h2>最近一次</h2>
+    <div class="kv">What it does: pixel → homography → arm plane (x, y) → end effector to (x, y, z), pointing straight down.
+      The arm moves; confirm nobody is nearby before clicking.</div>
+    <h2>Latest</h2>
     <div class="mono" id="last">-</div>
   </div>
 </div>
@@ -178,7 +178,7 @@ async function tick() {{
     const s = await (await fetch("/{self.name}/state")).json();
     document.getElementById("sel").textContent = s.selected ? s.selected.join(", ") : "-";
     document.getElementById("xy").textContent = s.xy ? s.xy.map(v => v.toFixed(4)).join(", ") : "-";
-    document.getElementById("intr").textContent = s.has_intrinsics ? "已标" : "未标（先去内参页）";
+    document.getElementById("intr").textContent = s.has_intrinsics ? "calibrated" : "not calibrated (go to intrinsics page)";
     document.getElementById("last").textContent = s.last || "-";
     if (s.hint) {{
       const el = document.getElementById("hint");
@@ -190,7 +190,7 @@ async function tick() {{
 setInterval(tick, 900); tick();
 </script>"""
 
-    # ---------- 动作 ----------
+    # ---------- actions ----------
 
     def register(self) -> None:
         app = self.app
@@ -218,7 +218,7 @@ setInterval(tick, 900); tick();
             data = request.get_json(silent=True) or {}
             with self._lock:
                 self.selected = (int(data.get("x", 0)), int(data.get("y", 0)))
-            self.hint = "已选点 %s，点「移过去」让臂尖去那儿。" % (self.selected,)
+            self.hint = "Selected %s; click Move there to send the arm tip." % (self.selected,)
             return jsonify({"ok": True, "hint": self.hint})
 
         @app.post(f"/{self.name}/move")
@@ -226,25 +226,25 @@ setInterval(tick, 900); tick();
             err = self.acquire()
             if err:
                 return jsonify({"ok": False, "error": err})
-            missing = [name for name, p in (("内参", self.paths.CAMERA_MATRIX),
-                                            ("单应矩阵", self.paths.HOMOGRAPHY)) if not p.exists()]
+            missing = [name for name, p in (("intrinsics", self.paths.CAMERA_MATRIX),
+                                            ("homography", self.paths.HOMOGRAPHY)) if not p.exists()]
             if missing:
-                return jsonify({"ok": False, "error": "还缺：" + "、".join(missing)})
+                return jsonify({"ok": False, "error": "still missing: " + ", ".join(missing)})
             with self._lock:
                 sel = self.selected
             if sel is None:
-                return jsonify({"ok": False, "error": "先在画面里点一个点"})
+                return jsonify({"ok": False, "error": "click a point on the image first"})
             z = float((request.get_json(silent=True) or {}).get("z", self._default_z()))
             x, y = [float(v) for v in image_to_robot_xy(np.load(self.paths.HOMOGRAPHY), sel)]
             try:
                 arm = self.rig.arm()
                 if not arm.take_over():
-                    return jsonify({"ok": False, "error": "接管臂失败（急停？）"})
+                    return jsonify({"ok": False, "error": "failed to take over the arm (e-stop?)"})
                 ok = arm.move_to([x, y, z], gripper_open_0to1=1)
             except Exception as e:  # noqa: BLE001
-                return jsonify({"ok": False, "error": f"动臂失败：{e}"})
+                return jsonify({"ok": False, "error": f"Arm move failed: {e}"})
             if not ok:
-                self.hint = "移过去失败（无解或未到位），换个点或改 z 再试。"
+                self.hint = "Move there failed (no solution or not reached); try another point or adjust z."
                 return jsonify({"ok": False, "error": self.hint})
             self.last = self._format_record(self._save_record(sel, [x, y, z]))
             self.hint = self.last
@@ -259,21 +259,21 @@ setInterval(tick, 900); tick();
             try:
                 arm = self.rig.arm()
                 if not arm.take_over():
-                    return jsonify({"ok": False, "error": "接管臂失败（急停？）"})
+                    return jsonify({"ok": False, "error": "failed to take over the arm (e-stop?)"})
                 if not arm.start_pose():
-                    return jsonify({"ok": False, "error": "自动回起始位姿失败——用 free 按钮拖回观察位"})
+                    return jsonify({"ok": False, "error": "failed to return to start pose automatically — drag back to the observation pose with the free button"})
             except Exception as e:  # noqa: BLE001
-                return jsonify({"ok": False, "error": f"回起始位姿失败：{e}"})
-            self.hint = "已回起始位姿。"
+                return jsonify({"ok": False, "error": f"failed to return to start pose: {e}"})
+            self.hint = "Back at the start pose."
             return jsonify({"ok": True, "hint": self.hint})
 
-    # ---------- 摘要 ----------
+    # ---------- summary ----------
 
     def summary(self) -> dict:
-        """首页卡片。
+        """Home card.
 
-        ok 表示"验证过了"，而不只是"前置条件齐备"：必须有一条成功的「移过去」
-        记录，且它晚于当前单应矩阵——重新标定手眼后，旧验证就作废了。
+        ok means "verified", not merely "preconditions met": there must be a successful "move there"
+        record newer than the current homography — re-calibrating hand-eye invalidates old verification.
         """
         rec = self._last_record()
         h_mtime = self._homography_mtime()
@@ -283,12 +283,12 @@ setInterval(tick, 900); tick();
             rec_ts = None
         stale = rec_ts is not None and h_mtime is not None and rec_ts < h_mtime
         ok = rec is not None and not stale
-        lines = ["标定完点一个桌面上的点，让臂尖去那儿，肉眼看对不对。"]
+        lines = ["After calibrating, click a point on the table, let the arm tip go there, and eyeball whether it is right."]
         if rec is None:
-            lines.append("还没验证过。")
+            lines.append("Not verified yet.")
         elif stale:
-            lines.append(f"上次验证 {rec['ts']} 早于当前单应矩阵（{time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(h_mtime))}）"
-                         "——重新标定后需要再验证一次。")
+            lines.append(f"Last verify {rec['ts']} is older than the current homography ({time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(h_mtime))})"
+                         " — verify again after recalibrating.")
         else:
             lines.append(self._format_record(rec))
         return {"ok": ok, "lines": lines}

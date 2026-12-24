@@ -1,8 +1,8 @@
-# Description: 机械臂手眼标定2D版
-# 使用方法：准备一个显眼的点（如一个小球），用鼠标点击图片上该点的位置
-# 再将机械臂末端移动到该位置（要求夹爪static连杆垂直于桌面，即保证夹爪根部和末端xy坐标相同），按空格键记录图片点与末端位姿
-# 改变点的位置，重复4次以上，越多误差越小，按ESC键退出计算标定结果
-# 标定完成后会得到一个矩阵，表示相机坐标系（二维）到机械臂基座坐标系（z轴为桌面不变，故也是二维）的变换
+# Description: 2D version of arm hand-eye calibration
+# Usage: prepare a visible point (e.g. a small ball), click that point on the image with the mouse,
+# then move the arm end effector to that point (the gripper's static link must be perpendicular to the table, i.e. the gripper root and tip share the same XY), and press Space to record the image point and end pose
+# Move the point and repeat at least 4 times; more points give smaller error; press ESC to exit and compute the calibration
+# Once calibrated you get a matrix mapping the camera frame (2D) to the arm base frame (also 2D because z is fixed at the table)
 import sys
 import os
 
@@ -47,10 +47,10 @@ def image_to_robot_xy(
 
 
 def format_homography_for_manifest(homography_matrix: np.ndarray) -> str:
-    """把单应性矩阵格式化成可直接粘贴进 robonix_manifest.yaml 的 YAML 片段。
+    """Format the homography as a YAML fragment ready to paste into robonix_manifest.yaml.
 
-    每个元素用 repr(float(...)) 全精度输出，缩进与清单里 homography_matrix
-    的写法一致（6 空格键、8 空格列表项）。
+    Each element is printed at full precision with repr(float(...)); indentation
+    matches homography_matrix in the manifest (6-space key, 8-space list items).
     """
     lines = ["      homography_matrix:"]
     for row in np.asarray(homography_matrix, dtype=np.float64):
@@ -60,8 +60,9 @@ def format_homography_for_manifest(homography_matrix: np.ndarray) -> str:
 
 def print_homography_for_manifest(homography_matrix: np.ndarray) -> None:
     print(
-        "请把下面这段粘贴进 robonix_manifest.yaml 和 robonix_manifest.local.yaml "
-        "的 skill: name: jaka 配置块（替换现有 homography_matrix）:"
+        "Paste the following into the skill: name: jaka config block of "
+        "robonix_manifest.yaml and robonix_manifest.local.yaml "
+        "(replacing the existing homography_matrix):"
     )
     print(format_homography_for_manifest(homography_matrix))
 
@@ -92,7 +93,7 @@ def index_to_row_col(index: int, pattern_size: tuple[int, int]) -> tuple[int, in
 def select_teaching_corner_indices(pattern_size: tuple[int, int]) -> np.ndarray:
     cols, rows = pattern_size
     if cols < 2 or rows < 2:
-        raise ValueError("棋盘格内角点行列数至少都要大于等于2")
+        raise ValueError("chessboard inner-corner row and column counts must both be at least 2")
 
     top_row = 0
     bottom_row = rows - 1
@@ -163,19 +164,19 @@ def calibrate_2d_from_correspondences(
     robot_points = np.asarray(robot_points, dtype=np.float32)
 
     if image_points.ndim != 2 or image_points.shape[1] != 2:
-        raise ValueError("图片点数据格式错误，应该是Nx2")
+        raise ValueError("invalid image point data format, expected Nx2")
     if robot_points.ndim != 2 or robot_points.shape[1] != 2:
-        raise ValueError("机械臂平面点数据格式错误，应该是Nx2")
+        raise ValueError("invalid arm-plane point data format, expected Nx2")
     if image_points.shape[0] != robot_points.shape[0]:
-        raise ValueError("图片点和机械臂平面点数量不匹配")
+        raise ValueError("image point and arm-plane point counts do not match")
     if image_points.shape[0] < 4:
-        raise ValueError("标定点数量不足，至少需要4个点")
+        raise ValueError("not enough calibration points, at least 4 required")
 
     homography_matrix, inlier_mask = cv2.findHomography(
         image_points, robot_points, cv2.RANSAC, 5.0
     )
     if homography_matrix is None or inlier_mask is None:
-        raise RuntimeError("计算单应性矩阵失败")
+        raise RuntimeError("failed to compute the homography")
     return homography_matrix.astype(np.float32), inlier_mask.reshape(-1).astype(bool)
 
 
@@ -189,7 +190,7 @@ def compute_reprojection_errors(
     return np.linalg.norm(projected_points - robot_points, axis=1)
 
 
-# 收集图片和机械臂末端坐标数据
+# Collect image points and arm end-effector coordinates
 def collect_image_pose(image_points_path, end_poses_path):
     image_points: list[tuple[int, int]] = []
     end_poses: list[np.ndarray] = []
@@ -199,7 +200,7 @@ def collect_image_pose(image_points_path, end_poses_path):
         nonlocal selected_point
         if event == cv2.EVENT_LBUTTONDOWN:
             selected_point = (x, y)
-            print(f"选择图片点: ({x}, {y})，将机械臂移动到该点后按空格记录。")
+            print(f"Selected image point: ({x}, {y}); move the arm to that point then press Space to record.")
 
     window_name = "Camera"
     set_mouse_callback(window_name, mouse_callback)
@@ -235,20 +236,20 @@ def collect_image_pose(image_points_path, end_poses_path):
                 break
             if key == ord(" "):
                 if selected_point is None:
-                    print("请先点击图片点，再按空格记录。")
+                    print("Click an image point first, then press Space to record.")
                     continue
 
                 end_pos, end_rot_deg_zyx = arm.get_arm_pose()
                 end_pose = pack_end_pose(end_pos, end_rot_deg_zyx)
                 if end_pose is None:
-                    print("获取机械臂末端位姿失败")
+                    print("failed to get arm end-effector pose")
                     continue
 
                 image_points.append(selected_point)
                 end_poses.append(end_pose)
-                print("记录图片点:", selected_point)
+                print("Recorded image point:", selected_point)
                 print(
-                    "记录末端位姿 [x, y, z, RZ, RY, RX] (欧拉角顺序为ZYX):",
+                    "Recorded end pose [x, y, z, RZ, RY, RX] (Euler order ZYX):",
                     end_pose.tolist(),
                 )
                 selected_point = None
@@ -277,7 +278,7 @@ def teach_board_reference_points(
     robot_points: list[np.ndarray] = []
     current_step = 0
     print(
-        f"请先固定棋盘格。第 {round_index + 1}/{capture_count} 轮：按回车锁定当前棋盘位置，随后按提示依次示教各个角点。"
+        f"Fix the chessboard first. Round {round_index + 1}/{capture_count}: press Enter to lock the current board position, then teach each corner as prompted."
     )
 
     while current_step < len(reference_indices):
@@ -321,11 +322,11 @@ def teach_board_reference_points(
             if key != 13:
                 continue
             if corners is None:
-                print("当前未检测到完整棋盘格，无法锁定。")
+                print("No complete chessboard detected; cannot lock.")
                 continue
 
             locked_corners = corners.copy()
-            print("已锁定棋盘，接下来按提示依次示教各个角点。")
+            print("Chessboard locked; now teach each corner as prompted.")
             continue
 
         image_to_show = draw_reference_points(
@@ -360,7 +361,7 @@ def teach_board_reference_points(
             locked_corners = None
             current_step = 0
             robot_points.clear()
-            print("已解锁棋盘，请重新调整棋盘并按回车锁定。")
+            print("Chessboard unlocked; adjust the board and press Enter to lock it again.")
             continue
         if key != ord(" "):
             continue
@@ -368,12 +369,12 @@ def teach_board_reference_points(
         end_pos, end_rot_deg_zyx = arm.get_arm_pose()
         end_pose = pack_end_pose(end_pos, end_rot_deg_zyx)
         if end_pose is None:
-            print("获取机械臂末端位姿失败")
+            print("failed to get arm end-effector pose")
             continue
 
         robot_points.append(end_pose[:2].astype(np.float32))
         print(
-            f"已记录点 {current_step + 1} (row={row}, col={col}) -> "
+            f"Recorded point {current_step + 1} (row={row}, col={col}) -> "
             f"({end_pose[0]:.6f}, {end_pose[1]:.6f})"
         )
         current_step += 1
@@ -441,11 +442,11 @@ def calibrate_2d(image_points_path, end_poses_path):
     end_poses = np.load(end_poses_path).astype(np.float32)
 
     if image_points.ndim != 2 or image_points.shape[1] != 2:
-        raise ValueError("图片点数据格式错误，应该是Nx2")
+        raise ValueError("invalid image point data format, expected Nx2")
     if end_poses.ndim != 2 or end_poses.shape[1] < 2:
-        raise ValueError("机械臂末端位姿数据格式错误，应该至少包含x和y坐标")
+        raise ValueError("invalid arm end-effector pose data format, must contain at least x and y")
 
-    print("机械臂末端位姿 [x, y, z, RZ, RY, RX] (欧拉角顺序为ZYX):")
+    print("Arm end-effector pose [x, y, z, RZ, RY, RX] (Euler order ZYX):")
     print(end_poses)
 
     homography_matrix, inlier_mask = calibrate_2d_from_correspondences(
@@ -461,7 +462,7 @@ def test_homography(homography_matrix, image_point):
 
     robot_point = image_to_robot_xy(homography_matrix, image_point)
     z = get_config_value("default_desktop_height")
-    print(f"测试点 {image_point} 对应机械臂末端位置 {robot_point.tolist()}")
+    print(f"Test point {image_point} maps to arm end-effector position {robot_point.tolist()}")
     arm.move_to(
         [float(robot_point[0]), float(robot_point[1]), z],
         gripper_open_0to1=1,
@@ -551,24 +552,24 @@ def test_handeye_2d(homography_matrix):
 
 
 def main():
-    argparser = argparse.ArgumentParser(description="机械臂手眼标定2D版")
+    argparser = argparse.ArgumentParser(description="2D arm hand-eye calibration")
     argparser.add_argument(
         "--mode",
         type=str,
         default="calibrate",
-        help="模式: calibrate 手动采集多点标定（默认）; calibrate_board 半自动采集多点; test 仅验证（加载现有矩阵）",
+        help="mode: calibrate = manual multi-point calibration (default); calibrate_board = semi-automatic multi-point capture; test = verify only (load existing matrix)",
     )
     argparser.add_argument(
-        "--pattern-cols", type=int, default=12, help="棋盘格每行内角点数（格子数-1）"
+        "--pattern-cols", type=int, default=12, help="number of inner chessboard corners per row (squares - 1)"
     )
     argparser.add_argument(
-        "--pattern-rows", type=int, default=12, help="棋盘格每列内角点数（格子数-1）"
+        "--pattern-rows", type=int, default=12, help="number of inner chessboard corners per column (squares - 1)"
     )
     argparser.add_argument(
         "--capture-count",
         type=int,
         default=1,
-        help="calibrate_board模式下重复示教的轮数，多轮数据会拼接后共同拟合单应性矩阵",
+        help="number of repeated teaching rounds in calibrate_board mode; data from all rounds is concatenated and fitted together",
     )
     args = argparser.parse_args()
 
@@ -591,25 +592,25 @@ def main():
         np.save(homography_matrix_path, homography_matrix)
 
         end_poses = np.load(end_poses_path).astype(np.float32)
-        print("机械臂末端位姿 [x, y, z, RZ, RY, RX] (欧拉角顺序为ZYX):")
+        print("Arm end-effector pose [x, y, z, RZ, RY, RX] (Euler order ZYX):")
         print(end_poses)
         points = np.load(image_points_path).astype(np.float32)
-        print("图片上点的像素坐标:")
+        print("Pixel coordinates of the image points:")
         print(points)
         homography_matrix = np.load(homography_matrix_path)
-        print("计算得到的单应性矩阵:")
+        print("Computed homography matrix:")
         print(homography_matrix)
         errors = compute_reprojection_errors(
             homography_matrix, points, end_poses[:, :2]
         )
         inlier_errors = errors[inlier_mask]
-        print(f"总点数: {len(points)}")
-        print(f"RANSAC内点数: {int(inlier_mask.sum())}")
-        print(f"全部点平均误差: {float(errors.mean()):.6f} m")
-        print(f"全部点最大误差: {float(errors.max()):.6f} m")
+        print(f"Total points: {len(points)}")
+        print(f"RANSAC inliers: {int(inlier_mask.sum())}")
+        print(f"Mean error over all points: {float(errors.mean()):.6f} m")
+        print(f"Max error over all points: {float(errors.max()):.6f} m")
         if len(inlier_errors) > 0:
-            print(f"内点平均误差: {float(inlier_errors.mean()):.6f} m")
-            print(f"内点最大误差: {float(inlier_errors.max()):.6f} m")
+            print(f"Mean inlier error: {float(inlier_errors.mean()):.6f} m")
+            print(f"Max inlier error: {float(inlier_errors.max()):.6f} m")
         print_homography_for_manifest(homography_matrix)
         test_handeye_2d(homography_matrix)
         # for point in points:
@@ -632,14 +633,14 @@ def main():
             homography_matrix, image_points, robot_points
         )
         inlier_errors = errors[inlier_mask]
-        print(f"总角点数: {len(image_points)}")
-        print(f"RANSAC内点数: {int(inlier_mask.sum())}")
-        print(f"全部点平均误差: {float(errors.mean()):.6f} m")
-        print(f"全部点最大误差: {float(errors.max()):.6f} m")
+        print(f"Total corner points: {len(image_points)}")
+        print(f"RANSAC inliers: {int(inlier_mask.sum())}")
+        print(f"Mean error over all points: {float(errors.mean()):.6f} m")
+        print(f"Max error over all points: {float(errors.max()):.6f} m")
         if len(inlier_errors) > 0:
-            print(f"内点平均误差: {float(inlier_errors.mean()):.6f} m")
-            print(f"内点最大误差: {float(inlier_errors.max()):.6f} m")
-        print("计算得到的单应性矩阵:")
+            print(f"Mean inlier error: {float(inlier_errors.mean()):.6f} m")
+            print(f"Max inlier error: {float(inlier_errors.max()):.6f} m")
+        print("Computed homography matrix:")
         print(homography_matrix)
         print_homography_for_manifest(homography_matrix)
     elif args.mode == "test":
