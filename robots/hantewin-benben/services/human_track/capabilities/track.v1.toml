@@ -1,0 +1,11 @@
+# Turn-to-face-person follow control: enable/disable the loop and report state.
+# ROS IDL: `lib/human_track/srv/Track.srv`.
+[contract]
+id      = "robonix/service/human_track/track"
+version = "1"
+kind    = "service"
+idl     = "human_track/srv/Track.srv"
+description = "Enable or disable turn-to-face-person following and report the latest detection/command state."
+
+[mode]
+type = "rpc"

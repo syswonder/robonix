@@ -1,0 +1,36 @@
+# human_track_rbnx — turn-to-face-person follow service (native Jetson only).
+#
+# 纯转向（angular-only）人体跟随：
+#   1. YOLO 检测 person，单目标跟踪求中心 x（无目标选最大框，锁定后窗口
+#      内跟随 + EMA 平滑）；
+#   2. 发布 geometry_msgs/Twist（仅 angular.z，linear 恒 0），使目标中心
+#      逼近图像中心（面向人）。
+#
+# 输入/输出全部按 Atlas 合约发现，不硬编码话题：
+#   图像  robonix/primitive/camera/rgb        → sensor_msgs/Image
+#   底盘  robonix/primitive/chassis/twist_in  → geometry_msgs/Twist（默认 /cmd_vel）
+#
+# Capability surface (mode = abstract pattern, transport = wire):
+#   service/human_track/driver   mode=rpc  transport=gRPC      Driver(INIT)
+#   service/human_track/track    mode=rpc  transport=gRPC+MCP  Track(operation)
+#
+# Config 见 config.spec。
+manifestVersion: 1
+
+package:
+  name: robonix.service.human_track
+  version: 0.1.0
+  description: Turn-to-face-person follow service. YOLO person tracking over /cmd_vel.
+  tags: [service, human, follow, track, yolo, ros2, jetson]
+  maintainers: [futaba19-c <futaba19c@foxmail.com>]
+  license: Apache-2.0
+
+build: bash scripts/build.sh
+start: bash scripts/start.sh
+stop: bash scripts/stop.sh
+
+capabilities:
+  - name: robonix/service/human_track/driver
+    path: capabilities/driver.v1.toml
+  - name: robonix/service/human_track/track
+    path: capabilities/track.v1.toml

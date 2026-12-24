@@ -1,0 +1,12 @@
+# Lifecycle interface every human_track service implementation MUST declare.
+# `rbnx boot` calls Driver(CMD_INIT, config_json) against this interface
+# after the camera / chassis primitives have finished init.
+[contract]
+id      = "robonix/service/human_track/driver"
+version = "1"
+kind    = "service"
+idl     = "lifecycle/srv/Driver.srv"
+description = "Lifecycle control interface for the human-track follow service."
+
+[mode]
+type = "rpc"

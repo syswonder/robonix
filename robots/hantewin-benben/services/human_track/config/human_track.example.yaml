@@ -1,0 +1,27 @@
+# Example instance config for service-human-track. This is a documentation
+# sample; the real config lives in the robot deployment manifest's `service:`
+# entry and is delivered via Driver(CMD_INIT, config_json).
+
+provider_ids:
+  rgb: realsense_camera
+  cmd_vel: benben_chassis
+
+engine: weights/yolo11n.fp16.engine
+track_cmd_vel_topic: /track_cmd_vel
+imgsz: 640
+conf: 0.25
+iou: 0.45
+control_hz: 50.0
+search_ratio: 0.3
+alpha: 0.3
+lose_frames: 5
+angular_gain: 1.5
+max_angular_z: 0.6
+deadband: 0.05
+deadband_on: 0.10
+invert_turn: false
+enabled_on_init: true
+target_timeout_s: 0.5
+log_interval_s: 0.5
+camera_wait_s: 10.0
+rgb_qos: best_effort
