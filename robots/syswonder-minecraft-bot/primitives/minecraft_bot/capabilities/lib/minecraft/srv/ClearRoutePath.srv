@@ -1,0 +1,8 @@
+# Clear every recently inspected dirt block in one bounded route corridor.
+string inspection_handle
+---
+bool cleared
+uint32 cleared_count
+uint32 remaining_count
+uint32 other_count
+string detail

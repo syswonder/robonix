@@ -1,0 +1,9 @@
+[contract]
+id = "robonix/primitive/minecraft/clear_route_path"
+version = "1"
+kind = "primitive"
+idl = "minecraft/srv/ClearRoutePath.srv"
+description = "Clear all recently inspected minecraft:dirt blocks in one provider-bounded route corridor. The primitive accepts only a short-lived inspection handle, revalidates every live target and crosshair, clears only dirt within the configured safety limit, and returns the number cleared. Non-dirt blocks are reported but never changed. Call only after navigation has stopped for a blocked route."
+
+[mode]
+type = "rpc"
