@@ -16,6 +16,11 @@ Reads use the only reliable signal-table path on this controller (RC 1.7.2):
 the table must hold a single entry and ``update_tio_rs_signal`` must force a
 poll. Reads are suppressed while the arm is moving; concurrent RS485 polling
 during motion previously crashed the controller SDK.
+
+The same contract also exposes the controller's extended-IO analog channels
+(``is_extio_running``, ``get_analog_input``, ``set_analog_output``); those
+require a gRPC jkrc session and are used by the TG-9801 gripper on the Lumi
+controller, where the RS485 signal table is unusable.
 """
 from __future__ import annotations
 
@@ -85,6 +90,36 @@ class Rs485Transport:
             return self.robot.send_tio_rs_command(
                 self.chn, bytearray(payload)
             )[0]
+
+    # ---------- extended-IO analog channels ----------
+
+    def extio_is_running(self) -> bool:
+        """True when the controller's extended-IO Modbus slave is running."""
+        with self._rc_call():
+            ret = self.robot.is_extio_running()
+        return len(ret) > 1 and ret[0] == 0 and bool(ret[1])
+
+    def _extio_read_ai_raw(self, channel: int, submodule_id: int) -> tuple[int, int | None]:
+        with self._rc_call():
+            ret = self.robot.get_analog_input(2, int(channel), int(submodule_id))
+        code = int(ret[0]) if ret else -1
+        if code != 0 or len(ret) < 2 or ret[1] is None:
+            return code, None
+        return code, int(round(float(ret[1])))
+
+    def extio_read_ai(self, channel: int, submodule_id: int = 1) -> int | None:
+        """Read one extended-IO analog input; None when the SDK reports an error."""
+        _code, value = self._extio_read_ai_raw(channel, submodule_id)
+        return value
+
+    def extio_write_ao(self, channel: int, value: float,
+                       submodule_id: int = 1) -> int:
+        """Write one extended-IO analog output; return the SDK status code."""
+        with self._rc_call():
+            ret = self.robot.set_analog_output(
+                2, int(channel), float(value), int(submodule_id)
+            )
+        return int(ret[0]) if ret else -1
 
     def _add_signal(self, name: str, addr: int, sig_type: int) -> None:
         self.robot.add_tio_rs_signal({
@@ -199,6 +234,19 @@ def handle_request(transport, request_json: str, motion_active: bool = False):
             ):
                 return False, "BUSY: arm motion is active", {}
             return True, "", {"value": None if value is None else int(value)}
+        if op == "extio_is_running":
+            return True, "", {"running": bool(transport.extio_is_running())}
+        if op == "extio_read_ai":
+            channel = int(command["channel"])
+            submodule_id = int(command.get("submodule_id", 1))
+            code, value = transport._extio_read_ai_raw(channel, submodule_id)
+            return True, "", {"code": int(code), "value": value}
+        if op == "extio_write_ao":
+            channel = int(command["channel"])
+            value = float(command["value"])
+            submodule_id = int(command.get("submodule_id", 1))
+            code = transport.extio_write_ao(channel, value, submodule_id)
+            return True, "", {"code": int(code)}
         raise ValueError(f"unsupported rs485 op {op!r}")
     except KeyError as exc:
         return False, f"missing field {exc}", {}

@@ -29,6 +29,45 @@ config:
   # Timeout for joint/pose move completion waits.
   move_timeout_s: 10.0
 
+  # string, default: jaka_sdk.
+  # SDK account used for the gRPC login when `sdk_password` is non-empty.
+  sdk_user: jaka_sdk
+
+  # string, default: "".
+  # SDK password for the controller gRPC session. Non-empty selects
+  # login(1, sdk_user, sdk_password); the extended-IO SDK calls only exist on
+  # a gRPC session. Leave empty to keep the legacy login() session (default
+  # backward-compatible behavior for the fixed-base JAKA Mini deployment).
+  # Keep site passwords in the machine-local deployment manifest, never here.
+  sdk_password: ""
+
+  # string, default: jakazu7admin.
+  # App account used to start the controller's extended-IO Modbus slave
+  # automatically when it is down at connect time.
+  web_user: jakazu7admin
+
+  # string, default: "".
+  # App password for `web_user`. Empty disables automatic extended-IO slave
+  # recovery (see extio_autostart). Keep site passwords out of committed files.
+  web_password: ""
+
+  # int, default: 1.
+  # Extended-IO submodule id of the Modbus slave that backs the gripper's
+  # analog channels (Coboπ settings -> hardware & communication -> Modbus).
+  extio_submodule_id: 1
+
+  # bool, default: false.
+  # When `sdk_password` is non-empty and the extended-IO slave is down at
+  # connect time, log into the App, capture control, start the slave, hand
+  # control back to Remote, and wait for it before enable_robot(). Failure
+  # raises a connect error. Has no effect on a legacy (empty password) session.
+  extio_autostart: false
+
+  # float, seconds, default: 10.0; must be > 0.
+  # How long connect() waits for an automatically started extended-IO slave to
+  # report running.
+  extio_start_timeout_s: 10.0
+
   # list of 6 floats (deg), optional, default: unset.
   # Fallback IK seed for poses the controller cannot reach from the current
   # joint configuration (measured on the real arm for grasp poses). Unset =

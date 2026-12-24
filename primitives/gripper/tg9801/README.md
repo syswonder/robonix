@@ -1,6 +1,10 @@
 # TG-9801 gripper primitive (`primitives/gripper/tg9801`)
 
-Robonix gripper primitive for the **TG-9801** adaptive two-finger gripper mounted on the JAKA Mini controller's **end RS485L** channel. It serves the standard `robonix/primitive/gripper/*` contracts over ROS 2, MCP and gRPC.
+Robonix gripper primitive for the **TG-9801** adaptive two-finger gripper mounted on the JAKA Mini controller's **end RS485L** channel or, with `transport: extio`, on the controller's extended-IO Modbus slave analog channels. It serves the standard `robonix/primitive/gripper/*` contracts over ROS 2, MCP and gRPC.
+
+## Configuration
+
+The main keys are `transport` (`"rs485"` default, or `"extio"`), `submodule_id` (default `1`, used only with `extio`), `publish_joint_states` (default `false`), and `joint_states_topic` (default `/joint_states`). When `publish_joint_states` is true, the primitive also publishes `gripper_joint` (per-finger URDF travel, `opening_width_m / 2`) on `joint_states_topic`; `topics.joint_states` overrides it. See [config.spec](config.spec) for every key.
 
 ## One JAKA controller, one jkrc session
 

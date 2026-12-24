@@ -25,6 +25,13 @@ class FakeRC:
         self.sent = []
         self.send_code = 0
         self.configured = []
+        self.extio_running = True
+        self.extio_running_code = 0
+        self.extio_running_calls = 0
+        self.analog_inputs = {}
+        self.analog_input_calls = []
+        self.analog_outputs = []
+        self.analog_output_code = 0
 
     def set_tio_pin_mode(self, *args):
         self.configured.append(("pin", args))
@@ -64,6 +71,18 @@ class FakeRC:
 
     def get_rs485_signal_info(self):
         return (0, list(self.table.values()))
+
+    def is_extio_running(self):
+        self.extio_running_calls += 1
+        return (self.extio_running_code, 1 if self.extio_running else 0)
+
+    def get_analog_input(self, io_type, channel, submodule_id):
+        self.analog_input_calls.append((io_type, channel, submodule_id))
+        return self.analog_inputs.get((channel, submodule_id), (0, 0))
+
+    def set_analog_output(self, io_type, channel, value, submodule_id):
+        self.analog_outputs.append((io_type, channel, value, submodule_id))
+        return (self.analog_output_code,)
 
 
 class TestRs485Transport(unittest.TestCase):
@@ -126,6 +145,35 @@ class TestRs485Transport(unittest.TestCase):
         t.configure()
         self.assertEqual(t.write_frame(b"\x01\x02"), 3)
         self.assertEqual(rc.sent[-1], (1, b"\x01\x02"))
+
+    def test_extio_is_running_reports_sdk_state(self):
+        rc = FakeRC()
+        t = Rs485Transport(rc, rc_lock=None)
+        self.assertTrue(t.extio_is_running())
+        rc.extio_running = False
+        self.assertFalse(t.extio_is_running())
+        rc.extio_running = True
+        rc.extio_running_code = 1
+        self.assertFalse(t.extio_is_running())
+        self.assertEqual(rc.extio_running_calls, 3)
+
+    def test_extio_read_ai_rounds_and_reports_errors(self):
+        rc = FakeRC()
+        rc.analog_inputs[(2, 54052)] = (0, 12.6)
+        t = Rs485Transport(rc, rc_lock=None)
+        self.assertEqual(t.extio_read_ai(2, 54052), 13)
+        self.assertEqual(rc.analog_input_calls[-1], (2, 2, 54052))
+        rc.analog_inputs[(2, 54052)] = (10003, 0)
+        self.assertIsNone(t.extio_read_ai(2, 54052))
+
+    def test_extio_write_ao_passes_channel_value_and_submodule(self):
+        rc = FakeRC()
+        rc.analog_output_code = 7
+        t = Rs485Transport(rc, rc_lock=None)
+        self.assertEqual(t.extio_write_ao(1, 1.0, 54052), 7)
+        self.assertEqual(rc.analog_outputs[-1], (2, 1, 1.0, 54052))
+        self.assertEqual(t.extio_write_ao(0, 1100), 7)
+        self.assertEqual(rc.analog_outputs[-1], (2, 0, 1100.0, 1))
 
 
 class TestRs485JsonOps(unittest.TestCase):
@@ -197,6 +245,43 @@ class TestRs485JsonOps(unittest.TestCase):
             ok, message, _ = handle_request(t, payload)
             self.assertFalse(ok, payload)
             self.assertTrue(message)
+
+    def test_extio_is_running_op(self):
+        rc = FakeRC()
+        t = Rs485Transport(rc, rc_lock=None)
+        ok, message, payload = handle_request(t, '{"op":"extio_is_running"}')
+        self.assertTrue(ok)
+        self.assertEqual(message, "")
+        self.assertEqual(payload, {"running": True})
+
+    def test_extio_read_ai_op_returns_code_and_value(self):
+        rc = FakeRC()
+        rc.analog_inputs[(0, 54052)] = (0, 998.4)
+        t = Rs485Transport(rc, rc_lock=None)
+        ok, _, payload = handle_request(
+            t, '{"op":"extio_read_ai","channel":0,"submodule_id":54052}'
+        )
+        self.assertTrue(ok)
+        self.assertEqual(payload, {"code": 0, "value": 998})
+        rc.analog_inputs[(0, 54052)] = (10003, 0)
+        ok, _, payload = handle_request(
+            t, '{"op":"extio_read_ai","channel":0,"submodule_id":54052}'
+        )
+        self.assertTrue(ok)
+        self.assertEqual(payload, {"code": 10003, "value": None})
+
+    def test_extio_write_ao_op(self):
+        rc = FakeRC()
+        rc.analog_output_code = 5
+        t = Rs485Transport(rc, rc_lock=None)
+        ok, _, payload = handle_request(
+            t,
+            '{"op":"extio_write_ao","channel":1,"value":1,'
+            '"submodule_id":54052}',
+        )
+        self.assertTrue(ok)
+        self.assertEqual(payload, {"code": 5})
+        self.assertEqual(rc.analog_outputs[-1], (2, 1, 1.0, 54052))
 
 
 if __name__ == "__main__":

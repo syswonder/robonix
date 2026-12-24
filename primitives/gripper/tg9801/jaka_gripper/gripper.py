@@ -67,6 +67,38 @@ REG = {
 SIG_HOLDING = 3   # holding register (function 03)
 SIG_INPUT = 4     # input register (function 04)
 
+# Extended-IO analog channel mapping used by the Lumi controller's Coboπ
+# Modbus-RTU slave. Keep this table in sync with the slave configuration.
+EXTIO_AI = {
+    "position": 0,        # 0x0008 position (closure amount: 1000 closed, 0 open)
+    "current": 1,         # 0x0009 current (mA)
+    "state": 2,           # 0x0006 holding state
+    "force_fx": 3,        # 0x0000 force Fx (unsigned read, signed 16-bit value)
+    "force_fy": 4,        # 0x0001 force Fy
+    "force_fz": 5,        # 0x0002 force Fz
+    "hardness": 6,        # 0x0007 hardness
+    "error_flags": 7,     # 0x0023 error flags
+    "force_pos_state": 8, # 0x002F force-position state
+    "grip_count_lo": 9,   # 0x0019 grip count low 16 bits
+    "grip_count_hi": 10,  # 0x001A grip count high 16 bits
+}
+EXTIO_AO = {
+    "adaptive_speed": 0,   # 0x000A adaptive speed
+    "action": 1,           # 0x000B action: 1 = grip, 0 = release
+    "control_mode": 2,     # 0x000E control mode: 0 adaptive, 1 force-position
+    "force_pos_speed": 3,  # 0x000F force-position speed
+    "force_pos_target": 4, # 0x0010 force-position target position
+    "target_force": 5,     # 0x0012 target force
+    "follow_speed": 6,     # 0x001B follow speed
+    "open_position": 7,    # 0x002D open position
+    "close_position": 8,   # 0x002E close position
+}
+
+# Extended-IO travel endpoints: position is a closure amount (1000 closed,
+# 0 open), so the fixed endpoints are close=1000 and open=0.
+EXTIO_CLOSE_POS = 1000
+EXTIO_OPEN_POS = 0
+
 
 class Tg9801Gripper:
     """TG-9801 register semantics over an injected RS485 transport.
@@ -201,6 +233,68 @@ __all__ = [
     "REG",
     "SIG_HOLDING",
     "SIG_INPUT",
+    "EXTIO_AI",
+    "EXTIO_AO",
+    "EXTIO_CLOSE_POS",
+    "EXTIO_OPEN_POS",
     "Tg9801Gripper",
+    "Tg9801ExtIoGripper",
     "crc16_modbus",
 ]
+
+
+class Tg9801ExtIoGripper:
+    """TG-9801 over the controller's extended-IO analog channels.
+
+    ``transport`` must provide ``extio_is_running()``,
+    ``extio_read_ai(channel, submodule_id=...) -> int | None`` and
+    ``extio_write_ao(channel, value, submodule_id=...) -> int``. The slave and
+    the controller session belong to the arm primitive, not to this class.
+    """
+
+    def __init__(self, transport, submodule_id: int = 1):
+        self.transport = transport
+        self.submodule_id = int(submodule_id)
+
+    def configure(self) -> None:
+        """Verify the extended-IO Modbus slave is running before use."""
+        if not self.transport.extio_is_running():
+            raise RuntimeError(
+                "extended-IO slave is not running; start it in the controller "
+                "App (Modbus settings) or enable extio_autostart"
+            )
+
+    def _read_ai(self, name: str) -> int | None:
+        value = self.transport.extio_read_ai(
+            EXTIO_AI[name], self.submodule_id
+        )
+        return None if value is None else int(value)
+
+    def _write_ao(self, name: str, value: float) -> int:
+        return int(self.transport.extio_write_ao(
+            EXTIO_AO[name], float(value), self.submodule_id
+        ))
+
+    # ---------- motion ----------
+    def grip(self, speed: int = 1000) -> int:
+        """Write the adaptive speed, then action=1 (close to 1000)."""
+        code = self._write_ao("adaptive_speed", int(speed))
+        if code != 0:
+            return code
+        return self._write_ao("action", 1)
+
+    def release(self, speed: int = 1000) -> int:
+        """Write the adaptive speed, then action=0 (open to 0)."""
+        code = self._write_ao("adaptive_speed", int(speed))
+        if code != 0:
+            return code
+        return self._write_ao("action", 0)
+
+    # ---------- reads ----------
+    def read_position(self): return self._read_ai("position")
+    def read_state(self):    return self._read_ai("state")
+    def read_current(self):  return self._read_ai("current")
+
+    def read_travel(self) -> tuple[int, int]:
+        """Return fixed ``(close, open)`` travel endpoints in register units."""
+        return EXTIO_CLOSE_POS, EXTIO_OPEN_POS

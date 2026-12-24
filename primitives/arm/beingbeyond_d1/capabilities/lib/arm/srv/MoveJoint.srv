@@ -1,0 +1,7 @@
+# Absolute joint position command (radians). One value per arm joint, in the
+# order info returns; length MUST equal info's num_joints. Non-finite values are
+# rejected. Joints shared with the head are held at their current pose.
+float64[] positions    # absolute target angles (rad), in info.joint_names order
+---
+bool ok                # true = accepted & dispatched (not necessarily reached)
+string message         # non-empty on rejection: human-readable reason
