@@ -64,6 +64,6 @@ capabilities:
   - name: robonix/skill/manipulation/sim_reset
     transport: mcp
     path: capabilities/sim_reset.v1.toml
-  - name: robonix/skill/manipulation/driver
+  - name: robonix/lifecycle/driver
     transport: grpc
     path: capabilities/driver.v1.toml

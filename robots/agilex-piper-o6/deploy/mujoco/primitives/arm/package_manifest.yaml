@@ -31,5 +31,5 @@ capabilities:
     transport: ros2
   - name: robonix/primitive/arm/pos_command
     transport: ros2
-  - name: robonix/primitive/arm/driver
+  - name: robonix/lifecycle/driver
     transport: grpc
