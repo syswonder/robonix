@@ -1,22 +1,22 @@
 # Native Go2-W chassis primitives
 
-Current authorization policy (2026-10-22): provider `go2w_chassis_motion` registers 15 gRPC / 14 typed MCP capabilities in `robonix/primitive/chassis`. A user explicitly saying “enable the chassis” or “enable chassis motion” in Client grants human authorization for Pilot to call enable MCP. Do not infer this consent from “move forward” or any other action, or retry enable automatically after a fault. Default initialization stays disabled; enable has no implicit posture or nonzero motion. The CLI remains an optional equivalent. Only legacy `arm` is hidden (`llm_callable=false`, no MCP). Enable and all other primitives are model-visible with MCP transports; the system `move` keeps its existing callable policy.
+Current authorization policy (2026-10-22): provider `go2w_chassis_motion` registers 14 gRPC and 13 typed MCP capabilities in `robonix/primitive/chassis`. A user explicitly saying “enable the chassis” or “enable chassis motion” in Client grants human authorization for Pilot to call enable MCP. Do not infer this consent from “move forward” or any other action, or retry enable automatically after a fault. Default initialization stays disabled; enable has no implicit posture or nonzero motion. The CLI remains an optional equivalent. Only legacy `arm` is hidden (`llm_callable=false`, no MCP). Enable and all other primitives are model-visible with MCP transports; the system `move` keeps its existing callable policy.
 
-| Capability suffix          | Request / response IDL       | Behavior                                                                                              |
-| -------------------------- | ---------------------------- | ----------------------------------------------------------------------------------------------------- |
-| `enable`                   | `std_srvs/Trigger`           | Call `controller.enable(is_active=...)` only for explicit Client enable consent or optional human CLI |
-| `disable`                  | `std_srvs/Trigger`           | Call `controller.disable()`; revoke authorization                                                     |
-| `arm`                      | `std_srvs/Trigger`           | Compatible human enable alias                                                                         |
-| `forward` / `backward`     | `chassis/ExecuteMoveCommand` | Positive `linear_x` speed and duration, or positive `forward_m` distance                              |
-| `left` / `right`           | `chassis/ExecuteMoveCommand` | Positive `linear_y` speed and duration                                                                |
-| `move`                     | `chassis/ExecuteMoveCommand` | Existing bounded canonical planar command                                                             |
-| `stop`                     | `chassis/Stop`               | Stop current action while retaining healthy enable                                                    |
-| `status` / `motion_status` | `std_srvs/Trigger`           | Read controller, authorization and guard state                                                        |
-| `stand_up`                 | `std_srvs/Trigger`           | Explicit StandUp targeting stand-lock mode 6                                                          |
-| `stand_down` / `lie_down`  | `std_srvs/Trigger`           | Explicit `controller.posture("stand_down")`                                                           |
-| `balance_stand`            | `std_srvs/Trigger`           | Explicit BalanceStand targeting mode 1 for velocity control                                           |
+| Capability suffix         | Request / response IDL       | Behavior                                                                                              |
+| ------------------------- | ---------------------------- | ----------------------------------------------------------------------------------------------------- |
+| `enable`                  | `std_srvs/Trigger`           | Call `controller.enable(is_active=...)` only for explicit Client enable consent or optional human CLI |
+| `disable`                 | `std_srvs/Trigger`           | Call `controller.disable()`; revoke authorization                                                     |
+| `arm`                     | `std_srvs/Trigger`           | Compatible human enable alias                                                                         |
+| `forward` / `backward`    | `chassis/ExecuteMoveCommand` | Positive `linear_x` speed and duration, or positive `forward_m` distance                              |
+| `left` / `right`          | `chassis/ExecuteMoveCommand` | Positive `linear_y` speed and duration                                                                |
+| `move`                    | `chassis/ExecuteMoveCommand` | Existing bounded canonical planar command                                                             |
+| `stop`                    | `chassis/Stop`               | Stop current action while retaining healthy enable                                                    |
+| `motion_status`           | `std_srvs/Trigger`           | Read controller, authorization and guard state                                                        |
+| `stand_up`                | `std_srvs/Trigger`           | Explicit StandUp targeting stand-lock mode 6                                                          |
+| `stand_down` / `lie_down` | `std_srvs/Trigger`           | Explicit `controller.posture("stand_down")`                                                           |
+| `balance_stand`           | `std_srvs/Trigger`           | Explicit BalanceStand targeting mode 1 for velocity control                                           |
 
-MCP names match all capability suffixes except hidden legacy `arm`, including `enable` and separate `status`/`motion_status`. Generated `chassis_mcp`/`std_srvs_mcp`/`std_msgs_mcp` dataclasses use the same IDL as gRPC. Movement arguments contain `command`; empty Trigger/stop requests take no fields. Responses retain controller JSON in typed `status.data` or `message`.
+Each MCP tool uses its capability suffix. Only the legacy `arm` RPC stays hidden. The CLI command `chassis status` calls `motion_status`. Generated `chassis_mcp`/`std_srvs_mcp`/`std_msgs_mcp` dataclasses use the same IDL as gRPC. Movement arguments contain `command`; empty Trigger/stop requests take no fields. Responses retain controller JSON in typed `status.data` or `message`.
 
 The MCP bridge invokes existing gRPC handlers in background threads and keeps the same controller and direction validation. Each enable/movement/posture owns an Event-based context; request cancellation clears only its Event and shields the backend job while controller cleanup finishes. Cancelling an unrelated request never blindly stops the current owner.
 

@@ -7,8 +7,6 @@ package:
 build: bash scripts/build.sh
 start: bash scripts/start.sh
 capabilities:
-  - name: robonix/service/speech/driver
-    transport: grpc
   - name: robonix/service/speech/asr
     transport: grpc
   - name: robonix/service/speech/asr_stream

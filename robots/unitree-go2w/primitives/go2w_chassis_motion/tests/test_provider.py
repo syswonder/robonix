@@ -130,14 +130,14 @@ class RegistrationTest(unittest.TestCase):
         registrations = provider.provider._grpc_handlers
         registered = {contract: handler for contract, handler, _ in registrations}
         expected = {"enable", "disable", "arm", "move", "forward", "backward",
-                    "left", "right", "stop", "motion_status", "status",
+                    "left", "right", "stop", "motion_status",
                     "stand_up", "stand_down", "lie_down", "balance_stand"}
         self.assertEqual(set(registered),
                          {"robonix/primitive/chassis/" + name for name in expected})
         self.assertEqual(len(registrations), len(registered))
         self.assertEqual(set(entries), set(registered))
         mcp_handlers = provider.provider._mcp_handlers
-        self.assertEqual(len(mcp_handlers), 14)
+        self.assertEqual(len(mcp_handlers), len(expected) - 1)
         mcp_contracts = {handler._robonix_contract_id for handler in mcp_handlers}
         self.assertEqual(mcp_contracts, set(registered) - {
             "robonix/primitive/chassis/arm"})
@@ -400,7 +400,7 @@ class McpProviderTest(unittest.IsolatedAsyncioTestCase):
                         continue
                     with self.subTest(tool=leaf):
                         request = self.request_for(leaf)
-                        if leaf in ("status", "motion_status", "disable"):
+                        if leaf in ("motion_status", "disable"):
                             response = await handler(request)
                             self.assertIsInstance(response, std_srvs_mcp.Trigger_Response)
                             if leaf == "disable":
@@ -507,10 +507,10 @@ class McpProviderTest(unittest.IsolatedAsyncioTestCase):
             "status": "disabled", "session_enabled": False,
             "stop_acknowledged": False, "hardware_stop_requested": False,
         }
-        for leaf in ("status", "motion_status", "stop", "disable"):
+        for leaf in ("motion_status", "stop", "disable"):
             response = await provider.MCP_HANDLERS[leaf](self.request_for(leaf))
             self.assertTrue(response.success)
-        self.assertEqual(self.backend.status.call_args_list, [mock.call(), mock.call()])
+        self.backend.status.assert_called_once_with()
         self.backend.stop.assert_called_once_with(clear_fault=True)
         self.backend.disable.assert_called_once_with()
 

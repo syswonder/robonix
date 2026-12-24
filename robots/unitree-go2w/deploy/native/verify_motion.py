@@ -25,7 +25,6 @@ STUB_NAMES = {
     "right": "RobonixPrimitiveChassisRightStub",
     "stop": "RobonixPrimitiveChassisStopStub",
     "motion_status": "RobonixPrimitiveChassisMotionStatusStub",
-    "status": "RobonixPrimitiveChassisStatusStub",
     "stand_up": "RobonixPrimitiveChassisStandUpStub",
     "stand_down": "RobonixPrimitiveChassisStandDownStub",
     "lie_down": "RobonixPrimitiveChassisLieDownStub",

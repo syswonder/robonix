@@ -36,9 +36,6 @@ capabilities:
   - name: robonix/primitive/chassis/motion_status
     transport: [mcp, grpc]
     path: capabilities/motion_status.v1.toml
-  - name: robonix/primitive/chassis/status
-    transport: [mcp, grpc]
-    path: capabilities/status.v1.toml
   - name: robonix/primitive/chassis/stand_up
     transport: [mcp, grpc]
     path: capabilities/stand_up.v1.toml

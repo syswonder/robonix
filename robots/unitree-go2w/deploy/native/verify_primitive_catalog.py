@@ -46,7 +46,7 @@ async def main():
                        for p in result.providers), contract_id
         binding = atlas.ConnectCapability(atlas_pb2.ConnectCapabilityRequest(
             consumer_id="chassis-catalog-readonly", provider_id=PROVIDER,
-            contract_id="robonix/primitive/chassis/status",
+            contract_id="robonix/primitive/chassis/motion_status",
             transport=atlas_pb2.TRANSPORT_MCP), timeout=3)
         try:
             async with streamablehttp_client(binding.endpoint, timeout=10) as (read, write, _):
@@ -54,7 +54,7 @@ async def main():
                     await session.initialize()
                     tools = {tool.name for tool in (await session.list_tools()).tools}
                     assert tools == {value.rsplit("/", 1)[-1] for value in expected_tools}, tools
-                    status = await session.call_tool("status", {})
+                    status = await session.call_tool("motion_status", {})
                     assert not status.isError, status
                     zero = await session.call_tool("move", {"command": {
                         "linear_x": 0.0, "linear_y": 0.0, "angular_z": 0.0,

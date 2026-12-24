@@ -1,6 +1,6 @@
 # Native Go2-W bounded chassis primitives
 
-Current authorization policy (2026-10-22): this package registers 15 gRPC / 14 typed MCP capabilities. A user explicitly saying “enable the chassis” or “enable chassis motion” in Client authorizes Pilot to call the `enable` MCP primitive. The CLI is an optional equivalent. “move forward” or another action request must not be interpreted as enable consent, and faults must not trigger automatic reenabling or retries. Default boot stays disabled; enable sends no implicit posture or nonzero motion.
+Current authorization policy (2026-10-22): this package registers 14 gRPC and 13 typed MCP capabilities. A user explicitly saying “enable the chassis” or “enable chassis motion” in Client authorizes Pilot to call the `enable` MCP primitive. The CLI is an optional equivalent. “move forward” or another action request must not be interpreted as enable consent, and faults must not trigger automatic reenabling or retries. Default boot stays disabled; enable sends no implicit posture or nonzero motion.
 
 | Contract                                  | RPC                  | Result                                                                              |
 | ----------------------------------------- | -------------------- | ----------------------------------------------------------------------------------- |
@@ -14,7 +14,6 @@ Current authorization policy (2026-10-22): this package registers 15 gRPC / 14 t
 | `robonix/primitive/chassis/right`         | `ExecuteMoveCommand` | Positive lateral speed magnitude mapped to negative Y                               |
 | `robonix/primitive/chassis/stop`          | `Stop`               | Acknowledgement flag and JSON detail                                                |
 | `robonix/primitive/chassis/motion_status` | `Trigger`            | JSON enablement, active request, guard and last result                              |
-| `robonix/primitive/chassis/status`        | `Trigger`            | Alias for `motion_status`                                                           |
 | `robonix/primitive/chassis/stand_up`      | `Trigger`            | Explicit Unitree StandUp targeting stand-lock mode 6                                |
 | `robonix/primitive/chassis/stand_down`    | `Trigger`            | Explicit Unitree StandDown/crouch dispatch                                          |
 | `robonix/primitive/chassis/lie_down`      | `Trigger`            | Alias for `stand_down`                                                              |
@@ -24,11 +23,13 @@ Current authorization policy (2026-10-22): this package registers 15 gRPC / 14 t
 
 Model visibility does not grant motion permission. Movement and posture requests require an existing human-enabled session and never invoke the transport factory. Only explicit human enable may start and arm a backend; status, stop, disable and lifecycle operations never acquire it.
 
+Use `robonix/primitive/chassis/motion_status` for gRPC queries and `motion_status` for MCP calls. The CLI command `chassis status` calls the same RPC. The shared `robonix/primitive/chassis/status` contract describes a ROS 2 topic, so this provider does not register a `Trigger` alias there.
+
 ## Typed MCP transport
 
-MCP tool names are exactly the contract leaves: `enable`, `move`, `forward`, `backward`, `left`, `right`, `stand_up`, `stand_down`, `lie_down`, `balance_stand`, `stop`, `disable`, `status` and `motion_status`. Each uses the same existing IDL and controller as gRPC. Enable uses the typed Trigger request following explicit Client authorization; `arm` stays a hidden legacy gRPC entry point.
+MCP tool names are exactly the contract leaves: `enable`, `move`, `forward`, `backward`, `left`, `right`, `stand_up`, `stand_down`, `lie_down`, `balance_stand`, `stop`, `disable` and `motion_status`. Each uses the same existing IDL and controller as gRPC. Enable uses the typed Trigger request following explicit Client authorization; `arm` stays a hidden legacy gRPC entry point.
 
-`rbnx codegen --mcp` generates `chassis_mcp`, `std_srvs_mcp` and `std_msgs_mcp` dataclasses under `rbnx-build/codegen/robonix_mcp_types/`. Build and start scripts add that directory to `PYTHONPATH` through `mcp_gen`. MCP movement arguments use `{"command": {"linear_x": 0.03, "duration_sec": 0.5}}`; direction fields, positive magnitudes and defaults follow the table below. Trigger/status/stop requests take empty arguments. Typed responses preserve the controller JSON in `status.data` or `message`.
+`rbnx codegen --mcp` generates `chassis_mcp`, `std_srvs_mcp` and `std_msgs_mcp` dataclasses under `rbnx-build/codegen/robonix_mcp_types/`. Build and start scripts add that directory to `PYTHONPATH` through `mcp_gen`. MCP movement arguments use `{"command": {"linear_x": 0.03, "duration_sec": 0.5}}`; direction fields, positive magnitudes and defaults follow the table below. Trigger requests, including `motion_status`, and `stop` take no arguments. Typed responses preserve the controller JSON in `status.data` or `message`.
 
 MCP handlers run the existing synchronous gRPC handler in `asyncio.to_thread`. Enable, movement and posture each receive an individual Event-based active context. Cancellation clears that context while shielding the background job so the controller can finish its own stop/disarm. Cancelling a rejected or waiting request never unconditionally stops another controller owner. Status, stop and disable do not acquire action contexts.
 
@@ -173,7 +174,7 @@ bash deploy/native/build-motion.sh
 
 These commands generate gRPC stubs and typed MCP dataclasses, and run in-memory controller/state tests plus the inherited C++ guard/protocol tests. Subprocess tests replace all ROS modules before running the production worker and check signed velocity, explicit posture dispatch, exclusivity, command-lease expiry, disconnect and malformed-command stops. C++ posture tests use fake SDK clients only. These tests create no real ROS control publisher and call no real posture API.
 
-Provider tests verify all fifteen gRPC and fourteen MCP registrations, typed request/response wiring, shared direction validation, tool errors and context cancellation. A positive mock wiring test confirms that full native configuration does not create a backend until explicit human enable, and that disable closes it. FastMCP tool calls in these tests stay in memory.
+Provider tests verify all 14 gRPC and 13 MCP registrations, typed request/response wiring, shared direction validation, tool errors and context cancellation. A positive mock wiring test confirms that full native configuration does not create a backend until explicit human enable, and that disable closes it. FastMCP tool calls in these tests stay in memory.
 
 `tests/test_chassis_cli.py` additionally uses fake RPCs to check independent direction routing, units, finite positive arguments, defaults, timeouts, evidence-dependent exit status and preserved response JSON. Its shell tests replace systemctl, the readiness Python and the final CLI shell with temporary executables, so they neither touch services nor load `deploy/native/env.sh`.
 

@@ -184,7 +184,6 @@ def stop(request):
     )
 
 
-@provider.grpc("robonix/primitive/chassis/status")
 @provider.grpc("robonix/primitive/chassis/motion_status")
 def status(request):
     """Read current faulted, guard.ready and session_enabled; last_result is command history.
@@ -284,7 +283,7 @@ def _mcp_response(leaf, request, response):
         return chassis_mcp.ExecuteMoveCommand_Response(status=std_msgs_mcp.String(data=payload))
     payload = response.message
     result = json.loads(payload)
-    if leaf in ("status", "motion_status"):
+    if leaf == "motion_status":
         success = response.success and result.get("status") not in (
             "not_observed", "not_dispatched", "rejected", "fault", "error",
             "cancelled", "stop_unconfirmed",
@@ -338,7 +337,7 @@ MCP_HANDLERS["stop"] = _register_mcp(
     "stop", stop, chassis_mcp.Stop_Request, chassis_mcp.Stop_Response, chassis_pb2.Stop_Request, False)
 for _leaf, _handler, _owns_context in (
     ("enable", enable, True), ("disable", disable, False),
-    ("status", status, False), ("motion_status", status, False),
+    ("motion_status", status, False),
     ("stand_up", stand_up, True), ("stand_down", stand_down, True),
     ("lie_down", lie_down, True), ("balance_stand", balance_stand, True),
 ):
