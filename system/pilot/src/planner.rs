@@ -3078,7 +3078,7 @@ mod tests {
                         reasoning_effort: None,
                         catalog_id: None,
                         context_window_tokens: None,
-                        api_format: "openai".into(),
+                        protocol: crate::config::Protocol::OpenAiChat,
                     });
                     let mut forest = SessionForest::default();
                     forest.trees.insert(
@@ -3967,7 +3967,7 @@ mod tests {
             reasoning_effort: None,
             catalog_id: None,
             context_window_tokens: None,
-            api_format: "openai".into(),
+            protocol: crate::config::Protocol::OpenAiChat,
         });
         let task = Task {
             session_id: uuid::Uuid::new_v4().to_string(),

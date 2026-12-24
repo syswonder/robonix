@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MulanPSL-2.0
 // Author: wheatfox <wheatfox17@icloud.com>
 //
-// Embedded OpenAI-compatible chat-completions client.
-// TODO: maybe we will support Google/Anthropic/etc. in the future :D
-use crate::config::VlmConfig;
+// Embedded streaming model client. The catalog entry selects Chat Completions
+// or Responses; the planner consumes one protocol-neutral stream of text,
+// reasoning, tool calls and usage.
+use crate::config::{Protocol, VlmConfig};
 use anyhow::{Context, Result, bail};
 use async_openai::types::chat::{
     ChatCompletionMessageToolCall, ChatCompletionMessageToolCalls,
@@ -404,15 +405,18 @@ fn context_window_match_from_model_list(
     matches.next().is_none().then_some(first)
 }
 
-/// Direct HTTP client for an OpenAI-compatible chat-completions endpoint.
-/// Cheap to clone — `async_openai::Client` wraps a `reqwest::Client` (an
-/// `Arc<...>` internally). No mutex needed when sharing across tasks.
+/// Direct streaming client for one model endpoint.
+///
+/// Cheap to clone — `reqwest::Client` is internally an `Arc<...>`. No mutex
+/// needed when sharing across tasks.
 #[derive(Clone)]
 pub struct VlmClient {
     inner: reqwest::Client,
     api_base: String,
     api_key: String,
     model: String,
+    /// Wire protocol the endpoint speaks; selects the request and stream shape.
+    protocol: Protocol,
     /// Optional reasoning effort forwarded to the configured model API.
     reasoning_effort: Option<String>,
     configured_context_window_tokens: Option<usize>,
@@ -638,11 +642,23 @@ fn response_format_for(shape: ReplyShape) -> Option<ResponseFormat> {
 
 impl VlmClient {
     pub fn new(cfg: &VlmConfig) -> Self {
+        if cfg.reasoning_effort.is_some()
+            && !matches!(
+                cfg.protocol,
+                Protocol::OpenAiChat | Protocol::OpenAiResponses
+            )
+        {
+            robonix_scribe::warn!(
+                "[pilot/vlm] reasoning_effort is configured but {} does not forward it",
+                cfg.protocol.as_str()
+            );
+        }
         Self {
             inner: http_client(),
             api_base: cfg.upstream.trim_end_matches('/').to_string(),
             api_key: cfg.api_key.clone(),
             model: cfg.model.clone(),
+            protocol: cfg.protocol,
             reasoning_effort: cfg.reasoning_effort.clone(),
             configured_context_window_tokens: cfg.context_window_tokens,
             prompt_cache_key: Uuid::new_v4().simple().to_string(),
@@ -670,7 +686,6 @@ impl VlmClient {
                 matched_model_id: None,
             };
         }
-
         let Ok(list_url) = reqwest::Url::parse(&format!("{}/models", self.api_base)) else {
             return ContextWindowInfo {
                 tokens: None,
@@ -733,16 +748,53 @@ impl VlmClient {
         }
     }
 
-    /// Open a streaming chat completion. Yields:
-    ///   - `TextDelta` for every assistant content chunk
-    ///   - `ToolCall` once per accumulated function call (after the upstream
-    ///     finishes streaming all argument deltas)
-    ///   - one final Finish or CutOff
+    /// Open a streaming completion in the configured protocol. Yields
+    /// `TextDelta`, `ReasoningDelta`, `ToolCall`, `Usage` and one final
+    /// `Finish` or `CutOff`, regardless of the wire shape underneath.
     ///
     /// `open_timeout` bounds each opening attempt.
     /// Opening failures and interrupted replies share the same retry count.
     #[allow(clippy::too_many_arguments)]
     pub async fn chat_stream(
+        &self,
+        messages: &[Message],
+        tools: &[ToolDef],
+        prompt_cache_key: Option<&str>,
+        reply_shape: ReplyShape,
+        operation: &str,
+        open_timeout: Option<Duration>,
+        retries: &mut ConnectionRetries<'_>,
+    ) -> Result<VlmStream> {
+        match self.protocol {
+            Protocol::OpenAiChat => {
+                self.chat_stream_openai_chat(
+                    messages,
+                    tools,
+                    prompt_cache_key,
+                    reply_shape,
+                    operation,
+                    open_timeout,
+                    retries,
+                )
+                .await
+            }
+            Protocol::OpenAiResponses => {
+                self.chat_stream_openai_responses(
+                    messages,
+                    tools,
+                    prompt_cache_key,
+                    reply_shape,
+                    operation,
+                    open_timeout,
+                    retries,
+                )
+                .await
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn chat_stream_openai_chat(
         &self,
         messages: &[Message],
         tools: &[ToolDef],
@@ -1086,6 +1138,666 @@ impl VlmClient {
             timed_out,
         })
     }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn chat_stream_openai_responses(
+        &self,
+        messages: &[Message],
+        tools: &[ToolDef],
+        prompt_cache_key: Option<&str>,
+        reply_shape: ReplyShape,
+        operation: &str,
+        open_timeout: Option<Duration>,
+        retries: &mut ConnectionRetries<'_>,
+    ) -> Result<VlmStream> {
+        let (instructions, input) = build_responses_input(messages)?;
+        let mut body = serde_json::json!({
+            "model": self.model,
+            "input": input,
+            "store": false,
+            "stream": true,
+        });
+        if let Some(instructions) = instructions {
+            body["instructions"] = Value::String(instructions);
+        }
+        if !tools.is_empty() {
+            body["tools"] = Value::Array(build_responses_tools(tools));
+        }
+        if let Some(format) = responses_text_format(reply_shape) {
+            body["text"] = format;
+        }
+        if let Some(effort) = &self.reasoning_effort {
+            body["reasoning"] = serde_json::json!({"effort": effort});
+        }
+        if let Some(key) = prompt_cache_key {
+            body["prompt_cache_key"] = Value::String(key.to_string());
+        }
+        let url = format!("{}/responses", self.api_base);
+        let (response, call, status, timed_out) = self
+            .open_stream(
+                &url,
+                self.bearer_headers(),
+                body,
+                operation,
+                open_timeout,
+                retries,
+                SchemaFallback::ResponsesText,
+            )
+            .await?;
+        Ok(pump_sse(
+            response,
+            status,
+            call,
+            Box::new(ResponsesParser::default()),
+            timed_out,
+        ))
+    }
+
+    fn bearer_headers(&self) -> Vec<(String, String)> {
+        if self.api_key.is_empty() {
+            Vec::new()
+        } else {
+            vec![(
+                "Authorization".to_string(),
+                format!("Bearer {}", self.api_key),
+            )]
+        }
+    }
+
+    /// Open an SSE stream with the shared retry budget, and drop a rejected
+    /// structured-output field once. Returns the response, the open call
+    /// record, its status and the timeout flag the stream sets when the caller
+    /// gives up.
+    #[allow(clippy::too_many_arguments)]
+    async fn open_stream(
+        &self,
+        url: &str,
+        headers: Vec<(String, String)>,
+        mut body: Value,
+        operation: &str,
+        open_timeout: Option<Duration>,
+        retries: &mut ConnectionRetries<'_>,
+        fallback: SchemaFallback,
+    ) -> Result<(reqwest::Response, Call, u16, Arc<AtomicBool>)> {
+        // Optional fields go on the first rejection; the structured-output
+        // field can need one step down.
+        let mut compatibility_fallbacks = 0_u8;
+        let mut call = Call::start(
+            self.metrics_dir.as_deref(),
+            "pilot",
+            operation,
+            &self.api_base,
+            &self.model,
+            true,
+        );
+        let (response, http_status) = loop {
+            let mut request = self.inner.post(url);
+            for (name, value) in &headers {
+                request = request.header(name.as_str(), value.as_str());
+            }
+            let send = request
+                .header(reqwest::header::ACCEPT, "text/event-stream")
+                .header(reqwest::header::CONTENT_TYPE, "application/json")
+                .json(&body)
+                .send();
+            let sent = match open_timeout {
+                Some(limit) => match tokio::time::timeout(limit, send).await {
+                    Ok(result) => result,
+                    Err(_) => {
+                        call.finish(Status::Timeout, None);
+                        if !retries
+                            .wait("The model did not respond in time", None)
+                            .await
+                        {
+                            bail!(
+                                "open VLM stream: no response within {:.1}s",
+                                limit.as_secs_f64()
+                            );
+                        }
+                        call.retry();
+                        continue;
+                    }
+                },
+                None => send.await,
+            };
+            let response = match sent {
+                Ok(response) => response,
+                Err(error) => {
+                    call.finish(Status::TransportError, None);
+                    let error = error.without_url();
+                    if error.is_builder()
+                        || !retries.wait("Could not connect to the model", None).await
+                    {
+                        return Err(error).context("open VLM stream");
+                    }
+                    call.retry();
+                    continue;
+                }
+            };
+            let status = response.status();
+            if status.is_success() {
+                // Until the stream ends, dropping it means the caller gave up.
+                call.finish(Status::Cancelled, Some(status.as_u16()));
+                break (response, status.as_u16());
+            }
+            call.finish(Status::HttpError, Some(status.as_u16()));
+            let retry_after = response
+                .headers()
+                .get(reqwest::header::RETRY_AFTER)
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_string);
+            // Only compatibility errors need a response body. A stalled
+            // error page must not delay rate limiting or authentication errors.
+            let text = if matches!(status.as_u16(), 400 | 422) && compatibility_fallbacks < 2 {
+                tokio::time::timeout(
+                    open_timeout.unwrap_or(Duration::from_secs(30)),
+                    response.text(),
+                )
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .unwrap_or_default()
+            } else {
+                String::new()
+            };
+            if matches!(status.as_u16(), 400 | 422)
+                && compatibility_fallbacks < 2
+                && let Some(now) = downgrade_schema(&mut body, fallback)
+            {
+                robonix_scribe::warn!(
+                    "[pilot/vlm] upstream rejected the structured-output field with HTTP \
+                     {status}; retrying without it ({now}). Upstream said: {text}"
+                );
+                compatibility_fallbacks += 1;
+                call.retry();
+                continue;
+            }
+            if let Some(delay) = open_retry_delay(status, retry_after.as_deref(), retries.used) {
+                retries
+                    .wait(
+                        &format!("The model service returned HTTP {status}"),
+                        Some(delay),
+                    )
+                    .await;
+                call.retry();
+                continue;
+            }
+            return Err(anyhow::anyhow!("open VLM stream").context(status));
+        };
+        Ok((
+            response,
+            call,
+            http_status,
+            Arc::new(AtomicBool::new(false)),
+        ))
+    }
+}
+
+/// Which structured-output field an adapter may drop when a provider rejects it.
+#[derive(Clone, Copy)]
+enum SchemaFallback {
+    /// Responses: `text.format`.
+    ResponsesText,
+}
+
+/// Remove a rejected structured-output field; returns what remains in force.
+fn downgrade_schema(body: &mut Value, fallback: SchemaFallback) -> Option<&'static str> {
+    match fallback {
+        SchemaFallback::ResponsesText => body.as_object_mut()?.remove("text").map(|_| "none"),
+    }
+}
+
+/// Events one SSE line produced in a protocol-neutral form.
+#[derive(Default)]
+struct ParseStep {
+    /// Items to forward to the planner.
+    items: Vec<VlmStreamItem>,
+    /// The protocol marked the response complete.
+    done: bool,
+}
+
+/// Trailing events after the transport ends.
+struct ParseFinish {
+    /// Items to forward before `Finish`, normally accumulated tool calls.
+    items: Vec<VlmStreamItem>,
+    /// The protocol saw its completion event, not just an EOF.
+    complete: bool,
+}
+
+/// Decode one protocol's SSE stream into planner items.
+trait EventParser: Send {
+    /// Parse one complete SSE line; `call` records provider usage.
+    fn push_line(&mut self, line: &str, call: &mut Call) -> Result<ParseStep>;
+    /// Emit trailing items after the transport ends.
+    fn finish(&mut self) -> ParseFinish;
+}
+
+/// Extract the `data:` payload from an SSE line, ignoring comments and fields.
+fn sse_data(line: &str) -> Option<&str> {
+    let line = line.trim();
+    if line.is_empty() || line.starts_with(':') || line.starts_with("event:") {
+        return None;
+    }
+    line.strip_prefix("data:").map(str::trim)
+}
+
+/// Read `response` and feed each SSE line to `parser`, forwarding items until
+/// the planner drops the stream.
+fn pump_sse(
+    response: reqwest::Response,
+    http_status: u16,
+    mut call: Call,
+    mut parser: Box<dyn EventParser>,
+    timed_out: Arc<AtomicBool>,
+) -> VlmStream {
+    let (tx, rx) = tokio::sync::mpsc::channel::<Result<VlmStreamItem>>(64);
+    let stream_timed_out = Arc::clone(&timed_out);
+    tokio::spawn(async move {
+        let mut upstream = response.bytes_stream();
+        let mut buf: Vec<u8> = Vec::new();
+        let mut done = false;
+        let abandoned = {
+            let timed_out = Arc::clone(&timed_out);
+            move || {
+                if timed_out.load(Ordering::Acquire) {
+                    Status::Timeout
+                } else {
+                    Status::Cancelled
+                }
+            }
+        };
+        while !done {
+            let chunk = tokio::select! {
+                () = tx.closed() => {
+                    call.finish(abandoned(), Some(http_status));
+                    return;
+                }
+                chunk = upstream.next() => chunk,
+            };
+            let Some(chunk) = chunk else {
+                break;
+            };
+            match chunk {
+                Ok(bytes) => {
+                    buf.extend_from_slice(&bytes);
+                    while let Some(pos) = buf.iter().position(|byte| *byte == b'\n') {
+                        let line: Vec<u8> = buf.drain(..=pos).collect();
+                        let Ok(line) = std::str::from_utf8(&line) else {
+                            call.finish(Status::TransportError, Some(http_status));
+                            let _ = tx
+                                .send(Err(anyhow::anyhow!("VLM SSE line contains invalid UTF-8")))
+                                .await;
+                            return;
+                        };
+                        match parser.push_line(line, &mut call) {
+                            Ok(step) => {
+                                if send_items(&tx, step.items).await.is_err() {
+                                    call.finish(abandoned(), Some(http_status));
+                                    return;
+                                }
+                                if step.done {
+                                    done = true;
+                                    break;
+                                }
+                            }
+                            Err(error) => {
+                                call.finish(Status::TransportError, Some(http_status));
+                                let _ = tx.send(Err(error)).await;
+                                return;
+                            }
+                        }
+                    }
+                }
+                Err(error) => {
+                    call.finish(Status::TransportError, Some(http_status));
+                    let _ = tx
+                        .send(Err(anyhow::anyhow!(
+                            "VLM stream chunk error: {}",
+                            error.without_url()
+                        )))
+                        .await;
+                    return;
+                }
+            }
+        }
+        if !done && !buf.is_empty() {
+            match std::str::from_utf8(&buf) {
+                Ok(line) => match parser.push_line(line, &mut call) {
+                    Ok(step) => {
+                        if send_items(&tx, step.items).await.is_err() {
+                            call.finish(abandoned(), Some(http_status));
+                            return;
+                        }
+                        done = step.done;
+                    }
+                    Err(error) => {
+                        call.finish(Status::TransportError, Some(http_status));
+                        let _ = tx.send(Err(error)).await;
+                        return;
+                    }
+                },
+                Err(_) => {
+                    call.finish(Status::TransportError, Some(http_status));
+                    let _ = tx
+                        .send(Err(anyhow::anyhow!("VLM SSE line contains invalid UTF-8")))
+                        .await;
+                    return;
+                }
+            }
+        }
+        let finish = parser.finish();
+        let complete = done || finish.complete;
+        if !complete {
+            call.finish(Status::TransportError, Some(http_status));
+            let _ = tx
+                .send(Err(anyhow::anyhow!(
+                    "VLM stream ended without a finish marker"
+                )))
+                .await;
+            return;
+        }
+        if let Err(error) = validate_tool_calls(&finish.items) {
+            call.finish(Status::TransportError, Some(http_status));
+            let _ = tx.send(Err(error)).await;
+            return;
+        }
+        if send_items(&tx, finish.items).await.is_err() {
+            call.finish(abandoned(), Some(http_status));
+            return;
+        }
+        call.finish(Status::Ok, Some(http_status));
+        let _ = tx.send(Ok(VlmStreamItem::Finish)).await;
+    });
+    VlmStream {
+        items: tokio_stream::wrappers::ReceiverStream::new(rx),
+        timed_out: stream_timed_out,
+    }
+}
+
+/// Forward items; `Err(())` means the planner stopped reading.
+async fn send_items(
+    tx: &tokio::sync::mpsc::Sender<Result<VlmStreamItem>>,
+    items: Vec<VlmStreamItem>,
+) -> std::result::Result<(), ()> {
+    for item in items {
+        if tx.send(Ok(item)).await.is_err() {
+            return Err(());
+        }
+    }
+    Ok(())
+}
+
+/// Convert accumulated function calls into planner items.
+fn take_tool_calls(calls: &mut BTreeMap<String, AccumulatedToolCall>) -> Vec<VlmStreamItem> {
+    std::mem::take(calls)
+        .into_values()
+        .filter(|call| !(call.id.is_empty() && call.name.is_empty()))
+        .map(|call| {
+            VlmStreamItem::ToolCall(ToolCall {
+                id: call.id,
+                kind: "function".to_string(),
+                function: FnCall {
+                    name: call.name,
+                    arguments: call.arguments,
+                },
+            })
+        })
+        .collect()
+}
+
+/// Reject tool calls whose arguments are not a complete JSON object.
+fn validate_tool_calls(items: &[VlmStreamItem]) -> Result<()> {
+    for item in items {
+        let VlmStreamItem::ToolCall(call) = item else {
+            continue;
+        };
+        if call.function.name.is_empty() {
+            bail!("tool call {:?} has no function name", call.id);
+        }
+        let arguments: Value =
+            serde_json::from_str(&call.function.arguments).with_context(|| {
+                format!(
+                    "tool call {:?} returned incomplete or invalid JSON arguments",
+                    call.function.name
+                )
+            })?;
+        if !arguments.is_object() {
+            bail!(
+                "tool call {:?} arguments are not a JSON object",
+                call.function.name
+            );
+        }
+    }
+    Ok(())
+}
+
+/// OpenAI Responses stream events.
+#[derive(Default)]
+struct ResponsesParser {
+    /// Function calls by Responses output-item id.
+    calls: BTreeMap<String, AccumulatedToolCall>,
+    /// `response.completed` or `response.incomplete` arrived.
+    complete: bool,
+}
+
+impl EventParser for ResponsesParser {
+    fn push_line(&mut self, line: &str, call: &mut Call) -> Result<ParseStep> {
+        let Some(data) = sse_data(line) else {
+            return Ok(ParseStep::default());
+        };
+        if data == "[DONE]" {
+            self.complete = true;
+            return Ok(ParseStep {
+                items: Vec::new(),
+                done: true,
+            });
+        }
+        let value: Value = serde_json::from_str(data)
+            .with_context(|| format!("deserialize Responses stream chunk: {data}"))?;
+        call.observe(&value);
+        let mut items = Vec::new();
+        let mut done = false;
+        match value
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+        {
+            "response.output_text.delta" => {
+                if let Some(delta) = value.get("delta").and_then(Value::as_str)
+                    && !delta.is_empty()
+                {
+                    items.push(VlmStreamItem::TextDelta(delta.to_string()));
+                }
+            }
+            "response.reasoning_summary_text.delta" | "response.reasoning_text.delta" => {
+                if let Some(delta) = value.get("delta").and_then(Value::as_str)
+                    && !delta.is_empty()
+                {
+                    items.push(VlmStreamItem::ReasoningDelta(delta.to_string()));
+                }
+            }
+            "response.output_item.added" | "response.output_item.done" => {
+                if let Some(item) = value.get("item")
+                    && item.get("type").and_then(Value::as_str) == Some("function_call")
+                {
+                    let item_id = item
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .or_else(|| item.get("call_id").and_then(Value::as_str))
+                        .unwrap_or_default();
+                    let entry = self.calls.entry(item_id.to_string()).or_default();
+                    entry.id = item
+                        .get("call_id")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_string();
+                    entry.name = item
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_string();
+                    if let Some(arguments) = item.get("arguments").and_then(Value::as_str) {
+                        entry.arguments = arguments.to_string();
+                    }
+                }
+            }
+            "response.function_call_arguments.delta" => {
+                if let (Some(item_id), Some(delta)) = (
+                    value.get("item_id").and_then(Value::as_str),
+                    value.get("delta").and_then(Value::as_str),
+                ) {
+                    self.calls
+                        .entry(item_id.to_string())
+                        .or_default()
+                        .arguments
+                        .push_str(delta);
+                }
+            }
+            "response.function_call_arguments.done" => {
+                if let (Some(item_id), Some(arguments)) = (
+                    value.get("item_id").and_then(Value::as_str),
+                    value.get("arguments").and_then(Value::as_str),
+                ) {
+                    self.calls.entry(item_id.to_string()).or_default().arguments =
+                        arguments.to_string();
+                }
+            }
+            "response.completed" => {
+                self.complete = true;
+                done = true;
+            }
+            "response.incomplete" => {
+                let reason = value
+                    .pointer("/response/incomplete_details/reason")
+                    .and_then(Value::as_str)
+                    .unwrap_or("unknown");
+                return Err(anyhow::anyhow!("VLM response incomplete: {reason}"));
+            }
+            "response.failed" => {
+                let message = value
+                    .pointer("/response/error/message")
+                    .and_then(Value::as_str)
+                    .unwrap_or("response failed");
+                return Err(anyhow::anyhow!("VLM response failed: {message}"));
+            }
+            "error" => {
+                let message = value
+                    .pointer("/error/message")
+                    .and_then(Value::as_str)
+                    .unwrap_or("provider error");
+                return Err(anyhow::anyhow!("VLM stream error: {message}"));
+            }
+            _ => {}
+        }
+        if let Some(usage) = parse_usage(&value) {
+            items.push(VlmStreamItem::Usage(usage));
+        }
+        Ok(ParseStep { items, done })
+    }
+
+    fn finish(&mut self) -> ParseFinish {
+        ParseFinish {
+            items: take_tool_calls(&mut self.calls),
+            complete: self.complete,
+        }
+    }
+}
+
+/// Convert Pilot's history into `(instructions, input items)` for Responses.
+fn build_responses_input(messages: &[Message]) -> Result<(Option<String>, Vec<Value>)> {
+    let mut instructions = Vec::new();
+    let mut input = Vec::new();
+    for message in messages {
+        match message.role.as_str() {
+            "system" => {
+                if let Some(content) = &message.content
+                    && !content.is_empty()
+                {
+                    instructions.push(content.clone());
+                }
+            }
+            "user" => {
+                let mut content = Vec::new();
+                if let Some(text) = &message.content
+                    && !text.is_empty()
+                {
+                    content.push(serde_json::json!({"type": "input_text", "text": text}));
+                }
+                if let Some(image) = &message.image_base64 {
+                    let media_type =
+                        crate::history::image_media_type(image).unwrap_or("image/jpeg");
+                    content.push(serde_json::json!({
+                        "type": "input_image",
+                        "image_url": format!("data:{media_type};base64,{image}"),
+                    }));
+                }
+                input.push(serde_json::json!({"role": "user", "content": content}));
+            }
+            "assistant" => {
+                if let Some(content) = &message.content
+                    && !content.is_empty()
+                {
+                    // Responses accepts a string for an assistant input
+                    // message; `output_text` belongs to output items.
+                    input.push(serde_json::json!({
+                        "role": "assistant",
+                        "content": content,
+                    }));
+                }
+                for call in message.tool_calls.iter().flatten() {
+                    input.push(serde_json::json!({
+                        "type": "function_call",
+                        "call_id": call.id,
+                        "name": call.function.name,
+                        "arguments": call.function.arguments,
+                    }));
+                }
+            }
+            "tool" => {
+                input.push(serde_json::json!({
+                    "type": "function_call_output",
+                    "call_id": message.tool_call_id.clone().unwrap_or_default(),
+                    "output": message.content.clone().unwrap_or_default(),
+                }));
+            }
+            other => bail!("unknown message role '{other}'"),
+        }
+    }
+    let instructions = (!instructions.is_empty()).then(|| instructions.join("\n\n"));
+    Ok((instructions, input))
+}
+
+/// Tool declarations for Responses: flat function tools.
+fn build_responses_tools(tools: &[ToolDef]) -> Vec<Value> {
+    tools
+        .iter()
+        .map(|tool| {
+            serde_json::json!({
+                "type": "function",
+                "name": tool.function.name,
+                "description": tool.function.description,
+                "parameters": tool.function.parameters,
+            })
+        })
+        .collect()
+}
+
+/// Responses' `text.format` for a reply shape.
+fn responses_text_format(shape: ReplyShape) -> Option<Value> {
+    match shape {
+        ReplyShape::Text => None,
+        ReplyShape::RtdlEnvelope => Some(serde_json::json!({
+            "format": {
+                "type": "json_schema",
+                "name": "rtdl_envelope",
+                "schema": rtdl_envelope_schema(),
+                "strict": false,
+            },
+        })),
+        ReplyShape::RtdlJsonObject => Some(serde_json::json!({
+            "format": {"type": "json_object"},
+        })),
+    }
 }
 
 #[cfg(test)]
@@ -1112,10 +1824,10 @@ mod tests {
     }
 
     use super::{
-        AccumulatedToolCall, MAX_CONNECTION_RETRIES, ReplyShape, ResponseFormat, VlmStreamItem,
-        VlmUsage, context_window_from_metadata, context_window_match_from_model_list,
-        downgrade_response_format, open_retry_delay, parse_usage, process_stream_line,
-        rejects_optional_request_fields, response_format_for,
+        AccumulatedToolCall, EventParser, MAX_CONNECTION_RETRIES, ReplyShape, ResponseFormat,
+        VlmStreamItem, VlmUsage, context_window_from_metadata,
+        context_window_match_from_model_list, downgrade_response_format, open_retry_delay,
+        parse_usage, process_stream_line, rejects_optional_request_fields, response_format_for,
     };
     use robonix_llm_metrics::Call;
     use serde_json::json;
@@ -1445,6 +2157,7 @@ mod tests {
             api_base: format!("http://{address}"),
             api_key: "local-test".into(),
             model: "local-test".into(),
+            protocol: crate::config::Protocol::OpenAiChat,
             reasoning_effort: effort.map(str::to_owned),
             configured_context_window_tokens: None,
             prompt_cache_key: "local-test".into(),
@@ -1564,6 +2277,7 @@ mod tests {
             api_base: base.to_string(),
             api_key: "local-test".into(),
             model: "local-test".into(),
+            protocol: crate::config::Protocol::OpenAiChat,
             reasoning_effort: None,
             configured_context_window_tokens: None,
             prompt_cache_key: "local-test".into(),
@@ -1757,6 +2471,429 @@ mod tests {
         assert_eq!(record["status"], "timeout");
         assert_eq!(record["attempts"], 4);
         drop(silent);
+    }
+
+    #[test]
+    fn protocol_parse_accepts_catalog_names_and_legacy_aliases() {
+        use crate::config::Protocol;
+        assert_eq!(Protocol::parse("openai").unwrap(), Protocol::OpenAiChat);
+        assert_eq!(
+            Protocol::parse("openai-chat").unwrap(),
+            Protocol::OpenAiChat
+        );
+        assert_eq!(
+            Protocol::parse("openai-responses").unwrap(),
+            Protocol::OpenAiResponses
+        );
+        assert!(Protocol::parse("openrouter-decisions").is_err());
+    }
+
+    #[test]
+    fn responses_input_keeps_system_images_and_tool_results() {
+        let messages = vec![
+            super::Message::system("sys"),
+            super::Message::user_with_image("look", "QUJD".into()),
+        ];
+        let (instructions, input) = super::build_responses_input(&messages).unwrap();
+        assert_eq!(instructions.as_deref(), Some("sys"));
+        assert_eq!(input[0]["role"], "user");
+        assert_eq!(input[0]["content"][0]["type"], "input_text");
+        assert_eq!(input[0]["content"][1]["type"], "input_image");
+        assert!(
+            input[0]["content"][1]["image_url"]
+                .as_str()
+                .unwrap()
+                .contains("data:image/jpeg;base64,QUJD")
+        );
+    }
+
+    #[tokio::test]
+    async fn responses_parser_reads_text_tool_call_and_usage() {
+        let mut parser = super::ResponsesParser::default();
+        let mut call = Call::start(None, "test", "test", "", "", true);
+        let step = parser
+            .push_line(
+                &format!(
+                    "data: {}",
+                    json!({"type": "response.output_text.delta", "delta": "hi"})
+                ),
+                &mut call,
+            )
+            .unwrap();
+        assert!(matches!(&step.items[0], VlmStreamItem::TextDelta(text) if text == "hi"));
+        parser
+            .push_line(
+                &format!(
+                    "data: {}",
+                    json!({
+                        "type": "response.output_item.added",
+                        "item": {
+                            "id": "item-1",
+                            "type": "function_call",
+                            "call_id": "call-1",
+                            "name": "navigate",
+                            "arguments": "",
+                        },
+                    })
+                ),
+                &mut call,
+            )
+            .unwrap();
+        parser
+            .push_line(
+                &format!(
+                    "data: {}",
+                    json!({
+                        "type": "response.function_call_arguments.delta",
+                        "item_id": "item-1",
+                        "delta": "{\"room\":\"kitchen\"}",
+                    })
+                ),
+                &mut call,
+            )
+            .unwrap();
+        let step = parser
+            .push_line(
+                &format!(
+                    "data: {}",
+                    json!({
+                        "type": "response.completed",
+                        "response": {
+                            "model": "m",
+                            "usage": {"input_tokens": 10, "output_tokens": 2},
+                        },
+                    })
+                ),
+                &mut call,
+            )
+            .unwrap();
+        assert!(step.done);
+        assert!(matches!(
+            &step.items[0],
+            VlmStreamItem::Usage(usage)
+                if usage.prompt_tokens == 10 && usage.completion_tokens == 2
+        ));
+        let finish = parser.finish();
+        assert!(matches!(
+            &finish.items[0],
+            VlmStreamItem::ToolCall(call)
+                if call.id == "call-1" && call.function.arguments == "{\"room\":\"kitchen\"}"
+        ));
+        assert!(finish.complete);
+    }
+
+    #[tokio::test]
+    async fn responses_stream_runs_over_http() {
+        use futures_util::StreamExt;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            let mut buf = [0; 4096];
+            loop {
+                let count = socket.read(&mut buf).await.unwrap();
+                assert!(count > 0, "client closed before sending its request");
+                request.extend_from_slice(&buf[..count]);
+                if let Some(end) = request.windows(4).position(|w| w == b"\r\n\r\n") {
+                    let headers = std::str::from_utf8(&request[..end]).unwrap();
+                    let length: usize = headers
+                        .lines()
+                        .find_map(|line| {
+                            let (name, value) = line.split_once(':')?;
+                            name.eq_ignore_ascii_case("content-length")
+                                .then(|| value.trim().parse().unwrap())
+                        })
+                        .unwrap();
+                    if request.len() >= end + 4 + length {
+                        let body: serde_json::Value =
+                            serde_json::from_slice(&request[end + 4..end + 4 + length]).unwrap();
+                        assert_eq!(body["store"], false);
+                        assert_eq!(body["stream"], true);
+                        assert_eq!(body["model"], "local-test");
+                        assert_eq!(body["input"][0]["content"][0]["type"], "input_text");
+                        let request_line = headers.lines().next().unwrap();
+                        assert!(request_line.contains("/responses"), "{request_line}");
+                        break;
+                    }
+                }
+            }
+            let body = [
+                format!(
+                    "data: {}\n\n",
+                    json!({"type": "response.output_text.delta", "delta": "hi"})
+                ),
+                format!(
+                    "data: {}\n\n",
+                    json!({
+                        "type": "response.completed",
+                        "response": {
+                            "model": "m",
+                            "usage": {"input_tokens": 3, "output_tokens": 1},
+                        },
+                    })
+                ),
+            ]
+            .concat();
+            socket
+                .write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\
+                         Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .as_bytes(),
+                )
+                .await
+                .unwrap();
+        });
+        let client = super::VlmClient {
+            inner: reqwest::Client::builder().no_proxy().build().unwrap(),
+            api_base: format!("http://{address}"),
+            api_key: "local-test".into(),
+            model: "local-test".into(),
+            protocol: crate::config::Protocol::OpenAiResponses,
+            reasoning_effort: None,
+            configured_context_window_tokens: None,
+            prompt_cache_key: "local-test".into(),
+            metrics_dir: None,
+        };
+        let stream = client
+            .chat_stream(
+                &[super::Message::user("test")],
+                &[],
+                None,
+                ReplyShape::Text,
+                "test",
+                None,
+                &mut super::ConnectionRetries {
+                    used: 0,
+                    report: &|_| {},
+                },
+            )
+            .await
+            .unwrap();
+        let items: Vec<_> = stream.collect().await;
+        server.await.unwrap();
+        assert!(
+            items
+                .iter()
+                .any(|item| matches!(item, Ok(VlmStreamItem::TextDelta(text)) if text == "hi"))
+        );
+        assert!(items.iter().any(|item| matches!(
+            item,
+            Ok(VlmStreamItem::Usage(usage)) if usage.prompt_tokens == 3
+        )));
+        assert!(matches!(items.last(), Some(Ok(VlmStreamItem::Finish))));
+    }
+
+    fn sse(value: serde_json::Value) -> String {
+        format!("data: {value}\n\n")
+    }
+
+    async fn responses_stream_items(body: String) -> Vec<anyhow::Result<VlmStreamItem>> {
+        use futures_util::StreamExt;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            let mut buf = [0; 4096];
+            loop {
+                let count = socket.read(&mut buf).await.unwrap();
+                assert!(count > 0, "client closed before sending its request");
+                request.extend_from_slice(&buf[..count]);
+                if let Some(end) = request.windows(4).position(|w| w == b"\r\n\r\n") {
+                    let headers = std::str::from_utf8(&request[..end]).unwrap();
+                    let length: usize = headers
+                        .lines()
+                        .find_map(|line| {
+                            let (name, value) = line.split_once(':')?;
+                            name.eq_ignore_ascii_case("content-length")
+                                .then(|| value.trim().parse().unwrap())
+                        })
+                        .unwrap();
+                    if request.len() >= end + 4 + length {
+                        break;
+                    }
+                }
+            }
+            socket
+                .write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\
+                         Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .as_bytes(),
+                )
+                .await
+                .unwrap();
+        });
+        let client = super::VlmClient {
+            inner: reqwest::Client::builder().no_proxy().build().unwrap(),
+            api_base: format!("http://{address}"),
+            api_key: "local-test".into(),
+            model: "local-test".into(),
+            protocol: crate::config::Protocol::OpenAiResponses,
+            reasoning_effort: None,
+            configured_context_window_tokens: None,
+            prompt_cache_key: "local-test".into(),
+            metrics_dir: None,
+        };
+        let stream = client
+            .chat_stream(
+                &[super::Message::user("test")],
+                &[],
+                None,
+                ReplyShape::Text,
+                "test",
+                None,
+                &mut super::ConnectionRetries {
+                    used: 0,
+                    report: &|_| {},
+                },
+            )
+            .await
+            .unwrap();
+        let items = stream.collect().await;
+        server.await.unwrap();
+        items
+    }
+
+    fn partial_function_call() -> Vec<String> {
+        vec![
+            sse(json!({
+                "type": "response.output_item.added",
+                "item": {
+                    "type": "function_call",
+                    "id": "item-1",
+                    "call_id": "call-1",
+                    "name": "navigate",
+                    "arguments": "",
+                },
+            })),
+            sse(json!({
+                "type": "response.function_call_arguments.delta",
+                "item_id": "item-1",
+                "delta": "{",
+            })),
+        ]
+    }
+
+    #[tokio::test]
+    async fn responses_incomplete_discards_partial_tool_call() {
+        let body = partial_function_call()
+            .into_iter()
+            .chain([sse(json!({
+                "type": "response.incomplete",
+                "response": {
+                    "status": "incomplete",
+                    "incomplete_details": {"reason": "max_output_tokens"},
+                },
+            }))])
+            .collect::<String>();
+        let items = responses_stream_items(body).await;
+        assert!(
+            !items
+                .iter()
+                .any(|item| matches!(item, Ok(VlmStreamItem::ToolCall(_))))
+        );
+        assert!(
+            !items
+                .iter()
+                .any(|item| matches!(item, Ok(VlmStreamItem::Finish)))
+        );
+        assert!(items.iter().any(|item| matches!(
+            item,
+            Err(error)
+                if error.to_string().contains("incomplete")
+                    && error.to_string().contains("max_output_tokens")
+        )));
+    }
+
+    #[tokio::test]
+    async fn responses_eof_discards_partial_tool_call() {
+        let body = partial_function_call().concat();
+        let items = responses_stream_items(body).await;
+        assert!(
+            !items
+                .iter()
+                .any(|item| matches!(item, Ok(VlmStreamItem::ToolCall(_))))
+        );
+        assert!(
+            !items
+                .iter()
+                .any(|item| matches!(item, Ok(VlmStreamItem::Finish)))
+        );
+        assert!(items.iter().any(|item| matches!(
+            item,
+            Err(error) if error.to_string().contains("finish marker")
+        )));
+    }
+
+    #[tokio::test]
+    async fn responses_completed_emits_valid_tool_call() {
+        let body = partial_function_call()
+            .into_iter()
+            .enumerate()
+            .map(|(index, line)| {
+                if index == 1 {
+                    sse(json!({
+                        "type": "response.function_call_arguments.delta",
+                        "item_id": "item-1",
+                        "delta": "{}",
+                    }))
+                } else {
+                    line
+                }
+            })
+            .chain([sse(json!({
+                "type": "response.completed",
+                "response": {
+                    "model": "m",
+                    "usage": {"input_tokens": 3, "output_tokens": 1},
+                },
+            }))])
+            .collect::<String>();
+        let items = responses_stream_items(body).await;
+        assert!(items.iter().all(|item| item.is_ok()));
+        assert!(items.iter().any(|item| matches!(
+            item,
+            Ok(VlmStreamItem::ToolCall(call))
+                if call.id == "call-1" && call.function.arguments == "{}"
+        )));
+        assert!(matches!(items.last(), Some(Ok(VlmStreamItem::Finish))));
+    }
+
+    #[tokio::test]
+    async fn responses_completed_rejects_invalid_tool_arguments() {
+        let body = partial_function_call()
+            .into_iter()
+            .chain([sse(json!({
+                "type": "response.completed",
+                "response": {"model": "m"},
+            }))])
+            .collect::<String>();
+        let items = responses_stream_items(body).await;
+        assert!(
+            !items
+                .iter()
+                .any(|item| matches!(item, Ok(VlmStreamItem::ToolCall(_))))
+        );
+        assert!(
+            !items
+                .iter()
+                .any(|item| matches!(item, Ok(VlmStreamItem::Finish)))
+        );
+        assert!(items.iter().any(|item| matches!(
+            item,
+            Err(error) if error.to_string().contains("invalid JSON arguments")
+        )));
     }
 }
 
