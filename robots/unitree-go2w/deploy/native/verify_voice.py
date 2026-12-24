@@ -6,7 +6,6 @@ from datetime import datetime
 import hashlib
 import json
 from pathlib import Path
-import sys
 
 from google.protobuf.empty_pb2 import Empty
 import grpc
@@ -91,7 +90,6 @@ def play(pcm):
 
 
 async def main():
-    sys.path.insert(0, str(ROOT.parent / "robonix-client/src"))
     from robonix_client.audio_reverse_bridge import AudioReverseBridge
 
     before = motion_status(ATLAS)
@@ -120,10 +118,10 @@ async def main():
     async with websockets.serve(synthetic_device, "127.0.0.1", 0, max_size=None) as devices:
         local_port = devices.sockets[0].getsockname()[1]
         relay = AudioReverseBridge(info.endpoint, local_port=local_port)
-        relay.start()
         try:
+            relay.connect(info.endpoint)
             for _ in range(60):
-                if (await asyncio.to_thread(bridge_info)).connected:
+                if relay.holds(info.endpoint) and (await asyncio.to_thread(bridge_info)).connected:
                     break
                 await asyncio.sleep(.05)
             else:
