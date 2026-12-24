@@ -184,6 +184,9 @@ jobs:
           submodules: recursive
 
       - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.101.0
+          components: rustfmt, clippy
 
       - uses: Swatinem/rust-cache@v2
         with:
@@ -319,6 +322,9 @@ jobs:
         with:
           submodules: recursive
       - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.101.0
+          components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
         with:
           prefix-key: os-core-debian-12-x86_64
