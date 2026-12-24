@@ -207,6 +207,30 @@ def test_calibration_change(stream):
     assert stream.stalled() and not capture().ok
 
 
+def test_wrapper_color_mode(stream):
+    stream.proc.stdout = io.StringIO(
+        "stream color is enabled - width: 2, height: 2, fps: 10, Format: OB_FORMAT_MJPG\n"
+    )
+    stream.read_identity()
+    assert stream.check_ready()
+    stream.cfg["expected_camera_key"] = stream.key
+    stream.identity = None
+    stream.ready = False
+    stream.proc.stdout = io.StringIO(
+        "[INFO] color Frame - Width: 2 Height: 2 fps: 10 Format: MJPG\n"
+        "[INFO] depth Frame - Width: 2 Height: 2 fps: 10 Format: Y16\n"
+    )
+    stream.read_identity()
+    assert stream.check_ready()
+    stream.proc.stdout = io.StringIO(
+        "color Frame - Width: 2 Height: 2 fps: 10 Format: YUYV\n"
+    )
+    stream.read_identity()
+    assert not stream.ready
+    with pytest.raises(ValueError, match="camera_key"):
+        stream.check_ready()
+
+
 def test_no_identity(stream):
     stream.serial = None
     assert not stream.check_ready()

@@ -114,8 +114,12 @@ class Stream:
                     if reason in line:
                         self.diagnostic = reason
                 serial = re.search(r"Serial number:\s*(\S+)", line)
-                mode = re.search(
+                legacy = re.search(
                     r"stream color is enabled - width: (\d+), height: (\d+), fps: \d+, Format: (\w+)",
+                    line,
+                )
+                mode = legacy or re.search(
+                    r"\bcolor Frame - Width: (\d+) Height: (\d+) fps: \d+ Format: (\w+)",
                     line,
                 )
                 with self.lock:
@@ -124,7 +128,11 @@ class Stream:
                             self.ready = False
                         self.serial = serial[1]
                     if mode:
-                        selected = (int(mode[1]), int(mode[2]), mode[3])
+                        fmt = mode[3]
+                        # Keep the 1.5.12 enum spelling used in saved calibration keys.
+                        if not legacy and not fmt.startswith("OB_FORMAT_"):
+                            fmt = "OB_FORMAT_" + fmt
+                        selected = (int(mode[1]), int(mode[2]), fmt)
                         if self.identity and self.identity != selected:
                             self.ready = False
                         self.identity = selected

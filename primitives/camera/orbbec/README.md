@@ -2,6 +2,10 @@
 
 `robonix.primitive.orbbec.camera` runs one external ROS 2 camera driver per instance. DaBai DCW, Gemini 330 series and Gemini 2L share one external SDK installation. All three configurations passed source checks and simulated deployment. Hardware acceptance is pending. Gemini 215, direct Python USB acquisition and remote MJPEG require separate validation or adapters.
 
+## Orbbec ROS 2 wrapper compatibility
+
+The primitive supports color stream detection with Orbbec ROS 2 wrapper **1.5.12** and **2.10.7**. For a new installation, use the pinned 1.5.12 build below. The 2.10.7 log format was verified with logs from ROS 2 Humble and libOrbbecSDK 2.10.6. Check launch arguments and device support before switching an existing deployment to 2.10.7.
+
 ## Install the external driver once
 
 Use a clean shell with ROS 2 Humble or Jazzy, colcon, ROS image transport, cv_bridge, tf2_ros and the [wrapper dependencies](https://github.com/orbbec/OrbbecSDK_ROS2/blob/10e07e6d706bacca35031be1746d1f5d12a5085e/README.MD#installation-instructions). Have the host administrator provision missing system dependencies and camera permissions.
@@ -88,6 +92,8 @@ Configure each consumer to use the same provider ID for its images and intrinsic
 Set `base_frame` to the parent frame of the camera mount. It defaults to `base_link`. Supply the calibrated transform to the optical frame through TF. If your optical frame uses a different name, set `cam_frame` to match the color image header.
 
 For initial setup, leave `expected_camera_key` empty and read `calibration_revision` from a successful `capture` response. Verify the device and stream settings against your calibration before saving that fingerprint as `expected_camera_key`.
+
+The primitive maps short format names from wrapper 2.10.7 (for example, `MJPG`) to their 1.5.12 equivalents (`OB_FORMAT_MJPG`). This preserves the fingerprint when only the format spelling changes.
 
 ## Interfaces
 
