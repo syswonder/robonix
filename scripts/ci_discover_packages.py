@@ -293,8 +293,8 @@ def cmd_test_category(args: argparse.Namespace) -> int:
     rows: list[str] = [
         f"### Package Matrix: `{category}` on `{platform}`",
         "",
-        "| Package | Manifest | Python Syntax | Build | Result |",
-        "| --- | --- | --- | --- | --- |",
+        "| Package | Manifest | Syntax | Build | Runtime / Unit Tests | Result |",
+        "| --- | --- | --- | --- | --- | --- |",
     ]
     hard_failures: list[str] = []
 
@@ -340,8 +340,38 @@ def cmd_test_category(args: argparse.Namespace) -> int:
                 print(f"INFO build {rel_dir} rc={rc}: {tail}")
                 build_status = f"WARN (rc={rc})"
 
-        result = "✅ PASS" if manifest_ok and py_status != "FAIL" else "❌ FAIL"
-        rows.append(f"| `{rel_dir}` | {'PASS' if manifest_ok else 'FAIL'} | {py_status} | {build_status} | {result} |")
+        # Run package unit/integration tests when tests/ directory exists
+        test_status = "N/A"
+        tests_dir = d / "tests"
+        test_files = sorted(tests_dir.rglob("test_*.py")) if tests_dir.exists() else []
+        if test_files:
+            venv_py = d / ".venv" / "bin" / "python"
+            py_bin = str(venv_py) if venv_py.exists() else sys.executable
+            test_env = env.copy()
+            py_paths = [str(d), str(REPO_ROOT / "pylib" / "robonix-api")]
+            if test_env.get("PYTHONPATH"):
+                py_paths.append(test_env["PYTHONPATH"])
+            test_env["PYTHONPATH"] = ":".join(py_paths)
+            # Check if pytest is available in chosen interpreter; fallback to system python3
+            chk_rc, _ = run_cmd([py_bin, "-m", "pytest", "--version"], cwd=d, env=test_env, timeout=15)
+            if chk_rc != 0:
+                py_bin = sys.executable
+            rc, out = run_cmd([py_bin, "-m", "pytest", "-q", str(tests_dir)], cwd=d, env=test_env, timeout=120)
+            last_line = out.strip().splitlines()[-1] if out.strip() else f"rc={rc}"
+            if rc == 0:
+                test_status = f"PASS ({last_line})"
+            elif rc == 5:
+                test_status = "N/A (0 collected)"
+            elif any(m in out for m in ("ModuleNotFoundError", "ImportError", "/dev/", "rclpy", "colcon", "libjaka", "MvCameraControl", "orbbec", "pyrealsense2")):
+                test_status = f"SKIP (env/hw)"
+                print(f"SKIP tests {rel_dir}: {last_line}")
+            else:
+                test_status = f"FAIL ({last_line[:60]})"
+                hard_failures.append(f"{rel_dir}: pytest failed ({last_line})")
+                print(f"FAIL tests {rel_dir}:\n{out}")
+
+        result = "✅ PASS" if manifest_ok and py_status != "FAIL" and not test_status.startswith("FAIL") else "❌ FAIL"
+        rows.append(f"| `{rel_dir}` | {'PASS' if manifest_ok else 'FAIL'} | {py_status} | {build_status} | {test_status} | {result} |")
 
     append_summary(rows)
     print("\n".join(rows))

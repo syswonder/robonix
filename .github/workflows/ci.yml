@@ -384,6 +384,7 @@ jobs:
           apt-get install -y -qq --no-install-recommends \
             python3-pip python3-yaml python3-colcon-common-extensions \
             git curl unzip libasio-dev
+          python3 -m pip install -q pytest ./pylib/robonix-api
           chmod +x "$RUNNER_TEMP/rbnx-bin/rbnx" "$RUNNER_TEMP/rbnx-bin/robonix-codegen"
           mkdir -p "$HOME/.robonix"
           printf "robonix_source_path: \"%s\"\n" "$PWD" > "$HOME/.robonix/config.yaml"
