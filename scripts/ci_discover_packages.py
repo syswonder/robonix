@@ -431,6 +431,7 @@ def _select_test_python(pkg_dir: Path, base_env: dict[str, str]) -> tuple[str, d
     if env.get("PYTHONPATH"):
         py_paths.append(env["PYTHONPATH"])
     env["PYTHONPATH"] = ":".join(py_paths)
+    env["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = "1"
     return chosen_py, env
 
 
@@ -543,6 +544,8 @@ def cmd_test_category(args: argparse.Namespace) -> int:
     env.setdefault("PIP_INDEX_URL", "https://pypi.org/simple")
     env["DEBIAN_FRONTEND"] = "noninteractive"
     env["GIT_TERMINAL_PROMPT"] = "0"
+    for py_var in ("RBNX_CODEGEN_PYTHON", "LOCALIZATION_PYTHON", "G70_PYTHON", "WIT_PYTHON", "OUTDOOR_MAP_PYTHON", "ROS_PYTHON"):
+        env.setdefault(py_var, sys.executable)
     ci_sp = glob.glob(str(Path(sys.executable).resolve().parent.parent / "lib" / "python*" / "site-packages"))
     if ci_sp:
         env["PYTHONPATH"] = ":".join([*ci_sp, env["PYTHONPATH"]] if env.get("PYTHONPATH") else ci_sp)
@@ -643,6 +646,10 @@ def cmd_test_category(args: argparse.Namespace) -> int:
                     )
                     if rc == 0:
                         build_status = "PASS"
+                    elif any(m in out for m in ("needs docker on PATH", "docker: command not found", "Cannot connect to the Docker daemon")):
+                        build_status = "SKIP (docker-wrapped)"
+                        docker_wrapped = True
+                        print(f"SKIP build {rel_dir} (requires docker daemon)")
                     elif any(marker in out for marker in VENDOR_SDK_MARKERS):
                         build_status = "SKIP (vendor SDK)"
                         print(f"SKIP build {rel_dir} (proprietary vendor SDK)")
