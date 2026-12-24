@@ -1,0 +1,13 @@
+# Power on and enable the axis group.
+#
+# ⚠ The brake releases at the moment of enable. Vertical axes are held by motor
+#   torque; if the target position differs greatly from the current position, there
+#   may be a "thump". Before the first call, place the axis group in a safe position
+#   and clear the workspace.
+string target_host
+int32 target_port
+---
+bool transport_ok
+int32 transport_error
+int32 plc_status
+int32 plc_err

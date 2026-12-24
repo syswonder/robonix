@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "robonix-primitive-hdu-cass-plc"
+version = "0.1.0"
+description = "Robonix primitive for HDU / CASS PLC-controlled axis groups (state, power, homing, MCS/ACS motion)."
+requires-python = ">=3.10"
+license = { text = "Apache-2.0" }
+dependencies = [
+    "grpcio==1.80.0",
+    "protobuf==6.33.6",
+    "mcp>=1.27,<2",
+    "fastmcp>=3,<4",
+    "pyyaml>=6",
+]
+
+[project.optional-dependencies]
+dev = [
+    "grpcio-tools==1.76.0",
+    "pytest>=8",
+]
+
+[tool.setuptools.packages.find]
+include = ["hdu_cass_plc*"]

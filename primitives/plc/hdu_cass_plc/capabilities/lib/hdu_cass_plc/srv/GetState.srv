@@ -1,0 +1,39 @@
+# Read the measured position in the specified coordinate system and return the usable status bits.
+#
+# coord_system
+#   0 = ACS  joint angles (deg), count = manifest config.dof, order p1..p<dof>
+#   1 = MCS  x,y,z (mm) + rx,ry,rz (deg), base frame, Euler order XYZ, fixed 6
+#
+# The length of position is determined by the coordinate system:
+#   ACS  dof values (this primitive truncates to config.dof; the PLC firmware actually returns 6 dimensions, extra axes are dropped)
+#   MCS  always 6
+# Meaningful only when valid=true; empty array on failure.
+#
+# Note: reading MCS requires the PLC itself to do **forward kinematics (FK)**. The PLC
+# supporting MCS motion only proves it implements inverse kinematics (IK), not that it
+# can read back Cartesian poses. If unsupported, plc_status=2 is passed through as-is.
+# This layer performs no coordinate conversion, only length and unit conventions
+# between the two coordinate systems.
+#
+# powered / homed are **inferred values**, not reported by the PLC: the PLC only
+# returns position and busy, and has neither enable state nor homing state. They are
+# inferred here from this process's command history and reset to false on process
+# restart, broken link, or connection-level failure. Callers may use them for
+# conservative judgment, but must not treat them as the device's true state.
+string target_host
+int32 target_port
+int32 coord_system
+---
+bool transport_ok
+int32 transport_error
+# 0 OK / 1 invalid parameter / 2 motion failed / 3 unknown command / 4 not ready / 5 timeout; -1 when transport_ok=false
+int32 plc_status
+int32 plc_err
+bool busy
+# True only when transport_ok && plc_status==0; position is meaningful only then
+bool valid
+# dof joint angles for ACS; fixed 6 for MCS (x,y,z,rx,ry,rz).
+# Units: ACS all degrees; MCS translation mm, orientation degrees.
+float64[] position
+bool powered
+bool homed
