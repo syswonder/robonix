@@ -1,6 +1,6 @@
 # ARM7AIX robot arm MCP control service
 
-`arm7aix_control` wraps the ROS 2 topic interface of the seven-axis ARM7AIX robot arm as MCP tools that Pilot / `rbnx chat` can call directly. It does not access the hardware directly: every action is published to the topics of the `arm7aix_controller` primitive, which handles planning, limit checks, and the motor protocol.
+`arm7aix_control` wraps the seven-axis ARM7AIX robot arm's ROS 2 feedback/command topics and canonical `robonix/primitive/arm/enable` RPC as MCP tools that Pilot / `rbnx chat` can call directly. It does not access the hardware directly: motion commands and feedback use ROS 2 topics, while `enable_joints` / `disable_joints` call the canonical enable RPC on the `arm7aix_controller` primitive, which handles planning, limit checks, and the motor protocol.
 
 ## Tools
 
@@ -18,5 +18,5 @@
 - The arm7aix_controller validates and plans targets: targets that exceed limits, are unreachable, or cannot satisfy the velocity/acceleration/jerk limits are rejected and written to `rbnx-boot/logs/arm7aix_controller.log`. `move_pose` constrains only the final TCP pose; the intermediate TCP path is determined by the joint-space trajectory.
 - The primitive automatically enables all seven joints on the first valid motion command; you can also call `enable_joints` explicitly beforehand.
 - `disable_joints` is not a hardware emergency stop; it removes motor holding torque, so confirm mechanical support before calling it.
-- With `dry_run: true`, tools only log and do not publish messages, which is convenient for integration testing without hardware.
+- With `dry_run: true`, tools only log and do not publish messages or call the enable RPC, which is convenient for integration testing without hardware.
 - `get_state.valid=false` when feedback has not been updated for longer than `feedback_stale_sec`.

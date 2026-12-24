@@ -1,12 +1,12 @@
 manifestVersion: 1
 
-# ARM7AIX robot arm control service: wraps the ROS 2 topic interface of the
-# arm7aix_controller primitive as MCP tools callable from Pilot / `rbnx chat`
+# ARM7AIX robot arm control service: wraps the arm7aix_controller primitive's
+# ROS 2 topics and canonical arm/enable RPC as tools callable from Pilot / rbnx chat
 # (move_joint / move_pose / enable_joints / disable_joints / get_state).
 #
-# This package only converts "motion orchestration -> ROS 2 topic messages" and
-# caches feedback; hardware, limit checking, planning, and enable safety checks
-# remain the responsibility of the arm7aix_controller primitive.
+# This package only converts "motion orchestration -> ROS 2 messages / enable
+# RPC" and caches feedback; hardware, limit checking, planning, and enable
+# safety checks remain the responsibility of the arm7aix_controller primitive.
 
 package:
   name: robonix.service.arm7aix.control

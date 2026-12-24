@@ -45,21 +45,20 @@ docs/                   # calibration instructions, validation records
 build.sh start.sh setup.sh ros2_env.sh   # convenience entry points
 scripts/fetch_assets.sh # optional cached download of the URDF mesh set from Robonix Hub
 .env.example            # VLM credential template (.env is not committed)
-LICENSE                 # MulanPSL-2.0
 ```
 
 ## Packages and dependencies
 
-| Component             | Source                                                            | Role                                                                                                    |
-| --------------------- | ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
-| `robot_description`   | `${ROBONIX_SOURCE_PATH}/primitives/description/robot_description` | Shared robot description primitive                                                                      |
-| `arm7aix_controller`  | `${ROBONIX_SOURCE_PATH}/primitives/arm/qmzs_arm7aix`              | Seven-axis arm primitive (ROS 2 topics: joint_states/end_pose/joint_command/pos_command/enable/disable) |
-| `o6_hand`             | `${ROBONIX_SOURCE_PATH}/primitives/hand/linker_o6`                | O6 dexterous hand primitive (direct CAN connection, hand/\* gRPC contract)                              |
-| `orbbec_camera`       | `${ROBONIX_SOURCE_PATH}/primitives/camera/orbbec`                 | Gemini 336L RGB-D primitive (camera/\*)                                                                 |
-| `arm7aix_control`     | `services/arm7aix_control` in this repository                     | MCP service: move_joint / move_pose / enable_joints / disable_joints / get_state                        |
-| `linker_hand_control` | `services/linker_hand_control` in this repository                 | MCP service: hand fist / open presets                                                                   |
-| `hand_gesture`        | https://github.com/syswonder/skill-hand-gesture-rbnx              | Skill: gesture animation                                                                                |
-| `qmzs_grasp`          | https://github.com/syswonder/skill-qmzs-grasp-rbnx (`v0.1.3`)     | Skill: grasp/place/reset, pixel -> base localization, VLM object detection                              |
+| Component             | Source                                                            | Role                                                                                  |
+| --------------------- | ----------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
+| `robot_description`   | `${ROBONIX_SOURCE_PATH}/primitives/description/robot_description` | Shared robot description primitive                                                    |
+| `arm7aix_controller`  | `${ROBONIX_SOURCE_PATH}/primitives/arm/qmzs_arm7aix`              | Seven-axis arm primitive (ROS 2 feedback/command topics + canonical `arm/enable` RPC) |
+| `o6_hand`             | `${ROBONIX_SOURCE_PATH}/primitives/hand/linker_o6`                | O6 dexterous hand primitive (direct CAN connection, hand/\* gRPC contract)            |
+| `orbbec_camera`       | `${ROBONIX_SOURCE_PATH}/primitives/camera/orbbec`                 | Gemini 336L RGB-D primitive (camera/\*)                                               |
+| `arm7aix_control`     | `services/arm7aix_control` in this repository                     | MCP service: move_joint / move_pose / enable_joints / disable_joints / get_state      |
+| `linker_hand_control` | `services/linker_hand_control` in this repository                 | MCP service: hand fist / open presets                                                 |
+| `hand_gesture`        | https://github.com/syswonder/skill-hand-gesture-rbnx              | Skill: gesture animation                                                              |
+| `qmzs_grasp`          | https://github.com/syswonder/skill-qmzs-grasp-rbnx (`v0.1.3`)     | Skill: grasp/place/reset, pixel -> base localization, VLM object detection            |
 
 Both MCP services ship in this directory (referenced by `path:` in the manifest). Shared primitives are read from the Robonix source tree; the arm driver is migrated by this change, while the O6 hand and Orbbec camera dependencies remain separate migration PRs and must be present in the source tree before boot. The two skills are pinned to external repository URLs and versions in the manifest.
 
@@ -151,6 +150,6 @@ Record acceptance evidence (logs, screenshots, commit IDs) in [`docs/validation.
 
 ## License and maintenance
 
-- License: MulanPSL-2.0 (see `LICENSE`).
+- License: MulanPSL-2.0 (see the main repository's root [`LICENSE`](../../LICENSE)).
 - Maintainer: `Joker.Yun <2353493891@qq.com>`.
 - For code issues in primitives/skills, please file them in the respective repositories; for issues with this machine's robot parameters, manifest, and startup scripts, file them in this repository.

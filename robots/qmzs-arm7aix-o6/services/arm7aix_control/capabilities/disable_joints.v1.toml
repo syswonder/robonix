@@ -5,7 +5,7 @@ id          = "robonix/service/arm7aix_control/disable_joints"
 version     = "1"
 kind        = "service"
 idl         = "arm7aix_control/srv/DisableJoints.srv"
-description = "Stop motion and disable all seven drives; holding torque is removed and the arm may fall. Not a hardware emergency stop — ensure mechanical support first."
+description = "Stop motion and disable all seven drives via the canonical arm/enable RPC and report feedback-confirmed state; holding torque is removed and the arm may fall. Not a hardware emergency stop — ensure mechanical support first."
 
 [mode]
 type = "rpc"

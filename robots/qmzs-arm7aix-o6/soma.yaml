@@ -38,10 +38,8 @@ robot:
               description: Move to a seven-joint position target in radians at up to 0.5 rad/s.
             - path: robonix/primitive/arm/pos_command
               description: Move the tool to one base_link pose target at up to 0.15 m/s.
-            - path: robonix/primitive/arm/joint_enable
-              description: Enable all seven arm joints in POS_VEL at measured positions without starting motion.
-            - path: robonix/primitive/arm/joint_disable
-              description: Cancel arm motion and disable all joints; motor holding torque is removed.
+            - path: robonix/primitive/arm/enable
+              description: Enable all seven joints in POS_VEL at measured positions without starting motion, or cancel motion and disable all joints (holding torque is removed); reports feedback-confirmed state.
       components:
         - id: hand
           type: end_effector

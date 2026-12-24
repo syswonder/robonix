@@ -71,9 +71,10 @@ primitive:
     path: ${ROBONIX_SOURCE_PATH}/primitives/description/robot_description
     manifest: package_manifest.native.yaml
 
-  # Seven-axis arm primitive (pending PR: primitives/arm/qmzs_arm7aix). ROS 2
-  # topics expose joint_states / end_pose / joint_command / pos_command /
-  # joint_enable / joint_disable; the package bundles the arm7aix SDK and URDF.
+  # Seven-axis arm primitive (pending PR: primitives/arm/qmzs_arm7aix).
+  # ROS 2 topics expose joint feedback/commands (joint_states / end_pose /
+  # joint_command / pos_command); drive enable/disable uses the canonical
+  # robonix/primitive/arm/enable gRPC contract. The package bundles the SDK/URDF.
   - name: arm7aix_controller
     path: ${ROBONIX_SOURCE_PATH}/primitives/arm/qmzs_arm7aix
     config:
@@ -87,8 +88,6 @@ primitive:
       end_pose_topic: /arm7aix/end_pose
       joint_command_topic: /arm7aix/joint_command
       pos_command_topic: /arm7aix/pos_command
-      joint_enable_topic: /arm7aix/joint_enable
-      joint_disable_topic: /arm7aix/joint_disable
       joint_command_speed_rad_s: 0.5
       pos_command_linear_speed_m_s: 0.15
       state_period_sec: 0.05

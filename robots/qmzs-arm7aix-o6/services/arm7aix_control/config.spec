@@ -21,13 +21,11 @@ service:
         end_pose: /arm7aix/end_pose
         joint_command: /arm7aix/joint_command
         pos_command: /arm7aix/pos_command
-        joint_enable: /arm7aix/joint_enable
-        joint_disable: /arm7aix/joint_disable
 ```
 
 | Field | Type | Default | Description |
 |---|---|---|---|
-| `dry_run` | bool | `false` | When true, MCP tools only log and do not publish ROS 2 messages (for integration testing without hardware) |
+| `dry_run` | bool | `false` | When true, MCP tools only log and do not publish ROS 2 messages or call the enable RPC (for integration testing without hardware) |
 | `joint_names` | 7 strings | `joint1..joint7` | Joint order; must match `kinematics.joint_names` in `config/arm7aix.yaml` |
 | `feedback_stale_sec` | float (s) | `1.0` | When no feedback has arrived for longer than this, `get_state.valid=false` and motion tools stop waiting |
 | `motion_timeout_sec` | float (s) | `30.0` | Maximum time `move_joint` / `move_pose` wait for convergence; `0` = return immediately after publishing without waiting |
