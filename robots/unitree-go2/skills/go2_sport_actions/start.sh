@@ -5,7 +5,7 @@ ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 API_ROOT="$("${RBNX_BIN:-rbnx}" path robonix-api)"
 test -f "$ROOT/rbnx-build/codegen/robonix_mcp_types/go2_sport_actions_mcp.py"
 export PYTHONPATH="$API_ROOT:$ROOT:$ROOT/rbnx-build/codegen/proto_gen:$ROOT/rbnx-build/codegen/robonix_mcp_types:${PYTHONPATH:-}"
-# Each deployment selects exactly one action and its lifecycle driver.
+# Each provider registers one action with the shared lifecycle driver.
 if [[ $# != 1 ]]; then
   echo "Use examples/seven-skills.yaml with one per-action manifest per Skill." >&2
   exit 2

@@ -31,13 +31,23 @@ rbnx build -f skills/go2_sport_actions/examples/offline-seven-skills.yaml
 
 ## Offline checks
 
+The tests use PyYAML and a TOML reader (`tomli` on Python 3.10, the standard library on Python 3.11 and later).
+
 ```bash
 cd "$GO2_SKILL_DIR"
 PYTHONPATH=".:$GO2_ROBOT_DIR/services:${PYTHONPATH:-}" python3 -m unittest discover -s tests -q
 rbnx boot -f examples/offline-seven-skills.yaml
 ```
 
-Check for seven skills and one service in Atlas. Use another terminal in the same environment to run `rbnx shutdown -f examples/offline-seven-skills.yaml`. The catalog backend does not start the SDK daemon. See the [registration notes](docs/SEVEN_SKILLS-zh.md).
+Once boot finishes, use a second terminal in the same environment to check Atlas. The runtime is active. The executor activates each initialized skill on demand. The catalog backend does not start the SDK daemon.
+
+```bash
+cd "$GO2_SKILL_DIR"
+PYTHONPATH=".:rbnx-build/codegen/proto_gen:${PYTHONPATH:-}" python3 scripts/check_registration.py
+rbnx shutdown -f examples/offline-seven-skills.yaml
+```
+
+See the [registration notes](docs/SEVEN_SKILLS-zh.md).
 
 ## Supervision
 

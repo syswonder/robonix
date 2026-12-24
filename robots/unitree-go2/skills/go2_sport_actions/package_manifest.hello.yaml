@@ -9,9 +9,6 @@ package:
 build: bash build.sh
 start: bash start.sh hello
 capabilities:
-  - name: robonix/skill/unitree_go2_hello/driver
-    transport: grpc
-    path: capabilities/hello_driver.v1.toml
   - name: robonix/skill/unitree_go2_hello/execute
     transport: mcp
     path: capabilities/hello_execute.v1.toml

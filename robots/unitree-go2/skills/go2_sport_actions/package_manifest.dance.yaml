@@ -9,9 +9,6 @@ package:
 build: bash build.sh
 start: bash start.sh dance
 capabilities:
-  - name: robonix/skill/unitree_go2_dance/driver
-    transport: grpc
-    path: capabilities/dance_driver.v1.toml
   - name: robonix/skill/unitree_go2_dance/execute
     transport: mcp
     path: capabilities/dance_execute.v1.toml

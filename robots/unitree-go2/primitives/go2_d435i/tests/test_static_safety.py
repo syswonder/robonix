@@ -38,7 +38,6 @@ class StaticSafetyTests(unittest.TestCase):
         self.assertEqual(
             capabilities,
             {
-                "robonix/primitive/camera/driver",
                 "robonix/primitive/camera/rgb",
                 "robonix/primitive/camera/depth",
                 "robonix/primitive/camera/intrinsics",
@@ -60,7 +59,7 @@ class StaticSafetyTests(unittest.TestCase):
         self.assertIsNotNone(data_capabilities)
         self.assertEqual(
             {entry[0] for entry in data_capabilities},
-            capabilities - {"robonix/primitive/camera/driver"},
+            capabilities,
         )
 
     def test_runtime_has_no_process_or_control_surface(self) -> None:

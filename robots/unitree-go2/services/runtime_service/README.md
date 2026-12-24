@@ -11,6 +11,6 @@ bash services/runtime_service/build.sh
 
 The [deployment example](../../skills/go2_sport_actions/examples/seven-skills.yaml) starts this service once and the seven Skill processes independently. Configuration and action timing are unchanged. `backend: catalog` is motion-disabled; `external` or `managed` uses the existing operator-approved daemon setup. Merely starting the service sends no action.
 
-Client IDL copies in the action package must match this package; regression tests check that equality and real loopback gRPC calls with a motion-disabled backend. This package can be built independently without the action package's Python modules.
+The action package links to the runtime contracts and IDL here for client code generation. The runtime builds independently. The offline tests call it over loopback gRPC with motion disabled.
 
 See the [Go2 notice](../../NOTICE) for the Apache-2.0 attribution.

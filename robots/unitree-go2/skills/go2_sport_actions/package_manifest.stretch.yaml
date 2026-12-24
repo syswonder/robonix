@@ -9,9 +9,6 @@ package:
 build: bash build.sh
 start: bash start.sh stretch
 capabilities:
-  - name: robonix/skill/unitree_go2_stretch/driver
-    transport: grpc
-    path: capabilities/stretch_driver.v1.toml
   - name: robonix/skill/unitree_go2_stretch/execute
     transport: mcp
     path: capabilities/stretch_execute.v1.toml

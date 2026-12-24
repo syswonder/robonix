@@ -2,7 +2,7 @@
 
 [Chinese reference and full configuration](README-zh.md)
 
-The `go2_dashboard` service registers `robonix/service/telemetry/dashboard` with Atlas. Its lifecycle manages a local HTTP process. Open [the dashboard](http://127.0.0.1:8092/) after initialization. The page shows camera previews, scan or point cloud, map, odometry, pose and task status. The static Mandarin page ships with the provider.
+The `go2_dashboard` service registers `robonix/service/telemetry/dashboard` with Atlas. The shared `robonix/lifecycle/driver` manages a local HTTP process. Open [the dashboard](http://127.0.0.1:8092/) after initialization. The page shows camera previews, scan or point cloud, map, odometry, pose and task status. The static Mandarin page ships with the provider.
 
 ## Use the service
 

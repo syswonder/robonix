@@ -8,7 +8,7 @@ This package provides the standard Robonix chassis contracts needed by Nav2:
 
 - `robonix/primitive/chassis/twist_in` maps to `/cmd_vel`.
 - `robonix/primitive/chassis/odom` maps to `/odom`.
-- `robonix/primitive/chassis/driver` manages registration only.
+- Robonix adds `robonix/lifecycle/driver` for initialization, activation and shutdown.
 
 It intentionally does not expose posture, stand, sit, low-level control, or a single-shot movement RPC. Nav2 is expected to be the only velocity controller.
 

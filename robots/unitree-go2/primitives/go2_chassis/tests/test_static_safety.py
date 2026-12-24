@@ -711,7 +711,6 @@ class StaticSafetyTest(unittest.TestCase):
         self.assertEqual(
             {entry["name"]: entry["transport"] for entry in capabilities},
             {
-                "robonix/primitive/chassis/driver": "grpc",
                 "robonix/primitive/chassis/twist_in": "ros2",
                 "robonix/primitive/chassis/odom": "ros2",
             },

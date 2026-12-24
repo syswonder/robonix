@@ -9,9 +9,6 @@ package:
 build: bash build.sh
 start: bash start.sh crouch
 capabilities:
-  - name: robonix/skill/unitree_go2_crouch/driver
-    transport: grpc
-    path: capabilities/crouch_driver.v1.toml
   - name: robonix/skill/unitree_go2_crouch/execute
     transport: mcp
     path: capabilities/crouch_execute.v1.toml

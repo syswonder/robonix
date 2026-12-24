@@ -60,7 +60,6 @@ robot:
       exports:
         - provider_id: go2_chassis
           capabilities:
-            - {path: robonix/primitive/chassis/driver, description: "Fail-closed Go2 high-level chassis lifecycle driver."}
             - {path: robonix/primitive/chassis/twist_in, description: "Guarded canonical Nav2 velocity input."}
             - {path: robonix/primitive/chassis/odom, description: "SportModeState-derived odometry and odom to base_link TF."}
       components:
@@ -75,7 +74,6 @@ robot:
               exports:
                 - provider_id: go2_sensors
                   capabilities:
-                    - {path: robonix/primitive/lidar/driver, description: "Read-only onboard lidar lifecycle."}
                     - {path: robonix/primitive/lidar/lidar3d, description: "Go2 PointCloud2 stream."}
             - id: onboard_imu
               type: imu

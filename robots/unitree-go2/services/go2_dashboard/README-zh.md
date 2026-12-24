@@ -50,7 +50,7 @@ Provider 启动后先向 Atlas 注册。`Driver(CMD_INIT)` 会严格验证 confi
 
 注册能力：
 
-- `robonix/service/telemetry/dashboard/driver`：包内 lifecycle contract；
+- `robonix/lifecycle/driver` 由主仓自动注册，负责初始化、激活和关停。
 - `robonix/service/telemetry/dashboard/status`：包内 `GetDashboardStatus.srv`，同时提供 MCP 与 unary gRPC 只读查询，返回 `ok`、`url`、`detail` 和有界 `status_json`。
 
 ## 运行要求

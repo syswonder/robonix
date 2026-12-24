@@ -9,7 +9,7 @@ package:
 build: bash build.sh
 start: bash start.sh
 # Codegen uses the union of the seven actions. Each deployment selects one
-# package_manifest.<action>.yaml with its own lifecycle driver.
+# package_manifest.<action>.yaml. Robonix adds robonix/lifecycle/driver.
 capabilities:
   - name: robonix/skill/unitree_go2_hello/execute
     transport: mcp

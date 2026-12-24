@@ -9,9 +9,6 @@ package:
 build: bash build.sh
 start: bash start.sh new_year_greeting
 capabilities:
-  - name: robonix/skill/unitree_go2_new_year_greeting/driver
-    transport: grpc
-    path: capabilities/new_year_greeting_driver.v1.toml
   - name: robonix/skill/unitree_go2_new_year_greeting/execute
     transport: mcp
     path: capabilities/new_year_greeting_execute.v1.toml

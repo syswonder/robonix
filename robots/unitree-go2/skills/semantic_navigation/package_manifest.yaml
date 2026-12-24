@@ -15,9 +15,6 @@ start: bash scripts/start.sh
 stop: bash scripts/stop.sh
 
 capabilities:
-  - name: robonix/skill/semantic_navigation/driver
-    transport: grpc
-    path: capabilities/driver.v1.toml
   - name: robonix/skill/semantic_navigation/navigate_landmark
     transport: mcp
     path: capabilities/navigate_landmark.v1.toml

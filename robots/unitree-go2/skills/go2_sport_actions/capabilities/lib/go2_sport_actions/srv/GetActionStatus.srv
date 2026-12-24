@@ -1,3 +1,1 @@
-string run_id
----
-string result_json
+../../../../../../services/runtime_service/capabilities/lib/go2_sport_actions/srv/GetActionStatus.srv

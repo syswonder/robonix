@@ -112,7 +112,6 @@ unknown_manifest_keys = set(manifest) - allowed_manifest_keys
 if unknown_manifest_keys:
     fail(f"package manifest contains fields ignored by rbnx: {sorted(unknown_manifest_keys)}")
 expected_capabilities = {
-    "robonix/primitive/lidar/driver",
     "robonix/primitive/lidar/lidar3d",
     "robonix/primitive/imu/imu",
     "robonix/primitive/camera/rgb",
@@ -123,7 +122,7 @@ if actual_capabilities != expected_capabilities:
 
 provider_text = PROVIDER_FILE.read_text(encoding="utf-8")
 if 'Primitive(id="go2_sensors", namespace="robonix/primitive/lidar")' not in provider_text:
-    fail("provider ID/driver namespace no longer match deployment and lidar driver contract")
+    fail("provider ID and namespace must match the lidar deployment")
 try:
     provider_tree = ast.parse(provider_text, filename=str(PROVIDER_FILE))
 except SyntaxError as error:
@@ -142,7 +141,7 @@ for statement in provider_tree.body:
 if data_capabilities is None:
     fail("provider has no literal DATA_CAPABILITIES table")
 runtime_capabilities = {entry[0] for entry in data_capabilities}
-if runtime_capabilities != expected_capabilities - {"robonix/primitive/lidar/driver"}:
+if runtime_capabilities != expected_capabilities:
     fail(f"manifest/runtime capability mismatch: {sorted(runtime_capabilities)}")
 if "require_camera" in provider_text or "camera_calibrated" in provider_text:
     fail("Robonix provider must not make a manifest capability optional at runtime")

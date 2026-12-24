@@ -5,6 +5,8 @@ from pathlib import Path
 import re
 import unittest
 
+import yaml
+
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -143,10 +145,12 @@ class StaticContractTests(unittest.TestCase):
                 self.assertIsNone(re.search(forbidden, scripts))
 
     def test_manifest_and_provider_identity_are_present(self) -> None:
-        manifest = (ROOT / "package_manifest.yaml").read_text(encoding="utf-8")
+        manifest = yaml.safe_load((ROOT / "package_manifest.yaml").read_text(encoding="utf-8"))
         provider = (ROOT / "go2_robottrack" / "provider.py").read_text(encoding="utf-8")
-        self.assertIn("name: robonix/primitive/follow/driver", manifest)
-        self.assertIn("name: robonix/primitive/follow/distance", manifest)
+        self.assertEqual(
+            [(c["name"], c["transport"]) for c in manifest["capabilities"]],
+            [("robonix/primitive/follow/distance", "mcp")],
+        )
         self.assertIn('Primitive(id="go2_robottrack", namespace="robonix/primitive/follow")', provider)
         self.assertIn("@provider.mcp(DISTANCE_CONTRACT)", provider)
         for callback in ("on_init", "on_activate", "on_deactivate", "on_shutdown"):

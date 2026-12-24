@@ -9,9 +9,6 @@ package:
 build: bash build.sh
 start: bash start.sh handstand
 capabilities:
-  - name: robonix/skill/unitree_go2_handstand/driver
-    transport: grpc
-    path: capabilities/handstand_driver.v1.toml
   - name: robonix/skill/unitree_go2_handstand/execute
     transport: mcp
     path: capabilities/handstand_execute.v1.toml

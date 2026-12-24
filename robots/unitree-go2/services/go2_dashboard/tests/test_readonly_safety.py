@@ -6,6 +6,8 @@ import re
 import unittest
 from pathlib import Path
 
+import yaml
+
 from go2_dashboard.main import _loopback_host
 
 
@@ -143,11 +145,12 @@ class ReadOnlySafetyTests(unittest.TestCase):
         for pattern in forbidden_patterns:
             self.assertIsNone(re.search(pattern, shell_text), pattern)
 
-    def test_manifest_declares_only_driver_and_readonly_status(self) -> None:
-        manifest = (ROOT / "package_manifest.yaml").read_text(encoding="utf-8")
-        self.assertIn("robonix/service/telemetry/dashboard/driver", manifest)
-        self.assertIn("robonix/service/telemetry/dashboard/status", manifest)
-        self.assertEqual(manifest.count("  - name:"), 2)
+    def test_manifest_declares_only_readonly_status(self) -> None:
+        manifest = yaml.safe_load((ROOT / "package_manifest.yaml").read_text(encoding="utf-8"))
+        status, = manifest["capabilities"]
+        self.assertEqual(status["name"], "robonix/service/telemetry/dashboard/status")
+        self.assertEqual(set(status["transport"]), {"grpc", "mcp"})
+        self.assertTrue((ROOT / status["path"]).is_file())
 
     def test_provider_identity_and_contracts_are_exact(self) -> None:
         provider = (RUNTIME / "service.py").read_text(encoding="utf-8")
@@ -155,13 +158,9 @@ class ReadOnlySafetyTests(unittest.TestCase):
         self.assertIn(
             'NAMESPACE = "robonix/service/telemetry/dashboard"', provider
         )
-        driver = (ROOT / "capabilities" / "driver.v1.toml").read_text(
-            encoding="utf-8"
-        )
         status = (ROOT / "capabilities" / "status.v1.toml").read_text(
             encoding="utf-8"
         )
-        self.assertIn('idl = "lifecycle/srv/Driver.srv"', driver)
         self.assertIn('idl = "go2_dashboard/srv/GetDashboardStatus.srv"', status)
 
     def test_start_runs_provider_instead_of_dashboard_child(self) -> None:
