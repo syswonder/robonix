@@ -1,0 +1,83 @@
+# Robonix Nightly Canary — Floating Toolchain & Alternate RMW
+#
+# Runs nightly and via manual workflow_dispatch (never blocks PRs):
+#   1. Latest floating Rust stable (advance notice before bumping rust-toolchain.toml)
+#   2. Ubuntu 22.04 + ROS 2 Humble + rmw_cyclonedds_cpp (alternate RMW compatibility)
+name: Nightly Canary
+
+on:
+  schedule:
+    - cron: '0 19 * * *' # 03:00 UTC+8 daily
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  UV_INDEX_URL: https://pypi.org/simple
+  PIP_INDEX_URL: https://pypi.org/simple
+
+jobs:
+  rust-latest-stable:
+    name: Canary / Rust latest stable (ubuntu-22.04 · x86_64)
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: nightly-rust-stable
+      - name: Install system deps
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends protobuf-compiler pkg-config libssl-dev
+      - name: Check fmt, clippy & workspace tests on floating stable
+        run: |
+          rustc --version
+          cargo fmt --all -- --check
+          cargo clippy --locked --workspace --all-targets -- -D warnings
+          cargo test --locked --workspace
+
+  rmw-cyclonedds:
+    name: Canary / Services (ubuntu-22.04 · x86_64 · ros2-humble · rmw_cyclonedds_cpp)
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: dtolnay/rust-toolchain@master
+      - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: os-core-ubuntu-22.04-x86_64
+      - name: Build rbnx, robonix-codegen & robonix-atlas
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends protobuf-compiler pkg-config libssl-dev
+          cargo build --locked -p robonix-cli -p robonix-codegen -p robonix-atlas
+      - name: Test services under ros:humble-ros-base-jammy with rmw_cyclonedds_cpp
+        run: |
+          docker run --rm \
+            -v "$PWD:/repo" -w /repo \
+            -e RMW_IMPLEMENTATION=rmw_cyclonedds_cpp \
+            -e UV_INDEX_URL=https://pypi.org/simple \
+            -e PIP_INDEX_URL=https://pypi.org/simple \
+            ros:humble-ros-base-jammy bash -lc '
+              set -euo pipefail
+              apt-get update -qq
+              apt-get install -y -qq --no-install-recommends \
+                ros-humble-rmw-cyclonedds-cpp python3-pip python3-venv python3-yaml \
+                python3-colcon-common-extensions git curl unzip libasio-dev
+              python3 -m pip install -q uv pytest "grpcio==1.80.0" "grpcio-tools==1.76.0" "protobuf==6.33.6" ./pylib/robonix-api
+              /repo/target/debug/rbnx setup /repo
+              set +u; source /opt/ros/humble/setup.bash; set -u
+              python3 scripts/ci_discover_packages.py test-category \
+                --category services \
+                --label "ubuntu-22.04 · x86_64 · ros2-humble · rmw_cyclonedds_cpp" \
+                --rbnx /repo/target/debug/rbnx \
+                --atlas /repo/target/debug/robonix-atlas
+            '
