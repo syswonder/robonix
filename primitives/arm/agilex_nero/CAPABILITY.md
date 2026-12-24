@@ -8,9 +8,7 @@ This package exposes one Nero arm as a Robonix `robonix/primitive/arm/*` provide
 
 ## Reference frame
 
-`end_pose` and `pos_command` use the arm base link frame configured by
-`reference_frame` (default `<prefix>base_link`). Positions are meters; orientations
-are unit quaternions in `geometry_msgs/Pose`.
+`end_pose` and `pos_command` use the arm base link frame configured by `reference_frame` (default `<prefix>base_link`). Positions are meters; orientations are unit quaternions in `geometry_msgs/Pose`.
 
 ## Joint command support
 
@@ -23,11 +21,8 @@ Only `position` is consumed; velocity and effort are ignored.
 
 ## Safety
 
-`enable_on_init` defaults to `false`. The first command enables all joints.
-`CMD_SHUTDOWN` triggers electronic emergency stop and disconnect.
+`enable_on_init` defaults to `false`. The first command enables all joints. `CMD_SHUTDOWN` triggers electronic emergency stop and disconnect.
 
 ## Dual-arm deployment
 
-Run one manifest instance per CAN-connected arm (`left_arm`, `right_arm`) with
-distinct `can_channel`, `joint_name_prefix`, and `reference_frame`. Both instances
-may publish partial updates to `/joint_states` for `robot_state_publisher`.
+Run one manifest instance per CAN-connected arm (`left_arm`, `right_arm`) with distinct `can_channel`, `joint_name_prefix`, and `reference_frame`. Both instances may publish partial updates to `/joint_states` for `robot_state_publisher`.

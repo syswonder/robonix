@@ -26,7 +26,6 @@ Each stop is a whole `{area, coordinate, narration}` group: `coordinate` is `[x,
 
 ## Local knowledge base query
 
-
 When a visitor asks questions beyond the narration (institutions, technology, people, events, etc.), **prefer** calling `kb_search(query=<question>)`; full questions work best (e.g. "What are the institute's chief scientists?").
 
 - `confidence >= 0.45`: good local knowledge base hit; answer directly from `content` in one or two conversational sentences in your own words, without reading the original text aloud.
@@ -43,9 +42,9 @@ When the local knowledge base has low confidence or no results, or when a visito
 ## Follow switch
 
 Navigation and follow (go2_robottrack) both control the chassis and are mutually exclusive, so they must be staggered:
+
 - Disable follow: call `robonix/primitive/follow/enable(operation="disable")` — stop image capture/model forwarding/cmd_vel publishing, and stop the chassis at zero speed.
-- Enable follow: call `robonix/primitive/follow/enable(operation="enable")` — resume the follow pipeline.
-Both are idempotent and can be called repeatedly; see "Flow" below for when to disable/enable.
+- Enable follow: call `robonix/primitive/follow/enable(operation="enable")` — resume the follow pipeline. Both are idempotent and can be called repeatedly; see "Flow" below for when to disable/enable.
 
 ## Flow
 

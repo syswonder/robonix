@@ -1,12 +1,6 @@
 # service-human-track
 
-Robonix service that turns the robot to face the tracked person.
-A YOLO person detector finds people, a single-target tracker acquires the
-largest (nearest) box when no target is locked and keeps following that
-person afterward, and a proportional controller publishes
-`geometry_msgs/Twist` with **only** `angular.z` non-zero so the target's
-center drifts to the image center. Linear velocity is always zero — this
-service turns in place; it does **not** move forward or keep a distance.
+Robonix service that turns the robot to face the tracked person. A YOLO person detector finds people, a single-target tracker acquires the largest (nearest) box when no target is locked and keeps following that person afterward, and a proportional controller publishes `geometry_msgs/Twist` with **only** `angular.z` non-zero so the target's center drifts to the image center. Linear velocity is always zero — this service turns in place; it does **not** move forward or keep a distance.
 
 Algorithm (from `/usr/src/data/yolo`):
 
@@ -18,17 +12,14 @@ RGB frame → YOLO person detection → no target: acquire largest box
 
 ## Inputs / outputs (Atlas-resolved, not hardcoded)
 
-| role     | contract                            | type                    | default topic |
-|----------|-------------------------------------|-------------------------|---------------|
-| image    | `robonix/primitive/camera/rgb`      | `sensor_msgs/Image`     | — (from camera primitive) |
-| relay    | internal (`track_cmd_vel_topic`)    | `geometry_msgs/Twist`   | `/track_cmd_vel` |
-| chassis  | `robonix/primitive/chassis/twist_in`| `geometry_msgs/Twist`   | `/cmd_vel`    |
-| odom     | `robonix/primitive/chassis/odom`    | `nav_msgs/Odometry`     | optional (open-loop fallback) |
+| role    | contract                             | type                  | default topic                 |
+| ------- | ------------------------------------ | --------------------- | ----------------------------- |
+| image   | `robonix/primitive/camera/rgb`       | `sensor_msgs/Image`   | — (from camera primitive)     |
+| relay   | internal (`track_cmd_vel_topic`)     | `geometry_msgs/Twist` | `/track_cmd_vel`              |
+| chassis | `robonix/primitive/chassis/twist_in` | `geometry_msgs/Twist` | `/cmd_vel`                    |
+| odom    | `robonix/primitive/chassis/odom`     | `nav_msgs/Odometry`   | optional (open-loop fallback) |
 
-The C++ process subscribes to the RGB topic directly and publishes Twist to
-`/track_cmd_vel`. The Python bridge subscribes to `/track_cmd_vel` and
-forwards `angular.z` to the real chassis `cmd_vel`, keeping robonix lifecycle /
-Atlas interaction in Python.
+The C++ process subscribes to the RGB topic directly and publishes Twist to `/track_cmd_vel`. The Python bridge subscribes to `/track_cmd_vel` and forwards `angular.z` to the real chassis `cmd_vel`, keeping robonix lifecycle / Atlas interaction in Python.
 
 ## Architecture
 
@@ -41,26 +32,14 @@ Python (atlas_bridge.py)                 C++ process (rbnx-build/bin/human_track
   publish real /cmd_vel                    stdin/stdout JSON enable/disable/status
 ```
 
-`disable` makes the C++ node skip image conversion/inference entirely (no
-per-frame Twist), and it publishes one zero Twist on the transition.
+`disable` makes the C++ node skip image conversion/inference entirely (no per-frame Twist), and it publishes one zero Twist on the transition.
 
 Control loop:
-- Twist commands are published at a fixed `control_hz` (default 50 Hz) while
-  enabled, independent of the camera/detection rate.
-- The visual error gives an angular-velocity reference; when odom is
-  available an inner PI loop + anti-windup makes measured
-  `odom.twist.angular.z` track it, absorbing chassis start delay, deadzone
-  and slip.
-- When the visual error enters the deadband the node actively brakes until
-  measured `|odom.angular.z| <= stop_omega` for `settle_cycles` ticks
-  (event-driven stop, no fixed T_start/T_stop constants). Without odom it
-  falls back to open-loop `cmd = wz_ref`.
-- The published angular command is smoothed with a first-order low-pass
-  (`cmd_tau_s`, default 0.10 s) so target changes and timeout-to-zero
-  transitions do not jump. Malformed frames or transient detect failures are
-  ignored (the previous target is held, no sudden zero); a continuous gap
-  longer than `target_timeout_s` triggers the timeout and the smoothed
-  ramp-down. `disable`/shutdown still publish zero immediately.
+
+- Twist commands are published at a fixed `control_hz` (default 50 Hz) while enabled, independent of the camera/detection rate.
+- The visual error gives an angular-velocity reference; when odom is available an inner PI loop + anti-windup makes measured `odom.twist.angular.z` track it, absorbing chassis start delay, deadzone and slip.
+- When the visual error enters the deadband the node actively brakes until measured `|odom.angular.z| <= stop_omega` for `settle_cycles` ticks (event-driven stop, no fixed T_start/T_stop constants). Without odom it falls back to open-loop `cmd = wz_ref`.
+- The published angular command is smoothed with a first-order low-pass (`cmd_tau_s`, default 0.10 s) so target changes and timeout-to-zero transitions do not jump. Malformed frames or transient detect failures are ignored (the previous target is held, no sudden zero); a continuous gap longer than `target_timeout_s` triggers the timeout and the smoothed ramp-down. `disable`/shutdown still publish zero immediately.
 
 ## Directory layout
 
@@ -103,58 +82,45 @@ rbnx-build/bin/human_track_node --engine weights/yolo11n.fp16.engine \
   --bench-dir /path/to/images --bench-seconds 120 --bench-seed 0
 ```
 
-`start.sh` uses `python3` by default; override with
-`HUMAN_TRACK_PYTHON=/path/to/python`.
+`start.sh` uses `python3` by default; override with `HUMAN_TRACK_PYTHON=/path/to/python`.
 
 `build.sh`:
-1. Runs `rbnx codegen --mcp` (warns and continues if `rbnx` is not in PATH;
-   pre-generated bindings must then exist under `rbnx-build/codegen/`).
-2. If `weights/yolo11n.onnx` is missing or older than `weights/yolo11n.pt`:
-   creates a package-local venv `rbnx-build/export-venv`
-   (`--system-site-packages`) and installs only `onnx==1.17.0` inside it — the
-   system Python / `~/.local` / `~/.config` are not modified. Ultralytics
-   settings are redirected to `rbnx-build/ultralytics-config` and auto-install
-   is disabled. When a ready ONNX is shipped, this whole export step is skipped.
-3. Exports `weights/yolo11n.pt` → FP16 ONNX (`scripts/export_onnx.py`) and
-   builds `weights/yolo11n.fp16.engine` with the host `trtexec` (TensorRT 11
-   strongly-typed network: precision follows the ONNX tensor dtype).
-4. Compiles `cpp/` into `rbnx-build/bin/human_track_node` and runs an offline
-   `bus.jpg` sanity check.
 
-Engine files are GPU/TensorRT-version specific; rebuild them on the target
-Jetson rather than copying an `.engine` from another machine.
+1. Runs `rbnx codegen --mcp` (warns and continues if `rbnx` is not in PATH; pre-generated bindings must then exist under `rbnx-build/codegen/`).
+2. If `weights/yolo11n.onnx` is missing or older than `weights/yolo11n.pt`: creates a package-local venv `rbnx-build/export-venv` (`--system-site-packages`) and installs only `onnx==1.17.0` inside it — the system Python / `~/.local` / `~/.config` are not modified. Ultralytics settings are redirected to `rbnx-build/ultralytics-config` and auto-install is disabled. When a ready ONNX is shipped, this whole export step is skipped.
+3. Exports `weights/yolo11n.pt` → FP16 ONNX (`scripts/export_onnx.py`) and builds `weights/yolo11n.fp16.engine` with the host `trtexec` (TensorRT 11 strongly-typed network: precision follows the ONNX tensor dtype).
+4. Compiles `cpp/` into `rbnx-build/bin/human_track_node` and runs an offline `bus.jpg` sanity check.
+
+Engine files are GPU/TensorRT-version specific; rebuild them on the target Jetson rather than copying an `.engine` from another machine.
 
 ## Third-party deployment
 
 ### Runtime requirements
 
-| Component | Requirement | Tested here |
-|---|---|---|
-| OS / arch | Ubuntu 24.04 (`noble`), aarch64 for Jetson build | Ubuntu 24.04 aarch64 |
-| GPU | NVIDIA GPU with CUDA + TensorRT runtime libraries | Jetson Thor, CUDA 13.2 |
-| TensorRT | Runtime `libnvinfer.so` matching the engine | 11.1.0.106 |
-| ROS 2 | Jazzy: `rclcpp`, `rclpy`, `sensor_msgs`, `geometry_msgs`, `nav_msgs` (`ros-jazzy-ros-base`) | Jazzy |
-| Python bridge | Python 3.12 + `robonix_api` (from robonix source `pylib/robonix-api`; resolved via `rbnx path robonix-api` or `ROBONIX_SOURCE_PATH`) + generated bindings in `rbnx-build/codegen/` | Python 3.12.3 |
-| Robonix | `rbnx` + atlas/executor; camera provider declaring `robonix/primitive/camera/rgb`, chassis provider declaring `robonix/primitive/chassis/twist_in` | — |
-| Model files | `weights/yolo11n.pt`, `weights/yolo11n.fp16.engine` | YOLO11n |
+| Component     | Requirement                                                                                                                                                                        | Tested here            |
+| ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------- |
+| OS / arch     | Ubuntu 24.04 (`noble`), aarch64 for Jetson build                                                                                                                                   | Ubuntu 24.04 aarch64   |
+| GPU           | NVIDIA GPU with CUDA + TensorRT runtime libraries                                                                                                                                  | Jetson Thor, CUDA 13.2 |
+| TensorRT      | Runtime `libnvinfer.so` matching the engine                                                                                                                                        | 11.1.0.106             |
+| ROS 2         | Jazzy: `rclcpp`, `rclpy`, `sensor_msgs`, `geometry_msgs`, `nav_msgs` (`ros-jazzy-ros-base`)                                                                                        | Jazzy                  |
+| Python bridge | Python 3.12 + `robonix_api` (from robonix source `pylib/robonix-api`; resolved via `rbnx path robonix-api` or `ROBONIX_SOURCE_PATH`) + generated bindings in `rbnx-build/codegen/` | Python 3.12.3          |
+| Robonix       | `rbnx` + atlas/executor; camera provider declaring `robonix/primitive/camera/rgb`, chassis provider declaring `robonix/primitive/chassis/twist_in`                                 | —                      |
+| Model files   | `weights/yolo11n.pt`, `weights/yolo11n.fp16.engine`                                                                                                                                | YOLO11n                |
 
-The Python bridge does **not** need torch/ultralytics/cv2/numpy at runtime;
-the C++ node only needs ROS 2 rclcpp, CUDA runtime and TensorRT runtime.
+The Python bridge does **not** need torch/ultralytics/cv2/numpy at runtime; the C++ node only needs ROS 2 rclcpp, CUDA runtime and TensorRT runtime.
 
 ### Build requirements
 
-| Component | Requirement | Tested here |
-|---|---|---|
-| C++ toolchain | C++17 compiler, CMake ≥ 3.16 | g++ 13.3, CMake 3.28.3 |
-| OpenCV | `libopencv-dev` with core/imgproc/imgcodecs/dnn | 4.8.0 |
-| CUDA dev | `cuda_runtime.h`, `cuda_fp16.h`, `libcudart` | CUDA 13.2 |
-| TensorRT dev | `NvInfer.h`, `libnvinfer` (`libnvinfer-dev`, `libnvinfer-headers-dev`) and `trtexec` (`libnvinfer-bin`) | 11.1.0.106 |
+| Component                                      | Requirement                                                                                                      | Tested here                       |
+| ---------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- | --------------------------------- |
+| C++ toolchain                                  | C++17 compiler, CMake ≥ 3.16                                                                                     | g++ 13.3, CMake 3.28.3            |
+| OpenCV                                         | `libopencv-dev` with core/imgproc/imgcodecs/dnn                                                                  | 4.8.0                             |
+| CUDA dev                                       | `cuda_runtime.h`, `cuda_fp16.h`, `libcudart`                                                                     | CUDA 13.2                         |
+| TensorRT dev                                   | `NvInfer.h`, `libnvinfer` (`libnvinfer-dev`, `libnvinfer-headers-dev`) and `trtexec` (`libnvinfer-bin`)          | 11.1.0.106                        |
 | ONNX export (only if ONNX must be regenerated) | `python3-venv`; system Python with `torch`, `ultralytics`, `cv2`, `numpy`; isolated venv installs `onnx==1.17.0` | torch 2.11.0, ultralytics 8.4.115 |
-| Codegen (only if bindings are not shipped) | `rbnx` CLI + robonix source | — |
+| Codegen (only if bindings are not shipped)     | `rbnx` CLI + robonix source                                                                                      | —                                 |
 
-CMake auto-detects CUDA and TensorRT. For non-standard installations pass
-`-DCUDA_HOME=/path/to/cuda` / `-DTENSORRT_ROOT=/path/to/tensorrt` (or set the
-`CUDA_HOME` / `TENSORRT_ROOT` environment variables).
+CMake auto-detects CUDA and TensorRT. For non-standard installations pass `-DCUDA_HOME=/path/to/cuda` / `-DTENSORRT_ROOT=/path/to/tensorrt` (or set the `CUDA_HOME` / `TENSORRT_ROOT` environment variables).
 
 ### Compiling / running the C++ node standalone
 
@@ -173,43 +139,26 @@ rbnx-build/bin/human_track_node \
   --conf 0.25
 ```
 
-It also has offline modes that do not create a ROS node:
-`--test-image <path>` (print detections JSON) and
-`--bench-dir <dir> --bench-seconds 120` (throughput/jitter benchmark).
+It also has offline modes that do not create a ROS node: `--test-image <path>` (print detections JSON) and `--bench-dir <dir> --bench-seconds 120` (throughput/jitter benchmark).
 
 ### Offline / air-gapped packaging
 
-`weights/` and `rbnx-build/` are listed in `.gitignore`, so a plain git clone
-does **not** contain the weights, engine, binary or generated codegen output.
-To hand the service to a third party:
+`weights/` and `rbnx-build/` are listed in `.gitignore`, so a plain git clone does **not** contain the weights, engine, binary or generated codegen output. To hand the service to a third party:
 
-1. **Export ONNX once** on a build host that has torch + ultralytics (GPU
-   needed for FP16):
+1. **Export ONNX once** on a build host that has torch + ultralytics (GPU needed for FP16):
    ```bash
    bash scripts/build.sh    # or:
    rbnx-build/export-venv/bin/python scripts/export_onnx.py \
      --weights weights/yolo11n.pt --output weights/yolo11n.onnx
    ```
    Ship `weights/yolo11n.pt` + `weights/yolo11n.onnx`.
-2. **Ship generated bindings / engine if needed**: on systems without
-   `rbnx`/robonix source, also ship `rbnx-build/codegen/` (the Python bridge
-   imports `human_track_pb2`, `robonix_contracts_pb2_grpc`, `human_track_mcp`
-   from it). A `.fp16.engine` can be shipped only to an identical GPU
-   architecture + TRT version; otherwise rebuild it on target.
-3. **On the target** source ROS 2 Jazzy and run `bash scripts/build.sh`:
-   with an up-to-date ONNX it skips the torch/ultralytics export, runs
-   `trtexec` to build the engine, compiles the C++ node with CMake and runs
-   the `bus.jpg` sanity check. Only `trtexec` + the C++ toolchain are needed
-   (no torch/ultralytics).
-4. **Start** through robonix (`rbnx boot` / `rbnx start`) or
-   `bash scripts/start.sh`; provide `robonix_api` via `rbnx path robonix-api`
-   / `ROBONIX_SOURCE_PATH`, and configure `provider_ids` / `engine` as shown
-   below.
+2. **Ship generated bindings / engine if needed**: on systems without `rbnx`/robonix source, also ship `rbnx-build/codegen/` (the Python bridge imports `human_track_pb2`, `robonix_contracts_pb2_grpc`, `human_track_mcp` from it). A `.fp16.engine` can be shipped only to an identical GPU architecture + TRT version; otherwise rebuild it on target.
+3. **On the target** source ROS 2 Jazzy and run `bash scripts/build.sh`: with an up-to-date ONNX it skips the torch/ultralytics export, runs `trtexec` to build the engine, compiles the C++ node with CMake and runs the `bus.jpg` sanity check. Only `trtexec` + the C++ toolchain are needed (no torch/ultralytics).
+4. **Start** through robonix (`rbnx boot` / `rbnx start`) or `bash scripts/start.sh`; provide `robonix_api` via `rbnx path robonix-api` / `ROBONIX_SOURCE_PATH`, and configure `provider_ids` / `engine` as shown below.
 
 ## Deploy integration
 
-Add a `service:` entry to `robonix_manifest.yaml`. The provider id defaults to
-`human_track` and the namespace is `robonix/service/human_track`.
+Add a `service:` entry to `robonix_manifest.yaml`. The provider id defaults to `human_track` and the namespace is `robonix/service/human_track`.
 
 ```yaml
 service:
@@ -244,11 +193,7 @@ service:
       enabled_on_init: true
 ```
 
-`provider_ids.rgb` must name a provider that declares
-`robonix/primitive/camera/rgb` (the `realsense_camera` primitive).
-`provider_ids.cmd_vel` names the provider that declares
-`robonix/primitive/chassis/twist_in` (the `benben_chassis` primitive); if the
-chassis is absent or offline the service falls back to `/cmd_vel`.
+`provider_ids.rgb` must name a provider that declares `robonix/primitive/camera/rgb` (the `realsense_camera` primitive). `provider_ids.cmd_vel` names the provider that declares `robonix/primitive/chassis/twist_in` (the `benben_chassis` primitive); if the chassis is absent or offline the service falls back to `/cmd_vel`.
 
 Every field is optional except `provider_ids` (see `config.spec`).
 
@@ -260,11 +205,8 @@ track disable   # stop and hold zero angular velocity
 track status    # {enabled, active, has_target, center_x_px, angular_z, status}
 ```
 
-`status` is `following` (enabled + person in view), `searching` (enabled + no
-person), `disabled`, or `not_initialized`.
+`status` is `following` (enabled + person in view), `searching` (enabled + no person), `disabled`, or `not_initialized`.
 
 ## Safety
 
-Rotation-only, open-loop in place. No obstacle avoidance, no distance keeping,
-no navigation. Gate it behind a higher-level policy that decides when it is
-safe to turn.
+Rotation-only, open-loop in place. No obstacle avoidance, no distance keeping, no navigation. Gate it behind a higher-level policy that decides when it is safe to turn.
