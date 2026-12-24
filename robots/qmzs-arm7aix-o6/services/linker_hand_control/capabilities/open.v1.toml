@@ -1,0 +1,14 @@
+# Open the dexterous hand (official O6 left-hand "open" preset).
+# O6 motion is slow: after the command is sent, it takes about 10-15 seconds to fully arrive.
+[contract]
+id          = "robonix/service/linker_hand_control/open"
+version     = "1"
+kind        = "service"
+idl         = "linker_hand_control/srv/Open.srv"
+description = "Open the dexterous hand (official LinkerHand O6 left-hand open preset). After the call, the hand opens slowly and reaches the pose in about 10-15 seconds."
+
+[mode]
+type = "rpc"
+
+[semantics]
+user_invocable = true
