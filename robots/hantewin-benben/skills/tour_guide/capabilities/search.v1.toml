@@ -6,7 +6,7 @@ id          = "robonix/skill/tour_guide/search"
 version     = "1"
 kind        = "skill"
 idl         = "tour_guide/srv/WebSearch.srv"
-description = "联网搜索: 导览中游客问到讲解词以外的问题时, 搜索网页并返回最相关的若干条结果."
+description = "Web search: when visitors ask questions beyond the narration during a tour, search the web and return the most relevant results."
 
 [mode]
 type = "rpc"

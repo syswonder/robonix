@@ -108,7 +108,7 @@ PersonDetector::PersonDetector(const std::string& engine_path, float conf,
       has_input = true;
     } else if (mode == nvinfer1::TensorIOMode::kOUTPUT) {
       if (has_output) {
-        continue;  // 只取第一个输出（YOLO11 detect 只有一个）
+        continue;  // take only the first output (YOLO11 detect has only one)
       }
       if (dims.nbDims != 3 || dims.d[0] != 1 || dims.d[1] != 84 ||
           dims.d[2] <= dims.d[1]) {
@@ -211,7 +211,7 @@ std::vector<Detection> PersonDetector::postprocess(const cv::Mat& frame,
 
   std::vector<Detection> cands;
   for (int i = 0; i < num_anchors_; ++i) {
-    // layout [1, 4 + num_classes, num_anchors]；person 是 class 0 → channel 4
+    // layout [1, 4 + num_classes, num_anchors]; person is class 0 -> channel 4
     const float score = out[4 * stride + i];
     if (score < conf_) {
       continue;

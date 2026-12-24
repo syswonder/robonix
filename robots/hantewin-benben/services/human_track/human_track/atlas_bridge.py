@@ -1,23 +1,26 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""human_track_rbnx — atlas bridge（Driver 生命周期）。
+"""human_track_rbnx — atlas bridge (Driver lifecycle).
 
-纯转向（angular-only）人体跟随服务（开环：误差直接 -> cmd_vel）：
-  1. 通过 Atlas 发现 realsense_camera 的 RGB 话题（robonix/primitive/camera/rgb）和
-     底盘 twist_in 话题（robonix/primitive/chassis/twist_in，默认 /cmd_vel）。
-  2. 启动独立的 C++ 进程 rbnx-build/bin/human_track_node：它直接订阅 RGB 话题，
-     用 TensorRT FP16 推理 YOLO11 person，做单目标跟踪 + 开环比例转向控制，
-     并把 geometry_msgs/Twist（仅 angular.z，linear 恒 0）发布到中转话题
-     /track_cmd_vel。
-  3. 本 Python 进程只负责生命周期与 robonix 交互：订阅 /track_cmd_vel 并转发
-     到底盘真实 cmd_vel；通过 stdin/stdout JSON 控制 C++ 进程 enable/disable
-     并接收状态。
+Angular-only human-follow service (open loop: error -> cmd_vel directly):
+  1. Discover the realsense_camera RGB topic (robonix/primitive/camera/rgb) and
+     the chassis twist_in topic (robonix/primitive/chassis/twist_in, default
+     /cmd_vel) via Atlas.
+  2. Launch the standalone C++ process rbnx-build/bin/human_track_node: it
+     subscribes to the RGB topic directly, runs TensorRT FP16 YOLO11 person
+     inference, does single-target tracking + open-loop proportional turn
+     control, and publishes geometry_msgs/Twist (angular.z only, linear always
+     0) to the relay topic /track_cmd_vel.
+  3. This Python process handles only lifecycle and robonix interaction:
+     subscribes to /track_cmd_vel and forwards it to the real chassis cmd_vel;
+     controls the C++ process enable/disable and receives status via
+     stdin/stdout JSON.
 
-对外暴露：
-  robonix/service/human_track/driver  生命周期（gRPC Driver(CMD_INIT/SHUTDOWN)）
-  robonix/service/human_track/track   启停/状态（gRPC + MCP）
+Exposed externally:
+  robonix/service/human_track/driver  lifecycle (gRPC Driver(CMD_INIT/SHUTDOWN))
+  robonix/service/human_track/track   enable/disable/status (gRPC + MCP)
 
-配置通过 Driver(CMD_INIT, config_json) 下发，详见 config.spec。
+Config is delivered via Driver(CMD_INIT, config_json); see config.spec.
 """
 from __future__ import annotations
 
@@ -43,8 +46,8 @@ DEFAULT_ENGINE = "weights/yolo11n.fp16.engine"
 DEFAULT_TRACK_CMD_VEL_TOPIC = "/track_cmd_vel"
 NODE_BIN_REL = Path("rbnx-build") / "bin" / "human_track_node"
 
-# 生成合约绑定（proto + MCP 类型）。robonix_api 在 import 时会把本包的
-# rbnx-build/codegen 加入 sys.path，这里直接 import 即可。
+# Generated contract bindings (proto + MCP types). robonix_api adds this
+# package's rbnx-build/codegen to sys.path on import, so direct imports work.
 import human_track_pb2  # noqa: E402
 import robonix_contracts_pb2_grpc as contracts_grpc  # noqa: E402
 from human_track_mcp import (  # noqa: E402
@@ -54,7 +57,7 @@ from human_track_mcp import (  # noqa: E402
 
 track = Service(id=CAP_ID, namespace=NAMESPACE)
 
-# ── ROS2 消息类型（init 后延迟加载，保证 /opt/ros 已 source） ──
+# ── ROS2 message types (lazy-loaded after init so /opt/ros is sourced) ──
 _Image = None
 _Twist = None
 
@@ -68,7 +71,7 @@ def _import_ros2() -> None:
 
 
 def _resolve_path(p: str, base: Path) -> str:
-    """绝对路径原样返回；相对路径按 base（包根目录）解析。"""
+    """Return absolute paths as-is; resolve relative paths against base (package root)."""
     p = str(p)
     return p if os.path.isabs(p) else str(base / p)
 
@@ -86,12 +89,13 @@ def _as_bool(v, default: bool = False) -> bool:
     return bool(v)
 
 
-# ── Atlas 依赖发现 ──────────────────────────────────────────────────────────
+# ── Atlas dependency discovery ──────────────────────────────────────────────
 def _resolve_endpoint(contract_id: str, provider_id: str = "") -> str | None:
     """Ask atlas which ROS2 topic backs `contract_id`; return it or None.
 
-    与 navigation/map 服务同一套 find_capability + connect_capability 路径：
-    connect 会记录本服务为 consumer，拿到话题字符串后立即关闭 Channel。
+    Uses the same find_capability + connect_capability path as the
+    navigation/map services: connect records this service as a consumer, and
+    the Channel is closed immediately after getting the topic string.
     """
     try:
         recs = ATLAS.find_capability(contract_id=contract_id, transport="ros2",
@@ -112,7 +116,7 @@ def _resolve_endpoint(contract_id: str, provider_id: str = "") -> str | None:
     return endpoint or None
 
 
-# ── 共享状态 ──
+# ── Shared state ──
 _state_lock = threading.Lock()
 _initialized = False
 _enabled = False
@@ -137,7 +141,7 @@ _latest = {
     "angular_z": 0.0,
 }
 
-# ── 频率统计（诊断用）：误差计算 = C++ 状态行速率；cmd_vel 更新 = /track_cmd_vel 速率 ──
+# ── Rate stats (diagnostics): error computation = C++ status line rate; cmd_vel updates = /track_cmd_vel rate ──
 _perf_lock = threading.Lock()
 _perf = {
     "status_n": 0, "status_t0": time.monotonic(), "detect_ms_sum": 0.0,
@@ -146,7 +150,7 @@ _perf = {
 
 
 def _perf_logger() -> None:
-    """每 1s 打印一次：误差计算 Hz、cmd_vel 更新 Hz、检测耗时、目标中心/有无目标。"""
+    """Log once every 1s: error computation Hz, cmd_vel update Hz, detect time, target center / has_target."""
     while not _stop_event.wait(1.0):
         with _perf_lock:
             sn = _perf["status_n"]; st = _perf["status_t0"]
@@ -166,17 +170,17 @@ def _perf_logger() -> None:
                  status_hz, cmd_hz, avg_detect, cx, "T" if ht else "F")
 
 
-# ── track_cmd_vel → 真实 cmd_vel 转发 ──────────────────────────────────────
+# ── track_cmd_vel -> real cmd_vel forwarding ─────────────────────────────────
 def _publish_real(angular_z: float) -> None:
     if _cmd_vel_pub is None or _Twist is None:
         return
-    twist = _Twist()  # linear 与 angular.x/y 默认已为 0（只转向）
+    twist = _Twist()  # linear and angular.x/y default to 0 (turn only)
     twist.angular.z = float(angular_z)
     _cmd_vel_pub.publish(twist)
 
 
 def _on_track_cmd_vel(msg) -> None:
-    """C++ 进程发布到中转话题 /track_cmd_vel；转发到底盘真实 cmd_vel。"""
+    """C++ process publishes to relay topic /track_cmd_vel; forward to real chassis cmd_vel."""
     with _state_lock:
         ok = _initialized and _enabled and _worker_alive
     wz = float(msg.angular.z) if ok else 0.0
@@ -192,7 +196,7 @@ def _set_latest(**kwargs) -> None:
         _latest.update(kwargs)
 
 
-# ── C++ 子进程 stdin/stdout JSON 交互 ──────────────────────────────────────
+# ── C++ subprocess stdin/stdout JSON interaction ────────────────────────────
 def _apply_status(obj: dict) -> None:
     try:
         detect_ms = float(obj.get("detect_ms", 0.0))
@@ -208,7 +212,7 @@ def _apply_status(obj: dict) -> None:
         with _perf_lock:
             _perf["status_n"] += 1
             _perf["detect_ms_sum"] += detect_ms
-        # 每帧日志：坐标、归一化误差、发送的 cmd 角速度
+        # Per-frame log: coordinate, normalized error, sent cmd angular velocity
         err = (cx - width / 2.0) / (width / 2.0) if width > 0 else 0.0
         log.info("frame: center_x=%.1f error=%+.3f cmd_wz=%+.3f has_target=%s",
                  cx, err, wz, "T" if ht else "F")
@@ -281,7 +285,7 @@ def _proc_monitor(proc: subprocess.Popen) -> None:
             return
 
 
-# ── track 能力实现 ──────────────────────────────────────────────────────────
+# ── track capability implementation ─────────────────────────────────────────
 def _status_dict() -> dict:
     with _state_lock:
         initialized = _initialized
@@ -368,7 +372,7 @@ def track_tool(req: McpTrackRequest) -> McpTrackResponse:
 track.attach_grpc_servicer("robonix/service/human_track/track", _TrackServicer())
 
 
-# ── C++ 节点启动/停止 ───────────────────────────────────────────────────────
+# ── C++ node start/stop ─────────────────────────────────────────────────────
 def _build_node_args(cfg: dict, rgb_topic: str,
                      track_topic: str, engine_path: str, binary: str,
                      enabled_on_init: bool) -> list[str]:
@@ -411,17 +415,18 @@ def _destroy_ros_handles() -> None:
     _cmd_vel_pub = None
 
 
-# ── 生命周期（Driver CMD_INIT / CMD_SHUTDOWN） ─────────────────────────────
+# ── Lifecycle (Driver CMD_INIT / CMD_SHUTDOWN) ──────────────────────────────
 @track.on_init
 def init(cfg: dict):
-    """REGISTERED → INACTIVE。rbnx 通过 Driver(CMD_INIT, config_json) 下发
-    配置（唯一受支持的配置路径，不读磁盘/env）。流程：
+    """REGISTERED -> INACTIVE. rbnx delivers config through Driver(CMD_INIT,
+    config_json) (the only supported config path; nothing read from disk/env).
+    Steps:
 
-      1. 解析 provider_ids / topic_remap；
-      2. 从 Atlas 发现 RGB 话题（缺 → Deferred，等 realsense_camera 上线）；
-      3. 从 Atlas 发现 twist_in 话题（缺 → 回退 /cmd_vel）；
-      4. 启动 C++ 节点（直接订阅 RGB、发布 /track_cmd_vel），Python 订阅
-         /track_cmd_vel 转发到底盘真实 cmd_vel。
+      1. Parse provider_ids / topic_remap;
+      2. Discover RGB topic from Atlas (missing -> Deferred, wait for realsense_camera);
+      3. Discover twist_in topic from Atlas (missing -> fall back to /cmd_vel);
+      4. Start the C++ node (subscribes to RGB directly, publishes /track_cmd_vel);
+         Python subscribes to /track_cmd_vel and forwards to real chassis cmd_vel.
     """
     global _initialized, _enabled, _worker_alive, _proc
     global _cmd_vel_pub, _track_sub
@@ -467,14 +472,14 @@ def init(cfg: dict):
 
     enabled_on_init = _as_bool(cfg.get("enabled_on_init"), True)
 
-    # 等首帧（沿用原行为：快速提示相机未就绪）
+    # Wait for the first frame (keep original behavior: quickly note camera not ready)
     ros = RosBackend.get()
     if not track.wait_for_topic(
             rgb_topic, _Image, float(cfg.get("camera_wait_s", 10.0))):
         log.warning("no RGB frame on %s within timeout — node will idle until stream starts",
                     rgb_topic)
 
-    # 中转话题订阅 + 真实 cmd_vel 发布（都在同一个 RosBackend node 上）
+    # Relay topic subscription + real cmd_vel publishing (both on the same RosBackend node)
     _cmd_vel_pub = ros.create_publisher(_Twist, cmd_vel_topic, 10)
     _track_sub = ros.create_subscription(
         _Twist, track_topic, _on_track_cmd_vel, qos="reliable")
@@ -536,7 +541,7 @@ def init(cfg: dict):
 
 @track.on_shutdown
 def shutdown():
-    """INACTIVE/ACTIVE → TERMINATED。停车并退出 C++ 节点。"""
+    """INACTIVE/ACTIVE -> TERMINATED. Stop the robot and exit the C++ node."""
     global _initialized, _enabled, _worker_alive, _proc, _perf_thread
     with _state_lock:
         _enabled = False
@@ -584,8 +589,9 @@ def shutdown():
 
 
 def main() -> int:
-    """Blocking。Service.run() 注册 human_track 到 atlas，服务 Driver 生命周期
-    + track gRPC/MCP，心跳，并把 CMD_INIT/CMD_SHUTDOWN 分发到上面的回调。"""
+    """Blocking. Service.run() registers human_track with atlas, serves Driver
+    lifecycle + track gRPC/MCP, heartbeats, and dispatches CMD_INIT/CMD_SHUTDOWN
+    to the callbacks above."""
     track.run()
     return 0
 

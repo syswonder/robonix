@@ -25,8 +25,9 @@ struct Detection {
   }
 };
 
-// YOLO11 person 检测器：TensorRT C++ API 加载 FP16 engine，仅输出 person（COCO
-// class 0）检测框。预处理（letterbox + 归一化）和 NMS 后处理内部完成。
+// YOLO11 person detector: loads the FP16 engine via the TensorRT C++ API and
+// outputs only person (COCO class 0) boxes. Preprocessing (letterbox +
+// normalization) and NMS postprocessing are done internally.
 class PersonDetector {
  public:
   PersonDetector(const std::string& engine_path, float conf = 0.25f,
@@ -36,7 +37,7 @@ class PersonDetector {
   PersonDetector(const PersonDetector&) = delete;
   PersonDetector& operator=(const PersonDetector&) = delete;
 
-  // 对一帧 BGR 图做检测。
+  // Run detection on one BGR frame.
   std::vector<Detection> detect(const cv::Mat& bgr_frame);
 
   int input_width() const { return input_w_; }

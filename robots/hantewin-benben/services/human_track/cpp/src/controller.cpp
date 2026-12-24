@@ -17,24 +17,25 @@ float TurnController::compute(float center_x, float image_width) {
     return 0.0f;
   }
   const float half = image_width / 2.0f;
-  const float error = (center_x - half) / half;  // 正 = 目标在图像右侧
+  const float error = (center_x - half) / half;  // positive = target on the right side of the image
 
-  // 非对称死区：目标侧(正向)边界 deadband，反侧(转过头)边界 deadband_on。
+  // Asymmetric deadband: target side (positive) boundary is deadband, the opposite
+  // side (overshoot) boundary is deadband_on.
   float lo = -deadband_;
   float hi = deadband_;
   if (target_sign_ > 0.0f) {
-    lo = -deadband_on_;  // 上次目标在右：左为反
+    lo = -deadband_on_;  // last target was right: left is opposite
     hi = deadband_;
   } else if (target_sign_ < 0.0f) {
-    lo = -deadband_;     // 上次目标在左：右为反
+    lo = -deadband_;     // last target was left: right is opposite
     hi = deadband_on_;
   }
 
   if (error >= lo && error <= hi) {
-    return 0.0f;  // 死区内不转（保留 target_sign_）
+    return 0.0f;  // no turn inside the deadband (keep target_sign_)
   }
 
-  // 需要转：记住目标侧为当前误差侧
+  // Need to turn: remember the target side as the current error side
   target_sign_ = (error > 0.0f) ? 1.0f : -1.0f;
 
   float wz = -angular_gain_ * error;

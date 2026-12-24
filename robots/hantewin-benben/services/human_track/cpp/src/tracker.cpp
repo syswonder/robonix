@@ -15,7 +15,7 @@ std::optional<float> PersonTracker::update(const std::vector<Detection>& dets,
 
   const Detection* box = nullptr;
   if (!center_x_) {
-    // 捕获态：选面积最大的框
+    // Acquisition state: pick the box with the largest area
     float best_area = -1.0f;
     for (const auto& d : dets) {
       const float a = d.area();
@@ -25,7 +25,7 @@ std::optional<float> PersonTracker::update(const std::vector<Detection>& dets,
       }
     }
   } else {
-    // 跟踪态：在上一中心附近窗口内选最近的框
+    // Tracking state: pick the nearest box within the window around the previous center
     const float window = search_ratio_ * width;
     float best_dist = std::numeric_limits<float>::infinity();
     for (const auto& d : dets) {
@@ -36,7 +36,7 @@ std::optional<float> PersonTracker::update(const std::vector<Detection>& dets,
       }
     }
     if (box == nullptr) {
-      return lose();  // 窗口内没有框 → 目标暂时丢失
+      return lose();  // no box in the window -> target temporarily lost
     }
   }
 
@@ -46,7 +46,7 @@ std::optional<float> PersonTracker::update(const std::vector<Detection>& dets,
 
   const float new_x = box->center_x();
   if (!center_x_) {
-    center_x_ = new_x;  // 首帧/重新捕获直接采用
+    center_x_ = new_x;  // adopt directly on first frame / re-acquisition
   } else {
     center_x_ = alpha_ * new_x + (1.0f - alpha_) * (*center_x_);
   }
@@ -55,7 +55,7 @@ std::optional<float> PersonTracker::update(const std::vector<Detection>& dets,
 }
 
 std::optional<float> PersonTracker::lose() {
-  // 目标丢失一帧：保持当前中心，连续丢失达到 lose_frames 后回捕获态。
+  // Target lost for a frame: keep the current center; return to acquisition state after lose_frames consecutive losses.
   ++lost_;
   if (lost_ >= lose_frames_) {
     center_x_.reset();

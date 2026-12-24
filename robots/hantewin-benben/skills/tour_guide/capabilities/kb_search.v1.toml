@@ -6,7 +6,7 @@ id          = "robonix/skill/tour_guide/kb_search"
 version     = "1"
 kind        = "skill"
 idl         = "tour_guide/srv/KbSearch.srv"
-description = "本地知识库查询: 在北大信研院官网知识库中检索, 返回置信度与相关原文内容."
+description = "Local knowledge base query: search the Zhejiang Peking University Information Technology Institute official website knowledge base, returning confidence and relevant original content."
 
 [mode]
 type = "rpc"

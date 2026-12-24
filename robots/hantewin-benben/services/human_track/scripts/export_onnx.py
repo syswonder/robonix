@@ -27,7 +27,7 @@ def main() -> int:
                     help="export FP32 ONNX instead of FP16")
     args = ap.parse_args()
 
-    # 不碰 ~/.config/Ultralytics，也不触发自动 pip 安装
+    # Do not touch ~/.config/Ultralytics, and do not trigger automatic pip install
     cfg_dir = PKG_ROOT / "rbnx-build" / "ultralytics-config"
     cfg_dir.mkdir(parents=True, exist_ok=True)
     os.environ["YOLO_CONFIG_DIR"] = str(cfg_dir)

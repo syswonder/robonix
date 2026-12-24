@@ -14,19 +14,19 @@
 #include <condition_variable>
 #include <atomic>
 
-// ================= 配置 =================
+// ================= Configuration =================
 static const int         UDP_PORT                = 11451;
 static const char*       CMD_VEL_TOPIC           = "/cmd_vel/input/manual";
 static const char*       MODE_TOPIC              = "/Mode";
 static const int8_t      MANUAL_MODE_VALUE       = 1;
-static const double      CONT_TIMEOUT_SEC        = 1.0;     // type=1 连续模式超时(放宽到1s, 容忍UDP抖动, 避免"一抽一抽")
+static const double      CONT_TIMEOUT_SEC        = 1.0;     // type=1 continuous mode timeout (relaxed to 1s; tolerates UDP jitter and avoids stuttering)
 
-static const double      SINGLE_LINEAR_SPEED     = 0.5;     // forward_m 模式默认线速度 (m/s)
-static const double      SINGLE_ANGULAR_SPEED    = 0.5;     // rotate_deg 模式默认角速度 (rad/s)
-static const double      DEFAULT_SINGLE_DURATION = 1.0;     // 速度直通模式默认时长 (s)
+static const double      SINGLE_LINEAR_SPEED     = 0.5;     // default linear speed for forward_m mode (m/s)
+static const double      SINGLE_ANGULAR_SPEED    = 0.5;     // default angular speed for rotate_deg mode (rad/s)
+static const double      DEFAULT_SINGLE_DURATION = 1.0;     // default duration for velocity passthrough mode (s)
 // ========================================
 
-// 指令数据结构
+// Command data structure
 struct Command
 {
   double linear_x, linear_y, linear_z;
@@ -34,7 +34,7 @@ struct Command
   double duration_sec;
   double forward_m;
   double rotate_deg;
-  int32_t type_code;  // 0=单次, 1=连续
+  int32_t type_code;  // 0=single, 1=continuous
 };
 
 class CmdVelUDPServer
@@ -44,14 +44,14 @@ class CmdVelUDPServer
   ros::Publisher  mode_pub_;
   ros::Subscriber mode_sub_;
 
-  // 最新指令槽（接收线程写入，执行线程读取）
+  // Latest command slot (written by receive thread, read by execute thread)
   Command latest_cmd_;
   bool has_new_cmd_ = false;
   std::mutex cmd_mutex_;
   std::condition_variable cmd_cv_;
   std::atomic<bool> running_{true};
 
-  // 当前模式：0=自动导航, 1=manual
+  // Current mode: 0=autonomous navigation, 1=manual
   std::atomic<int8_t> current_mode_{1};
 
   std::thread recv_thread_;
@@ -81,45 +81,45 @@ public:
   }
 
 private:
-  // ---------------- Mode话题回调：监听外部模式切换 ----------------
+  // ---------------- Mode topic callback: listen for external mode switches ----------------
   void modeCallback(const std_msgs::Int8::ConstPtr& msg)
   {
     int8_t old_mode = current_mode_;
     current_mode_ = msg->data;
 
-    // 只在外部切换时输出日志（避免与内部切换重复）
+    // Log only on external switches (avoids duplicating internal ones)
     if (old_mode != current_mode_)
     {
       ROS_INFO("Mode changed externally to %d", (int)current_mode_);
     }
   }
 
-  // ---------------- 辅助函数：切换到manual模式 ----------------
+  // ---------------- Helper: switch to manual mode ----------------
   void switchToManualMode()
   {
     std_msgs::Int8 mode_msg;
     mode_msg.data = MANUAL_MODE_VALUE;
     mode_pub_.publish(mode_msg);
-    current_mode_ = MANUAL_MODE_VALUE;  // 立即更新本地状态
+    current_mode_ = MANUAL_MODE_VALUE;  // Update local state immediately
     ROS_INFO("Switched to manual control mode");
   }
 
-  // ---------------- 辅助函数：切换到自动导航模式 ----------------
+  // ---------------- Helper: switch to autonomous navigation mode ----------------
   void switchToAutonomousMode()
   {
-    // 先将manual通道速度归零
+    // First zero the manual channel velocity
     geometry_msgs::Twist zero;
     pub_.publish(zero);
 
-    // 再切换mode
+    // Then switch mode
     std_msgs::Int8 mode_msg;
     mode_msg.data = 0;
     mode_pub_.publish(mode_msg);
-    current_mode_ = 0;  // 立即更新本地状态
+    current_mode_ = 0;  // Update local state immediately
     ROS_INFO("Switched to autonomous navigation mode");
   }
 
-  // ---------------- UDP 接收线程 ----------------
+  // ---------------- UDP receive thread ----------------
   void receiveLoop()
   {
     int sock = socket(AF_INET, SOCK_DGRAM, 0);
@@ -129,7 +129,7 @@ private:
       return;
     }
 
-    // 0.5s 接收超时，便于轮询 running_
+    // 0.5s receive timeout so running_ can be polled
     timeval tv;
     tv.tv_sec  = 0;
     tv.tv_usec = 500000;
@@ -157,7 +157,7 @@ private:
       ssize_t n = recvfrom(sock, buffer, 76, 0,
                            reinterpret_cast<sockaddr*>(&addr), &addr_len);
       if (n < 0)
-        continue;  // 超时或错误，继续循环
+        continue;  // timeout or error; continue loop
 
       if (n != 76)
       {
@@ -165,13 +165,13 @@ private:
         continue;
       }
 
-      // 解析: 前72字节 9个float64(小端), 后4字节 int32
+      // Parse: first 72 bytes are 9 float64 (little-endian), last 4 bytes int32
       double   move_cmd[9];
       int32_t  type_code;
       std::memcpy(move_cmd, buffer,       72);
       std::memcpy(&type_code, buffer + 72, 4);
 
-      // 构造指令并更新最新指令槽（覆盖旧指令）
+      // Build command and update latest command slot (overwrites old command)
       Command cmd;
       cmd.linear_x    = move_cmd[0];
       cmd.linear_y    = move_cmd[1];
@@ -195,10 +195,10 @@ private:
     close(sock);
   }
 
-  // ---------------- 执行线程（处理指令并发送消息）----------------
+  // ---------------- Execute thread (process commands and publish messages) ----------------
   void executeLoop()
   {
-    // 连续模式的状态跟踪
+    // State tracking for continuous mode
     bool in_continuous_mode = false;
     ros::Time last_continuous_time;
 
@@ -207,7 +207,7 @@ private:
       Command cmd;
       bool has_cmd = false;
 
-      // 1. 尝试获取最新指令（带超时等待）
+      // 1. Try to get the latest command (wait with timeout)
       {
         std::unique_lock<std::mutex> lock(cmd_mutex_);
         if (cmd_cv_.wait_for(lock, std::chrono::milliseconds(10),
@@ -223,29 +223,29 @@ private:
         }
       }
 
-      // 2. 如果收到新指令，执行相应逻辑
+      // 2. If a new command arrived, run the corresponding logic
       if (has_cmd)
       {
-        // 2.1 检查并确保Mode为1（manual模式）
+        // 2.1 Check and ensure Mode is 1 (manual mode)
         if (current_mode_ != 1)
         {
           switchToManualMode();
         }
 
-        // 2.2 执行控制命令
+        // 2.2 Execute control command
         if (cmd.type_code == 0)
         {
-          // 单次控制
+          // Single control
           executeSingleCommand(cmd);
           in_continuous_mode = false;
 
-          // 单次控制结束后，切换到自动导航模式
+          // After single control ends, switch to autonomous navigation mode
           switchToAutonomousMode();
           ROS_INFO("Single command completed, switched to autonomous mode");
         }
         else if (cmd.type_code == 1)
         {
-          // 连续控制：立即发送
+          // Continuous control: publish immediately
           executeContinuousCommand(cmd);
           in_continuous_mode = true;
           last_continuous_time = ros::Time::now();
@@ -253,23 +253,24 @@ private:
       }
       else
       {
-        // 3. 无新指令，检查连续模式超时
+        // 3. No new command; check continuous mode timeout
         if (in_continuous_mode)
         {
           ros::Time now = ros::Time::now();
           if ((now - last_continuous_time).toSec() > CONT_TIMEOUT_SEC)
           {
             in_continuous_mode = false;
-            // 强制锁：超时只把 manual 通道速度归零（停车），但保持 /Mode=1
-            // 不再切回自动模式，避免与板载 move_base/business_server 在
-            // /cmd_vel 汇合处反复抢控制权造成"一抽一抽"。
+            // Hard lock: on timeout only zero the manual channel velocity (stop),
+            // but keep /Mode=1. Do not switch back to autonomous mode, to avoid
+            // fighting the onboard move_base/business_server at /cmd_vel and
+            // stuttering.
             geometry_msgs::Twist zero;
             pub_.publish(zero);
             ROS_INFO("Continuous mode timeout, stopped (kept manual mode)");
           }
           else
           {
-            // 强制锁：连续控制期间持续重发 /Mode=1，压过板载节点发布的 /Mode=0。
+            // Hard lock: keep republishing /Mode=1 during continuous control to override /Mode=0 from onboard nodes.
             std_msgs::Int8 lock;
             lock.data = 1;
             mode_pub_.publish(lock);
@@ -280,27 +281,27 @@ private:
     }
   }
 
-  // ---------------- 单次控制处理 ----------------
+  // ---------------- Single command handling ----------------
   void executeSingleCommand(const Command& cmd)
   {
     geometry_msgs::Twist twist;
     double duration = DEFAULT_SINGLE_DURATION;
 
-    // 优先级1: 前进/后退一定距离
+    // Priority 1: drive forward/backward a fixed distance
     if (cmd.forward_m != 0.0)
     {
       double speed = (cmd.linear_x == 0.0) ? SINGLE_LINEAR_SPEED : std::abs(cmd.linear_x);
       twist.linear.x = (cmd.forward_m > 0) ? speed : -speed;
       duration = std::abs(cmd.forward_m) / speed;
     }
-    // 优先级2: 原地旋转一定角度
+    // Priority 2: rotate in place by a fixed angle
     else if (cmd.rotate_deg != 0.0)
     {
       double speed = (cmd.angular_z == 0.0) ? SINGLE_ANGULAR_SPEED : std::abs(cmd.angular_z);
       twist.angular.z = (cmd.rotate_deg > 0) ? speed : -speed;
       duration = std::abs(cmd.rotate_deg * M_PI / 180.0) / speed;
     }
-    // 优先级3: 直接速度直通
+    // Priority 3: direct velocity passthrough
     else
     {
       twist.linear.x  = cmd.linear_x;
@@ -313,17 +314,17 @@ private:
         duration = cmd.duration_sec;
     }
 
-    // 发送一次控制指令
+    // Publish one control command
     pub_.publish(twist);
     ROS_INFO("Single command sent, duration=%.2fs", duration);
 
-    // 等待duration时间
+    // Wait for duration
     ros::Duration(duration).sleep();
 
     ROS_INFO("Single command duration ended");
   }
 
-  // ---------------- 连续控制处理 ----------------
+  // ---------------- Continuous command handling ----------------
   void executeContinuousCommand(const Command& cmd)
   {
     geometry_msgs::Twist twist;
@@ -334,11 +335,11 @@ private:
     twist.angular.y = cmd.angular_y;
     twist.angular.z = cmd.angular_z;
 
-    // 发送一次控制指令
+    // Publish one control command
     pub_.publish(twist);
   }
 
-  // ---------------- 成员变量 ----------------
+  // ---------------- Member variables ----------------
 
 };
 

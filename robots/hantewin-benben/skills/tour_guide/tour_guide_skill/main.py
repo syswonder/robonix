@@ -1,20 +1,20 @@
 # SPDX-License-Identifier: MIT
-"""tour_guide — 展厅导览技能.
+"""tour_guide — exhibition hall tour guide skill.
 
-四个 MCP 工具:
-- list_areas(): 按导览顺序返回 `{area, coordinate}` 站点列表, 模型据此规划路线。
-- introduce(area): 返回该区域的介绍文案, 调用方(pilot / 模型)原样播报给用户。
-  技能没有游标, 也不记得"讲到第几站": 区域之间相互独立, 顺序写在部署 manifest 的
-  `config.areas` 里(区域清单的唯一来源), 由模型决定怎么走。
-- kb_search(query): 本地知识库查询(北大信研院官网知识库), 返回置信度 + 查询内容;
-  实现见 kb.py / rag.py。
-- search(query): 联网搜索, 游客问到讲解词以外的问题时使用; 实现见 websearch.py。
-  本地知识库置信度低或查不到时再用它补充。
+Four MCP tools:
+- list_areas(): returns the list of `{area, coordinate}` stops in tour order; the model plans the route from it.
+- introduce(area): returns that area's narration; the caller (pilot / model) plays it to the user verbatim.
+  The skill has no cursor and does not remember "which stop we are on": areas are independent, and their order is in the
+  deployment manifest's `config.areas` (the single source of truth for the area list); the model decides how to walk.
+- kb_search(query): local knowledge base query (Zhejiang Peking University Information Technology Institute official
+  website knowledge base), returning confidence + query content; implementation in kb.py / rag.py.
+- search(query): web search, used when a visitor asks something beyond the narration; implementation in websearch.py.
+  Use it as a supplement when the local knowledge base has low confidence or no results.
 
-介绍文案不是代码, 是场地数据: 放在 robonix_manifest.yaml 的 `config.areas`,
-由 `on_init` 解析校验 —— 换一段串词是改配置, 不是改这个文件. 每一项是一个
-`{area, coordinate, narration}` 整体: 校验按整组做, 不合格的那一组丢弃,
-不会留下一堆对不齐的并行数组; 一组都不合格才让 CMD_INIT 失败.
+Narration is not code but venue data: it lives in `config.areas` of robonix_manifest.yaml and is parsed and validated
+by `on_init` — changing the script means changing config, not this file. Each item is a whole
+`{area, coordinate, narration}` group: validation runs per group, and any invalid group is dropped without leaving
+mismatched parallel arrays; CMD_INIT fails only when no group is valid.
 """
 import logging
 from dataclasses import dataclass
@@ -66,7 +66,7 @@ NOT_ACTIVE_TEXT = "(skill not yet activated)"
 # What a caller that names an area the script doesn't have gets back. The
 # names are `config.areas`' to list, not the tool's: echoing them here would
 # make a mistyped call look like a successful listing.
-UNKNOWN_AREA_TEXT = "(没有这个区域)"
+UNKNOWN_AREA_TEXT = "(no such area)"
 
 
 # ── module state populated by lifecycle handlers ─────────────────────
@@ -130,10 +130,10 @@ def _validate_areas(raw) -> "list[TourArea]":
 # Pilot uses it verbatim when deciding whether to dispatch this skill.
 @tour_guide.mcp("robonix/skill/tour_guide/introduce")
 def introduce(req: IntroduceArea_Request) -> IntroduceArea_Response:
-    """导览技能: 传入区域名, 返回该区域的介绍文案, 由调用方原样播报给用户.
+    """Tour guide skill: given an area name, return that area's narration; the caller plays it to the user verbatim.
 
-    一次调用只讲一个区域; 区域清单、顺序和坐标见部署 manifest 的
-    `skill.tour_guide.config.areas`. 没有持久化状态, 同一区域可以重复讲.
+    Each call covers one area; the area list, order, and coordinates are in the deployment manifest's
+    `skill.tour_guide.config.areas`. There is no persistent state, so the same area can be introduced repeatedly.
     """
     # if not _state["active"]:
     #    return IntroduceArea_Response(narration=NOT_ACTIVE_TEXT)
@@ -150,12 +150,12 @@ def introduce(req: IntroduceArea_Request) -> IntroduceArea_Response:
 
 @tour_guide.mcp("robonix/skill/tour_guide/list_areas")
 def list_areas(req: ListAreas_Request) -> ListAreas_Response:
-    """获取导览区域清单: 按导览顺序返回所有站点的区域名和坐标.
+    """Get the tour area list: return the area names and coordinates of all stops in tour order.
 
-    返回 `areas` 列表, 顺序即导览顺序; 每一项是 `{area, coordinate}`,
-    其中 `area` 可直接作为 introduce(area=<区域名>) 的入参,
-    `coordinate` 是 `[x, y, yaw]`. 讲解词不在这里返回, 由 introduce() 提供.
-    清单来自部署 manifest 的 `config.areas`, 本工具只是把它读出来.
+    Returns an `areas` list whose order is the tour order; each item is `{area, coordinate}`,
+    where `area` can be passed directly as introduce(area=<area name>),
+    and `coordinate` is `[x, y, yaw]`. Narration is not returned here; introduce() provides it.
+    The list comes from the deployment manifest's `config.areas`; this tool only reads it out.
     """
     areas = _state["areas"]
     log.info("list_areas() -> %d areas", len(areas))
@@ -166,25 +166,25 @@ def list_areas(req: ListAreas_Request) -> ListAreas_Response:
 
 @tour_guide.mcp("robonix/skill/tour_guide/kb_search")
 def kb_search(req: KbSearch_Request) -> KbSearch_Response:
-    """本地知识库查询: 在浙江省北大信息技术高等研究院(北大信研院)官网知识库中检索, 返回置信度和查询到的内容.
+    """Local knowledge base query: search the official website knowledge base of the Zhejiang Peking University Information Technology Institute, returning confidence and retrieved content.
 
-    知识库包含研究院概况、研究中心与实验室、首席科学家、联合实验室、创新平台、
-    创业园与合作企业、招聘信息、历年新闻等. 导览中游客问到讲解词以外的问题时,
-    优先调用本工具; 它不联网、速度快.
+    The knowledge base contains institute overview, research centers and labs, chief scientists, joint labs, innovation platforms,
+    business incubators and partner companies, recruitment information, past years' news, etc. When visitors ask questions beyond the narration during a tour,
+    prefer this tool; it works offline and is fast.
 
-    返回字段:
-    - confidence: 0~1 的置信度. >= 0.45 说明本地知识库命中较好, 直接根据 content
-      用口语化的讲解语气回答, 不要照念原文.
-    - confidence < 0.45 说明本地知识库覆盖不足, 不要硬答, 改用 search(query) 联网搜索.
-    - content: 检索到的知识库原文片段(含来源标题/日期/链接), 仅用于组织答案, 不要输出原文.
+    Returned fields:
+    - confidence: confidence from 0 to 1. >= 0.45 means a good local knowledge base hit; answer directly from content
+      in a conversational tour-guide tone, without reading the original text aloud.
+    - confidence < 0.45 means local knowledge base coverage is insufficient; do not force an answer; use search(query) for web search instead.
+    - content: retrieved original knowledge base snippets (with source title/date/link), used only to compose the answer; do not output the original text.
 
-    查询建议:
-    - 用完整问句效果好(如「研究院的首席科学家有哪些」).
-    - 返回低置信度时, 可换关键词再调用一次本工具, 仍低再用 search().
+    Query suggestions:
+    - Full sentences work best (e.g. "What are the institute's chief scientists?").
+    - When low confidence is returned, try different keywords and call this tool again; if still low, use search().
     """
     query = (req.query or "").strip()
     if not query:
-        return KbSearch_Response(confidence=0.0, content="(查询为空)")
+        return KbSearch_Response(confidence=0.0, content="(empty query)")
 
     log.info("kb_search(query=%r, threshold=%.2f)", query, kb.threshold())
     try:
@@ -192,7 +192,7 @@ def kb_search(req: KbSearch_Request) -> KbSearch_Response:
     except Exception as e:
         log.warning("kb_search failed: %s", e)
         return KbSearch_Response(
-            confidence=0.0, content=f"(本地知识库查询失败: {type(e).__name__})"
+            confidence=0.0, content=f"(local knowledge base query failed: {type(e).__name__})"
         )
 
     return KbSearch_Response(confidence=confidence, content=content)
@@ -200,29 +200,29 @@ def kb_search(req: KbSearch_Request) -> KbSearch_Response:
 
 @tour_guide.mcp("robonix/skill/tour_guide/search")
 def search(req: WebSearch_Request) -> WebSearch_Response:
-    """联网搜索: 游客问到讲解词以外的问题时, 传入查询关键词, 返回最相关的若干条搜索结果(标题/链接/摘要).
+    """Web search: when a visitor asks something beyond the narration, pass query keywords and return the most relevant search results (title/link/snippet).
 
-    导览流程本身不依赖本工具; 只在需要补充资料(机构/技术/人物/活动等)时调用,
-    然后把结果用自己的话转述给游客, 不要照着格式化结果念.
+    The tour flow itself does not depend on this tool; call it only when supplementary material (institutions/technology/people/events, etc.) is needed,
+    then paraphrase the results in your own words for the visitor; do not read the formatted output aloud.
 
-    回答风格(重要):
-    - 用口语化的讲解语气回答, 像面对面和游客聊天, 不要书面语、不要念搜索结果的格式.
-    - 直接说结论, 一两句话说清答案; 大段分析、推理过程和搜索结果原文都不要输出.
+    Answer style (important):
+    - Answer in a conversational tour-guide tone, like chatting face to face with a visitor; avoid written style and do not read the search-result format.
+    - State the conclusion directly in one or two sentences; do not output long analysis, reasoning, or raw search results.
 
-    查询建议:
-    - 优先用机构/事物的官方全称, 不要用简称.
-    - 单个词搜不准时, 拆成多个独立关键词分别搜索, 再交叉比对.
+    Query suggestions:
+    - Prefer the official full names of institutions/things over abbreviations.
+    - If a single word does not search well, split it into multiple independent keywords, search separately, then cross-check.
     """
     query = (req.query or "").strip()
     if not query:
-        return WebSearch_Response(results="(查询为空)")
+        return WebSearch_Response(results="(empty query)")
 
     log.info("search(query=%r, backend=%s)", query, websearch.backend())
     try:
         results = websearch.do_search(query)
     except Exception as e:
         log.warning("search failed: %s", e)
-        return WebSearch_Response(results=f"(搜索失败: {type(e).__name__})")
+        return WebSearch_Response(results=f"(search failed: {type(e).__name__})")
 
     return WebSearch_Response(results=websearch.format_results(results))
 

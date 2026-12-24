@@ -6,7 +6,7 @@ id      = "robonix/skill/tour_guide/introduce"
 version = "1"
 kind    = "skill"
 idl     = "tour_guide/srv/IntroduceArea.srv"
-description = "导览技能, 用于带领客户参观展厅."
+description = "Tour guide skill, used to lead customers on an exhibition hall tour."
 
 [mode]
 type = "rpc"

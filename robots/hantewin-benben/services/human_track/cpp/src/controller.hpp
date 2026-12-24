@@ -1,9 +1,10 @@
 #pragma once
 
-// 转向控制律：把目标中心误差换算成期望 angular.z（linear 恒为 0）。
+// Turn control law: convert target center error into desired angular.z (linear is always 0).
 //
-// 死区非对称：正向（目标同侧收敛）用 deadband，反向（转过头、误差变号）用更大的
-// deadband_on，避免转过头后立刻往回打。
+// Asymmetric deadband: the forward direction (converging on the same side as the
+// target) uses deadband; the reverse direction (overshoot, error sign flips) uses a
+// larger deadband_on to avoid immediately correcting back after overshooting.
 class TurnController {
  public:
   TurnController(float angular_gain = 1.5f, float max_angular_z = 0.6f,
@@ -18,5 +19,5 @@ class TurnController {
   float deadband_;
   float deadband_on_;
   bool invert_turn_;
-  float target_sign_ = 0.0f;  // 上次起转时目标所在侧：+1 右侧 / -1 左侧 / 0 未知
+  float target_sign_ = 0.0f;  // last turn start target side: +1 right / -1 left / 0 unknown
 };

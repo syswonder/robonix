@@ -252,10 +252,12 @@ def _publish_odom_frame(odom: dict) -> None:
         # Stamp with ROS 2 host clock, not the remote ROS1 clock.
         if _clock is not None:
             stamp = _clock.now().to_msg()
-            # odom 是 50Hz 离散 tick，点云落在 tick 间隙时会超前 odom
-            # 零点几毫秒，导致 lidar_deskewing 报 "extrapolation into the
-            # future" 而放弃去畸变。加 2ms 微偏移，让 odom 时间戳略新于
-            # 点云，从根上消除这个亚毫秒级未来外推。
+            # odom comes in discrete 50 Hz ticks; when a point cloud falls
+            # between ticks it can lead odom by a fraction of a millisecond,
+            # making lidar_deskewing report "extrapolation into the future"
+            # and give up on deskewing. Add a 2 ms offset so the odom stamp
+            # is slightly newer than the point cloud, eliminating this
+            # sub-millisecond future extrapolation at the root.
             stamp.nanosec += 2_000_000
             if stamp.nanosec >= 1_000_000_000:
                 stamp.nanosec -= 1_000_000_000
@@ -323,15 +325,15 @@ def send_cmd(sock, host_ip, port, cmd):
           type = 0 is move mode 
     """
     if len(cmd) != 10:
-        raise ValueError("需要10个数值")
-    # 前9个float64，后1个int32
+        raise ValueError("Expected 10 numeric values")
+    # First 9 are float64, last 1 is int32
     data = struct.pack('<9di', *cmd)
     sock.sendto(data, (host_ip, port))
     # sock.close()
-    # 示例：以0.5 m/s前进1米（type=0）
+    # Example: drive forward 1 meter at 0.5 m/s (type=0)
     # send_cmd('192.168.10.1', [0,0,0, 0,0,0, 0, 1.0, 0, 0])
 
-    # 示例：原地顺时针旋转90度（type=0）
+    # Example: rotate 90 degrees clockwise in place (type=0)
     # send_cmd('192.168.10.1', [0,0,0, 0,0,0, 0, 0, -360.0, 0])
 
 # ── twist_in subscription callback ──────────────────────────────────────────
@@ -382,7 +384,7 @@ def move(req: "chassis_pb2.ExecuteMoveCommand_Request") -> "chassis_pb2.ExecuteM
         )
 
     msg = req.command
-    # 一下参数已由server端定义
+    # The following parameters are already defined on the server side
     # speed_mps = float(os.environ.get("BENBEN_CHASSIS_SPEED_MPS", "0.4"))
     # ang_speed_rps = float(os.environ.get("BENBEN_CHASSIS_ANG_SPEED_RPS", "0.4"))
     # default_dur = float(os.environ.get("BENBEN_CHASSIS_CMD_DURATION_SEC", "1.0"))
@@ -460,21 +462,23 @@ def move(req: "chassis_pb2.ExecuteMoveCommand_Request") -> "chassis_pb2.ExecuteM
 
 
 def get_topic_publisher_port(topic, master_uri=None, publisher_name=None):
-    """获取指定话题的发布者端口号并返回。
+    """Get and return the publisher port for the given topic.
 
-    通过 ROS Master 查询:
-    1. getSystemState 找到该话题的发布者节点列表
-    2. lookupNode 查询发布者节点的 XML-RPC URI
-    3. 解析出端口号返回
+    Queries the ROS Master:
+    1. getSystemState finds the publisher node list for the topic
+    2. lookupNode queries the publisher node's XML-RPC URI
+    3. parse the port and return it
 
     Args:
-        topic: 话题名,如 "/odom"
-        master_uri: ROS Master 的 XML-RPC 地址,默认取 ROS_MASTER_URI 环境变量,
-            缺省为 http://192.168.10.1:11311
-        publisher_name: 指定要查的发布者节点名(如 "/motor");留空则取第一个
+        topic: topic name, e.g. "/odom"
+        master_uri: XML-RPC address of the ROS Master; defaults to the
+            ROS_MASTER_URI environment variable, or http://192.168.10.1:11311
+        publisher_name: publisher node name to query (e.g. "/motor"); if
+            empty, the first publisher is used
 
     Returns:
-        int | None: 发布者端口号;话题无发布者、节点不可达或解析失败时返回 None
+        int | None: publisher port; None if the topic has no publisher, the
+            node is unreachable, or parsing fails
     """
     if master_uri is None:
         master_uri = os.environ.get('ROS_MASTER_URI', 'http://192.168.10.1:11311')
@@ -482,44 +486,44 @@ def get_topic_publisher_port(topic, master_uri=None, publisher_name=None):
     proxy = xmlrpc.client.ServerProxy(master_uri + '/RPC2')
     caller_id = '/python_xmlrpc_client'
 
-    # 1. 获取系统状态
+    # 1. Get system state
     code, msg, state = proxy.getSystemState(caller_id)
     if code != 1:
-        print(f"错误: {msg}")
+        print(f"Error: {msg}")
         return None
 
     pub_list, _sub_list, _srv_list = state
 
-    # 2. 找到该话题的发布者节点列表
+    # 2. Find the publisher node list for this topic
     pubs = []
     for topic_name, pub_nodes in pub_list:
         if topic_name == topic:
             pubs = pub_nodes
             break
     if not pubs:
-        print(f"话题 {topic} 没有发布者")
+        print(f"Topic {topic} has no publishers")
         return None
 
-    # 3. 选择发布者节点
+    # 3. Pick the publisher node
     if publisher_name is not None:
         if publisher_name not in pubs:
-            print(f"节点 {publisher_name} 不是话题 {topic} 的发布者,可选: {', '.join(pubs)}")
+            print(f"Node {publisher_name} is not a publisher of topic {topic}; available: {', '.join(pubs)}")
             return None
         node_name = publisher_name
     else:
         node_name = pubs[0]
 
-    # 4. 查询节点 XML-RPC URI 并解析端口号
+    # 4. Look up the node's XML-RPC URI and parse the port
     code, msg, node_uri = proxy.lookupNode(caller_id, node_name)
     if code != 1:
-        print(f"查询节点 {node_name} 失败: {msg}")
+        print(f"Failed to look up node {node_name}: {msg}")
         return None
 
     try:
-        # node_uri 形如 http://192.168.1.100:34567/
+        # node_uri looks like http://192.168.1.100:34567/
         return urlparse(node_uri).port
     except Exception as e:
-        print(f"解析 {node_name} 的 URI {node_uri} 失败: {e}")
+        print(f"Failed to parse URI {node_uri} of {node_name}: {e}")
         return None
 
 

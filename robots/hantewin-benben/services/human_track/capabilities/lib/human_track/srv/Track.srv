@@ -1,9 +1,9 @@
 # robonix/service/human_track/track — turn-to-face-person follow control (RPC).
 #
 # operation:
-#   "enable"  — 开始跟随（幂等）
-#   "disable" — 停止跟随并发布零角速度
-#   "status"  — 查询当前状态（忽略其余字段）
+#   "enable"  — start following (idempotent)
+#   "disable" — stop following and publish zero angular velocity
+#   "status"  — query current status (other fields ignored)
 string operation
 ---
 bool accepted

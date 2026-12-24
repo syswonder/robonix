@@ -5,12 +5,12 @@
 
 #include "detector.hpp"
 
-// 单目标跟踪：无目标时选最大框，锁定后在搜索窗口内选最近框，x 做 EMA 平滑。
+// Single-target tracking: pick the largest box with no target, pick the nearest box within the search window after lock, EMA-smooth x.
 class PersonTracker {
  public:
   PersonTracker(float search_ratio = 0.3f, float alpha = 0.3f, int lose_frames = 5);
 
-  // 返回平滑后的目标中心 x（std::nullopt = 无目标）。
+  // Returns the smoothed target center x (std::nullopt = no target).
   std::optional<float> update(const std::vector<Detection>& dets, float width);
 
  private:

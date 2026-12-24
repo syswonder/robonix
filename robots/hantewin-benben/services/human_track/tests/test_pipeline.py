@@ -1,8 +1,9 @@
-"""human_track 离线验证：C++ TensorRT 检测进程端到端。
+"""human_track offline validation: end-to-end C++ TensorRT detection process.
 
-不需要 atlas / 真机 / 相机，直接用包内 TensorRT engine + 测试图验证
-rbnx-build/bin/human_track_node 的检测与基准模式。
-运行：
+No atlas / physical robot / camera needed; uses the package's TensorRT engine
++ test image to validate the detection and benchmark modes of
+rbnx-build/bin/human_track_node.
+Run:
     cd service-human-track
     python3 tests/test_pipeline.py
 """
@@ -24,11 +25,11 @@ class TestCppDetector(unittest.TestCase):
         cls.engine = PKG_ROOT / "weights" / "yolo11n.fp16.engine"
         cls.image = PKG_ROOT / "tests" / "fixtures" / "bus.jpg"
         if not cls.binary.exists():
-            raise unittest.SkipTest("rbnx-build/bin/human_track_node 未构建")
+            raise unittest.SkipTest("rbnx-build/bin/human_track_node not built")
         if not cls.engine.exists():
-            raise unittest.SkipTest("weights/yolo11n.fp16.engine 不存在")
+            raise unittest.SkipTest("weights/yolo11n.fp16.engine does not exist")
         if not cls.image.exists():
-            raise unittest.SkipTest("测试图 tests/fixtures/bus.jpg 不存在")
+            raise unittest.SkipTest("test image tests/fixtures/bus.jpg does not exist")
 
     def test_bus_image_detections(self):
         proc = subprocess.run(
@@ -38,7 +39,7 @@ class TestCppDetector(unittest.TestCase):
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
         dets = json.loads(proc.stdout)["detections"]
-        self.assertGreaterEqual(len(dets), 3, "bus.jpg 应检测到 >=3 个人")
+        self.assertGreaterEqual(len(dets), 3, "bus.jpg should detect >=3 people")
 
         import cv2
         img = cv2.imread(str(self.image))

@@ -32,24 +32,24 @@ config:
   #                way it should be heard, not as notes about the area.
   areas: []
 
-  # ── search() 工具的可选配置, 全部有默认值, 不配也能工作 ──
+  # ── Optional config for the search() tool; all have defaults, so it works unconfigured ──
   #
-  # backend      string, "baidu" (默认) 或 "bing". 百度中文相关性更好;
-  #              百度后端走移动端搜索页, 避免桌面端对服务器 IP 的安全验证.
-  # max_results  int, 1-20, 默认 5. 每次搜索返回的结果条数.
-  # timeout_s    number, > 0, 默认 10. 单次搜索的 HTTP 超时(秒).
+  # backend      string, "baidu" (default) or "bing". Baidu has better Chinese relevance;
+  #              the Baidu backend uses the mobile search page to avoid desktop security verification for server IPs.
+  # max_results  int, 1-20, default 5. Number of results returned per search.
+  # timeout_s    number, > 0, default 10. HTTP timeout per search (seconds).
   backend: baidu
   max_results: 5
   timeout_s: 10
 
-  # ── kb_search() 本地知识库检索的可选配置, 全部有默认值, 不配也能工作 ──
+  # ── Optional config for kb_search() local knowledge base retrieval; all have defaults, so it works unconfigured ──
   #
-  # 知识库分块随技能打包在 tour_guide_skill/data/chunks.jsonl, 默认无需配置.
+  # Knowledge base chunks are packaged with the skill in tour_guide_skill/data/chunks.jsonl; no configuration is needed by default.
   #
-  # kb_chunks_path           string. 分块 JSONL 路径; 相对路径按包根目录解析.
-  #                          默认 tour_guide_skill/data/chunks.jsonl.
-  # kb_top_k                 int, 1-10, 默认 5. 返回给模型的原文分块条数.
-  # kb_confidence_threshold  number, 0-1, 默认 0.45. 低于该值视为本地知识库
-  #                          覆盖不足, 模型应改用 search() 联网搜索.
+  # kb_chunks_path           string. Chunks JSONL path; relative paths are resolved against the package root.
+  #                          Default tour_guide_skill/data/chunks.jsonl.
+  # kb_top_k                 int, 1-10, default 5. Number of original chunks returned to the model.
+  # kb_confidence_threshold  number, 0-1, default 0.45. Below this value, local knowledge base coverage is
+  #                          considered insufficient, and the model should use search() for web search.
   kb_top_k: 5
   kb_confidence_threshold: 0.45

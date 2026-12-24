@@ -6,7 +6,7 @@ id          = "robonix/skill/tour_guide/list_areas"
 version     = "1"
 kind        = "skill"
 idl         = "tour_guide/srv/ListAreas.srv"
-description = "获取导览区域清单: 按导览顺序返回所有站点的区域名和坐标."
+description = "Get the tour area list: return all stops' area names and coordinates in tour order."
 
 [mode]
 type = "rpc"

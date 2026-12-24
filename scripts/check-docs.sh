@@ -17,6 +17,11 @@
 #   - testing/model_bench/{cases.yaml,fixtures/scene.yaml}
 #                                                 the bench gives Pilot Chinese
 #                                                 tasks and judges Chinese answers
+#   - robots/.../tbox_sdk/lib/                   vendored third-party TBox C++ SDK
+#                                                 (binary .so + Chinese vendor headers)
+#   - robots/.../tour_guide/tour_guide_skill/data/
+#                                                 Chinese knowledge-base chunks for the
+#                                                 tour guide's runtime narration
 #   - binary/rendering assets                    png/gif/svg/jpg/pdf/ico/dae/stl/
 #                                                gzip archives/fonts
 #   - any line containing 'i18n-ok'              documented encoding/i18n test fixture
@@ -27,6 +32,8 @@ mapfile -t files < <(git ls-files \
   | grep -vE '^docs/' \
   | grep -vE '^capabilities/lib/(common_interfaces|rcl_interfaces)/' \
   | grep -vE '^tools/codegen/src/codegen/docs_gen\.rs$' \
+  | grep -vE '^robots/hantewin-benben/primitives/chassis/chassis_driver/tbox_sdk/lib/' \
+  | grep -vE '^robots/hantewin-benben/skills/tour_guide/tour_guide_skill/data/' \
   | grep -vE '^testing/model_bench/(cases\.yaml|fixtures/scene\.yaml)$' \
   | grep -vEi '(^|/)LICENSE$' \
   | grep -vE '(-zh|_zh)\.[A-Za-z0-9]+$' \

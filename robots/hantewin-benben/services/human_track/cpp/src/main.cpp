@@ -1,23 +1,23 @@
 // human_track_node — standalone C++ YOLO/TensorRT person tracker process.
 //
-// 职责：
-//   - 直接用 rclcpp 订阅 Python 传入的 RGB 话题（sensor_msgs/Image）
-//   - TensorRT C++ API 加载 FP16 YOLO11 engine，检测 person（COCO class 0）
-//   - 单目标跟踪 + 比例转向控制，把 geometry_msgs/Twist（仅 angular.z）发布到
-//     track_cmd_vel 中转话题（由 Python 桥接转发到底盘真实 cmd_vel）
-//   - 通过 stdin/stdout 逐行 JSON 与 Python 交互（生命周期/状态）
+// Responsibilities:
+//   - Subscribe directly via rclcpp to the RGB topic passed in by Python (sensor_msgs/Image)
+//   - Load the FP16 YOLO11 engine with the TensorRT C++ API, detect person (COCO class 0)
+//   - Single-target tracking + proportional turn control; publish geometry_msgs/Twist (angular.z only) to the
+//     track_cmd_vel relay topic (forwarded by the Python bridge to the real chassis cmd_vel)
+//   - Talk to Python over line-delimited JSON stdin/stdout (lifecycle/status)
 //
-// stdin 命令（一行一个 JSON 对象）：
+// stdin commands (one JSON object per line):
 //   {"cmd": "enable"}
 //   {"cmd": "disable"}
 //   {"cmd": "status"}
 //   {"cmd": "quit"}
 //
-// stdout 状态（一行一个 JSON 对象）：
+// stdout status (one JSON object per line):
 //   {"type":"status","enabled":true,"has_target":false,"center_x":0.0,
 //    "width":640,"angular_z":0.0,"detect_ms":0.0}
 //
-// 所有日志写 stderr，stdout 只输出 JSON 状态行。
+// All logs go to stderr; stdout only emits JSON status lines.
 
 #include <geometry_msgs/msg/twist.hpp>
 #include <rclcpp/rclcpp.hpp>
@@ -267,9 +267,10 @@ class TrackWorker {
     pub_ = node_->create_publisher<geometry_msgs::msg::Twist>(
         opt_.out_topic, rclcpp::QoS(10).reliable());
 
-    // 检测回调耗时长，单独放一个 callback group，由 MultiThreadedExecutor
-    // 在另一条线程执行；固定频率控制定时器放 control 组，
-    // 避免检测推理阻塞 Twist 发布。
+    // The detection callback is slow, so give it its own callback group run
+    // by MultiThreadedExecutor on another thread; put the fixed-rate control
+    // timer in the control group so detection inference does not block Twist
+    // publishing.
     image_cb_group_ = node_->create_callback_group(
         rclcpp::CallbackGroupType::MutuallyExclusive);
     control_cb_group_ = node_->create_callback_group(
@@ -333,7 +334,8 @@ class TrackWorker {
       angular_z = angular_z_;
       detect_ms = detect_ms_;
     }
-    // stdout I/O 不持有状态锁：避免 Python 读取慢/管道阻塞拖住控制定时器。
+    // Do not hold the state lock during stdout I/O: avoid a slow Python reader
+    // or pipe blockage stalling the control timer.
     write_status_line(enabled, has_target, center_x, width, angular_z,
                       detect_ms, &stdout_mtx_);
   }
@@ -356,7 +358,8 @@ class TrackWorker {
   }
 
   void on_image(const sensor_msgs::msg::Image& msg) {
-    // 禁用时立即返回：不转图、不推理、不发 Twist，避免空转耗资源。
+    // Return immediately when disabled: no conversion, no inference, no Twist,
+    // avoiding resource waste while idle.
     {
       std::lock_guard<std::mutex> lock(mtx_);
       if (!enabled_) {
@@ -364,9 +367,11 @@ class TrackWorker {
       }
     }
 
-    // 坏帧/检测异常：忽略该帧，不清目标、不刷新帧时间（让旧目标继续保持，
-    // 平滑输出不会突然掉 0）；连续坏帧超过 target_timeout_s 才按时延丢失
-    // 归零。告警只在首次出现时打印，避免 stderr 刷屏拖慢进程。
+    // Bad frame / detection error: ignore the frame, do not clear the target
+    // or refresh the frame time (keep the old target so the smoothed output
+    // does not suddenly drop to 0); only after consecutive bad frames exceed
+    // target_timeout_s does the timeout drop the target and zero the output.
+    // Warn only on first occurrence, avoiding stderr flood slowing the process.
     cv::Mat bgr;
     if (!image_to_bgr(msg, &bgr)) {
       bool warn = false;
@@ -415,7 +420,7 @@ class TrackWorker {
     {
       std::lock_guard<std::mutex> lock(mtx_);
       if (!enabled_) {
-        // 推理期间被 disable：直接丢弃结果（disable 命令已发过 0）
+        // Disabled during inference: discard the result (disable already sent 0)
         return;
       }
       bad_image_reported_ = false;
@@ -427,7 +432,7 @@ class TrackWorker {
       detect_ms_ = detect_ms;
       if (!center_x) {
         has_target_ = false;
-        center_x_ = static_cast<float>(msg.width) / 2.0f;  // 无目标时居中
+        center_x_ = static_cast<float>(msg.width) / 2.0f;  // centered when no target
         vision_wz_ref_ = 0.0;
       } else {
         center_x_ = *center_x;
@@ -436,11 +441,11 @@ class TrackWorker {
                                              static_cast<float>(msg.width));
       }
     }
-    // Twist 的实际发布由固定频率控制定时器完成；这里只更新视觉目标并上报状态。
+    // Actual Twist publishing is done by the fixed-rate control timer; here we only update the visual target and report status.
     emit_status();
   }
 
-  // 固定频率控制循环：开环比例控制，视觉误差直接决定 cmd_vel（无 odom 内环、无滤波）。
+  // Fixed-rate control loop: open-loop proportional control; visual error directly determines cmd_vel (no odom inner loop, no filtering).
   void on_control_tick() {
     std::unique_lock<std::mutex> lock(mtx_);
     if (!enabled_) {
@@ -474,7 +479,7 @@ class TrackWorker {
       return;
     }
 
-    // 开环：视觉误差 -> cmd_vel，直接下发
+    // Open loop: visual error -> cmd_vel, publish directly
     publish_locked(vision_wz_ref_);
   }
 
@@ -735,7 +740,7 @@ int main(int argc, char** argv) {
         }
       }
     } else if (n == 0) {
-      // Python 关闭了 stdin（进程退出/异常退出）→ 跟随退出并停车
+      // Python closed stdin (process exit / crash) -> exit and stop the robot
       running.store(false);
     } else if (errno != EINTR) {
       std::fprintf(stderr, "[human_track_node] read(stdin) failed: %s\n",

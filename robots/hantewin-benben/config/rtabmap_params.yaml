@@ -26,26 +26,27 @@ RGBD/NeighborLinkRefining: true
 RGBD/ProximityBySpace: true
 RGBD/AngularUpdate: 0.1
 RGBD/LinearUpdate: 0.1
-Vis/MinInliers: 12                          # 原值：比默认 20 宽松，适配 2D 激光特征
+Vis/MinInliers: 12                          # Original value: looser than the default 20, suited to 2D lidar features
 Rtabmap/DetectionRate: 1.0
 
-# ICP 配置：恢复原文件的宽松值。2D 激光特征少，阈值过紧会导致 localization
-# 匹配不上而放弃修正（表现为 initialpose 后 Δ=0、旋转持续漂移）。
-# 翻倍
+# ICP config: restore the original file's loose values. 2D lidar has few
+# features; thresholds set too tight cause localization to fail to match and
+# abandon corrections (seen as Δ=0 after initialpose and continuous rotational drift).
+# Doubled
 Icp/MaxCorrespondenceDistance: 0.2
 Icp/MaxTranslation: 1.0
 Icp/MaxRotation: 1.57
-# 0 = 使用外部里程计，订阅 /odom 话题
+# 0 = use external odometry, subscribe to the /odom topic
 Odom/Strategy: 0
 
-# 注意：RGBD/ProximityGlobalScanMap=true 会触发 RTAB-Map 0.22 的崩溃：
+# Note: RGBD/ProximityGlobalScanMap=true crashes RTAB-Map 0.22:
 #   [FATAL] Rtabmap.cpp:2953 Condition (_globalScanMapPoses.find(nearestId)
 #   != _globalScanMapPoses.end()) not met! [Pose of N not found in global scan poses]
-# 必须保持 false（默认值），否则 localization/mapping 邻近检测直接 abort。
+# Must stay false (the default), otherwise localization/mapping proximity detection aborts.
 RGBD/ProximityGlobalScanMap: false
 
-# 邻近检测半径：全局扫描地图内做匹配的搜索范围
+# Proximity detection radius: search range for matching within the global scan map
 RGBD/LocalRadius: 10
 
-# 回环检测阈值：默认 0.11，保持默认即可（过紧同样会让 localization 匹配被拒）
+# Loop closure threshold: default 0.11; leaving it at the default is fine (too tight also rejects localization matches)
 Rtabmap/LoopThr: 0.11

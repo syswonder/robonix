@@ -1,65 +1,65 @@
 ---
-description: 展厅导览技能 — 用于"带我参观一下吧 / 带我们参观 / 导览"等整馆讲解请求; 这类请求走本技能, 不要路由到 scene goal_near / goal_room.
+description: Exhibition hall tour guide skill — for whole-venue narration requests such as "show me around / give us a tour / tour guide"; route these requests to this skill, not to scene goal_near / goal_room.
 ---
 
-# tour_guide — 导览
+# tour_guide — Tour guide
 
-先调 `list_areas()` 取导览路线. 每一站: 先关跟随, 再导航到该区域坐标; 到达后开跟随, 再调 `introduce(area=<区域名>)` 返回 `narration`, 用扬声器原样播报. 导航与跟随都操控底盘、互斥, 必须一关一开.
+First call `list_areas()` to get the tour route. For each stop: disable follow first, then navigate to that area's coordinate; after arriving, enable follow, then call `introduce(area=<area name>)` to get `narration` and play it verbatim through the speaker. Navigation and follow both control the chassis and are mutually exclusive, so one must be disabled before the other is enabled.
 
-## 何时使用（意图路由）
+## When to use (intent routing)
 
-- 用户说"带我参观一下吧 / 带我们参观 / 导览一下"等整馆讲解请求, 走本技能 `tour_guide` (先 `list_areas()` 再逐站 `introduce()` 讲解).
-- 不要把这类整馆讲解请求路由到 `scene goal_near` / `goal_room`: scene 是带人去某个**已注册对象/房间**的语义导航, 不负责讲解词. 只有"去某个具体地点/房间"才走 scene.
+- When the user asks for a whole-venue narration request such as "show me around / give us a tour / give a tour guide", use this skill `tour_guide` (first `list_areas()`, then `introduce()` stop by stop for narration).
+- Do not route such whole-venue narration requests to `scene goal_near` / `goal_room`: scene is semantic navigation that takes a person to a **registered object/room** and does not handle narration. Only "go to a specific place/room" should use scene.
 
-## 区域清单
+## Area list
 
-清单(顺序、area 名、坐标、讲解词)不在这里维护, 源数据是部署 manifest `robonix_manifest.yaml` 中本技能的 `config.areas`; 运行时用 `list_areas()` 读取. 列表顺序就是导览顺序.
+The list (order, area names, coordinates, narration) is not maintained here; the source data is this skill's `config.areas` in the deployment manifest `robonix_manifest.yaml`, read at runtime via `list_areas()`. The list order is the tour order.
 
-每个站点是一个整体 `{area, coordinate, narration}`: `coordinate` 是 `[x, y, yaw]`, `narration` 就是 `introduce()` 会返回的文案. 配置里校验不通过的站点会被整组丢弃, 所以 `list_areas()` 返回的就是可用的完整路线.
+Each stop is a whole `{area, coordinate, narration}` group: `coordinate` is `[x, y, yaw]`, and `narration` is the text `introduce()` returns. Stops that fail validation in the config are dropped as a whole group, so what `list_areas()` returns is the complete usable route.
 
-## 工具
+## Tools
 
-- `list_areas()` — 返回导览路线: `areas` 按导览顺序, 每一项是 `{area, coordinate}`; 讲解词不在这里返回, 由 `introduce()` 提供. 出发前调一次即可, 不必每站都调.
-- `introduce(area=<区域名>)` — 返回该区域的 `narration`, 原样播报, 不改写、不合并.
-- `kb_search(query=<问题>)` — 本地知识库查询(北大信研院官网知识库), 返回 `confidence`(0~1 置信度) + `content`(检索到的原文片段), 见下.
-- `search(query=<关键词>)` — 联网搜索, 见下.
+- `list_areas()` — returns the tour route: `areas` in tour order, each item `{area, coordinate}`; narration is not returned here, but provided by `introduce()`. Call once before departure; no need to call at every stop.
+- `introduce(area=<area name>)` — returns the `narration` for that area, played verbatim without rewriting or merging.
+- `kb_search(query=<question>)` — local knowledge base query (Zhejiang Peking University Information Technology Institute official website knowledge base), returning `confidence` (confidence 0~1) + `content` (retrieved original snippets), see below.
+- `search(query=<keywords>)` — web search, see below.
 
-## 本地知识库查询
+## Local knowledge base query
 
 
-游客问到讲解词以外的问题(机构、技术、人物、活动等)时, **优先**调 `kb_search(query=<问题>)`, 用完整问句效果好(例:「研究院的首席科学家有哪些」).
+When a visitor asks questions beyond the narration (institutions, technology, people, events, etc.), **prefer** calling `kb_search(query=<question>)`; full questions work best (e.g. "What are the institute's chief scientists?").
 
-- `confidence >= 0.45`: 本地知识库命中较好, 直接根据 `content` 用自己的话组织一两句口语化答案, 不用照念原文.
-- `confidence < 0.45`: 本地知识库覆盖不足, 不要硬答; 先可换关键词再查一次, 仍低则改用 `search(query=<关键词>)` 联网搜索.
+- `confidence >= 0.45`: good local knowledge base hit; answer directly from `content` in one or two conversational sentences in your own words, without reading the original text aloud.
+- `confidence < 0.45`: insufficient local knowledge base coverage; do not force an answer; first try different keywords and query again, and if still low switch to `search(query=<keywords>)` for web search.
 
-## 联网搜索
+## Web search
 
-本地知识库低置信度或查不到, 或游客问到知识库以外/时效性很强的问题时, 调 `search(query=<关键词>)` 联网查资料, 再用自己的话组织成一两句答案, 然后调 `speak(target="", text=<答案>)` (即 `robonix/service/speech/speak`, target 留空用默认扬声器) 从扬声器播报; 导览流程本身不依赖搜索.
+When the local knowledge base has low confidence or no results, or when a visitor asks about topics outside the knowledge base / strongly time-sensitive questions, call `search(query=<keywords>)` to look up material online, then organize it in your own words into a one- or two-sentence answer, and call `speak(target="", text=<answer>)` (i.e. `robonix/service/speech/speak`; leave target empty to use the default speaker) to play it through the speaker. The tour flow itself does not depend on search.
 
-- 不要输出大段分析、推理过程或搜索结果原文, 不要照着格式念.
-- 回答用口语化的讲解语气, 像面对面和游客聊天, 一两句话即可.
-- 搜索结果必须经过 `speak` 从扬声器输出; 不要只在文字里回答. `speak` 不可用时退回文字回答并说明.
+- Do not output long analysis, reasoning, or raw search results, and do not read the formatted output aloud.
+- Answer in a conversational tour-guide tone, like chatting face to face with a visitor, in one or two sentences.
+- Search results must be output through `speak` via the speaker; do not answer only in text. If `speak` is unavailable, fall back to a text answer and explain.
 
-## 跟随开关
+## Follow switch
 
-导航和跟随(go2_robottrack)都要操控底盘, 两者互斥, 必须错开:
-- 关跟随: 调 `robonix/primitive/follow/enable(operation="disable")` — 停止图像采集/模型转发/cmd_vel 发布, 底盘零速停车.
-- 开跟随: 调 `robonix/primitive/follow/enable(operation="enable")` — 恢复跟随管线.
-两者都幂等, 可重复调用; 关/开时机见下「流程」.
+Navigation and follow (go2_robottrack) both control the chassis and are mutually exclusive, so they must be staggered:
+- Disable follow: call `robonix/primitive/follow/enable(operation="disable")` — stop image capture/model forwarding/cmd_vel publishing, and stop the chassis at zero speed.
+- Enable follow: call `robonix/primitive/follow/enable(operation="enable")` — resume the follow pipeline.
+Both are idempotent and can be called repeatedly; see "Flow" below for when to disable/enable.
 
-## 流程
+## Flow
 
-一次一个区域, 走到并讲完再下一个:
+One area at a time: walk to it and finish narrating before moving to the next:
 
-1. 关跟随: 调 `robonix/primitive/follow/enable(operation="disable")`.
-2. 按 `list_areas()` 返回的路线导航到该区域的坐标, 等到达后再继续.
-3. 开跟随: 调 `robonix/primitive/follow/enable(operation="enable")`.
-4. 调 `introduce(area=<区域名>)`, 把返回的 `narration` 原样念给用户, 不改写、不合并.
-5. 念完通知 pilot 问用户: 还有其他问题, 还是前往别的区域.
-6. 用户提问 → 答完回 5; 换区域 → 回 1; 结束 → 收尾.
+1. Disable follow: call `robonix/primitive/follow/enable(operation="disable")`.
+2. Navigate to that area's coordinate along the route returned by `list_areas()`, and wait until arrival before continuing.
+3. Enable follow: call `robonix/primitive/follow/enable(operation="enable")`.
+4. Call `introduce(area=<area name>)` and read the returned `narration` verbatim to the user, without rewriting or merging.
+5. After narrating, notify pilot to ask the user: any other questions, or go to another area.
+6. User asks a question → answer then back to 5; change area → back to 1; finish → wrap up.
 
-## 约束
+## Constraints
 
-- **一次只处理一个区域**, 不要在一个回合里连发多个调用.
-- 顺序默认按 manifest 中 `config.areas` 的列表顺序; 用户指定区域就听用户的, 未到的区域记下来, 不重复、不遗漏.
-- 各工具都没有持久化状态, 也没有游标: 未到的区域清单由**你自己**维护.
+- **Handle only one area at a time**; do not issue multiple calls in a single turn.
+- Order defaults to the list order of `config.areas` in the manifest; if the user specifies an area, follow the user's choice, record areas not yet visited, and do not repeat or omit.
+- No tool has persistent state or a cursor: you maintain the list of unvisited areas **yourself**.

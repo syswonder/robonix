@@ -252,13 +252,13 @@ service:
         # depth: realsense_camera
       algo: rtabmap
       map_mode: localization # localization
-      deskew_lidar: true # 2d雷达则不需要去畸变
+      deskew_lidar: true # 2D lidar does not need deskewing
       params_file: config/rtabmap_params.yaml
-      lidar_frame: laser # 改用 2D 雷达（lakibeam1）进行定位
+      lidar_frame: laser # use 2D lidar (lakibeam1) for localization
       lidar_base_extrinsic:
         x: 0.0
         y: 0.0
-        z: 0.0 # 2D 雷达在底部，z=0
+        z: 0.0 # 2D lidar is at the bottom, z=0
         roll: 0.0
         pitch: 0.0
         yaw: 0.0 #1.5707963267948966
@@ -318,13 +318,13 @@ service:
   - name: speech
     path: ${ROBONIX_SOURCE_PATH}/services/speech
     config:
-      wake_words: ["你好"]
+      wake_words: ["你好"]  # i18n-ok: wake words spoken in Chinese
       wake_word_model_dir: null
       wake_word_keywords_file: null
       wake_word_boost: 2.0
       wake_word_threshold: 0.16
       wake_word_num_threads: 2
-      tts_warm_phrases: ["我在"]
+      tts_warm_phrases: ["我在"]  # i18n-ok: TTS warm-up phrases in Chinese
 
       speech_backend: tencent
       default_speaker_provider_id: audio_driver
@@ -337,7 +337,7 @@ skill:
   #   branch: main
   #   config: {}
 
-  # 导览: llm版本导览, 交互式前往坐标位置，并语音播报介绍。
+  # Tour guide: LLM-based tour guide; interactively navigates to coordinate positions and announces introductions by voice.
   #
 
   - name: tour_guide
@@ -353,56 +353,14 @@ skill:
       # `introduce(area=<area>)` returns this entry's `narration` verbatim.
       # Keys and shapes: see config.spec.
       areas:
-        - area: "迎宾区"
-          coordinate: [-7.31, 4.75, 1.15]
-          narration: "欢迎光临浙江省北大信息技术高等研究院，我院是由北京大学与浙江省杭州市萧山区共同发起成立的民办非企业单位, 经过多年的建设发展，逐步形成了“院士创新团队、联合实验室、杭州北大创业园”的三驾马车业务体系。"
-        - area: "荣誉资质"
-          coordinate: [-0.52, 6.27, -2.06]
-          narration: "这里是我们获得的一些荣誉资质"
-        - area: "发展历程"
-          coordinate: [-2.93, 0.62, 2.72]
-          narration: "接下来介绍一下我们的发展历程，2017年12月，共建北京大学信息技术高等研究院签约仪式正式举行，2018年4月，研究院正式注册成立，同年5月召开了第一次决策委员会会议，研究院正式投入运营。"
-        - area: "组织架构"
-          coordinate: [-4.55, -1.64, 2.29]
-          narration: "大家现在看到的是北京大学信息技术高等研究院的组织架构，研究院顶层是学术委员会和院领导，下面设有视觉智能创新中心和全资子公司杭州未名信科；同时我们布局了成果转化基金、杭州北大创业园，联动合作GP和持股企业，打通科研成果产业化的路径。我们拥有院士专家团队，主攻先进视觉系统、智慧医疗、物联网、数字经济等前沿方向，同时设有产业赋能、数字社会治理赋能中心，做数智赋能落地；还有行政、财务、创新管理部作为后台支撑。"
-        - area: "建设进展"
-          coordinate: [-6.83, -1.7, 1.12]
-          narration: "研究院深刻践行北京大学肩负的，服务国家发展战略，服务地方经济社会发展的重要使命；在省市区各级部门的大力支持下，已建立38个国家省市级创新平台，申请发明专利606件，63项 纵向项目，到账经费 2.1亿 元，621项横向项目，到账经费 4.06亿 元，成立45家联合实验室，企业研发投入 3.07亿 元。"
-        - area: "党建工作"
-          coordinate: [-11.62, 0.63, 1.12]
-          narration: "北大信研院党总支始终将 创建两新党组织标杆、六星级优秀党组织为目标，认真落实区委组织部、街道党工委对两新组织党建相关部署要求，带领广大党员干部群众扎实工作、开拓创新，以党建工作的开展为引领，带动各项业务工作一体推进，总体提升。"
-        - area: "专利展示"
-          coordinate: [-9.2, 1.18, -2.04]
-          narration: "这边是专利墙，是我们已经获得授权的部分专利。"
-        - area: "合作企业"
-          coordinate: [-13.92, 2.99, 1.14]
-          narration: "这里是我们合作过的一些企业。"
-        - area: "视觉智能与先进计算"
-          coordinate: [-17.69, 4.18, 1.13]
-          narration: "先进视觉系统(AVS)研究中心以高文院士为首席科学家，依托北京大学视频与视觉技术国家工程研究中心建设，是高文院士团队学术研究成果产业化落地平台。中心建设视觉智能、计算艺术、影视智能体创新三个实验室，聚焦机器人视觉、人工智能内容生成等前沿方向，推动关键技术攻关与产业化落地，集中力量打造标志性项目，力争在视觉智能领域打造更高能级的创新平台。"
-        - area: "无线感知与高端装备"
-          coordinate: [-15.76, 8.35, -2.09]
-          narration: "智能无线感知与应用研究中心以张大庆教授为首席科学家，依托北京大学高可信软件技术教育部重点实验室及国内外顶尖科研机构资源，基于十余年国际领先研究成果，专注研发基于泛在无线信号与毫米波雷达的非接触式智能无线感知技术。团队成功突破生命体征非接触监测、跌倒主动预警、高精度点云成像等核心技术，研制多款 60GHz/24GHz 毫米波感知样机，构建起完整的软硬件与算法体系。"
-        - area: "物联网与集成电路"
-          coordinate: [-24.42, 8.54, 1.13]
-          narration: "物联网研究中心依托“国家集成电路产教融合创新平台”杭州基地，面向物联网、人工智能、智慧城市、智能制造、智慧医疗、智能计算等新型战略应用领域，围绕低功耗、智能感知、边缘智能、算力提升、高集成度、小尺寸等关键瓶颈问题，展开超低功耗物联网AIoT芯片、超低功耗微控制器芯片、智能感知芯片、医疗用微纳芯片与系统、敏捷芯片开发等核心芯片技术的研发。"
-        - area: "智慧医疗与大健康"
-          coordinate: [-26.96, 13.74, -0.45]
-          narration: "智慧医疗研究中心由中国工程院院士詹启敏担任首席科学家，聚焦应用基础研究，深入贯彻“医学+X”融合创新发展思路，依托北京大学全方位、高水平的医疗资源与顶尖科研团队力量，紧扣“健康中国”与“数字中国”双重战略部署，全力打造国内领先、具备国际影响力的智慧医疗创新高地。"
-        - area: "数据与智能操作系统"
-          coordinate: [-24.73, 17.24, -0.54]
-          narration: "由梅宏院士作为首席科学家的智能软件技术与应用研究中心，依托北京大学等国内外著名高校和研究机构的综合、优质的资源，结合互联网、物联网、大数据、人工智能等技术，针对实体经济、政务管理和IT核心设施等，研究智能软件及其应用技术。中心孵化了希秀计算，有可软件定义的工业物联网终端及矽璓工业物联操作系统；以及 希秀计算 具身智能产学研解决方案，以自研robonix具身智能操作系统为底座，打造开放的具身智能基础设施，让机器人更容易掌握技能，服务千行百业。"
-        - area: "孵化企业"
-          coordinate: [-20.77, 19.29, -2.03]
-          narration: "这里是我们孵化的一些企业。"
-        - area: "工程师协同中心"
-          coordinate: [-13.12, 9.12, 0.28]
-          narration: "这里是杭州（萧山）信息技术产业工程师协调创新中心，中心致力于打造各级卓越工程师的摇篮，培养具有创新精神、实践能力和国际视野的顶尖工程人才，为科技创新和产业发展提供强大的智力支持。"
-        - area: "参观结束"
-          coordinate: [-7.31, 4.75, 1.15]
-          narration: "今天的参观到这里就接近尾声了，很高兴和大家一起交流，期待后续有机会进一步携手合作，谢谢大家！"
-  # 导览：依次前往固定位置（nav2）并在每站语音播报（speech）。
-  # stops 为固定路线，存于 config/guided_tour_stops.json（每站 name / point [x,y,yaw] / announcement）。
+        - area: "Welcome Area"
+          coordinate: [0.0, 0.0, 0.0]
+          narration: "Welcome to the exhibition. Sample narration - replace with your venue's script."
+        - area: "Exhibit Hall"
+          coordinate: [1.0, 2.0, 0.0]
+          narration: "This hall showcases the exhibits. Sample narration - replace with your venue's script."
+  # Tour guide: sequentially navigate to fixed positions (nav2) and announce at each stop (speech).
+  # stops is a fixed route stored in config/guided_tour_stops.json (each stop: name / point [x,y,yaw] / announcement).
 
   #- name: guided_tour
   #   path: ./skills/guided_tour
@@ -412,8 +370,8 @@ skill:
   #      poll_interval_s: 2.0
   #      navigation_timeout_s: 300.0
   #      announce_pause_s: 1.0
-  #      start_announcement: "导览开始，请跟我来"
-  #      finish_announcement: "本次导览到此结束，谢谢"
+  #      start_announcement: "Tour starting, please follow me"
+  #      finish_announcement: "This tour is now over, thank you"
   #      stops_file: "/home/hty/robot-hantewin-benben/config/guided_tour_stops.json"
 
   # Closed-loop chassis fine-alignment: after nav2 parks the base near a
@@ -444,11 +402,11 @@ skill:
   #   path: ./skills/p2pmov
   #   config:
 
-  #     map_name: "bdyjy_27_0805.bin"   # 车上实际地图名
+  #     map_name: "bdyjy_27_0805.bin"   # actual map name on the robot
   #     points:
-  #       饮水机: {x: 20.22, y: 2.10,yaw: -1.52}
-  #       原点: {x: 0.0, y: 0.0, yaw: 0.0}
-  #       工位: {x: 2.29, y: 1.01, yaw: 2.89}
+  #       water_dispenser: {x: 20.22, y: 2.10,yaw: -1.52}
+  #       origin: {x: 0.0, y: 0.0, yaw: 0.0}
+  #       workstation: {x: 2.29, y: 1.01, yaw: 2.89}
 
   # - name: nero_grasp
   #   path: ../agilex_nero/agilex_nero/skills/nero_grasp
@@ -475,7 +433,7 @@ skill:
   #     # User-set initial/observe joint pose (7 rad); arm returns here after grasp.
   #     detector_settings:
   #       detector: vlm
-  #       instruction: "抓取桌上的清洁剂"
+  #       instruction: "Grasp the cleaner on the table"
   #       debug_dir: ../agilex_nero/agilex_nero/calib/vlm_detect_preview
   #       depth_min_m: 0.15
   #       depth_max_m: 1.8

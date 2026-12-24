@@ -1,4 +1,4 @@
-# 执行配置的挥手动作序列。
+# Execute the configured waving motion sequence.
 ---
 bool success
 std_msgs/String message

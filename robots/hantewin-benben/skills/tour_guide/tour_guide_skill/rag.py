@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""基于 kb_aiit 知识库的轻量 RAG 问答（纯标准库实现）。
+"""Lightweight RAG question answering over the kb_aiit knowledge base (stdlib only).
 
-检索：BM25 + 中文字符二元组 / 英文单词分词。
-生成：可选调用 Anthropic 兼容 Messages API；未配置或 --no-llm 时返回抽取式答案。
+Retrieval: BM25 over Chinese character bigrams / English word tokens.
+Generation: optionally calls an Anthropic-compatible Messages API; without a key
+or with --no-llm it returns extractive answers.
 
-用法：
-  python3 rag.py "研究院的首席科学家有哪些？"
-  python3 rag.py "高文院士获得过什么奖？" --show-context
+Usage:
+  python3 rag.py "Who is the institute's chief scientist?"
+  python3 rag.py "What awards has Academician Gao Wen won?" --show-context
   python3 rag.py --interactive
   python3 rag.py "..." --no-llm
 """
@@ -22,17 +23,18 @@ from collections import Counter
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
-DEFAULT_CHUNKS = ROOT / "data" / "chunks.jsonl"
+DEFAULT_CHUNKS = ROOT / "data" / "chunks.sample.jsonl"
 
 ASCII_RE = re.compile(r"[a-z0-9]+")
-CJK_RUN_RE = re.compile(r"[一-鿿]+")
+CJK_RUN_RE = re.compile(r"[\u4e00-\u9fff]+")
 DEFAULT_CONFIDENCE_THRESHOLD = 0.45
 
 
 def tokenize(text):
-    """英文数字按词切分；中文按连续汉字段内的相邻二元组切分。
+    """Split English letters/digits by word; split Chinese into adjacent bigrams within each contiguous CJK run.
 
-    不跨标点/空格/数字边界拼接二元组，避免“得 奖”生成“得奖”这类噪声词。
+    Bigrams are not joined across punctuation/space/digit boundaries, avoiding noisy
+    terms formed by joining characters separated by a space.
     """
     text = (text or "").lower()
     tokens = ASCII_RE.findall(text)
@@ -45,29 +47,29 @@ def tokenize(text):
 
 
 QUESTION_WORDS_RE = re.compile(
-    r"(请问|帮我|想了解|告诉我|介绍一下|介绍|一下|你好|您好|"
-    r"有多少个|有多少项|有多少|有多少家|多少个|有几项|几个|几项|"
-    r"有哪一些|有哪些|哪一些|哪些|什么样|什么时候|是什么时候|何时|"
-    r"获得过|荣获过|得过|拿过|"
-    r"什么是|是什么|什么|怎么样|怎么|如何|为什么|为何|是否|是不是|能否|"
-    r"在哪里|在哪儿|在哪|哪里|哪儿|是谁|多少)"
+    r"(\u8bf7\u95ee|\u5e2e\u6211|\u60f3\u4e86\u89e3|\u544a\u8bc9\u6211|\u4ecb\u7ecd\u4e00\u4e0b|\u4ecb\u7ecd|\u4e00\u4e0b|\u4f60\u597d|\u60a8\u597d|"
+    r"\u6709\u591a\u5c11\u4e2a|\u6709\u591a\u5c11\u9879|\u6709\u591a\u5c11|\u6709\u591a\u5c11\u5bb6|\u591a\u5c11\u4e2a|\u6709\u51e0\u9879|\u51e0\u4e2a|\u51e0\u9879|"
+    r"\u6709\u54ea\u4e00\u4e9b|\u6709\u54ea\u4e9b|\u54ea\u4e00\u4e9b|\u54ea\u4e9b|\u4ec0\u4e48\u6837|\u4ec0\u4e48\u65f6\u5019|\u662f\u4ec0\u4e48\u65f6\u5019|\u4f55\u65f6|"
+    r"\u83b7\u5f97\u8fc7|\u8363\u83b7\u8fc7|\u5f97\u8fc7|\u62ff\u8fc7|"
+    r"\u4ec0\u4e48\u662f|\u662f\u4ec0\u4e48|\u4ec0\u4e48|\u600e\u4e48\u6837|\u600e\u4e48|\u5982\u4f55|\u4e3a\u4ec0\u4e48|\u4e3a\u4f55|\u662f\u5426|\u662f\u4e0d\u662f|\u80fd\u5426|"
+    r"\u5728\u54ea\u91cc|\u5728\u54ea\u513f|\u5728\u54ea|\u54ea\u91cc|\u54ea\u513f|\u662f\u8c01|\u591a\u5c11)"
 )
-TRAILING_PARTICLES_RE = re.compile(r"[的了吗呢呀啊吧]")
+TRAILING_PARTICLES_RE = re.compile(r"[\u7684\u4e86\u5417\u5462\u5440\u554a\u5427]")
 
 
 def clean_query(query):
-    """去掉疑问词与语气助词，保留实体关键词（如“有多少专利” -> “专利”）。"""
+    """Strip question words and modal particles, keeping entity keywords (e.g. "how many patents" -> "patents")."""
     q = QUESTION_WORDS_RE.sub(" ", query or "")
     q = TRAILING_PARTICLES_RE.sub(" ", q)
-    q = re.sub(r"[？?。！!，,、；;：:\s]+", " ", q).strip()
+    q = re.sub(r"[\uff1f?\u3002\uff01!\uff0c,\u3001\uff1b;\uff1a:\s]+", " ", q).strip()
     return q
 
 
-COUNT_RE = re.compile(r"(?:\d+(?:\.\d+)?|多|数十|数百|百余|几)\s*(?:余|多)?\s*(?:项|件|个|家|种|系列|篇|人)")
+COUNT_RE = re.compile(r"(?:\d+(?:\.\d+)?|\u591a|\u6570\u5341|\u6570\u767e|\u767e\u4f59|\u51e0)\s*(?:\u4f59|\u591a)?\s*(?:\u9879|\u4ef6|\u4e2a|\u5bb6|\u79cd|\u7cfb\u5217|\u7bc7|\u4eba)")
 
 
 def _near_count(text, term, window=80):
-    """term 附近是否出现“数字+量词”的数量表达。"""
+    """Whether a "number + measure word" quantity expression appears near term."""
     if not text or not term:
         return False
     for m in re.finditer(re.escape(term), text):
@@ -103,7 +105,7 @@ class BM25:
         q_toks = set(tokenize(cleaned))
         if not q_toks:
             return []
-        is_count_q = bool(re.search(r"多少|几[个项件家位]|数量|总数|共计|累计", query or ""))
+        is_count_q = bool(re.search(r"\u591a\u5c11|\u51e0[\u4e2a\u9879\u4ef6\u5bb6\u4f4d]|\u6570\u91cf|\u603b\u6570|\u5171\u8ba1|\u7d2f\u8ba1", query or ""))
         key_terms = [w for w in cleaned.split() if len(w) >= 2] or ([cleaned] if cleaned else [])
         scores = []
         for i, tf in enumerate(self.tfs):
@@ -116,11 +118,11 @@ class BM25:
                 denom = f + self.k1 * (1 - self.b + self.b * dl / self.avgdl)
                 s += self.idf(t) * f * (self.k1 + 1) / denom
             if s > 0:
-                # 精选文档页优先于新闻资讯，避免同主题新闻淹没官方介绍
+                # Curated document pages rank above news items, avoiding same-topic news drowning out official introductions
                 if self.docs[i].get("source") == "doc":
                     s *= 1.35
                 if is_count_q:
-                    # 数量类问题：优先包含“数字+量词”且靠近关键词的分块
+                    # Quantity questions: prefer chunks containing "number + measure word" near a keyword
                     text = self.docs[i].get("text", "")
                     for term in key_terms:
                         if _near_count(text, term):
@@ -128,7 +130,7 @@ class BM25:
                             break
                 scores.append((s, i))
         scores.sort(reverse=True)
-        # 同一文档最多保留 2 个分块，保证结果多样性
+        # Keep at most 2 chunks per document to ensure result diversity
         picked, seen, per_doc = [], set(), Counter()
 
         def take(s, i):
@@ -141,7 +143,7 @@ class BM25:
             per_doc[key] += 1
             picked.append((self.docs[i], s))
 
-        # 先放最相关的精选文档分块（官方介绍页优先于新闻）
+        # Place the most relevant curated document chunk first (official intro pages before news)
         doc_hits = [(s, i) for s, i in scores if self.docs[i].get("source") == "doc"]
         for s, i in doc_hits[:1]:
             take(s, i)
@@ -152,11 +154,11 @@ class BM25:
         return picked
 
     def retrieve(self, query, top_k=5):
-        """检索并计算 0~1 的置信度。
+        """Retrieve and compute a 0~1 confidence score.
 
-        置信度由两部分组成：
-        - coverage：查询关键词（按 IDF 加权）在最佳分块中的覆盖率；
-        - score_ratio：最佳 BM25 得分相对理论满分的比值。
+        Confidence has two components:
+        - coverage: IDF-weighted fraction of query keywords covered by the best chunk;
+        - score_ratio: best BM25 score relative to the theoretical maximum.
         """
         cleaned = clean_query(query)
         q_toks = set(tokenize(cleaned))
@@ -164,7 +166,7 @@ class BM25:
         if not hits or not q_toks:
             return hits, 0.0, {"coverage": 0.0, "score_ratio": 0.0}
         idf_sum = sum(min(self.idf(t), 3.0) for t in q_toks) or 1.0
-        # 仅看排名第一的分块，避免靠后的偶然命中抬高置信度
+        # Only inspect the top-ranked chunk to avoid later accidental hits inflating confidence
         dt = set(tokenize(hits[0][0].get("text", "")))
         best_cov = sum(min(self.idf(t), 3.0) for t in q_toks if t in dt) / idf_sum
         top_score = max(s for _d, s in hits)
@@ -203,10 +205,10 @@ def build_context(hits):
 
 
 def extractive_answer(hits):
-    """无 LLM 时的兜底：返回最相关片段（截断）与出处。"""
+    """Fallback when no LLM is available: return the most relevant snippets (truncated) with sources."""
     if not hits:
-        return "知识库中没有找到相关内容。"
-    lines = ["（未启用大模型，以下为知识库检索到的原文片段）", ""]
+        return "No relevant content was found in the knowledge base."
+    lines = ["(Large language model not enabled; the following are original snippets retrieved from the knowledge base)", ""]
     for idx, (d, _s) in enumerate(hits, 1):
         text = re.sub(r"\s+", " ", d["text"].strip())
         title = d.get("title") or ""
@@ -225,11 +227,14 @@ def call_anthropic(question, context):
     model = os.environ.get("ANTHROPIC_MODEL", "claude-sonnet-5")
     url = base + "/v1/messages"
     system = (
-        "你是浙江省北大信息技术高等研究院（北大信研院）官网知识库的问答助手。"
-        "请严格依据提供的资料回答，用中文简洁作答，并在相关句末标注引用编号如 [1]、[2]。"
-        "如果资料不足以回答，请明确说明“知识库中未找到相关信息”，不要编造。"
+        "You are the Q&A assistant for the official website knowledge base of "
+        "Zhejiang Peking University Information Technology Institute. "
+        "Answer strictly based on the provided materials, answer concisely in Chinese, "
+        "and mark citation numbers such as [1], [2] at the end of relevant sentences. "
+        "If the materials are insufficient to answer, clearly state "
+        "\"No relevant information found in the knowledge base\" and do not fabricate."
     )
-    user = f"资料：\n{context}\n\n问题：{question}"
+    user = f"Materials:\n{context}\n\nQuestion: {question}"
     payload = {
         "model": model,
         "max_tokens": 1024,
@@ -253,7 +258,7 @@ def call_anthropic(question, context):
 
 def ask(question, bm25, top_k=5, use_llm=True,
         threshold=DEFAULT_CONFIDENCE_THRESHOLD):
-    """执行一次完整问答，返回结构化结果（供 CLI / HTTP 服务复用）。"""
+    """Run one complete Q&A and return structured results (reused by CLI / HTTP service)."""
     hits, confidence, conf_detail = bm25.retrieve(question, top_k=top_k)
     low_confidence = confidence < threshold
     context = build_context(hits)
@@ -263,9 +268,9 @@ def ask(question, bm25, top_k=5, use_llm=True,
         try:
             ans = call_anthropic(question, context)
             if ans is None:
-                notice = "未配置 ANTHROPIC_API_KEY，已使用抽取式回答"
+                notice = "ANTHROPIC_API_KEY is not configured; using extractive answers"
         except Exception as e:
-            notice = f"LLM 调用失败，已降级为抽取式回答: {e}"
+            notice = f"LLM call failed; falling back to extractive answers: {e}"
     if not ans:
         ans = extractive_answer(hits)
     sources = []
@@ -297,33 +302,33 @@ def answer(question, bm25, top_k=5, use_llm=True, show_context=False,
     result, context = ask(question, bm25, top_k=top_k, use_llm=use_llm,
                           threshold=threshold)
     out = [result["answer"], ""]
-    conf_line = f"置信度：{result['confidence']:.3f}（阈值 {threshold:.2f}）"
+    conf_line = f"Confidence: {result['confidence']:.3f} (threshold {threshold:.2f})"
     if result["low_confidence"]:
-        conf_line += " [低置信度，建议联网搜索]"
+        conf_line += " [low confidence, suggest web search]"
     out.append(conf_line)
     if result.get("notice"):
-        out.append(f"提示：{result['notice']}")
-    out += ["", "参考来源："]
+        out.append(f"Notice: {result['notice']}")
+    out += ["", "References:"]
     for idx, s in enumerate(result["sources"], 1):
         src = s.get("url") or ""
         title = s.get("title") or ""
         date = (s.get("date") or "")[:10]
         out.append(f"[{idx}] {title} {date} {src}".strip())
     if show_context:
-        out += ["", "检索上下文：", context]
+        out += ["", "Retrieved context:", context]
     return "\n".join(out)
 
 
 def main():
-    ap = argparse.ArgumentParser(description="kb_aiit 轻量 RAG 问答")
-    ap.add_argument("question", nargs="*", help="问题")
-    ap.add_argument("--chunks", default=str(DEFAULT_CHUNKS), help="分块 JSONL 路径")
+    ap = argparse.ArgumentParser(description="kb_aiit lightweight RAG Q&A")
+    ap.add_argument("question", nargs="*", help="Question")
+    ap.add_argument("--chunks", default=str(DEFAULT_CHUNKS), help="Path to the chunks JSONL file")
     ap.add_argument("-k", "--top-k", type=int, default=5)
-    ap.add_argument("--no-llm", action="store_true", help="只做检索并返回原文片段")
+    ap.add_argument("--no-llm", action="store_true", help="Retrieve only and return original snippets")
     ap.add_argument("--show-context", action="store_true")
-    ap.add_argument("--interactive", action="store_true", help="交互式问答")
+    ap.add_argument("--interactive", action="store_true", help="Interactive Q&A")
     ap.add_argument("--threshold", type=float, default=DEFAULT_CONFIDENCE_THRESHOLD,
-                    help="低置信度阈值，低于该值标记建议联网搜索")
+                    help="Low-confidence threshold; below it, suggest web search")
     args = ap.parse_args()
 
     docs = load_chunks(args.chunks)
@@ -331,10 +336,10 @@ def main():
     use_llm = not args.no_llm
 
     if args.interactive:
-        print(f"知识库已加载 {len(docs)} 个分块。输入问题，quit 退出。")
+        print(f"Knowledge base loaded with {len(docs)} chunks. Enter a question, or quit to exit.")
         while True:
             try:
-                q = input("\n问> ").strip()
+                q = input("\nAsk> ").strip()
             except (EOFError, KeyboardInterrupt):
                 break
             if not q:
@@ -347,7 +352,7 @@ def main():
 
     q = " ".join(args.question).strip()
     if not q:
-        ap.error("请提供问题，或使用 --interactive")
+        ap.error("Please provide a question, or use --interactive")
     print(answer(q, bm25, args.top_k, use_llm, args.show_context, args.threshold))
 
 
