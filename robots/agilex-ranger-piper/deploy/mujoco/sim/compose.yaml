@@ -1,0 +1,23 @@
+services:
+  bridge:
+    build:
+      context: ..
+      dockerfile: sim/bridge/Dockerfile
+    image: mujoco-robonix-bridge:humble
+    container_name: ${ROBONIX_SIM_CONTAINER:-mujoco_robonix_sim}
+    network_mode: host
+    ipc: host
+    init: true
+    restart: unless-stopped
+    environment:
+      ROS_DOMAIN_ID: ${ROS_DOMAIN_ID:-0}
+      RMW_IMPLEMENTATION: ${MUJOCO_RMW_IMPLEMENTATION:-rmw_fastrtps_cpp}
+      PYTHONUNBUFFERED: '1'
+      FASTRTPS_DEFAULT_PROFILES_FILE: /etc/fastrtps_no_shm.xml
+    volumes:
+    - ./no_shm_profile.xml:/etc/fastrtps_no_shm.xml:ro
+    - ..:/workspace
+    - type: bind
+      source: ${ROBONIX_API_PATH:?run sim/start.sh or set ROBONIX_API_PATH}
+      target: /robonix-api
+      read_only: true
