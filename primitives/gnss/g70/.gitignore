@@ -1,0 +1,7 @@
+rbnx-build/
+__pycache__/
+.pytest_cache/
+
+/logs/
+
+/core.*
