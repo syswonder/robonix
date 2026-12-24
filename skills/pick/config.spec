@@ -57,6 +57,9 @@ properties:
     maximum: 10
     description: Maximum measured end-effector feedback age in seconds; strictly greater than zero and
       at most 10.
+  task_state_path:
+    type: string
+    description: Optional JSON path for persisting async pick/place operation state across restarts.
 required:
 - object_detect_for_arm_provider_id
 - grasp_planning_provider_id
