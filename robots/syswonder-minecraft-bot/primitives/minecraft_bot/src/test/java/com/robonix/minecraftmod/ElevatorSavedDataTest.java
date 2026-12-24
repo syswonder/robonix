@@ -51,8 +51,8 @@ public final class ElevatorSavedDataTest {
         assertEquals("12F", rec.resolveFloor("12F").label);
         assertEquals("12F", rec.resolveFloor("12").label);
         assertEquals("2F", rec.resolveFloor("2").label);
-        assertEquals("2F", rec.resolveFloor("2楼").label);
-        assertEquals("2F", rec.resolveFloor("2层").label);
+        assertEquals("2F", rec.resolveFloor("2楼").label); // i18n-ok: Chinese floor alias
+        assertEquals("2F", rec.resolveFloor("2层").label); // i18n-ok: Chinese floor alias
         assertEquals("2F", rec.resolveFloor("floor2").label);
         assertEquals("2F", rec.resolveFloor("f2").label);
         assertNull(rec.resolveFloor(""));

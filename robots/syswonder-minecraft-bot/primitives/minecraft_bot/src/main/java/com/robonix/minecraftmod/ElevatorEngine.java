@@ -290,7 +290,7 @@ public final class ElevatorEngine {
             ServerLevel level, ElevatorSavedData.ElevatorRecord rec, int floorY) {
         playSound(level, rec, floorY, SoundEvents.NOTE_BLOCK_BASS.get(), 0.9F, 0.7F);
         AABB notifyBox = doorwaySensorAabb(rec, floorY).inflate(6.0, 2.0, 6.0);
-        Component warn = Component.literal("电梯门防夹传感器检测到障碍物，已保持开门！").withStyle(ChatFormatting.RED);
+        Component warn = Component.literal("The doorway is blocked. The elevator doors will stay open.").withStyle(ChatFormatting.RED);
         for (ServerPlayer sp : level.getEntitiesOfClass(ServerPlayer.class, notifyBox)) {
             sp.displayClientMessage(warn, true);
         }

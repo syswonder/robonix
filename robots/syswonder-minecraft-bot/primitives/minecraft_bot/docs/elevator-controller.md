@@ -1,70 +1,69 @@
-# 电梯控制器：六控制器与 fill 门（0.2.0）
+# Redstone elevator controllers and fill doors (0.2.0)
 
-控制器方块 ID 为 `robonix_minecraft:elevator_controller`，每个方块向 `facing` 指定的一面输出 0 或 15。一部电梯可以绑定多个控制器。两层方案使用六个控制器，每个控制器连接一个「脉冲、无条件、需要红石」的命令方块：
+Each `robonix_minecraft:elevator_controller` block outputs 0 or 15 on its `facing` side. One elevator can use several controllers. For two floors, connect six controllers to separate command blocks set to **Impulse**, **Unconditional**, and **Needs Redstone**.
 
-| 控制器 | 对应动作                |
-| ------ | ----------------------- |
-| 1      | 一楼开门，fill 清除门体 |
-| 2      | 一楼关门，fill 恢复门体 |
-| 3      | 一楼轿厢 → 二楼轿厢     |
-| 4      | 二楼开门，fill 清除门体 |
-| 5      | 二楼关门，fill 恢复门体 |
-| 6      | 二楼轿厢 → 一楼轿厢     |
+| Controller | Action                                    |
+| ---------- | ----------------------------------------- |
+| 1          | Open the first-floor door with `fill`     |
+| 2          | Restore the first-floor door with `fill`  |
+| 3          | Move from the first cabin to the second   |
+| 4          | Open the second-floor door with `fill`    |
+| 5          | Restore the second-floor door with `fill` |
+| 6          | Move from the second cabin to the first   |
 
-六个动作都使用短脉冲。Python 先断电并等待两个服务器 tick，再通电至少四个 tick，最后断电；命令产生的门体或玩家位置变化会保持。红石控制器只控制红石和查询状态，门与运输由命令方块执行。若场景无需手搭红石电路，也可使用同包提供的原生移动轿厢方块 `robonix_minecraft:elevator_station` 与 `/robonix_elevator` 命令，见[多人部署说明](elevator-multiplayer.md)。
+All six actions use short pulses. The Python controller turns power off for two server ticks, turns it on for at least four ticks, then turns it off again. The command blocks change the door or player position, and the change persists after the pulse. The controller handles redstone output and status queries. For a moving cabin without manual wiring, see the [multiplayer guide](elevator-multiplayer.md) for `robonix_minecraft:elevator_station` and `/robonix_elevator`.
 
-## 构建与检查
+## Build and test
 
 ```bash
 ./gradlew build test compileGameTestJava
 python3 -m unittest discover -s tests -p test_elevator_controller.py -v
 ```
 
-产物为 `build/libs/robonix_minecraft-0.2.0.jar`。统一 Mod 包可安装在服务器和客户端，`mods/` 中仅保留一个版本。服务端重启后自动提供 `127.0.0.1:25577` 的电梯接口；它只接受控制器读写、原生电梯指令及相关状态查询，不提供任意游戏命令。服务端与电梯 Robonix 同机部署时，门控无需任何玩家在线。服务器使用 Minecraft 1.20.4 / Forge 49.2.0；使用红石控制器方案需开启 `enable-command-block=true`。原有 Forge 通道保持协议版本 2；仅该旧客户端转发路径要求玩家 OP 2。
+Install `build/libs/robonix_minecraft-0.2.0.jar` on both the server and client. Keep one version in each `mods/` directory. Use Minecraft 1.20.4 and Forge 49.2.0, and set `enable-command-block=true` for redstone controllers.
 
-[多人部署说明](elevator-multiplayer.md)介绍升级和端口配置。电梯进程默认直接连接服务器，机器人客户端仅用于机器人自身的感知和移动，不参与电梯的控制转发。若电梯进程位于另一台主机，可通过 SSH 本地转发连接服务端 loopback；接口本身固定监听本机。
+After a restart the server listens at `127.0.0.1:25577`. The endpoint accepts controller reads and writes, native elevator commands, and status queries. It cannot run arbitrary game commands. The elevator process connects directly to the server and can control doors with no players online. The robot client handles perception and movement. Only legacy client forwarding over Forge protocol 2 requires a player with operator level 2.
 
-设施所在区块必须保持加载并能正常 tick。无人在线且设施远离出生区时，可用服务器 `forceload` 配置设施区块；接口不会自行加载或生成区块。
+See the [multiplayer guide](elevator-multiplayer.md) for upgrades and port settings. If the elevator process runs on another host, use SSH local forwarding to reach the loopback endpoint.
 
-## 命令方块示例
+Keep the facility chunks loaded and ticking. Use `forceload` for facilities far from spawn when no players are online. The endpoint never loads or generates chunks.
 
-以下坐标是搭建示例，必须替换为实际场景；命令方块内不加开头的 `/`。假设一楼门为 `(10,64,20)` 至 `(11,66,20)` 的玻璃区域，二楼同一位置高 8 格：
+## Command block examples
 
-一楼开门、关门：
+Replace these coordinates with your own. Omit the leading slash in command blocks. The example uses a glass door from `(10,64,20)` to `(11,66,20)` on the first floor and a second door eight blocks higher.
+
+Open and close the first-floor door.
 
 ```mcfunction
 fill 10 64 20 11 66 20 minecraft:air replace minecraft:glass
 fill 10 64 20 11 66 20 minecraft:glass replace minecraft:air
 ```
 
-二楼开门、关门：
+Open and close the second-floor door.
 
 ```mcfunction
 fill 10 72 20 11 74 20 minecraft:air replace minecraft:glass
 fill 10 72 20 11 74 20 minecraft:glass replace minecraft:air
 ```
 
-一楼上行与二楼下行，限定机器人身份和来源轿厢范围：
+Restrict upward and downward travel to the named robot inside the source cabin.
 
 ```mcfunction
 execute as @a[name=robonix_agent,x=10,y=64,z=21,dx=2,dy=2,dz=2] run tp @s 11.5 72 22.5 180 0
 execute as @a[name=robonix_agent,x=10,y=72,z=21,dx=2,dy=2,dz=2] run tp @s 11.5 64 22.5 180 0
 ```
 
-运输目标位置应使玩家完整处于目标轿厢内部，朝向应与目标层地图中的轿厢标注一致。保持命令方块 `UpdateLastExecution:1b`，以便查询新执行 tick 和成功次数。调试时只触发已明确绑定的线路。
+Place the entire player inside the destination cabin and match the orientation on the destination floor map. Keep `UpdateLastExecution:1b` enabled to check the execution tick and success count. During debugging, trigger only circuits whose bindings you have verified.
 
-## 绑定配置
+## Bind the controllers
 
-以下为两层红石控制器场景的完整绑定配置示例，使用时替换为实际保存地图的维度、坐标与方块材质。每层字段含义如下：
+Replace the dimensions, coordinates, and materials below with values from your saved world. Configure these fields for each floor.
 
-- `door_open_controller`：开门命令控制器的原生 ID。
-- `door_close_controller`：关门命令控制器的原生 ID。
-- `door_open_command_block` / `door_close_command_block`：可选命令方块 ID；通过红石线连接时明确填写，直接相邻时可省略。
-- `door_region`：门体的世界维度、整数 `min` / `max` 和 `closed_block`。
-- `cabin_bounds`：轿厢可容纳玩家的世界方块范围，用于验证真实运输结果。
-- `transport`：目标楼层到运输控制器 ID 的映射；可选 `transport_command_blocks` 按目标层绑定通过红石线连接的命令方块。
-
-例如两层绑定配置示例（包括 `door_region` 与 `cabin_bounds`）：
+- `door_open_controller` and `door_close_controller` identify the controllers that open and close the door.
+- `door_open_command_block` and `door_close_command_block` identify the command blocks. Specify these for wired connections. You can omit them for adjacent blocks.
+- `door_region` gives the dimension, integer `min` and `max` coordinates, and `closed_block` material.
+- `cabin_bounds` defines the space that must contain the player to confirm travel.
+- `transport` maps destination floors to controller IDs. Use `transport_command_blocks` to specify wired command blocks by destination.
 
 ```json
 {
@@ -91,25 +90,27 @@ execute as @a[name=robonix_agent,x=10,y=72,z=21,dx=2,dy=2,dz=2] run tp @s 11.5 6
 }
 ```
 
-`door_region` 和 `cabin_bounds` 的两个角点均包含在范围内，与 `fill` 一致。门最多 4096 格；不能用空气作为关门材质。整个区域必须在合法、已加载的区块中。`cabin_bounds` 表示完整空间，而非单个站立点；服务端的玩家碰撞盒必须全部处于 `[min, max + 1]` 内。
+Both `door_region` and `cabin_bounds` include both corners, as `fill` does. Doors can contain up to 4096 blocks. Air cannot be the closed door material. The whole region must lie in valid, loaded chunks. The player's full server-side bounding box must fit inside `[min, max + 1]`.
 
-`elevator_mod_host` / `elevator_mod_port` 默认 `127.0.0.1` / `25577`，不会回退到客户端。`initial_floor` 指定固定轿厢方案的初始服务楼层（未指定时选首个配置楼层）；电梯启动无需读取机器人地图。`minecraft_player` 指定实际机器人用户名，与 Robonix 的 `robot_id` 分开，仅运输确认需要该玩家在线。六个控制器应有各自的原生 ID，例如 `minecraft:overworld@4,64,1`。控制器在被机器人客户端近距离观察后，可用下列命令列出：
+The adapter uses `elevator_mod_host` and `elevator_mod_port` (default `127.0.0.1:25577`) without falling back to the client. For fixed cabins, `initial_floor` selects the initial service floor and defaults to the first configured floor. Startup requires no robot map. Set `minecraft_player` to the robot's Minecraft username, independently of the Robonix `robot_id`. The player must be online to confirm travel.
+
+Give each controller a distinct native ID such as `minecraft:overworld@4,64,1`. After the robot client has observed the controllers at close range, list them with this command.
 
 ```bash
 python3 scripts/elevator_controller.py list
 ```
 
-配置中的占位坐标和控制器 ID 必须替换为实际场景值，未绑定应在连接前报错。旧 `door_controller` / `doors` 配置需迁移为以上字段。
+Replace all placeholder coordinates and IDs. Check for missing bindings before connecting. Migrate legacy `door_controller` and `doors` settings to the fields above.
 
-## 门与到站的确认
+## Verify doors and arrival
 
-服务器按真实方块返回门状态：全部空气为 `open`，全部指定门体方块为 `closed`，混合或其他材质为 `unknown`。异常状态不会被当作已关闭，适配器会报错停止。若门已经处于要求状态，适配器直接返回；否则要求新命令执行成功且门体真的改变。
+The server reports `open` when all door blocks are air, `closed` when all match the configured material, and `unknown` otherwise. The adapter stops with an error on unknown states. If the door is already in the requested state, the adapter returns immediately. Otherwise it requires a new successful command and a change in the door blocks.
 
-运输前必须确认来源和目标门已关闭，且指定机器人完整进入来源轿厢。到站要求同一玩家 UUID、新的成功命令执行记录，以及玩家完整进入目标 `cabin_bounds`。只达到相同高度、落在轿厢外、或只收到红石回执都不算到站。机器人仍等待电梯到站报告后切图，门与轿厢的世界坐标检查不会自动切换机器人的楼层。
+Before travel, confirm that both doors are closed and the robot is fully inside the source cabin. Arrival requires the same player UUID, a new successful command execution, and the entire player inside the destination `cabin_bounds`. A matching height or redstone acknowledgment alone cannot confirm arrival. The robot waits for the elevator's arrival report before switching maps.
 
-## 本地调试
+## Local debugging
 
-读取一楼开门控制器，同时观察门区域：
+Read the first-floor opening controller and inspect the door region. The following pulse commands trigger the door and transport controllers.
 
 ```bash
 python3 scripts/elevator_controller.py get --pos 4 64 1 \
@@ -120,12 +121,16 @@ python3 scripts/elevator_controller.py pulse --pos 4 64 3 \
   --door-min 10 64 20 --door-max 11 66 20
 ```
 
-脚本默认连接服务端 `127.0.0.1:25577`，用 `--host` / `--port` 或 `RBNX_MINECRAFT_ELEVATOR_PORT` 修改连接地址。`list` 单独读取客户端的 `--client-port`（默认 `25576`）；`ride` 使用服务端玩家观测，需要 `--player`。独立服务器应保持运行。脉冲结束或等待失败时会尝试断电；强制终止进程、断线时不保证复位，重试前使用 `off`。调试脚本的 `ride --source ... --target ...` 仍是脚部坐标烟雾测试，完整 adapter 使用上述碰撞盒验证。
+Keep the dedicated server running. The script uses `127.0.0.1:25577` by default. Override the address with `--host` and `--port` or set `RBNX_MINECRAFT_ELEVATOR_PORT`. The `list` command queries the client on `--client-port` (default `25576`). The `ride` command uses server observations and requires `--player`.
 
-本地 JSON-lines 协议示例：
+The script tries to switch off power after a pulse or failed wait. If the process is killed or disconnected, use `off` before retrying. The `ride --source ... --target ...` smoke test checks the player's feet. The full adapter checks the bounding box.
+
+Example JSON Lines request over loopback
 
 ```json
 {"id":"1","cmd":"elevator_controller_get","dimension":"minecraft:overworld","x":4,"y":64,"z":1,"door_region":{"dimension":"minecraft:overworld","min":[10,64,20],"max":[11,66,20],"closed_block":"minecraft:glass"}}
 ```
 
-请求可添加 `player`（实际机器人用户名）和 `command_block: {"x":4,"y":64,"z":2}`（同维度中的显式命令方块位置）。未指定玩家或玩家离线时 `player_online=false`，仍可控制门；运输必须确认该玩家在线。响应沿用 `type/id/ok/result`，增加 `door_region` 的 `state`、`total_blocks`、`air_blocks`、`closed_blocks`、`other_blocks`，以及 `player.uuid` 和真实碰撞盒 `player.bounds.min/max`。控制器输出信息和相邻命令方块的 `command_tick` / `command_success` 保留。旧铁门 `doors` 查询仅保留作底层兼容，新电梯适配器使用 `door_region`。
+Optionally include `player` (the robot username) and `"command_block": {"x":4,"y":64,"z":2}` for a command block in the same dimension. If the player is missing or offline, the server returns `player_online=false`. Door control remains available. Confirm that the player is online before transport.
+
+The response retains `type/id/ok/result`, controller output, and the adjacent command block's `command_tick` and `command_success`. It adds `state`, `total_blocks`, `air_blocks`, `closed_blocks`, and `other_blocks` under `door_region`, plus `player.uuid` and `player.bounds.min/max`. Legacy iron-door queries still accept `doors`. The adapter uses `door_region`.

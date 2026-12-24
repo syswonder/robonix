@@ -1,47 +1,47 @@
-# 多人服务器部署
+# Multiplayer elevator setup
 
-当前版本为 **0.2.0**，同时提供两套电梯体系与独立服务端 loopback 接口：
+Version 0.2.0 runs elevator controls on the dedicated server. The robot uses a separate client connection for perception and movement.
 
 ```text
-电梯 Robonix → 服务器 127.0.0.1:25577 → 电梯控制器 / 原生移动轿厢电梯
-机器人 Robonix → 客户端 127.0.0.1:25576 → 机器人感知与移动
+Robonix elevator → server 127.0.0.1:25577 → redstone controllers or moving cabins
+Robonix robot → client 127.0.0.1:25576 → perception and movement
 ```
 
-两套电梯体系共用服务端接口，无需额外的 Minecraft 客户端：
+Both elevator systems share the server endpoint and work without an extra Minecraft client.
 
-1. **红石控制器体系**（`robonix_minecraft:elevator_controller`）：输出 0/15 红石信号驱动相邻或布线连接的命令方块，并支持 `door_region` 真实方块门状态查询（`elevator_controller_get`、`elevator_controller_set`）。
-2. **原生移动轿厢体系**（`robonix_minecraft:elevator_station`）：同一 `(X, Z)` 列竖直对齐注册为多楼层井道，由服务端 tick 驱动轿厢平稳升降并带防夹检测（`elevator_list`、`elevator_status`、`elevator_call`、`elevator_door`、`elevator_move`），游戏内提供 `/robonix_elevator` 命令与可点击楼层面板。井道生成与改建（`build`、`rename_floor`、`resize` 以及 Shift+右键一键生成井道）要求 OP 2（Shift+右键亦允许创造模式）。
+1. **Redstone controllers** (`robonix_minecraft:elevator_controller`) send signals of 0 or 15 to adjacent or wired command blocks. Use `elevator_controller_get` and `elevator_controller_set` with `door_region` to check the actual door blocks.
+2. **Moving cabins** (`robonix_minecraft:elevator_station`) group stations at the same X and Z coordinates into a shaft. Server ticks move the cabin and check for doorway obstructions. Use `elevator_list`, `elevator_status`, `elevator_call`, `elevator_door`, and `elevator_move`, or use the in-game `/robonix_elevator` command and clickable floor panel. The `build`, `rename_floor`, and `resize` commands require operator level 2. Level 2 operators and creative mode players can also Shift-right-click to build the shaft.
 
-服务端接口只绑定 loopback，不提供任意命令或 RCON；同机电梯进程直接连接，跨主机可使用 SSH 本地端口转发。端口由服务器进程的 `RBNX_MINECRAFT_ELEVATOR_PORT` 指定（默认 `25577`），设为 `0` 禁用。设施区块须保持加载和 tick（服务端不会强制加载或生成未加载区块）。
+The endpoint accepts only loopback connections and provides no arbitrary command execution or RCON access. Use SSH local port forwarding for remote access. Set `RBNX_MINECRAFT_ELEVATOR_PORT` on the server to change the default port (`25577`) or set it to `0` to disable the endpoint. Keep the facility chunks loaded and ticking. The endpoint never loads or generates chunks.
 
-## 安装
+## Installation
 
-1. 使用 Minecraft Java 1.20.4、Forge 49.2.0；本包构建和运行使用 Java 17。
+1. Use Minecraft Java 1.20.4, Forge 49.2.0, and JDK 17.
 
-2. 在本包目录构建：
+2. Build the mod from this package directory.
 
    ```bash
    ./gradlew build test compileGameTestJava
    ```
 
-3. 正常停服保存，将 `build/libs/robonix_minecraft-0.2.0.jar` 放入服务器的 `mods/`，以及参与此场景的 Forge 客户端的 `mods/`。建议两端使用同一次构建的 jar；旧版备份后移出 `mods/`。Mod 保留 Forge 通道协议 2，独立服务端 TCP 接口不受客户端会话影响。
+3. Save the world and shut down the server. Back up older versions outside `mods/`. Copy `build/libs/robonix_minecraft-0.2.0.jar` into `mods/` on the server and each participating Forge client. Use the same build on both sides. The Forge channel retains protocol version 2. Client sessions do not affect the dedicated TCP endpoint.
 
-4. 使用红石控制器方案时，在服务器 `server.properties` 中设置 `enable-command-block=true`，再启动服务器。电梯 adapter 配置 `elevator_mod_host` 和 `elevator_mod_port`（默认 `127.0.0.1` / `25577`），机器人客户端接口仍使用 `25576`。
+4. For redstone controllers, set `enable-command-block=true` in `server.properties`. Start the server. Configure `elevator_mod_host` and `elevator_mod_port` in the elevator adapter (defaults `127.0.0.1` and `25577`). The robot client still uses port `25576`.
 
-5. 直接服务端控制不借用任何玩家权限；本地接口仅接受本机连接。只有使用旧 Forge 客户端转发控制时，才需要该玩家至少 OP 2。
+5. Direct server control works independently of player permissions. Legacy Forge client forwarding requires a player with operator level 2 or higher.
 
-机器人需要感知和移动时才启动游戏客户端。可通过启动器加入，或运行开发客户端：
+Start a client when the robot needs perception or movement. Join through the launcher or run the development client.
 
 ```bash
 DISPLAY=:48 MC_HOST=127.0.0.1 MC_PORT=25565 MC_USERNAME=robonix_agent \
   ./scripts/run-client.sh
 ```
 
-`DISPLAY` 应替换为本机可用的显示器；`MC_HOST` 是多人游戏服务器地址。脚本的离线用户名适用于已配置为离线模式的服务器；使用正版验证的服务器应通过已登录账号的 Forge 启动器加入。
+Set `DISPLAY` to an available local display and `MC_HOST` to the multiplayer server. The script's offline username works on servers configured for offline mode. For authenticated servers, sign in through the Forge launcher.
 
-## 检查连接
+## Check the connection
 
-独立服务器启动、服务端 `25577` 监听后，读取一个已放置控制器（坐标替换为场景实际值）：
+Once the server listens on port `25577`, substitute the coordinates of a controller you placed. Verify its wiring before sending a pulse.
 
 ```bash
 python3 scripts/elevator_controller.py get --pos 4 64 1
@@ -49,6 +49,6 @@ python3 scripts/elevator_controller.py pulse --pos 4 64 1
 python3 scripts/elevator_controller.py off --pos 4 64 1
 ```
 
-`get` 返回服务端 `game_time`、控制器输出、玩家和可选门状态。`pulse` 复位后按服务器游戏 tick 产生脉冲，触发相邻命令方块。服务器不存在该 Mod、区块未加载或目标不是控制器时会报错。
+`get` returns the server's `game_time`, controller output, player information, and optional door state. `pulse` resets the output and uses server ticks to trigger the command block. Requests fail if the mod is missing, the chunk is unloaded, or the target block is not a controller.
 
-控制器和轿厢附近区块应保持加载。运输命令方块须为「脉冲、无条件、需要红石」，限定机器人身份与来源轿厢区域，并保持执行记录 `UpdateLastExecution:1b`。红石回执只表示输出已设置，实际到站需按[控制器说明](elevator-controller.md)检查真实反馈。
+Keep the controller and cabin chunks loaded. Configure transport command blocks as **Impulse**, **Unconditional**, and **Needs Redstone**. Restrict each command to the robot and its source cabin. Keep `UpdateLastExecution:1b` enabled. A redstone acknowledgment confirms the output setting. Follow the [controller guide](elevator-controller.md) to verify arrival.

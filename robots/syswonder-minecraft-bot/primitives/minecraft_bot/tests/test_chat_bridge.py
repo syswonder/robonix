@@ -69,7 +69,7 @@ class LiaisonServicer(robonix_contracts_pb2_grpc.RobonixSystemLiaisonSubmitServi
         yield pilot_pb2.PilotEvent(
             event_kind=EVT_FINAL_TEXT,
             session_id=request.session_id,
-            final_text=f"完成：{request.text}",
+            final_text=f"Done: {request.text}",
         )
 
 
@@ -88,12 +88,12 @@ class ChatFormattingTests(unittest.TestCase):
         result = {"messages": [{
             "sender_uuid": "e6b04a70-80e7-4c9a-901f-f18e689b55fc",
             "sender_name": "operator",
-            "text": "探索附近",
+            "text": "Explore nearby",
         }]}
         with ModServer(result) as server:
             messages = ModClient("127.0.0.1", server.port).poll_chat()
         self.assertEqual(messages[0].sender_name, "operator")
-        self.assertEqual(messages[0].text, "探索附近")
+        self.assertEqual(messages[0].text, "Explore nearby")
         self.assertEqual(server.request["cmd"], "poll_chat")
         self.assertEqual(server.request["limit"], 16)
 
@@ -106,13 +106,13 @@ class ChatFormattingTests(unittest.TestCase):
         server.start()
         mod = RecordingMod()
         bridge = ChatBridge(mod, f"127.0.0.1:{port}", set(), 0.25, 5.0)  # type: ignore[arg-type]
-        request = ChatRequest("player-uuid", "operator", "寻找箱子")
+        request = ChatRequest("player-uuid", "operator", "Find a chest")
         try:
             bridge._submit(request, False)
         finally:
             bridge.workers.shutdown(wait=True, cancel_futures=True)
             server.stop(0).wait()
-        self.assertEqual(mod.messages, ["[Bot → operator] 完成：寻找箱子"])
+        self.assertEqual(mod.messages, ["[Bot → operator] Done: Find a chest"])
 
     def test_main_defaults_to_disabled_and_validates_env(self) -> None:
         with patch.dict(os.environ, {}, clear=True):
@@ -137,32 +137,32 @@ class ChatFormattingTests(unittest.TestCase):
         try:
             with patch.object(bridge, "_submit") as submit_mock, \
                     patch.object(bridge, "_abort") as abort_mock:
-                bridge.handle(ChatRequest("other-uuid", "intruder", "探索"))
-                self.assertEqual(mod.messages[-1], "[Bot → intruder] 你没有控制这个 Bot 的权限。")
+                bridge.handle(ChatRequest("other-uuid", "intruder", "Explore"))
+                self.assertEqual(mod.messages[-1], "[Bot → intruder] You do not have permission to control this bot.")
                 submit_mock.assert_not_called()
 
                 bridge.handle(ChatRequest("other-uuid", "operator", "   "))
-                self.assertIn("输入任务", mod.messages[-1])
+                self.assertIn("Enter a task", mod.messages[-1])
 
-                bridge.handle(ChatRequest("allowed-uuid", "guest", "停止"))
+                bridge.handle(ChatRequest("allowed-uuid", "guest", "stop"))
 
                 with patch("minecraft_chat_bridge.bridge.time.monotonic", return_value=10.0):
-                    bridge.handle(ChatRequest("allowed-uuid", "guest", "探索房间"))
-                self.assertEqual(mod.messages[-1], "[Bot → guest] 收到，正在处理。")
+                    bridge.handle(ChatRequest("allowed-uuid", "guest", "Explore the room"))
+                self.assertEqual(mod.messages[-1], "[Bot → guest] Working on it.")
 
                 with patch("minecraft_chat_bridge.bridge.time.monotonic", return_value=10.5):
-                    bridge.handle(ChatRequest("allowed-uuid", "guest", "再往左"))
-                self.assertEqual(mod.messages[-1], "[Bot → guest] 指令过于频繁，请稍后再试。")
+                    bridge.handle(ChatRequest("allowed-uuid", "guest", "Further left"))
+                self.assertEqual(mod.messages[-1], "[Bot → guest] Too many requests. Try again shortly.")
 
                 with patch("minecraft_chat_bridge.bridge.time.monotonic", return_value=12.0):
-                    bridge.handle(ChatRequest("allowed-uuid", "guest", "改成右边"))
-                self.assertEqual(mod.messages[-1], "[Bot → guest] 已追加指令。")
+                    bridge.handle(ChatRequest("allowed-uuid", "guest", "Go right instead"))
+                self.assertEqual(mod.messages[-1], "[Bot → guest] Instructions added.")
 
                 bridge.workers.submit(lambda: None).result(timeout=2)
                 abort_mock.assert_called_once()
                 self.assertEqual(
                     [(call.args[0].text, call.args[1]) for call in submit_mock.call_args_list],
-                    [("探索房间", False), ("改成右边", True)],
+                    [("Explore the room", False), ("Go right instead", True)],
                 )
         finally:
             bridge.workers.shutdown(wait=True, cancel_futures=True)
@@ -179,31 +179,31 @@ class ChatFormattingTests(unittest.TestCase):
         self.assertEqual([len(part) for part in parts], [256, 256, 88])
 
     def test_final_text_is_urgent(self) -> None:
-        event = pilot_pb2.PilotEvent(event_kind=EVT_FINAL_TEXT, final_text="完成")
-        self.assertEqual(progress_message(event), ("完成", True))
+        event = pilot_pb2.PilotEvent(event_kind=EVT_FINAL_TEXT, final_text="Done")
+        self.assertEqual(progress_message(event), ("Done", True))
 
     def test_running_node_is_throttled_progress(self) -> None:
         event = pilot_pb2.PilotEvent(
             event_kind=EVT_NODE_STATE,
             node_state=pilot_pb2.RtdlNodeState(
                 state=NODE_RUNNING,
-                description="探索附近区域",
+                description="Explore the area",
             ),
         )
-        self.assertEqual(progress_message(event), ("正在执行：探索附近区域", False))
+        self.assertEqual(progress_message(event), ("Running: Explore the area", False))
 
     def test_warning_async_event_bypasses_progress_throttle(self) -> None:
         event = pilot_pb2.PilotEvent(
             event_kind=EVT_NODE_STATE,
             node_state=pilot_pb2.RtdlNodeState(
                 state=NODE_RUNNING,
-                description="在房间 room-a 发现僵尸 zombie-1",
+                description="Found zombie-1 in room-a",
                 operator_detail="warning:ZOMBIE_DETECTED",
             ),
         )
         self.assertEqual(
             progress_message(event),
-            ("正在执行：在房间 room-a 发现僵尸 zombie-1", True),
+            ("Running: Found zombie-1 in room-a", True),
         )
 
     def test_failed_node_is_urgent(self) -> None:
@@ -211,10 +211,10 @@ class ChatFormattingTests(unittest.TestCase):
             event_kind=EVT_NODE_STATE,
             node_state=pilot_pb2.RtdlNodeState(
                 state=NODE_FAILED,
-                description="导航到目标",
+                description="Navigate to target",
             ),
         )
-        self.assertEqual(progress_message(event), ("步骤失败：导航到目标", True))
+        self.assertEqual(progress_message(event), ("Step failed: Navigate to target", True))
 
 
 if __name__ == "__main__":

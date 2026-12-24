@@ -37,7 +37,7 @@ public final class ElevatorCommands {
                     data.pruneMissing(level);
                     var list = data.listElevators();
                     if (list.isEmpty()) {
-                        ctx.getSource().sendSuccess(() -> Component.literal("当前维度暂无可复用电梯（请放置 电梯层站基座）"), false);
+                        ctx.getSource().sendSuccess(() -> Component.literal("No elevators in this dimension. Place an elevator station first."), false);
                         return 0;
                     }
                     for (var rec : list) {
@@ -46,9 +46,9 @@ public final class ElevatorCommands {
                             if (floors.length() > 0) floors.append(", ");
                             floors.append(f.label).append("(y=").append(f.floorY()).append(")");
                         }
-                        String line = String.format("%s | 朝向=%s | %dx%dx%d | 当前=%s(%s) | 楼层=[%s]",
+                        String line = String.format("%s | facing=%s | %dx%dx%d | current=%s(%s) | floors=[%s]",
                                 rec.id, rec.facing.getName(), rec.width, rec.depth, rec.height,
-                                rec.currentFloorLabel(), rec.moving ? "运行中" : (rec.doorOpen ? "开门" : "关门"),
+                                rec.currentFloorLabel(), rec.moving ? "moving" : (rec.doorOpen ? "doors open" : "doors closed"),
                                 floors);
                         ctx.getSource().sendSuccess(() -> Component.literal(line).withStyle(ChatFormatting.AQUA), false);
                     }
@@ -63,7 +63,7 @@ public final class ElevatorCommands {
                             if (rec == null) return 0;
                             ElevatorEngine.buildShaftAndCabin(level, data, rec);
                             ctx.getSource().sendSuccess(() -> Component.literal(
-                                    "已构建电梯井道与轿厢: " + rec.id).withStyle(ChatFormatting.GREEN), false);
+                                    "Built shaft and cabin for elevator " + rec.id).withStyle(ChatFormatting.GREEN), false);
                             return 1;
                         })))
                 .then(Commands.literal("call")
@@ -76,14 +76,14 @@ public final class ElevatorCommands {
                                     String fl = StringArgumentType.getString(ctx, "floor");
                                     var stop = rec.resolveFloor(fl);
                                     if (stop == null) {
-                                        ctx.getSource().sendFailure(Component.literal("未找到楼层: " + fl));
+                                        ctx.getSource().sendFailure(Component.literal("Floor not found: " + fl));
                                         return 0;
                                     }
                                     try {
                                         boolean ok = ElevatorEngine.dispatchToFloor(level, data, rec, stop, true);
                                         if (!ok) {
                                             ctx.getSource().sendFailure(Component.literal(
-                                                    String.format("电梯 %s 门口防夹传感器检测到障碍物，无法关门发车", rec.id)));
+                                                    String.format("Elevator %s cannot depart. Clear the doorway first.", rec.id)));
                                             return 0;
                                         }
                                     } catch (IllegalStateException exception) {
@@ -91,7 +91,7 @@ public final class ElevatorCommands {
                                         return 0;
                                     }
                                     ctx.getSource().sendSuccess(() -> Component.literal(
-                                            String.format("电梯 %s 正前往 %s", rec.id, stop.label)), false);
+                                            String.format("Elevator %s is heading to %s", rec.id, stop.label)), false);
                                     return 1;
                                 }))))
                 .then(Commands.literal("door")
@@ -104,14 +104,14 @@ public final class ElevatorCommands {
                                     String act = StringArgumentType.getString(ctx, "action").toLowerCase();
                                     boolean open = act.equals("open");
                                     if (!open && !act.equals("close")) {
-                                        ctx.getSource().sendFailure(Component.literal("action 须为 open 或 close"));
+                                        ctx.getSource().sendFailure(Component.literal("Action must be open or close"));
                                         return 0;
                                     }
                                     try {
                                         boolean ok = ElevatorEngine.setDoorAtCurrentFloor(level, data, rec, open);
                                         if (!ok) {
                                             ctx.getSource().sendFailure(Component.literal(
-                                                    String.format("电梯 %s 门口检测到障碍物，防夹保护已阻止关门", rec.id)));
+                                                    String.format("Elevator %s cannot close its doors while the doorway is blocked.", rec.id)));
                                             return 0;
                                         }
                                     } catch (IllegalStateException exception) {
@@ -119,7 +119,7 @@ public final class ElevatorCommands {
                                         return 0;
                                     }
                                     ctx.getSource().sendSuccess(() -> Component.literal(
-                                            String.format("电梯 %s 已%s", rec.id, open ? "开门" : "关门")), false);
+                                            String.format("Elevator %s doors %s", rec.id, open ? "opened" : "closed")), false);
                                     return 1;
                                 }))))
                 .then(Commands.literal("rename_floor")
@@ -138,7 +138,7 @@ public final class ElevatorCommands {
                                                 stop = rec.findFloorByFloorY(ay);
                                             }
                                             if (stop == null) {
-                                                ctx.getSource().sendFailure(Component.literal("未找到该高度楼层: " + ay));
+                                                ctx.getSource().sendFailure(Component.literal("No floor at height " + ay));
                                                 return 0;
                                             }
                                             stop.label = label;
@@ -146,7 +146,7 @@ public final class ElevatorCommands {
                                             data.markDirty();
                                             final int fy = stop.floorY();
                                             ctx.getSource().sendSuccess(() -> Component.literal(
-                                                    String.format("已重命名 %s (y=%d) -> %s", rec.id, fy, label)), false);
+                                                    String.format("Renamed %s (y=%d) to %s", rec.id, fy, label)), false);
                                             return 1;
                                         })))))
                 .then(Commands.literal("resize")
@@ -165,7 +165,7 @@ public final class ElevatorCommands {
                                                             rec.height = IntegerArgumentType.getInteger(ctx, "height");
                                                             ElevatorEngine.buildShaftAndCabin(level, data, rec);
                                                             ctx.getSource().sendSuccess(() -> Component.literal(
-                                                                    String.format("已调整 %s 净空尺寸为 %dx%dx%d 并重建井道",
+                                                                    String.format("Resized %s to %dx%dx%d inside and rebuilt the shaft",
                                                                             rec.id, rec.width, rec.depth, rec.height)), false);
                                                             return 1;
                                                         })))))));
@@ -175,7 +175,7 @@ public final class ElevatorCommands {
             CommandSourceStack source, ElevatorSavedData data, String id) {
         var rec = data.getById(id);
         if (rec == null) {
-            source.sendFailure(Component.literal("未找到电梯: " + id));
+            source.sendFailure(Component.literal("Elevator not found: " + id));
             return null;
         }
         return rec;

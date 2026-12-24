@@ -184,13 +184,13 @@ class ChatBridge:
         identity = request.sender_uuid.casefold()
         name = request.sender_name.casefold()
         if self.allowed_players and identity not in self.allowed_players and name not in self.allowed_players:
-            self._reply(request, "你没有控制这个 Bot 的权限。")
+            self._reply(request, "You do not have permission to control this bot.")
             return
         text = request.text.strip()
         if not text:
-            self._reply(request, "请在指令前缀后输入任务，例如：@bot 探索附近区域")
+            self._reply(request, "Enter a task after the prefix, for example @bot explore nearby.")
             return
-        if text.casefold() in {"stop", "cancel", "abort", "停止", "取消"}:
+        if text.casefold() in {"stop", "cancel", "abort", "停止", "取消"}:  # i18n-ok: Chinese stop commands
             self.workers.submit(self._abort, request)
             return
 
@@ -198,7 +198,7 @@ class ChatBridge:
         with self.request_lock:
             previous = self.last_request.get(identity, 0.0)
             if now - previous < 1.0:
-                self._reply(request, "指令过于频繁，请稍后再试。")
+                self._reply(request, "Too many requests. Try again shortly.")
                 return
             self.last_request[identity] = now
 
@@ -206,7 +206,7 @@ class ChatBridge:
             is_steer = identity in self.active_players
             if not is_steer:
                 self.active_players.add(identity)
-        self._reply(request, "已追加指令。" if is_steer else "收到，正在处理。")
+        self._reply(request, "Instructions added." if is_steer else "Working on it.")
         self.workers.submit(self._submit, request, is_steer)
 
     def _task(self, request: ChatRequest, text: str, context: dict[str, Any]) -> pilot_pb2.Task:
@@ -267,14 +267,14 @@ class ChatBridge:
                 last_message = message
                 final_seen = final_seen or event.event_kind == EVT_FINAL_TEXT
             if not final_seen and not is_steer:
-                self._reply(request, "任务处理结束。")
+                self._reply(request, "Task finished.")
         except grpc.RpcError as exc:
             if self.stop_event.is_set():
                 return
             detail = exc.details() if hasattr(exc, "details") else str(exc)
-            self._reply(request, f"无法处理任务：{detail or exc.code().name}")
+            self._reply(request, f"Cannot process task: {detail or exc.code().name}")
         except (OSError, RuntimeError, ValueError) as exc:
-            self._reply(request, f"任务处理失败：{exc}")
+            self._reply(request, f"Task failed: {exc}")
         finally:
             if not is_steer:
                 with self.active_lock:
@@ -285,12 +285,12 @@ class ChatBridge:
             task = self._task(request, "", {"abort_turn": True})
             for _ in self._events(task):
                 pass
-            self._reply(request, "已请求停止当前任务。")
+            self._reply(request, "Stop requested.")
         except grpc.RpcError as exc:
             if self.stop_event.is_set():
                 return
             detail = exc.details() if hasattr(exc, "details") else str(exc)
-            self._reply(request, f"停止任务失败：{detail or exc.code().name}")
+            self._reply(request, f"Could not stop task: {detail or exc.code().name}")
 
     def _reply(self, request: ChatRequest, text: str) -> None:
         try:
@@ -308,7 +308,7 @@ def progress_message(event: pilot_pb2.PilotEvent) -> tuple[str, bool]:
     if event.event_kind == EVT_TASK_STATE:
         state = event.task_state
         if state.status.strip():
-            goal = f"：{state.goal.strip()}" if state.goal.strip() else ""
+            goal = f": {state.goal.strip()}" if state.goal.strip() else ""
             return f"{state.status.strip()}{goal}", False
     if event.event_kind == EVT_NODE_STATE:
         state = event.node_state
@@ -317,14 +317,14 @@ def progress_message(event: pilot_pb2.PilotEvent) -> tuple[str, bool]:
             return "", False
         if state.state == NODE_RUNNING:
             urgent = state.operator_detail.casefold().startswith(("warning:", "error:"))
-            return f"正在执行：{description}", urgent
+            return f"Running: {description}", urgent
         if state.state in {NODE_FAILED, NODE_CANCELED, NODE_TIMEOUT}:
             labels = {
-                NODE_FAILED: "步骤失败",
-                NODE_CANCELED: "步骤已取消",
-                NODE_TIMEOUT: "步骤超时",
+                NODE_FAILED: "Step failed",
+                NODE_CANCELED: "Step canceled",
+                NODE_TIMEOUT: "Step timed out",
             }
-            return f"{labels[state.state]}：{description}", True
+            return f"{labels[state.state]}: {description}", True
     return "", False
 
 

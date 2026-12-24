@@ -110,8 +110,8 @@ public final class FiducialMarkerBlock extends HorizontalDirectionalBlock {
                 IndoorMapperTracker.recordMark(sp, odom, "bind_fiducial", extra);
                 sp.displayClientMessage(
                         Component.literal(String.format(
-                                "室内建图仪: 已绑定视觉标牌 #%d (E %.2f, N %.2f, 朝向 %s)",
-                                curId, enu[0], enu[1], facingLabel(facing))),
+                                "Indoor mapper linked marker #%d (E %.2f, N %.2f, facing %s)",
+                                curId, enu[0], enu[1], facing.getName())),
                         true);
             }
             return InteractionResult.sidedSuccess(level.isClientSide);
@@ -125,8 +125,8 @@ public final class FiducialMarkerBlock extends HorizontalDirectionalBlock {
             level.setBlock(pos, state.setValue(MARKER_ID, nextId), Block.UPDATE_ALL);
             player.displayClientMessage(
                     Component.literal(String.format(
-                            "视觉定位标牌: ID #%d (朝向 %s · 潜行右键-1 · 拿室内建图仪右键绑定)",
-                            nextId, facingLabel(facing))),
+                            "Marker #%d (facing %s). Sneak and right-click to decrease the ID, or right-click with the indoor mapper to link.",
+                            nextId, facing.getName())),
                     true);
         }
         return InteractionResult.sidedSuccess(level.isClientSide);
@@ -140,15 +140,5 @@ public final class FiducialMarkerBlock extends HorizontalDirectionalBlock {
     /** Outward wall normal yaw in ENU (0=+East, +pi/2=+North, -pi/2=-North, pi=-East). */
     public static double facingToEnuYaw(Direction facing) {
         return FiducialGeometry.facingToEnuYaw(facing);
-    }
-
-    private static String facingLabel(Direction facing) {
-        return switch (facing) {
-            case NORTH -> "北";
-            case SOUTH -> "南";
-            case EAST -> "东";
-            case WEST -> "西";
-            default -> facing.getName();
-        };
     }
 }

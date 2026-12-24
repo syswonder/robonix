@@ -35,7 +35,7 @@ public final class RtkBaseBlock extends Block {
         if (!level.isClientSide && level instanceof ServerLevel serverLevel && placer != null) {
             String id = RtkStationSavedData.get(serverLevel).addStation(pos);
             placer.sendSystemMessage(Component.literal(
-                    String.format("RTK 基站已部署 [%s] @ (%d, %d, %d)", id, pos.getX(), pos.getY(), pos.getZ())));
+                    String.format("RTK base station [%s] deployed at (%d, %d, %d)", id, pos.getX(), pos.getY(), pos.getZ())));
         }
     }
 

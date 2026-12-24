@@ -41,7 +41,7 @@ public final class IndoorMapperItem extends Item {
                 IndoorMapperTracker.recordMark(serverPlayer, pose, "anchor_entrance");
                 String src = fix.valid() ? fix.fixType() : "ODOM";
                 String msg = String.format(
-                        "室内建图仪: 已设建筑出口点 (E %.1f, N %.1f) [%s 对齐 · 里程计已归零]",
+                        "Indoor mapper set the exit at (E %.1f, N %.1f) [%s alignment, odometry reset]",
                         pose.east(), pose.north(), src);
                 serverPlayer.displayClientMessage(Component.literal(msg), true);
             } else {
@@ -50,10 +50,10 @@ public final class IndoorMapperItem extends Item {
                 String msg;
                 if (pose.anchored()) {
                     msg = String.format(
-                            "室内建图仪: 已发室内标点 (E %.1f, N %.1f | 相对出口 dE %+.1f, dN %+.1f)",
+                            "Indoor mapper sent point (E %.1f, N %.1f | offset from exit dE %+.1f, dN %+.1f)",
                             pose.east(), pose.north(), pose.odomDx(), pose.odomDy());
                 } else {
-                    msg = "室内建图仪: 请先在建筑大门 Shift+右键 设置出口点（已记录当前点位）";
+                    msg = "Point recorded. Shift-right-click at the entrance to set the exit.";
                 }
                 serverPlayer.displayClientMessage(Component.literal(msg), true);
             }

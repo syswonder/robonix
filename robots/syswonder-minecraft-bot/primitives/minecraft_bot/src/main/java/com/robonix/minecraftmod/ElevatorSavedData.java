@@ -141,8 +141,8 @@ public final class ElevatorSavedData extends SavedData {
                     String num = labelNorm.substring(0, labelNorm.length() - 1);
                     if (!num.isEmpty() && num.chars().allMatch(Character::isDigit)
                             && (norm.equals(num)
-                                    || norm.equals(num + "楼")
-                                    || norm.equals(num + "层")
+                                    || norm.equals(num + "楼") // i18n-ok: Chinese floor alias
+                                    || norm.equals(num + "层") // i18n-ok: Chinese floor alias
                                     || norm.equals("floor" + num)
                                     || norm.equals("f" + num))) {
                         return stop;

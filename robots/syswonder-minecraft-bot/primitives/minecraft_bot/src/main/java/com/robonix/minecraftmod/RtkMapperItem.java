@@ -39,14 +39,14 @@ public final class RtkMapperItem extends Item {
             RtkMapperTracker.recordMark(serverPlayer, fix, action);
             String msg;
             if (closing) {
-                msg = "RTK 测绘仪: 已发送「闭合当前建筑/地块」指令";
+                msg = "RTK surveyor sent a request to close the current building or plot.";
             } else if (fix.valid()) {
-                msg = String.format("RTK 采点 (E %.1f, N %.1f) [%s · 基站 %s %.0fm · 潜行右键闭合]",
+                msg = String.format("RTK point (E %.1f, N %.1f) [%s, base %s %.0fm, sneak and right-click to close]",
                         fix.east(), fix.north(), fix.fixType(),
-                        fix.baseId().isEmpty() ? "无" : fix.baseId(),
+                        fix.baseId().isEmpty() ? "none" : fix.baseId(),
                         Math.max(0.0, fix.baseDistanceM()));
             } else {
-                msg = String.format("RTK 测绘仪: 无定位信号 [NO_FIX · 天空 %.0f%% · 请移至露天]",
+                msg = String.format("RTK surveyor has no fix [NO_FIX, sky %.0f%%]. Move outdoors.",
                         fix.skyVisibility() * 100.0);
             }
             serverPlayer.displayClientMessage(Component.literal(msg), true);

@@ -94,10 +94,10 @@ public final class ElevatorStationBlock extends HorizontalDirectionalBlock {
                 ElevatorSavedData.FloorStop stop = rec.findFloorByAnchorY(pos.getY());
                 String floorName = stop != null ? stop.label : "?";
                 String actionHint = canBuild
-                        ? "Shift+右键可一键生成井道外壳与轿厢"
-                        : "请联系管理员 (OP 2) 或创造模式玩家执行 Shift+右键或 /robonix_elevator build 初始化井道与轿厢";
+                        ? "Shift-right-click to build the shaft and cabin"
+                        : "Ask a level 2 operator or a creative mode player to Shift-right-click to build the shaft and cabin.";
                 sp.sendSystemMessage(Component.literal(String.format(
-                        "电梯层站已注册 [%s] %s @ (%d, %d, %d) 井道方向=%s（共 %d 层；%s）",
+                        "Registered station [%s] %s at (%d, %d, %d) facing %s (%d floors, %s)",
                         rec.id, floorName, pos.getX(), pos.getY(), pos.getZ(), rec.facing.getName(), rec.floors.size(),
                         actionHint))
                         .withStyle(ChatFormatting.AQUA));
@@ -142,7 +142,7 @@ public final class ElevatorStationBlock extends HorizontalDirectionalBlock {
                 IndoorMapperTracker.recordMark(sp, odom, "bind_elevator", extra);
                 sp.displayClientMessage(
                         Component.literal(String.format(
-                                "室内建图仪: 已绑定电梯 [%s] %s（候梯口与轿厢范围已写入离线楼层图）",
+                                "Indoor mapper linked elevator [%s] %s and saved the waiting area and cabin bounds to the offline floor map.",
                                 rec.id, here.label)),
                         true);
             }
@@ -158,13 +158,13 @@ public final class ElevatorStationBlock extends HorizontalDirectionalBlock {
             if (player.isShiftKeyDown()) {
                 if (!sp.hasPermissions(2) && !sp.isCreative()) {
                     sp.sendSystemMessage(Component.literal(
-                            "仅管理员 (OP 2) 或创造模式玩家可执行一键生成井道与轿厢")
+                            "Building the shaft and cabin requires operator level 2 or creative mode.")
                             .withStyle(ChatFormatting.RED));
                     return InteractionResult.CONSUME;
                 }
                 ElevatorEngine.buildShaftAndCabin(serverLevel, data, rec);
                 sp.sendSystemMessage(Component.literal(String.format(
-                        "已自动构建电梯井道与轿厢 [%s]（%d 层，净空 %d×%d×%d，当前停靠 %s）",
+                        "Built shaft and cabin [%s] (%d floors, interior %dx%dx%d, stopped at %s)",
                         rec.id, rec.floors.size(), rec.width, rec.depth, rec.height, rec.currentFloorLabel()))
                         .withStyle(ChatFormatting.GREEN));
                 return InteractionResult.CONSUME;
@@ -177,18 +177,18 @@ public final class ElevatorStationBlock extends HorizontalDirectionalBlock {
                     boolean ok = ElevatorEngine.setDoorAtFloor(serverLevel, data, rec, here, !rec.doorOpen);
                     if (!ok) {
                         sp.sendSystemMessage(Component.literal(
-                                String.format("电梯 [%s] 门口防夹传感器检测到障碍物，已保持开门", rec.id))
+                                String.format("Elevator [%s] doors will stay open until the doorway is clear.", rec.id))
                                 .withStyle(ChatFormatting.RED));
                     }
                 } else {
                     boolean ok = ElevatorEngine.dispatchToFloor(serverLevel, data, rec, here, true);
                     if (ok) {
                         sp.sendSystemMessage(Component.literal(
-                                String.format("正在呼叫电梯 [%s] 前往 %s...", rec.id, here.label))
+                                String.format("Calling elevator [%s] to %s...", rec.id, here.label))
                                 .withStyle(ChatFormatting.YELLOW));
                     } else {
                         sp.sendSystemMessage(Component.literal(
-                                String.format("电梯 [%s] 当前停靠楼层门口被遮挡，暂时无法关门发车", rec.id))
+                                String.format("Elevator [%s] cannot depart while the doorway is blocked.", rec.id))
                                 .withStyle(ChatFormatting.RED));
                     }
                 }
@@ -199,7 +199,7 @@ public final class ElevatorStationBlock extends HorizontalDirectionalBlock {
     }
 
     public static void sendFloorPanel(ServerPlayer player, ElevatorSavedData.ElevatorRecord rec) {
-        MutableComponent msg = Component.literal("[" + rec.id + " 电梯面板] ").withStyle(ChatFormatting.GOLD);
+        MutableComponent msg = Component.literal("[" + rec.id + " elevator panel] ").withStyle(ChatFormatting.GOLD);
         for (ElevatorSavedData.FloorStop stop : rec.floors) {
             boolean isCurrent = !rec.moving && rec.currentY == stop.floorY();
             String cmd = "/robonix_elevator call " + rec.id + " " + stop.label;
@@ -210,11 +210,11 @@ public final class ElevatorStationBlock extends HorizontalDirectionalBlock {
                             .withClickEvent(new ClickEvent(ClickEvent.Action.RUN_COMMAND, cmd))
                             .withHoverEvent(new HoverEvent(
                                     HoverEvent.Action.SHOW_TEXT,
-                                    Component.literal("点击乘梯前往 " + stop.label))));
+                                    Component.literal("Ride to " + stop.label))));
             msg.append(btn);
         }
         String doorCmd = "/robonix_elevator door " + rec.id + " " + (rec.doorOpen ? "close" : "open");
-        msg.append(Component.literal(rec.doorOpen ? " [关门]" : " [开门]")
+        msg.append(Component.literal(rec.doorOpen ? " [Close doors]" : " [Open doors]")
                 .withStyle(Style.EMPTY
                         .withColor(ChatFormatting.YELLOW)
                         .withClickEvent(new ClickEvent(ClickEvent.Action.RUN_COMMAND, doorCmd))));
