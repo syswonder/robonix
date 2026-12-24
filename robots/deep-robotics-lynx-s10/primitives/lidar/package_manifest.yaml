@@ -4,9 +4,9 @@ package:
   name: robonix.primitive.deep_robotics.lynx_s10.lidar
   version: 0.1.0
   vendor: robonix
-  description: Lynx S10 3D lidar primitive — exposes the S10 native PointCloud2 stream.
+  description: Lynx S10 3D lidar primitive — exposes the S10 PointCloud2 stream and, when configured, the merged 2D scan.
   license: Apache-2.0
-  tags: [primitive, lidar, pointcloud, deep_robotics, lynx_s10, ros2]
+  tags: [primitive, lidar, pointcloud, laser_scan, deep_robotics, lynx_s10, ros2]
   maintainers:
     - ZLC(mujue) <mujue155@gmail.com>
 
