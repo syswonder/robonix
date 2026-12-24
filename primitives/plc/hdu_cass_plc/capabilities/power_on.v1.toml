@@ -1,0 +1,10 @@
+# Power on and enable the axis group. The brake releases at the moment of enable.
+[contract]
+id      = "robonix/primitive/hdu_cass_plc/power_on"
+version = "1"
+kind    = "primitive"
+idl     = "hdu_cass_plc/srv/PowerOn.srv"
+description = "Power on and enable the axis group. The brake releases on enable."
+
+[mode]
+type = "rpc"

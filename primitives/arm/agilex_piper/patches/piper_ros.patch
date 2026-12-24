@@ -1,0 +1,758 @@
+diff --git a/src/piper/launch/graspnet_to_poscmd.launch.py b/src/piper/launch/graspnet_to_poscmd.launch.py
+new file mode 100644
+--- /dev/null
++++ b/src/piper/launch/graspnet_to_poscmd.launch.py
+@@ -0,0 +1,23 @@
++#!/usr/bin/env python3
++# -*-coding:utf8-*-
++# Launch file for the GraspNet to PosCmd converter node
++
++from launch import LaunchDescription
++from launch_ros.actions import Node
++
++
++def generate_launch_description():
++    """Generate launch description for graspnet_to_poscmd node"""
++    
++    graspnet_to_poscmd_node = Node(
++        package='piper',
++        executable='graspnet_to_poscmd',
++        name='graspnet_to_poscmd_node',
++        output='screen',
++        parameters=[],
++    )
++    
++    return LaunchDescription([
++        graspnet_to_poscmd_node,
++    ])
++
+diff --git a/src/piper/launch/start_single_piper.launch.py b/src/piper/launch/start_single_piper.launch.py
+--- a/src/piper/launch/start_single_piper.launch.py
++++ b/src/piper/launch/start_single_piper.launch.py
+@@ -1,17 +1,11 @@
+ from launch import LaunchDescription
+ from launch_ros.actions import Node
++from launch_ros.parameter_descriptions import ParameterValue
+ from launch.actions import DeclareLaunchArgument
+ from launch.substitutions import LaunchConfiguration
+-import os
+ 
+-os.environ["RCUTILS_COLORIZED_OUTPUT"] = "1"   # 强制彩色日志
+ 
+ def generate_launch_description():
+-    log_level_arg = DeclareLaunchArgument(
+-        'log_level',
+-        default_value='info',
+-        description='Logging level (debug, info, warn, error, fatal).'
+-    )
+     # Declare the launch arguments
+     can_port_arg = DeclareLaunchArgument(
+         'can_port',
+@@ -42,28 +36,27 @@
+         description='gripper'
+     )
+ 
++    model_joint_states_topic_arg = DeclareLaunchArgument("model_joint_states_topic", default_value="")
++
+     # Define the node
+     piper_node = Node(
+         package='piper',
+         executable='piper_single_ctrl',
+         name='piper_ctrl_single_node',
+         output='screen',
+-        ros_arguments=['--log-level', LaunchConfiguration('log_level')],
+         parameters=[{
+             'can_port': LaunchConfiguration('can_port'),
++            'model_joint_states_topic': ParameterValue(LaunchConfiguration('model_joint_states_topic'), value_type=str),
+             'auto_enable': LaunchConfiguration('auto_enable'),
+             'gripper_val_mutiple': LaunchConfiguration('gripper_val_mutiple'),
+             'gripper_exist': LaunchConfiguration('gripper_exist'),
+         }],
+-        remappings=[
+-            ('joint_ctrl_single', '/joint_states'),
+-            # ('joint_states_feedback', '/joint_states'),
+-        ]
++        namespace='/arm'
+     )
+ 
+     # Return the LaunchDescription
+     return LaunchDescription([
+-        log_level_arg,
++        model_joint_states_topic_arg,
+         can_port_arg,
+         auto_enable_arg,
+         gripper_exist_arg,
+diff --git a/src/piper/launch/start_single_piper_rviz.launch.py b/src/piper/launch/start_single_piper_rviz.launch.py
+--- a/src/piper/launch/start_single_piper_rviz.launch.py
++++ b/src/piper/launch/start_single_piper_rviz.launch.py
+@@ -12,7 +12,6 @@
+ 
+ 
+ def generate_launch_description():
+-    log_level = 'warn'
+     # Get the path to the piper_description package
+     piper_description_path = os.path.join(
+         get_package_share_directory('piper_description'),
+@@ -69,7 +68,6 @@
+             {'gripper_val_mutiple': LaunchConfiguration('gripper_val_mutiple')},
+             {'gripper_exist': LaunchConfiguration('gripper_exist')}
+         ],
+-        ros_arguments=['--log-level', log_level],
+         remappings=[
+             ('joint_ctrl_single', '/joint_states')
+         ]
+diff --git a/src/piper/package.xml b/src/piper/package.xml
+--- a/src/piper/package.xml
++++ b/src/piper/package.xml
+@@ -8,6 +8,11 @@
+   <license>Apache-2.0</license>
+ 
+   <depend>rclpy</depend>
++  <depend>graspnet_msgs</depend>
++  <depend>piper_msgs</depend>
++  <depend>tf2_ros</depend>
++  <depend>tf2_geometry_msgs</depend>
++  <depend>geometry_msgs</depend>
+ 
+   <test_depend>ament_copyright</test_depend>
+   <test_depend>ament_flake8</test_depend>
+diff --git a/src/piper/piper/graspnet_to_poscmd_node.py b/src/piper/piper/graspnet_to_poscmd_node.py
+new file mode 100644
+--- /dev/null
++++ b/src/piper/piper/graspnet_to_poscmd_node.py
+@@ -0,0 +1,190 @@
++#!/usr/bin/env python3
++# -*-coding:utf8-*-
++# LEGACY. This node subscribes to /graspnet/grasps and publishes vendor-
++# specific piper_msgs/PosCmd on /pos_cmd. The current piper_ctl driver
++# no longer subscribes to /pos_cmd — it subscribes to /pos_command
++# (geometry_msgs/Pose) and /joint_command (sensor_msgs/JointState).
++# Running this node in the current pipeline has no effect on the arm.
++# Kept only for historical reference; do not add to any launch.
++
++import rclpy
++from rclpy.node import Node
++from rclpy.duration import Duration
++import rclpy.time
++from graspnet_msgs.msg import GraspPose
++from piper_msgs.msg import PosCmd
++from tf2_ros import Buffer, TransformListener
++from tf2_ros import TransformException, LookupException, ConnectivityException, ExtrapolationException
++import tf2_geometry_msgs
++import math
++
++
++class GraspnetToPoscmdNode(Node):
++    """ROS2 node that converts GraspNet grasp poses to robot position commands"""
++
++    def __init__(self) -> None:
++        super().__init__('graspnet_to_poscmd_node')
++        
++        # Declare parameters for time tolerance
++        self.declare_parameter('time_tolerance', 0.1)  # 100ms tolerance
++        self.declare_parameter('use_latest_transform', True)  # Use latest available transform
++        
++        self.time_tolerance = self.get_parameter('time_tolerance').get_parameter_value().double_value
++        self.use_latest_transform = self.get_parameter('use_latest_transform').get_parameter_value().bool_value
++        self.finished_grasp = False
++        # Initialize TF2 buffer and listener for coordinate transformation
++        # Set cache time to 10 seconds to have more transform history
++        self.tf_buffer = Buffer(cache_time=Duration(seconds=10.0))
++        self.tf_listener = TransformListener(self.tf_buffer, self)
++        
++        # Publisher for position commands
++        self.pos_cmd_pub = self.create_publisher(PosCmd, 'pos_cmd', 1)
++        
++        # Subscriber for grasp poses
++        self.grasp_sub = self.create_subscription(
++            GraspPose,
++            '/graspnet/grasps',
++            self.grasp_callback,
++            1
++        )
++        
++        self.get_logger().info('GraspNet to PosCmd node initialized')
++        self.get_logger().info(f'Time tolerance: {self.time_tolerance} seconds')
++        self.get_logger().info(f'Use latest transform: {self.use_latest_transform}')
++        self.get_logger().info('Subscribing to: /graspnet/grasps')
++        self.get_logger().info('Publishing to: /pos_cmd')
++
++    def grasp_callback(self, msg: GraspPose):
++        """Callback function for grasp pose messages
++        
++        Args:
++            msg: GraspPose message containing target_pose and gripper_width
++        """
++        try:
++            # Transform the pose to base_link frame
++            if self.use_latest_transform:
++                # Use the latest available transform (time=0) to avoid extrapolation errors
++                # This is more robust when there are small time synchronization issues
++                pose_stamped = msg.target_pose
++                pose_stamped.header.stamp = rclpy.time.Time().to_msg()  # Use latest transform
++                pose_in_base_link = self.tf_buffer.transform(
++                    pose_stamped,
++                    'base_link',
++                    timeout=Duration(seconds=1.0)
++                )
++            else:
++                # Use the original timestamp with tolerance
++                try:
++                    pose_in_base_link = self.tf_buffer.transform(
++                        msg.target_pose,
++                        'base_link',
++                        timeout=Duration(seconds=1.0)
++                    )
++                except ExtrapolationException:
++                    # If extrapolation fails, try with latest transform
++                    self.get_logger().warn('Extrapolation error, using latest transform')
++                    pose_stamped = msg.target_pose
++                    pose_stamped.header.stamp = rclpy.time.Time().to_msg()
++                    pose_in_base_link = self.tf_buffer.transform(
++                        pose_stamped,
++                        'base_link',
++                        timeout=Duration(seconds=1.0)
++                    )
++            
++            # Extract position (in meters)
++            x = pose_in_base_link.pose.position.x
++            y = pose_in_base_link.pose.position.y
++            z = pose_in_base_link.pose.position.z
++            
++            # if z < 0.1:
++            #     z += 0.1
++            self.get_logger().info('not fix z height')
++            # Extract orientation quaternion
++            qx = pose_in_base_link.pose.orientation.x
++            qy = pose_in_base_link.pose.orientation.y
++            qz = pose_in_base_link.pose.orientation.z
++            qw = pose_in_base_link.pose.orientation.w
++            
++            # Convert quaternion to Euler angles (roll, pitch, yaw) in radians
++            # Using the same conversion as in moveit_control_node.cpp
++            roll, pitch, yaw = self.quaternion_to_euler(qx, qy, qz, qw)
++            
++            # Create PosCmd message
++            pos_cmd = PosCmd() 
++            pos_cmd.x = x
++            pos_cmd.y = y
++            pos_cmd.z = z
++            pos_cmd.roll = roll
++            pos_cmd.pitch = pitch
++            pos_cmd.yaw = yaw
++            
++            # Convert gripper width (0-0.07m) to gripper angle
++            # Based on piper_ctrl_single_node.py, gripper value is in radians or similar units
++            # The gripper_width from GraspNet is the full width, so we use it directly
++            pos_cmd.gripper = msg.gripper_width
++            
++            # Set default modes
++            pos_cmd.mode1 = 0
++            pos_cmd.mode2 = 0
++            
++            # Publish the command
++            self.pos_cmd_pub.publish(pos_cmd)
++            
++            # Log the transformation
++            self.get_logger().info('Received grasp pose and transformed to base_link:')
++            self.get_logger().info(f'  Position: [{x:.4f}, {y:.4f}, {z:.4f}] m')
++            self.get_logger().info(f'  Orientation (RPY): [{math.degrees(roll):.2f}, '
++                                 f'{math.degrees(pitch):.2f}, {math.degrees(yaw):.2f}] deg')
++            self.get_logger().info(f'  Gripper width: {msg.gripper_width:.4f} m')
++            self.get_logger().info('Published to /pos_cmd')
++            
++        except TransformException as ex:
++            self.get_logger().error(f'Could not transform pose to base_link: {ex}')
++        except Exception as e:
++            self.get_logger().error(f'Error in grasp callback: {e}')
++
++    def quaternion_to_euler(self, x, y, z, w):
++        """Convert quaternion to Euler angles (roll, pitch, yaw)
++        
++        Args:
++            x, y, z, w: Quaternion components
++            
++        Returns:
++            tuple: (roll, pitch, yaw) in radians
++        """
++        # Roll (x-axis rotation)
++        sinr_cosp = 2 * (w * x + y * z)
++        cosr_cosp = 1 - 2 * (x * x + y * y)
++        roll = math.atan2(sinr_cosp, cosr_cosp)
++        
++        # Pitch (y-axis rotation)
++        sinp = 2 * (w * y - z * x)
++        if abs(sinp) >= 1:
++            pitch = math.copysign(math.pi / 2, sinp)  # Use 90 degrees if out of range
++        else:
++            pitch = math.asin(sinp)
++        
++        # Yaw (z-axis rotation)
++        siny_cosp = 2 * (w * z + x * y)
++        cosy_cosp = 1 - 2 * (y * y + z * z)
++        yaw = math.atan2(siny_cosp, cosy_cosp)
++        
++        return roll, pitch, yaw
++
++
++def main(args=None):
++    rclpy.init(args=args)
++    node = GraspnetToPoscmdNode()
++    
++    try:
++        rclpy.spin(node)
++    except KeyboardInterrupt:
++        pass
++    finally:
++        node.destroy_node()
++        rclpy.shutdown()
++
++
++if __name__ == '__main__':
++    main()
++
+diff --git a/src/piper/piper/piper_ctrl_single_node.py b/src/piper/piper/piper_ctrl_single_node.py
+--- a/src/piper/piper/piper_ctrl_single_node.py
++++ b/src/piper/piper/piper_ctrl_single_node.py
+@@ -10,20 +10,30 @@
+ import argparse
+ import math
+ from piper_sdk import *
+-from piper_sdk import C_PiperInterface
+-from piper_msgs.msg import PiperStatusMsg, PosCmd
++from piper_sdk import C_PiperInterface_V2
++from piper_msgs.msg import PiperStatusMsg
+ from piper_msgs.srv import Enable
+-from geometry_msgs.msg import Pose, PoseStamped
++from geometry_msgs.msg import Pose
+ from scipy.spatial.transform import Rotation as R  # For Euler angle to quaternion conversion
+ from numpy import clip
+-from builtin_interfaces.msg import Time
++
+ 
+ class PiperRosNode(Node):
+     """ROS2 node for the robotic arm"""
++
++    JOINT_CTRL_LIMITS = {
++        'joint1': (-150 * 1000, 150 * 1000),
++        'joint2': (0, 180 * 1000),
++        'joint3': (-170 * 1000, 0),
++        'joint4': (-100 * 1000, 100 * 1000),
++        'joint5': (-70 * 1000, 70 * 1000),
++        'joint6': (-120 * 1000, 120 * 1000),
++    }
+ 
+     def __init__(self) -> None:
+         super().__init__('piper_ctrl_single_node')
+         # ROS parameters
++        self.declare_parameter('model_joint_states_topic', '')
+         self.declare_parameter('can_port', 'can0')
+         self.declare_parameter('auto_enable', False)
+         self.declare_parameter('gripper_exist', True)
+@@ -41,11 +51,11 @@
+         self.get_logger().info(f"gripper_val_mutiple is {self.gripper_val_mutiple}")
+         # Publishers
+         self.joint_pub = self.create_publisher(JointState, 'joint_states_single', 1)
+-        self.joint_feedback_pub = self.create_publisher(JointState, 'joint_states_feedback', 1)
++        model_topic = self.get_parameter('model_joint_states_topic').value
++        self.model_joint_pub = self.create_publisher(JointState, model_topic, 1) if model_topic else None
+         self.joint_ctrl_pub = self.create_publisher(JointState, 'joint_ctrl', 1)
+         self.arm_status_pub = self.create_publisher(PiperStatusMsg, 'arm_status', 1)
+         self.end_pose_pub = self.create_publisher(Pose, 'end_pose', 1)
+-        self.end_pose_stamped_pub = self.create_publisher(PoseStamped, 'end_pose_stamped', 1)
+         # Service
+         self.motor_srv = self.create_service(Enable, 'enable_srv', self.handle_enable_service)
+         # Joint
+@@ -54,12 +64,6 @@
+         self.joint_states.position = [0.0] * 7
+         self.joint_states.velocity = [0.0] * 7
+         self.joint_states.effort = [0.0] * 7
+-
+-        self.joint_states_feedback = JointState()
+-        self.joint_states_feedback.name = ['joint1', 'joint2', 'joint3', 'joint4', 'joint5', 'joint6', 'gripper']
+-        self.joint_states_feedback.position = [0.0] * 7
+-        self.joint_states_feedback.velocity = [0.0] * 7
+-        self.joint_states_feedback.effort = [0.0] * 7
+         # Joint ctrl
+         self.joint_ctrl = JointState()
+         self.joint_ctrl.name = ['joint1', 'joint2', 'joint3', 'joint4', 'joint5', 'joint6', 'gripper']
+@@ -68,13 +72,19 @@
+         self.joint_ctrl.effort = [0.0] * 7
+         # Enable flag
+         self.__enable_flag = False
++        self._last_joint_clip_log_time = 0.0
+         # Create piper class and open CAN interface
+-        self.piper = C_PiperInterface(can_name=self.can_port)
++        self.piper = C_PiperInterface_V2(can_name=self.can_port)
+         self.piper.ConnectPort()
+ 
+         # Start subscription thread
+-        self.create_subscription(PosCmd, 'pos_cmd', self.pos_callback, 1)
+-        self.create_subscription(JointState, 'joint_ctrl_single', self.joint_callback, 1)
++        # `pos_command` (geometry_msgs/Pose) — Cartesian end-effector target.
++        # Gripper is NOT part of this contract; command the gripper as a
++        # named joint on `joint_command` instead.
++        self.create_subscription(Pose, 'pos_command', self.pos_callback, 1)
++        # `joint_command` (sensor_msgs/JointState) — named joint target,
++        # optionally including a `gripper` entry.
++        self.create_subscription(JointState, 'joint_command', self.joint_callback, 1)
+         self.create_subscription(Bool, 'enable_flag', self.enable_callback, 1)
+ 
+         self.publisher_thread = threading.Thread(target=self.publish_thread)
+@@ -82,11 +92,31 @@
+ 
+     def GetEnableFlag(self):
+         return self.__enable_flag
++
++    def _clip_joint_positions_for_sdk(self, joint_positions):
++        clipped_positions = {}
++        clipped_items = []
++        for joint_name, (lower, upper) in self.JOINT_CTRL_LIMITS.items():
++            value = int(joint_positions.get(joint_name, 0))
++            clipped = max(lower, min(value, upper))
++            clipped_positions[joint_name] = clipped
++            if clipped != value:
++                clipped_items.append(f"{joint_name}:{value}->{clipped}")
++
++        if clipped_items:
++            now = time.time()
++            if now - self._last_joint_clip_log_time > 1.0:
++                self.get_logger().warning(
++                    "Clipped joint command to Piper SDK limits: "
++                    + ", ".join(clipped_items)
++                )
++                self._last_joint_clip_log_time = now
++        return clipped_positions
+ 
+     def publish_thread(self):
+         """Publish messages from the robotic arm
+         """
+-        rate = self.create_rate(200)  # 200 Hz
++        rate = self.create_rate(10)  # 10 Hz
+         enable_flag = False
+         # Set timeout (seconds)
+         timeout = 5
+@@ -120,17 +150,12 @@
+                     pass
+             if(elapsed_time_flag):
+                 self.get_logger().info("Automatic enable timeout, exiting program")
+-                rclpy.shutdown()
+-            
+-            if self.piper.isOk():
+-                self.PublishArmState()
+-                self.PublishArmJointAndGripper()
+-                self.PublishArmCtrlAndGripper()
+-                self.PublishArmEndPose()
+-            else:
+-                self.get_logger().error(f"{self.can_port} is loss")
+-                self.get_logger().error(f"exit...")
+-                rclpy.shutdown() 
++                exit(0)
++
++            self.PublishArmState()
++            self.PublishArmJointAndGripper()
++            self.PublishArmCtrlAndGripper()
++            self.PublishArmEndPose()
+ 
+             rate.sleep()
+ 
+@@ -157,17 +182,9 @@
+         arm_status.communication_status_joint_6 = self.piper.GetArmStatus().arm_status.err_status.communication_status_joint_6
+         self.arm_status_pub.publish(arm_status)
+ 
+-    def float_to_ros_time(self, t: float) -> Time:
+-        ros_time = Time()
+-        ros_time.sec = int(t)
+-        ros_time.nanosec = int((t - ros_time.sec) * 1e9)
+-        return ros_time
+-
+     def PublishArmJointAndGripper(self):
+         # Assign timestamp
+-        # self.joint_states.header.stamp = self.get_clock().now().to_msg()
+-        new_time = max(self.piper.GetArmJointMsgs().time_stamp, self.piper.GetArmHighSpdInfoMsgs().time_stamp)
+-        self.joint_states.header.stamp = self.float_to_ros_time(new_time)
++        self.joint_states.header.stamp = self.get_clock().now().to_msg()
+         # Here, you can set the joint positions to any value you want
+         # The raw data obtained is in degrees multiplied by 1000. To convert to radians, divide by 1000, multiply by π/180, and limit to 5 decimal places
+         joint_0: float = (self.piper.GetArmJointMsgs().joint_state.joint_1 / 1000) * 0.017444
+@@ -193,22 +210,19 @@
+         self.joint_states.position = [joint_0,joint_1, joint_2, joint_3, joint_4, joint_5,joint_6]
+         self.joint_states.velocity = [vel_0, vel_1, vel_2, vel_3, vel_4, vel_5]
+         self.joint_states.effort = [effort_0, effort_1, effort_2, effort_3, effort_4, effort_5, effort_6]
+-        
+-        self.joint_states_feedback.position = [joint_0,joint_1, joint_2, joint_3, joint_4, joint_5,joint_6]
+-        self.joint_states_feedback.velocity = [vel_0, vel_1, vel_2, vel_3, vel_4, vel_5]
+-        self.joint_states_feedback.effort = [effort_0, effort_1, effort_2, effort_3, effort_4, effort_5, effort_6]
+-        self.joint_states_feedback.header.stamp = self.joint_states.header.stamp
+         # 发布所有消息
+-        if any(abs(pos) > 3.5 for pos in self.joint_states_feedback.position):
+-            self.get_logger().warn("Joint state abnormal: value exceeds ±3.5 rad")
+-        else:
+-            self.joint_feedback_pub.publish(self.joint_states_feedback)
+-            self.joint_pub.publish(self.joint_states)
++        self.joint_pub.publish(self.joint_states)
++        if self.model_joint_pub is not None:
++            model_state = JointState()
++            model_state.header = self.joint_states.header
++            model_state.name = self.joint_states.name[:6]
++            model_state.position = self.joint_states.position[:6]
++            model_state.velocity = self.joint_states.velocity[:6]
++            model_state.effort = self.joint_states.effort[:6]
++            self.model_joint_pub.publish(model_state)
+ 
+     def PublishArmCtrlAndGripper(self):
+-        # self.joint_ctrl.header.stamp = self.get_clock().now().to_msg()
+-        new_time = max(self.piper.GetArmJointCtrl().time_stamp, self.piper.GetArmGripperCtrl().time_stamp)
+-        self.joint_ctrl.header.stamp = self.float_to_ros_time(new_time)
++        self.joint_ctrl.header.stamp = self.get_clock().now().to_msg()
+         joint_0: float = (self.piper.GetArmJointCtrl().joint_ctrl.joint_1/1000) * 0.017444
+         joint_1: float = (self.piper.GetArmJointCtrl().joint_ctrl.joint_2/1000) * 0.017444
+         joint_2: float = (self.piper.GetArmJointCtrl().joint_ctrl.joint_3/1000) * 0.017444
+@@ -217,70 +231,61 @@
+         joint_5: float = (self.piper.GetArmJointCtrl().joint_ctrl.joint_6/1000) * 0.017444
+         joint_6: float = self.piper.GetArmGripperCtrl().gripper_ctrl.grippers_angle/1000000
+         self.joint_ctrl.position = [joint_0, joint_1, joint_2, joint_3, joint_4, joint_5, joint_6]  # Example values
+-        if any(abs(pos) > 3.5 for pos in self.joint_ctrl.position):
+-            self.get_logger().warn("Joint state abnormal: value exceeds ±3.5 rad")
+-        else:
+-            self.joint_ctrl_pub.publish(self.joint_ctrl)
+-    
++        self.joint_ctrl_pub.publish(self.joint_ctrl)
++
+     def PublishArmEndPose(self):
+-        new_time = self.piper.GetArmEndPoseMsgs().time_stamp
+         # End effector pose
+         endpos = Pose()
+-        endpos.position.x = self.piper.GetArmEndPoseMsgs().end_pose.X_axis / 1000000
+-        endpos.position.y = self.piper.GetArmEndPoseMsgs().end_pose.Y_axis / 1000000
+-        endpos.position.z = self.piper.GetArmEndPoseMsgs().end_pose.Z_axis / 1000000
+-        roll = self.piper.GetArmEndPoseMsgs().end_pose.RX_axis / 1000
+-        pitch = self.piper.GetArmEndPoseMsgs().end_pose.RY_axis / 1000
+-        yaw = self.piper.GetArmEndPoseMsgs().end_pose.RZ_axis / 1000
+-        roll = math.radians(roll)
+-        pitch = math.radians(pitch)
+-        yaw = math.radians(yaw)
+-        quaternion = R.from_euler('xyz', [roll, pitch, yaw]).as_quat()
++        end_pose = self.piper.GetArmEndPoseMsgs().end_pose
++        endpos.position.x = end_pose.X_axis / 1000000
++        endpos.position.y = end_pose.Y_axis / 1000000
++        endpos.position.z = end_pose.Z_axis / 1000000
++        roll = end_pose.RX_axis / 1000
++        pitch = end_pose.RY_axis / 1000
++        yaw = end_pose.RZ_axis / 1000
++        quaternion = R.from_euler('xyz', [roll, pitch, yaw], degrees=True).as_quat()
+         endpos.orientation.x = quaternion[0]
+         endpos.orientation.y = quaternion[1]
+         endpos.orientation.z = quaternion[2]
+         endpos.orientation.w = quaternion[3]
+         self.end_pose_pub.publish(endpos)
+-        #  时间戳的endpose
+-        end_pos_stamp = PoseStamped()
+-        end_pos_stamp.pose = endpos
+-        end_pos_stamp.header.stamp = self.float_to_ros_time(new_time)
+-        # end_pos_stamp.header.stamp = self.get_clock().now().to_msg()
+-        self.end_pose_stamped_pub.publish(end_pos_stamp)
+-
+-    def pos_callback(self, pos_data):
+-        """Callback function for subscribing to the end effector pose
+-
+-        Args:
+-            pos_data (): The position data
++
++    def pos_callback(self, pose_msg):
++        """Callback for `pos_command` (geometry_msgs/Pose) — Cartesian target
++        for the end effector, expressed in arm/base_link. Orientation is a
++        quaternion; we convert to XYZ Euler angles here because the Piper
++        SDK's EndPoseCtrl takes rpy in 0.001 deg.
++
++        Gripper is intentionally NOT part of this contract — command the
++        gripper as a named joint on `joint_command`.
+         """
+         factor = 180 / 3.1415926
+-        self.get_logger().info(f"Received PosCmd:")
+-        self.get_logger().info(f"x: {pos_data.x}")
+-        self.get_logger().info(f"y: {pos_data.y}")
+-        self.get_logger().info(f"z: {pos_data.z}")
+-        self.get_logger().info(f"roll: {pos_data.roll}")
+-        self.get_logger().info(f"pitch: {pos_data.pitch}")
+-        self.get_logger().info(f"yaw: {pos_data.yaw}")
+-        self.get_logger().info(f"gripper: {pos_data.gripper}")
+-        self.get_logger().info(f"mode1: {pos_data.mode1}")
+-        self.get_logger().info(f"mode2: {pos_data.mode2}")
+-        x = round(pos_data.x*1000) * 1000
+-        y = round(pos_data.y*1000) * 1000
+-        z = round(pos_data.z*1000) * 1000
+-        rx = round(pos_data.roll*1000*factor)
+-        ry = round(pos_data.pitch*1000*factor)
+-        rz = round(pos_data.yaw*1000*factor)
+-        if(self.GetEnableFlag()):
++        px = pose_msg.position.x
++        py = pose_msg.position.y
++        pz = pose_msg.position.z
++        qx = pose_msg.orientation.x
++        qy = pose_msg.orientation.y
++        qz = pose_msg.orientation.z
++        qw = pose_msg.orientation.w
++        # Guard against an uninitialised quaternion (all zeros) which would
++        # blow up scipy's Rotation.from_quat — fall back to identity.
++        if qx == 0.0 and qy == 0.0 and qz == 0.0 and qw == 0.0:
++            roll = pitch = yaw = 0.0
++        else:
++            roll, pitch, yaw = R.from_quat([qx, qy, qz, qw]).as_euler('xyz', degrees=False)
++        self.get_logger().info(
++            f"Received pos_command: x={px:.4f} y={py:.4f} z={pz:.4f} "
++            f"rpy=({roll:.4f}, {pitch:.4f}, {yaw:.4f})"
++        )
++        x = round(px * 1000) * 1000
++        y = round(py * 1000) * 1000
++        z = round(pz * 1000) * 1000
++        rx = round(roll * 1000 * factor)
++        ry = round(pitch * 1000 * factor)
++        rz = round(yaw * 1000 * factor)
++        if self.GetEnableFlag():
+             self.piper.MotionCtrl_2(0x01, 0x00, 50)
+             self.piper.EndPoseCtrl(x, y, z, rx, ry, rz)
+-            gripper = round(pos_data.gripper * 1000 * 1000)
+-            if pos_data.gripper > 80000:
+-                gripper = 80000
+-            if pos_data.gripper < 0:
+-                gripper = 0
+-            if self.gripper_exist:
+-                self.piper.GripperCtrl(abs(gripper), 1000, 0x01, 0)
+ 
+     def joint_callback(self, joint_data):
+         """Callback function for joint angles
+@@ -297,7 +302,7 @@
+ 
+         # 遍历joint_data.name来映射位置
+         for idx, joint_name in enumerate(joint_data.name):
+-            self.get_logger().info(f"{joint_name}: {joint_data.position[idx]}")
++            # self.get_logger().info(f"{joint_name}: {joint_data.position[idx]}")
+             joint_positions[joint_name] = round(joint_data.position[idx] * factor)
+         
+         # 获取第7个关节的位置
+@@ -316,14 +321,14 @@
+                 lens = len(joint_data.velocity)
+                 if lens == 7:
+                     vel_all = clip(round(joint_data.velocity[6]), 1, 100)
+-                    self.get_logger().info(f"vel_all: {vel_all}")
+                     self.piper.MotionCtrl_2(0x01, 0x01, vel_all)
+                 else:
+-                    self.piper.MotionCtrl_2(0x01, 0x01, 100)
++                    self.piper.MotionCtrl_2(0x01, 0x01, 30)
+             else:
+-                self.piper.MotionCtrl_2(0x01, 0x01, 100)
++                self.piper.MotionCtrl_2(0x01, 0x01, 30)
+ 
+             # 使用关节名称来动态控制关节
++            joint_positions = self._clip_joint_positions_for_sdk(joint_positions)
+             self.piper.JointCtrl(
+                 joint_positions.get('joint1', 0),
+                 joint_positions.get('joint2', 0),
+diff --git a/src/piper/setup.py b/src/piper/setup.py
+--- a/src/piper/setup.py
++++ b/src/piper/setup.py
+@@ -28,7 +28,9 @@
+     entry_points={
+         'console_scripts': [
+             'piper_single_ctrl = piper.piper_ctrl_single_node:main',
+-            'piper_read_slave_joint = piper.piper_read_slave_joint:main',
++            'piper_ms_ctrl = piper.piper_start_ms_node:main',
++            'piper_read_master = piper.piper_read_master_node:main',
++            'graspnet_to_poscmd = piper.graspnet_to_poscmd_node:main',
+         ],
+     },
+ )
+diff --git a/can_activate.sh b/can_activate.sh
+--- a/can_activate.sh
++++ b/can_activate.sh
+@@ -27,6 +27,16 @@
+ 
+ echo "Both ethtool and can-utils are installed."
+ 
++SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
++FIND_SCRIPT="$SCRIPT_DIR/find_all_can_port.sh"
++
++print_can_hint() {
++    echo "Hint: inspect the current CAN/USB mapping with:"
++    echo "  bash \"$FIND_SCRIPT\""
++    echo "Then set can_usb_address in robonix_manifest.yaml, or run:"
++    echo "  bash \"$0\" \"$DEFAULT_CAN_NAME\" \"$DEFAULT_BITRATE\" <usb_addr>"
++}
++
+ # Retrieve the number of CAN modules in the current system.
+ CURRENT_CAN_COUNT=$(ip link show type can | grep -c "link/can")
+ 
+@@ -47,7 +57,8 @@
+         done
+         echo -e " Error: The number of CAN modules detected by the system ($CURRENT_CAN_COUNT) does not match the expected number (1). "
+         echo -e " Please add the USB hardware address parameter, such as: "
+-        echo -e " bash can_activate.sh can0 1000000 1-2:1.0"
++        echo -e " bash can_activate.sh $DEFAULT_CAN_NAME $DEFAULT_BITRATE 1-2:1.0"
++        print_can_hint
+         echo "-------------------ERROR-----------------------"
+         exit 1
+     fi
+@@ -75,6 +86,7 @@
+     
+     if [ -z "$INTERFACE_NAME" ]; then
+         echo "Error: Unable to find CAN interface corresponding to USB hardware address $USB_ADDRESS."
++        print_can_hint
+         exit 1
+     else
+         echo "Found the interface corresponding to USB hardware address $USB_ADDRESS: $INTERFACE_NAME."
+@@ -86,6 +98,7 @@
+     # Check if the interface name has been retrieved.
+     if [ -z "$INTERFACE_NAME" ]; then
+         echo "Error: Unable to detect CAN interface."
++        print_can_hint
+         exit 1
+     fi
+     BUS_INFO=$(sudo ethtool -i "$INTERFACE_NAME" | grep "bus-info" | awk '{print $2}')
+diff --git a/find_all_can_port.sh b/find_all_can_port.sh
+--- a/find_all_can_port.sh
++++ b/find_all_can_port.sh
+@@ -1,4 +1,7 @@
+-# Check if ethtool is installed
++#!/usr/bin/env bash
++# SPDX-License-Identifier: Apache-2.0
++set -euo pipefail
++
+ if ! dpkg -l | grep -q "ethtool"; then
+     echo "Error: ethtool not detected in the system."
+     echo "Please install ethtool using the following command:"
+@@ -6,7 +9,6 @@
+     exit 1
+ fi
+ 
+-# Check if can-utils is installed
+ if ! dpkg -l | grep -q "can-utils"; then
+     echo "Error: can-utils not detected in the system."
+     echo "Please install can-utils using the following command:"
+@@ -16,15 +18,17 @@
+ 
+ echo "Both ethtool and can-utils are installed."
+ 
+-# Iterate through all CAN interfaces
++found=0
+ for iface in $(ip -br link show type can | awk '{print $1}'); do
+-    # Use ethtool to get bus-info
+-    BUS_INFO=$(sudo ethtool -i "$iface" | grep "bus-info" | awk '{print $2}')
+-    
+-    if [ -z "$BUS_INFO" ];then
++    bus_info=$(sudo ethtool -i "$iface" | awk '/bus-info/ {print $2}')
++    if [[ -z "$bus_info" ]]; then
+         echo "Error: Unable to get bus-info for interface $iface."
+         continue
+     fi
+-    
+-    echo "Interface $iface is connected to USB port $BUS_INFO"
+-done
+\ No newline at end of file
++    found=1
++    echo "Interface $iface is connected to USB port $bus_info"
++done
++
++if [[ "$found" -eq 0 ]]; then
++    echo "No CAN interface found. Check USB-CAN power/cable and gs_usb driver."
++fi

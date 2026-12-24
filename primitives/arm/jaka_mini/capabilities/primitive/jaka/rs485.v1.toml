@@ -6,7 +6,7 @@ id = "robonix/primitive/jaka/rs485"
 version = "1"
 kind = "primitive"
 idl = "jaka/srv/Rs485.srv"
-description = "Generic RS485 end-channel transport on the JAKA controller: configure, clear signals, write a raw frame, read one register."
+description = "Generic JAKA controller end-effector transport: RS485 channel operations plus extended-IO analog input/output and slave status."
 
 [mode]
 type = "rpc"

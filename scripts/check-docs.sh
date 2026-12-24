@@ -46,11 +46,19 @@ def is_cjk(c):
             0x4E00 <= o <= 0x9FFF or   # CJK unified ideographs
             0xF900 <= o <= 0xFAFF or   # CJK compatibility ideographs
             0xFF00 <= o <= 0xFFEF)     # fullwidth / halfwidth forms
+# Context and removed lines in these pinned upstream patches have to
+# remain byte-for-byte identical to the vendor source.
+piper_vendor_patches = {
+    'primitives/arm/agilex_piper/patches/piper_ros.patch',
+    'robots/agilex-piper-pick/services/piper_moveit/patches/piper_ros.patch',
+}
 viol = 0
 for path in sys.argv[1:]:
     try:
         with open(path, encoding='utf-8', errors='ignore') as fh:
             for n, line in enumerate(fh, 1):
+                if path in piper_vendor_patches and line.startswith((' ', '-')):
+                    continue
                 if 'i18n-ok' in line:
                     continue
                 if any(is_cjk(ch) for ch in line):
