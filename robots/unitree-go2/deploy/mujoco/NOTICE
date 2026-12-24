@@ -1,0 +1,30 @@
+This package reuses the MuJoCo-GS-Web frontend and the locally adapted
+mujoco_robonix simulation integration. The inherited MIT text is retained
+in LICENSE. Newly added Go2 integration code is provided under Apache-2.0
+(LICENSE.Apache-2.0); third-party code and assets retain their original licenses.
+
+Unitree Go2 MJCF and meshes: assets/robots/go2/LICENSE.unitree (BSD-3-Clause).
+go2_rl_gym policy: assets/robots/go2/policy/moe_rough/UPSTREAM.md.
+go2_rl_gym courses: each course's LICENSE.upstream and provenance.json.
+SceneSmith example dataset: assets/environments/LICENSE.scenesmith and
+each house's NOTICE.md and provenance.json.
+The multilevel House 191/188 composition retains its SceneSmith attribution and
+generation report under assets/environments/scenesmith_multilevel_house.
+
+The deployment-owned floor_transition skill uses MulanPSL-2.0 packaging
+scaffolding derived from syswonder/skill-explore-rbnx; its runtime controller,
+contracts, annotations and tests are specific to this repository.
+
+The Native named_action controller optionally uses pinned ONNX policies from
+Robot-Nav/GO2_backflip (MIT) and Sang-SC/go2_quad2hand (BSD-3-Clause). Exact
+commits, paths and SHA-256 digests are recorded in stunt-assets.lock.json;
+license texts are retained in third_party/. The deployment-owned action state
+machine, yard annotations, scripted poses, bridge integration and skill are
+covered by the repository's declared license expression.
+
+Earlier courtyard-action integration and reusable policy-adapter work was
+contributed by Origamii520 (Copyright 2026) under Apache-2.0 and informed this
+deployment-owned named_action architecture.
+
+Robonix services are separate upstream packages fetched by rbnx build;
+their licenses remain authoritative within their own source repositories.
