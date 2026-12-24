@@ -104,7 +104,7 @@ ______________________________________________________________________
 ## 6. Known leftovers
 
 - In the standalone source working tree Piper meshes existed in three copies (`piper/assets/`, the `piper/` root, and `assets/piper/`), of which only the first two were referenced. The migration keeps only the referenced copy in the `piper/` root; `piper/assets/` and `assets/piper/` were not migrated and can be cleaned up.
-- `piper/adapter/adapter.stl` is present in the migrated tree but is referenced by no MJCF; the model uses `piper/adapter.stl` (a different file). This unreferenced duplicate can be cleaned up.
+- `piper/adapter/adapter.stl` in the standalone source tree is referenced by no MJCF; the model uses `piper/adapter.stl` (a different file). The unreferenced duplicate was not migrated.
 - `.render/` was a temporary rendering directory from debugging and is not migrated.
 
 ______________________________________________________________________
