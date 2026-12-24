@@ -152,6 +152,13 @@ def activate():
             reach_mse_threshold_deg2=float(_cfg.get("reach_mse_threshold_deg2", 1.0)),
             move_timeout_s=float(_cfg.get("move_timeout_s", 10.0)),
             ik_seed_deg=seed_deg,
+            sdk_user=str(_cfg.get("sdk_user", "jaka_sdk")),
+            sdk_password=str(_cfg.get("sdk_password", "")),
+            web_user=str(_cfg.get("web_user", "jakazu7admin")),
+            web_password=str(_cfg.get("web_password", "")),
+            extio_submodule_id=int(_cfg.get("extio_submodule_id", 1)),
+            extio_autostart=bool(_cfg.get("extio_autostart", False)),
+            extio_start_timeout_s=float(_cfg.get("extio_start_timeout_s", 10.0)),
         )
         try:
             _driver.connect()
@@ -1128,7 +1135,7 @@ def _rs485_response(ok: bool, message: str = "", payload: dict | None = None):
 
 @provider.grpc("robonix/primitive/jaka/rs485")
 def jaka_rs485_rpc(request):
-    """Generic end-channel transport: configure/clear/write/read_register."""
+    """Generic end-channel transport: RS485 ops and extended-IO analog ops."""
     try:
         if _driver is None:
             raise RuntimeError("provider is not active")

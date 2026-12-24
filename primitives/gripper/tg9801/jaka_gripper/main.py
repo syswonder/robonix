@@ -15,12 +15,17 @@ Owns the standard gripper contracts (`robonix/primitive/gripper/*`):
 `gripper/move` and `gripper/stop` are deliberately not declared: the TG-9801
 has no verified absolute-width command and no halt command.
 
-The gripper hangs on the JAKA controller's end RS485L channel. The controller
-permits one active jkrc session, so this primitive does not log in itself: the
-`jaka_arm` primitive owns the session and serves the raw RS485 transport
-(`robonix/primitive/jaka/rs485`). Deploy `jaka_arm` before `jaka_gripper` in
-the manifest; Soma stops packages in reverse order, so the gripper releases a
-held object before the arm homes and powers off.
+The gripper hangs on the JAKA controller's end RS485L channel or, with
+`transport: extio`, on the controller's extended-IO Modbus slave analog
+channels. The controller permits one active jkrc session, so this primitive
+does not log in itself: the `jaka_arm` primitive owns the session and serves
+the raw transport (`robonix/primitive/jaka/rs485`). Deploy `jaka_arm` before
+`jaka_gripper` in the manifest; Soma stops packages in reverse order, so the
+gripper releases a held object before the arm homes and powers off.
+
+With `publish_joint_states: true` the primitive also publishes `gripper_joint`
+(per-finger URDF travel, `opening_width_m / 2`) on `/joint_states` for the
+deployment's robot_state_publisher.
 
 Motion commands (`grip` / `open`) are rejected while `motion_enabled` is false
 (default): a real safety mode, not a fake disable. See CAPABILITY.md/config.spec.
@@ -45,30 +50,37 @@ from gripper_mcp import (
     Grip_Request,
     Open_Request,
 )
+from sensor_msgs.msg import JointState
 
 from . import gripper_contract as gc
-from .gripper import Tg9801Gripper
+from .gripper import Tg9801ExtIoGripper, Tg9801Gripper
 from .transport import ArmBusy, ArmRs485Client, Rs485ClientError
 
 provider = Primitive(id="jaka_gripper", namespace="robonix/primitive/gripper")
 
+TRANSPORT_RS485 = "rs485"
+TRANSPORT_EXTIO = "extio"
 RS485_CHANNEL = 1
 RS485_SLAVE_ID = 1
 RS485_BAUDRATE = 115200
 DEFAULT_OPEN_POS = 0
 DEFAULT_CLOSE_POS = 1000
+JOINT_STATES_PUBLISHER = "joint_states"
+GRIPPER_JOINT_NAME = "gripper_joint"
 
 # Quiet gap after each acquisition round. A round costs ~2.6 s on the RS485
 # signal-table path (two single-entry reads), so state refreshes at ~0.3 Hz;
 # the gap keeps the bus idle long enough for a pending grip/release write.
 GRIPPER_ROUND_GAP_S = 0.5
+# Extended-IO reads are one fast gRPC round trip each, so refresh faster.
+GRIPPER_EXTIO_ROUND_GAP_S = 0.2
 
 # ---- module state -----------------------------------------------------------
 _cfg: dict = {}
 _stop_event = threading.Event()
 _state_thread: threading.Thread | None = None
 _client: ArmRs485Client | None = None
-_gripper: Tg9801Gripper | None = None
+_gripper: Tg9801Gripper | Tg9801ExtIoGripper | None = None
 _open_pos = DEFAULT_OPEN_POS
 _close_pos = DEFAULT_CLOSE_POS
 _measure_lock = threading.Lock()
@@ -94,10 +106,26 @@ def init(cfg: dict):
         return Err("config `gripper_force` must be in 0..100")
     if not 200 <= speed <= 1500:
         return Err("config `gripper_speed` must be in 200..1500")
+    transport = str(cfg.get("transport", TRANSPORT_RS485)).strip().lower()
+    if transport not in (TRANSPORT_RS485, TRANSPORT_EXTIO):
+        return Err("config `transport` must be 'rs485' or 'extio'")
+    try:
+        submodule_id = int(cfg.get("submodule_id", 1))
+    except (TypeError, ValueError):
+        return Err("config `submodule_id` must be an integer")
+    publish_joint_states = bool(cfg.get("publish_joint_states", False))
+    joint_states_topic = (
+        str(cfg.get("joint_states_topic", "/joint_states")).strip()
+        or "/joint_states"
+    )
     _cfg = dict(cfg)
     _cfg["arm_provider_id"] = arm_provider_id
     _cfg["gripper_force"] = force
     _cfg["gripper_speed"] = speed
+    _cfg["transport"] = transport
+    _cfg["submodule_id"] = submodule_id
+    _cfg["publish_joint_states"] = publish_joint_states
+    _cfg["joint_states_topic"] = joint_states_topic
 
     topics = cfg.get("topics") or {}
     provider.create_publisher(
@@ -106,6 +134,14 @@ def init(cfg: dict):
         msg_type=GripperState,
         qos="reliable",
     )
+    if publish_joint_states:
+        provider.create_publisher(
+            contract_id=JOINT_STATES_PUBLISHER,
+            topic=topics.get("joint_states", joint_states_topic),
+            msg_type=JointState,
+            qos="reliable",
+            declare=False,
+        )
     _create_gripper_services(cfg.get("services") or {})
     return Ok()
 
@@ -156,26 +192,78 @@ def activate():
                 f"{_cfg['arm_provider_id']!r}; deploy jaka_arm first): {exc}"
             )
     if _gripper is None:
-        _gripper = Tg9801Gripper(_client, slave_id=RS485_SLAVE_ID)
-        try:
-            _client.configure(RS485_CHANNEL, RS485_SLAVE_ID, RS485_BAUDRATE)
-        except Exception as exc:  # noqa: BLE001
-            _gripper = None
-            _client.close()
-            _client = None
-            return Err(f"RS485 channel configure failed: {exc}")
-
-        try:
-            code = _gripper.set_target_force(_cfg["gripper_force"])
-        except Exception as exc:  # noqa: BLE001
-            print(f"[jaka_gripper] set_target_force failed: {exc}", flush=True)
+        extio = _cfg["transport"] == TRANSPORT_EXTIO
+        if extio:
+            _gripper = Tg9801ExtIoGripper(
+                _client, submodule_id=_cfg["submodule_id"]
+            )
+            try:
+                _gripper.configure()
+            except Exception as exc:  # noqa: BLE001
+                _gripper = None
+                _client.close()
+                _client = None
+                return Err(f"extended-IO configure failed: {exc}")
+            # The extended-IO slave exposes fixed closure endpoints (1000
+            # closed, 0 open) and none of the RS485-only setup registers.
+            _close_pos, _open_pos = _gripper.read_travel()
+            print(
+                f"[jaka_gripper] TG-9801 travel: close={_close_pos} "
+                f"open={_open_pos} (extended-IO)",
+                flush=True,
+            )
         else:
-            if code != 0:
-                print(f"[jaka_gripper] set_target_force rejected (code {code})",
+            _gripper = Tg9801Gripper(_client, slave_id=RS485_SLAVE_ID)
+            try:
+                _client.configure(
+                    RS485_CHANNEL, RS485_SLAVE_ID, RS485_BAUDRATE
+                )
+            except Exception as exc:  # noqa: BLE001
+                _gripper = None
+                _client.close()
+                _client = None
+                return Err(f"RS485 channel configure failed: {exc}")
+
+            try:
+                code = _gripper.set_target_force(_cfg["gripper_force"])
+            except Exception as exc:  # noqa: BLE001
+                print(f"[jaka_gripper] set_target_force failed: {exc}",
                       flush=True)
+            else:
+                if code != 0:
+                    print(
+                        f"[jaka_gripper] set_target_force rejected "
+                        f"(code {code})",
+                        flush=True,
+                    )
+
+            # Cache travel endpoints for opening normalization; controller
+            # reads are occasionally bogus (0/0), fall back to measured travel.
+            try:
+                open_pos = _gripper.read_open_position()
+                close_pos = _gripper.read_close_position()
+            except Exception as exc:  # noqa: BLE001
+                print(f"[jaka_gripper] endpoint read failed: {exc}", flush=True)
+                open_pos, close_pos = None, None
+            valid = (
+                open_pos is not None and close_pos is not None
+                and open_pos != close_pos
+                and 0 <= open_pos <= 1000 and 0 <= close_pos <= 1000
+            )
+            if valid:
+                _open_pos, _close_pos = open_pos, close_pos
+            else:
+                _open_pos, _close_pos = DEFAULT_OPEN_POS, DEFAULT_CLOSE_POS
+            print(
+                f"[jaka_gripper] TG-9801 travel: close={_close_pos} "
+                f"open={_open_pos}"
+                f"{'' if valid else ' (fallback, reads invalid)'}",
+                flush=True,
+            )
 
         # Wait for the gripper to be ready: a ready device draws current.
-        # A single read costs ~1.3 s, so this loop is bounded to eight tries.
+        # A single RS485 read costs ~1.3 s, so this loop is bounded to eight
+        # tries. Extended-IO reads are one fast gRPC round trip each.
         ready = False
         for _ in range(8):
             try:
@@ -187,31 +275,13 @@ def activate():
                 ready = True
                 break
         if not ready:
-            print("[jaka_gripper] warning: gripper current reads 0; check the "
-                  "RS485 wiring and channel configuration", flush=True)
-
-        # Cache travel endpoints for opening normalization; controller reads
-        # are occasionally bogus (0/0), fall back to measured travel.
-        try:
-            open_pos = _gripper.read_open_position()
-            close_pos = _gripper.read_close_position()
-        except Exception as exc:  # noqa: BLE001
-            print(f"[jaka_gripper] endpoint read failed: {exc}", flush=True)
-            open_pos, close_pos = None, None
-        valid = (
-            open_pos is not None and close_pos is not None
-            and open_pos != close_pos
-            and 0 <= open_pos <= 1000 and 0 <= close_pos <= 1000
-        )
-        if valid:
-            _open_pos, _close_pos = open_pos, close_pos
-        else:
-            _open_pos, _close_pos = DEFAULT_OPEN_POS, DEFAULT_CLOSE_POS
-        print(
-            f"[jaka_gripper] TG-9801 travel: close={_close_pos} open={_open_pos}"
-            f"{'' if valid else ' (fallback, reads invalid)'}",
-            flush=True,
-        )
+            hint = (
+                "check the extended-IO slave, RS485 wiring and power"
+                if extio
+                else "check the RS485 wiring and channel configuration"
+            )
+            print(f"[jaka_gripper] warning: gripper current reads 0; {hint}",
+                  flush=True)
 
     if _state_thread is None or not _state_thread.is_alive():
         _stop_event.clear()
@@ -267,9 +337,17 @@ def _release_on_shutdown() -> None:
     try:
         if client is None or gripper is None:
             created_client = _connect_arm_transport()
-            created_client.configure(RS485_CHANNEL, RS485_SLAVE_ID, RS485_BAUDRATE)
+            if _cfg.get("transport") == TRANSPORT_EXTIO:
+                gripper = Tg9801ExtIoGripper(
+                    created_client, submodule_id=_cfg.get("submodule_id", 1)
+                )
+                gripper.configure()
+            else:
+                created_client.configure(
+                    RS485_CHANNEL, RS485_SLAVE_ID, RS485_BAUDRATE
+                )
+                gripper = Tg9801Gripper(created_client, slave_id=RS485_SLAVE_ID)
             client = created_client
-            gripper = Tg9801Gripper(client, slave_id=RS485_SLAVE_ID)
         code = gripper.release(_cfg["gripper_speed"])
         if code != 0:
             print(f"[jaka_gripper] shutdown: gripper open rejected "
@@ -420,14 +498,40 @@ def _publish_gripper_state(snapshot) -> None:
     provider.emit("robonix/primitive/gripper/state", msg)
 
 
+def _publish_joint_states(snapshot) -> None:
+    """Publish gripper_joint as per-finger URDF travel on /joint_states."""
+    if not bool(_cfg.get("publish_joint_states", False)):
+        return
+    open_m, _device_state, acquired = snapshot
+    if open_m is None:
+        return
+    msg = JointState()
+    if acquired is not None:
+        wall = time.time() - (time.monotonic() - acquired)
+        msg.header.stamp.sec = int(wall)
+        msg.header.stamp.nanosec = int((wall - int(wall)) * 1e9)
+    msg.name = [GRIPPER_JOINT_NAME]
+    # opening_width_m is the two-finger gap; the URDF joint carries the
+    # per-finger travel (half the gap), matching gripper_joint's 0..0.049 m.
+    msg.position = [float(open_m) / 2.0]
+    provider.emit(JOINT_STATES_PUBLISHER, msg)
+
+
+def _round_gap_s() -> float:
+    if _cfg.get("transport") == TRANSPORT_EXTIO:
+        return GRIPPER_EXTIO_ROUND_GAP_S
+    return GRIPPER_ROUND_GAP_S
+
+
 def _gripper_loop() -> None:
     while not _stop_event.is_set():
         snapshot = _acquire_round()
         if snapshot is None:
-            _stop_event.wait(0.5)
+            _stop_event.wait(_round_gap_s())
             continue
         _publish_gripper_state(snapshot)
-        _stop_event.wait(GRIPPER_ROUND_GAP_S)
+        _publish_joint_states(snapshot)
+        _stop_event.wait(_round_gap_s())
 
 
 # ---- standard pick-stack MCP contracts -------------------------------------

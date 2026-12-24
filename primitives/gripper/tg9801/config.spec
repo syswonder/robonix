@@ -25,7 +25,29 @@ config:
   # the release sent on shutdown.
   gripper_speed: 1100
 
+  # string, default: rs485. One of: rs485, extio.
+  # Physical path from the controller to the TG-9801. "rs485" uses the
+  # controller's end RS485L channel through the jaka_arm RS485 transport;
+  # "extio" uses the controller's extended-IO Modbus slave analog channels.
+  transport: rs485
+
+  # int, default: 1.
+  # Extended-IO submodule id of the TG-9801 Modbus slave. Only used when
+  # transport is "extio".
+  submodule_id: 1
+
+  # bool, default: false.
+  # When true, also publish the gripper_joint position (per-finger URDF travel)
+  # on /joint_states for the deployment's robot_state_publisher.
+  publish_joint_states: false
+
+  # string, default: /joint_states.
+  # ROS 2 topic for gripper_joint position when publish_joint_states is true.
+  joint_states_topic: /joint_states
+
   # map, optional. Override for the gripper ROS 2 state topic.
+  # topics.joint_states overrides joint_states_topic when publish_joint_states
+  # is true.
   # topics: { gripper_state: /jaka/gripper/state }
 
   # map, optional. Overrides for the three gripper ROS 2 service names. Keys:

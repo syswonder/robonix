@@ -45,14 +45,19 @@ Moves are executed synchronously inside the MCP call; the arm gRPC moves return 
 
 `robonix/primitive/jaka/rs485` (gRPC; IDL `jaka/srv/Rs485.srv`, JSON request and response strings) is provided for end-effector primitives:
 
-| op              | request                                                      | response                                                                        |
-| --------------- | ------------------------------------------------------------ | ------------------------------------------------------------------------------- |
-| `configure`     | `{op, chn, slave_id, baudrate}`                              | `{}` — Modbus RTU master mode + clear signal table                              |
-| `clear_signals` | `{op}`                                                       | `{}`                                                                            |
-| `write`         | `{op, payload_hex}`                                          | `{code}` — SDK `send_tio_rs_command` status                                     |
-| `read_register` | `{op, addr, sig_type, retries, wait_add_s?, wait_update_s?}` | `{value}` (16-bit or `null`) — optional wait overrides for faster end effectors |
+| op                 | request                                                      | response                                                                        |
+| ------------------ | ------------------------------------------------------------ | ------------------------------------------------------------------------------- |
+| `configure`        | `{op, chn, slave_id, baudrate}`                              | `{}` — Modbus RTU master mode + clear signal table                              |
+| `clear_signals`    | `{op}`                                                       | `{}`                                                                            |
+| `write`            | `{op, payload_hex}`                                          | `{code}` — SDK `send_tio_rs_command` status                                     |
+| `read_register`    | `{op, addr, sig_type, retries, wait_add_s?, wait_update_s?}` | `{value}` (16-bit or `null`) — optional wait overrides for faster end effectors |
+| `extio_is_running` | `{op}`                                                       | `{running}` — extended-IO Modbus slave status                                   |
+| `extio_read_ai`    | `{op, channel, submodule_id?}`                               | `{code, value}` — rounded analog input or `null` on SDK error                   |
+| `extio_write_ao`   | `{op, channel, value, submodule_id?}`                        | `{code}` — analog output write status                                           |
 
 The controller permits **one active jkrc session** (a second login makes the first process's joint feedback hang) and its signal table is global. This primitive is that single owner: it configures the channel after `power_on`, serializes bus access, and keeps the single-entry read protocol (`_rd` entry, forced poll, delete after every attempt). Register reads return `BUSY` while an arm motion is active, matching the earlier acquisition suppression.
+
+The extended-IO ops use the controller's analog input/output API and require a gRPC jkrc session: set `sdk_password` (and `sdk_user`) so `connect()` calls `login(1, sdk_user, sdk_password)` instead of the legacy `login()`. With `extio_autostart: true`, `connect()` starts a stopped slave (`extio_submodule_id`, default `1`) through the controller App (`web_user`, `web_password`, bounded by `extio_start_timeout_s`) after `power_on()` and before `enable_robot()`. The defaults (`sdk_password: ""`, `extio_autostart: false`) preserve the legacy session for the fixed-base deployment.
 
 ## Command semantics
 
