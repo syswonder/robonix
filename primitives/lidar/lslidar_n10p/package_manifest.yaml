@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: Apache-2.0
+manifestVersion: 1
+
+build: bash scripts/build.sh
+
+start: bash scripts/start.sh
+
+package:
+  name: "robonix.primitive.wheeltec.lslidar_n10p.lidar"
+  version: 0.1.0
+  description: N10P Lidar driver for 2D SLAM mapping and navigation.
+  tags:
+    - primitive
+    - robonix
+  maintainers:
+    - Xiangrui Cheng <ccc_7020@qq.com>
+  license: Apache-2.0
+
+capabilities:
+  - name: robonix/primitive/lidar/driver
+  - name: robonix/primitive/lidar/lidar
+depends: []
