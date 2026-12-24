@@ -98,7 +98,7 @@ primitive:
 - name: robot_description
   path: ${ROBONIX_SOURCE_PATH}/primitives/description/robot_description
   config: {}
-- name: audio_mic
+- name: audio_driver
   path: ${ROBONIX_SOURCE_PATH}/primitives/audio/alsa
   config:
     mic_device: ''
@@ -116,15 +116,11 @@ service:
 - name: speech
   path: ${ROBONIX_SOURCE_PATH}/services/speech
   config:
-    speech_backend: custom
-    speech_asr_stream_backend_class: speech_service.remote_asr:RemoteFunASRStreamingBackend
-    funasr_remote_url: ws://127.0.0.1:8771
+    speech_backend: local
+    disable_whisper: true
     wake_words:
-    - 罗伯特
-    asr_log_file: /root/workspace/rbnx-boot/logs/asr_transcripts.log
-    speech_tts_backend_class: speech_service.service:MockTTSBackend
-    tencent_tts_voice_type: 1001
-    tencent_tts_region: ap-guangzhou
+    - 罗伯特 # i18n-ok: configured Chinese wake word
+    tts_voice: zh-CN-XiaoxiaoNeural
     default_speaker_provider_id: audio_client_bridge
 - name: object_detect_for_arm
   url: https://github.com/syswonder/service-object-detect-for-arm-rbnx.git
