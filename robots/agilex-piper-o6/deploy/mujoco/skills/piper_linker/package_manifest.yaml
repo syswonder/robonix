@@ -66,4 +66,3 @@ capabilities:
     path: capabilities/sim_reset.v1.toml
   - name: robonix/lifecycle/driver
     transport: grpc
-    path: capabilities/driver.v1.toml
