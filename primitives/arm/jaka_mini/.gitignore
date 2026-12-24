@@ -1,0 +1,12 @@
+rbnx-build/
+__pycache__/
+*.pyc
+.venv/
+logs/
+
+# JAKA SDK binaries are not committed (Apache-2.0, see NOTICE). Download the
+# official SDK (pyV2.1.7.0) from https://www.jaka.com/download and place it
+# under jaka_arm/jaka_sdk/<platform>/ before building and running.
+jaka_arm/jaka_sdk/aarch64-linux-gnu/
+jaka_arm/jaka_sdk/x86_64-linux-gnu/
+jaka_arm/jaka_sdk/windows/
