@@ -1,0 +1,78 @@
+# Body description for the fixed-base JAKA Mini arm + LinkerHand O6 dexterous
+# hand (mounted 2026-10-15). The arm and hand are two primitives from the main
+# repo: `jaka_arm` (primitives/arm/jaka_mini) owns the single jkrc session and
+# exposes the controller's end RS485L transport; `o6_hand`
+# (primitives/hand/linker_o6) consumes that transport and serves the
+# robonix/primitive/hand/* contracts, so only one process logs in to the
+# controller and one RS485 signal table is used. The TG-9801 gripper variant of
+# this deployment lives in robots/jaka-mini-tg9801.
+#
+# urdf.path points at the JAKA app export (urdf/robot.urdf), post-processed:
+# the 6 arm joints were renamed link_002_joint..link_007_joint ->
+# joint_1..joint_6 so they match the joint_states names published by the
+# jaka_arm provider (robot_state_publisher matches by exact name). If the
+# URDF is re-exported from the JAKA app, re-apply this rename. The TG-9801
+# finger links and gripper body were replaced by the O6 hand chain
+# (hand_base_link + 17 links, 6 actuated joints) on the supplied 45° adapter:
+# link_007 -> jaka_o6_adapter_link -> hand_base_link. The adapter pose is
+# derived from the supplied adapter STEP (source not kept in this repo;
+# 4×M6 @ 50 mm PCD on the flange, O6 20×20 mm pattern on the hand); the
+# adapter-on-flange and hand-on-adapter 90° clockings are recorded on the two
+# fixed joints.
+urdf:
+  path: ./urdf/robot.urdf
+  root_link: base_link
+  model_name: jaka_mini
+
+robot:
+  id: jaka_mini_01
+  display_name: "JAKA Mini"
+  family: manipulator
+  root_part: arm
+  components:
+    - id: arm
+      type: manipulator
+      urdf_link: base_link
+      urdf_joint: joint_1
+      exports:
+        - provider_id: jaka_arm
+          capabilities:
+            - { path: robonix/primitive/arm/joint_states, description: "Read arm joints." }
+            - { path: robonix/primitive/arm/joint_command, description: "Command arm joints." }
+            - { path: robonix/primitive/arm/pos_command, description: "Command a Cartesian end-effector target; the provider performs IK." }
+            - { path: robonix/primitive/arm/end_pose, description: "Read the end-effector pose." }
+      components:
+        - id: hand
+          type: end_effector
+          urdf_link: hand_base_link
+          # Soma's gripper aggregation (type parallel_jaw_gripper/end_effector
+          # + state.open_position_m) models a single open/close joint; the O6
+          # is a six-actuator dexterous hand, so no `state` block is declared
+          # and no open/holding snapshot is produced for it. Hand state is read
+          # from the hand contracts instead, served by the separate `o6_hand`
+          # provider over `jaka_arm`'s RS485 transport.
+          exports:
+            - provider_id: o6_hand
+              capabilities:
+                - { path: robonix/primitive/hand/info, description: "Hand control-axis layout (6 axes)." }
+                - { path: robonix/primitive/hand/move_joint, description: "Command hand axes by name (normalized, per axis)." }
+                - { path: robonix/primitive/hand/set_joint_speed_limits, description: "Per-axis speed ceilings." }
+                - { path: robonix/primitive/hand/set_joint_torque_limits, description: "Per-axis torque ceilings." }
+                - { path: robonix/primitive/hand/get_state, description: "Fresh measured hand state (positions, motion, faults)." }
+        - id: camera
+          type: rgbd_camera
+          # Overhead/fixed Orbbec Gemini 336L. Fixed relative to the base;
+          # the pick skill maps RGB pixels to arm base_link XY via a 2D
+          # hand-eye homography (no TF edge / depth needed for that path).
+          urdf_link: base_link
+          exports:
+            - provider_id: orbbec_camera
+              capabilities:
+                - { path: robonix/primitive/camera/rgb, description: "Color image stream (1280x720)." }
+                - { path: robonix/primitive/camera/depth, description: "Depth image aligned to color." }
+                - { path: robonix/primitive/camera/camera_info, description: "Color stream intrinsics." }
+
+description:
+  summary: "Fixed-base JAKA 6-DOF arm with a LinkerHand O6 six-axis dexterous hand (separate jaka_arm + o6_hand primitives sharing one jkrc session over the controller's end RS485) and an overhead Orbbec Gemini 336L RGBD camera."
+  can_do: ["joint control", "cartesian motion", "six-axis hand control (per-axis position/speed/torque over hand/info, hand/move_joint, hand/get_state)", "the unchanged JAKA grab/release/pick skill via the hand-mode gripper_joint mapping", "camera-driven pick of a named object (VLM detection + 2D hand-eye homography)"]
+  cannot_do: ["mobile navigation", "operate without a fixed base", "grasp objects off the calibrated table plane (pick z is a fixed configured height)", "independent distal finger joints (the O6 has six actuators; each distal joint follows its proximal one mechanically)", "hand open/close aggregation in Soma snapshots (multi-axis hand; read hand/get_state instead)"]
