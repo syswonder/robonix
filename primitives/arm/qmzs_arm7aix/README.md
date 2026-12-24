@@ -57,7 +57,8 @@ exposed through Robonix contracts here.
   8N1. The CAN bitrate (`1 Mbit/s`) is configured on the U2CAN adapter itself
   with the vendor tool, not by this package.
 - The URDF is [`models/urdf_description.urdf`](models/urdf_description.urdf)
-  with root link `base_link` and tool link `tool0`.
+  with root link `base_link` and tool link `tool0`. The meshes it names are
+  fetched from Robonix Hub by the build; they are not stored in this repository.
 - Reference host: Ubuntu 22.04 with ROS 2 Humble. The deployment this package
   is extracted from was validated on a Jetson Orin NX (aarch64) host.
 
@@ -104,8 +105,9 @@ Prerequisites:
 - Robonix source tree registered with `rbnx setup <robonix-checkout>`, so
   `rbnx path robonix-api` and `rbnx codegen` work.
 - `uv` and a Python 3.10+ interpreter at `/usr/bin/python3`.
-- Network access to a Python package index for the build dependencies. On hosts
-  that cannot reach pypi.org, point `uv` at a reachable mirror, for example
+- Network access to a Python package index and `hub.robonix.cn` for the build
+  inputs. On hosts that cannot reach pypi.org, point `uv` at a reachable
+  mirror, for example
   `export UV_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple`.
 
 ```bash
@@ -118,6 +120,19 @@ overlay, builds the overlay with `colcon`, and creates `rbnx-build/venv` with
 `robonix-api` and the dependencies from `requirements.txt`. `scripts/start.sh`
 sources the ROS 2 environment and overlay, then runs
 `python -m arm7aix_controller.main`.
+
+The first build also downloads the 8 visual/collision STL meshes from the
+Robonix Hub asset `qmzs-arm7aix-meshes` v1 (3.21 MiB archive, SHA-256
+`eb28533c5602d05c26327fe4f58f43026770ee3877751bab828eb504cdc05c2f`) into
+`rbnx-build/assets/meshes`. The archive is cached under
+`${ROBONIX_ASSETS_CACHE:-$HOME/.cache/robonix/assets}` and verified on every
+use. The same asset is shared with the `qmzs-arm7aix-o6` robot deployment.
+
+Kinematics, dynamics, joint control and the default offline tests only need
+the URDF and do not load the STL files. Setting
+`kinematics.self_collision.enabled: true` in `config/arm7aix.yaml` does need
+them; `scripts/start.sh` exports `ARM7AIX_ASSET_DIR=rbnx-build/assets` so the
+SDK resolves the downloaded meshes without copying them into `models/`.
 
 Useful overrides: `RBNX_BUILD_CLEAN=1` (remove `rbnx-build/` first),
 `RBNX_ROS_SETUP=<setup.bash>`, `RBNX_PACKAGE_ROOT=<package-root>`.
@@ -247,9 +262,10 @@ primitive-qmzs-arm7aix-rbnx/
 ├── arm7aix/                         # bundled Python SDK (no hardware access at import)
 ├── config/
 │   └── arm7aix.yaml                 # default SDK hardware/motion configuration
-├── models/                          # URDF + STL meshes
+├── models/                          # lightweight URDF only (STL meshes fetched from Hub)
 ├── scripts/
 │   ├── build.sh                     # codegen + ROS 2 overlay + venv
+│   ├── fetch_assets.sh              # cached, SHA-256-verified Hub mesh download
 │   └── start.sh                     # source environment, exec primitive
 ├── tests/                           # offline planner/IK regression tests
 └── docs/

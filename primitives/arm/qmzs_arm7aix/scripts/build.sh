@@ -14,6 +14,7 @@
 #   RBNX_BUILD_CLEAN=1  remove rbnx-build/ before rebuilding
 #   RBNX_ROS_SETUP      ROS 2 setup script (default: /opt/ros/humble/setup.bash)
 #   ROS_DISTRO          used to pick the default ROS setup script (default: humble)
+#   ROBONIX_ASSETS_CACHE  Hub archive cache (default: ~/.cache/robonix/assets)
 #
 # Python packages are installed with uv. Hosts that cannot reach pypi.org must
 # point uv at a reachable index, for example:
@@ -48,6 +49,10 @@ if [[ "${RBNX_BUILD_CLEAN:-}" == "1" ]]; then
     rm -rf -- "$BUILD"
 fi
 mkdir -p "$BUILD"
+
+# Self-collision meshes are optional at runtime but required to exercise the
+# SDK's self-collision checker. Fetch them with the rest of the build inputs.
+bash "$PKG/scripts/fetch_assets.sh"
 
 # ROS setup scripts may read unset variables such as AMENT_TRACE_SETUP_FILES.
 log "sourcing ROS 2: $ROS_SETUP"

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import math
+import os
 import re
 import struct
 import xml.etree.ElementTree as ET
@@ -189,7 +190,14 @@ class SelfCollisionChecker:
                     filename = filename.removeprefix("file://")
                     mesh_path = Path(filename)
                     if not mesh_path.is_absolute():
-                        mesh_path = self.kinematics.path.parent / mesh_path
+                        source_path = self.kinematics.path.parent / mesh_path
+                        asset_dir = os.environ.get("ARM7AIX_ASSET_DIR")
+                        if not source_path.exists() and asset_dir:
+                            # Meshes are fetched from Robonix Hub into rbnx-build/assets;
+                            # the lightweight URDF stays beside models/ and is not rewritten.
+                            mesh_path = Path(asset_dir) / mesh_path
+                        else:
+                            mesh_path = source_path
                     scale = _vec(shape.get("scale"), [1.0, 1.0, 1.0])
                     if np.any(scale <= 0.0):
                         raise ConfigurationError(f"URDF collision mesh {name} scale must be positive")

@@ -46,6 +46,7 @@ source "$ROS2_OVERLAY"
 set -u
 
 cd "$PKG"
+export ARM7AIX_ASSET_DIR="${ARM7AIX_ASSET_DIR:-$BUILD/assets}"
 
 # Keep the Robonix Python API alongside the package on sys.path so the module
 # runs the same way inside and outside a deployment.
