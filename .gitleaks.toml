@@ -6,8 +6,3 @@ useDefault = true
 description = "Model catalog fixtures: a latency value after a key name is not a secret"
 regexTarget = "line"
 regexes = ['''"latency_p95_ms": \d+''']
-
-[[allowlists]]
-description = "ROS1 TCPROS message MD5 checksums are standard protocol constants, not secrets"
-regexTarget = "line"
-regexes = ['''_MD5SUM\s*=\s*"[0-9A-Fa-f]{32}"''']
