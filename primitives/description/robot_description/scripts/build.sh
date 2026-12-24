@@ -8,24 +8,21 @@ if [[ "${RBNX_BUILD_CLEAN:-}" == "1" ]]; then
     rm -rf rbnx-build
 fi
 mkdir -p rbnx-build/runtime
-rbnx codegen -p "$PKG" --ros2 --out-dir "$PKG/rbnx-build/codegen"
-
-set +u
-source "/opt/ros/${ROS_DISTRO:-humble}/setup.bash"
-set -u
-ROS2_IDL="$PKG/rbnx-build/codegen/ros2_idl"
-echo "[robot_description/build] colcon build (Robonix ROS 2 interfaces)"
-(cd "$ROS2_IDL" && colcon build)
 
 case "$MODE" in
     native)
+        rbnx codegen -p "$PKG" --ros2 --out-dir "$PKG/rbnx-build/codegen"
         set +u
         source "/opt/ros/${ROS_DISTRO:-humble}/setup.bash"
         set -u
+        ROS2_IDL="$PKG/rbnx-build/codegen/ros2_idl"
+        echo "[robot_description/build] colcon build (Robonix ROS 2 interfaces)"
+        (cd "$ROS2_IDL" && colcon build)
         ros2 pkg prefix robot_state_publisher >/dev/null
         ros2 pkg prefix rmw_zenoh_cpp >/dev/null
         ;;
     docker)
+        rbnx codegen -p "$PKG" --out-dir "$PKG/rbnx-build/codegen"
         docker build --network=host -t robonix/primitive-robot-description:humble -f docker/Dockerfile .
         ;;
     *)
