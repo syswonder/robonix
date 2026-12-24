@@ -1,0 +1,38 @@
+manifestVersion: 1
+
+build: bash scripts/build.sh
+
+start: bash scripts/start.sh
+
+package:
+  name: robonix.primitive.jodell.rg.gripper
+  version: 0.1.0
+  description: >-
+    Jodell RG-series servo parallel gripper (RG52-050, RG75-300) on its own
+    RS-485 line (Modbus RTU), behind the standard gripper contracts: open,
+    adaptive grip, width moves, stop, and state with the device's own object
+    detection and motion feedback.
+  tags:
+    - primitive
+    - robonix
+    - jodell
+    - gripper
+  maintainers:
+    - HeartLinked <lfyhl0907@gmail.com>
+  license: MulanPSL-2.0
+
+capabilities:
+  - name: robonix/primitive/gripper/info
+    transport: grpc
+  - name: robonix/primitive/gripper/move
+    transport: grpc
+  - name: robonix/primitive/gripper/grip
+    transport: grpc
+  - name: robonix/primitive/gripper/open
+    transport: grpc
+  - name: robonix/primitive/gripper/stop
+    transport: grpc
+  - name: robonix/primitive/gripper/state
+    transport: ros2
+
+depends: []
