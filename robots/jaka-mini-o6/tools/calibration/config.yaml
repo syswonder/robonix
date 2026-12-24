@@ -1,0 +1,40 @@
+# Configuration for the jaka-mini-o6 2D hand-eye calibration tool — each key notes who reads it.
+# Data paths are not here: intrinsics live in intrinsics-data/, artifacts are written to artifacts/.
+
+# ===== Arm =====
+# The JAKA controller IP is not in this file: calib_arm.py / tools/jaka_estop_recover.py
+# both read it from the manifest primitive: name: jaka_arm → config: ip (the single
+# source, see utils/deploy_manifest.read_arm_ip).
+# Root of the arm package containing jaka_arm/driver.py; empty = auto-detect
+# (sibling ../primitive-jaka-mini_with_linker_hand_o6-arm_hand-rbnx →
+#   rbnx-boot/cache/* → sibling directories of the deploy root)
+jaka_arm_package_path: ""
+# JakaDriver motion parameters (lower them if calibration should be slower and steadier)
+joint_speed_rad_s: 1.0
+linear_speed_mm_s: 100.0
+# Default linear speed (mm/s) for the measure_z page's "move to position" button —
+# the page input starts from this value; each move temporarily applies the input
+# value and restores linear_speed_mm_s right after.
+# The fingertip moves millimetre steps near the table, so 100 mm/s is too fast;
+# default 10.
+measure_z_linear_speed_mm_s: 10.0
+# RZ offset (degrees) for move_to — same source as skill.jaka.config.grasp_yaw_offset_deg in the manifest
+jaka_catch_rot_offset_deg: -90
+# JakaDriver end-effector mode: gripper = TG-9801, hand = LinkerHand O6.
+# This deployment (JAKA Mini + O6) uses hand: the calibration scripts' open/close
+# gesture drives the O6 open/full-grasp poses over the same jkrc connection
+# (merged arm+hand primitive, see the manifest).
+end_effector: hand
+# Hand side (right=0x27, left=0x28); read only when end_effector: hand.
+hand_type: right
+
+# ===== Hand-eye calibration =====
+# z (metres) of the mapped point in test mode — must match the manifest's
+# skill.jaka.config.desktop_height. After the 2026-10-16 O6 swap: 0.125 → 0.14
+# (AIIT's measured value for the same arm+hand; the O6 palm is longer than the
+# TG-9801 fingers, so the same height would press into the table).
+default_desktop_height: 0.135007
+
+# ===== Camera and display =====
+# Web display port for utils/cv2_display.py; empty = OpenCV window (fails in headless environments)
+cv2_headless_port: 8079
