@@ -2,7 +2,7 @@
 #
 # Architecture (aligned with standard OS / ROS 2 distro monorepos):
 #   Stage 0  Gate             — secrets, portability, docs/mdformat, authorship, path scoping
-#   Stage 1  OS Core          — unified Cargo + uv workspace (system/, tools/, capabilities/, pylib/)
+#   Stage 1  OS Core          — unified Cargo + per-package uv venvs (system/, tools/, capabilities/, pylib/)
 #                               + native OS Python + daemon startup smoke on Ubuntu 22.04 (x86_64, arm64)
 #                               & Debian 12 (x86_64)
 #   Stage 2A Manifests/Robots — rbnx validate + YAML/schema/binding checks across all packages & robots/
@@ -158,8 +158,8 @@ jobs:
 
   # ──────────────────────────────────────────────────────────────────────────
   # Stage 1A: OS Core — Unified Rust + Python Workspaces & Daemon Smoke
-  #   - Full run (push / os_core PR): Cargo workspace + uv/native Python 3.10
-  #     tests (robonix-api, chronos, soma, scene) + live Atlas startup smoke
+  #   - Full run (push / os_core PR): Cargo workspace + per-package uv venvs
+  #     on native OS Python 3.10 (robonix-api, chronos, soma, scene) + live Atlas smoke
   #   - Package-only PR: fast cached build of rbnx + robonix-codegen + robonix-atlas
   # ──────────────────────────────────────────────────────────────────────────
   os-core:
@@ -217,59 +217,64 @@ jobs:
           cargo build --locked --workspace
           cargo test --locked --workspace
 
-      - name: Sentinel + Keystone RPC & security contract tests
-        if: needs.gate.outputs.run_os_core == 'true' && matrix.run_lint
-        run: bash scripts/test_sentinel_keystone.sh
-
       - name: Build & test OS Core Python workspace (native OS Python 3.10)
         if: needs.gate.outputs.run_os_core == 'true'
         run: |
           set -euo pipefail
           /usr/bin/python3 --version
-          VENV="$RUNNER_TEMP/os-core-venv"
-          uv venv "$VENV" --python /usr/bin/python3
-          uv pip install --python "$VENV/bin/python" -q \
-            pytest "maturin>=1.12,<2" \
-            "numpy>=1.26,<2" "scipy>=1.11" httpx Pillow regex starlette uvicorn \
-            "opencv-python-headless>=4.8,<4.12" PyYAML \
-            "grpcio==1.80.0" "grpcio-tools==1.76.0" "protobuf==6.33.6" \
-            "mcp>=1.27,<2" "fastmcp>=3,<5" \
-            ./pylib/robonix-api
+
+          # Per-package venv 1: robonix-api + chronos bindings + sentinel/keystone RPC client
+          API_VENV="$RUNNER_TEMP/os-core-api-venv"
+          uv venv "$API_VENV" --python /usr/bin/python3
+          uv pip install --python "$API_VENV/bin/python" -q \
+            pytest "maturin>=1.12,<2" PyYAML \
+            "./pylib/robonix-api[codegen]"
 
           # 1. Chronos Rust<->Python bindings + Chronos/Soma runtime unit tests
           cargo clippy --locked -p robonix-chronos-clock --features python --all-targets -- -D warnings
           cargo test --locked -p robonix-chronos-clock --features python
-          "$VENV/bin/maturin" build --locked --release \
+          "$API_VENV/bin/maturin" build --locked --release \
             --manifest-path system/chronos/clock/Cargo.toml \
-            --interpreter "$VENV/bin/python" \
+            --interpreter "$API_VENV/bin/python" \
             --out "$RUNNER_TEMP/chronos-wheels"
-          uv pip install --python "$VENV/bin/python" -q "$RUNNER_TEMP"/chronos-wheels/*.whl
-          "$VENV/bin/python" -m unittest discover -s system/chronos/clock/tests -p "test_*.py"
-          "$VENV/bin/python" -m unittest discover -s system/chronos/tests -p "test_*.py"
-          "$VENV/bin/python" -m unittest discover -s system/soma/tests -p "test_*.py"
+          uv pip install --python "$API_VENV/bin/python" -q "$RUNNER_TEMP"/chronos-wheels/*.whl
+          "$API_VENV/bin/python" -m unittest discover -s system/chronos/clock/tests -p "test_*.py"
+          "$API_VENV/bin/python" -m unittest discover -s system/chronos/tests -p "test_*.py"
+          "$API_VENV/bin/python" -m unittest discover -s system/soma/tests -p "test_*.py"
 
           # 2. robonix-api (including live Atlas time descriptor gRPC test)
           mkdir -p "$RUNNER_TEMP/atlas-python"
-          "$VENV/bin/python" -m grpc_tools.protoc -Isystem/atlas/proto \
+          "$API_VENV/bin/python" -m grpc_tools.protoc -Isystem/atlas/proto \
             --python_out="$RUNNER_TEMP/atlas-python" \
             --grpc_python_out="$RUNNER_TEMP/atlas-python" \
             system/atlas/proto/atlas.proto
-          PYTHONPATH="$RUNNER_TEMP/atlas-python" "$VENV/bin/python" -m pytest -q pylib/robonix-api/tests
+          PYTHONPATH="$RUNNER_TEMP/atlas-python" "$API_VENV/bin/python" -m pytest -q pylib/robonix-api/tests
 
-          # 3. system/scene full auto-discovered test suite (after rbnx codegen --mcp)
+          # Per-package venv 2: system/scene full auto-discovered test suite (after rbnx codegen --mcp)
+          SCENE_VENV="$RUNNER_TEMP/os-core-scene-venv"
+          uv venv "$SCENE_VENV" --python /usr/bin/python3
+          uv pip install --python "$SCENE_VENV/bin/python" -q \
+            pytest "numpy>=1.26,<2" "scipy>=1.11" httpx Pillow regex starlette uvicorn \
+            "opencv-python-headless>=4.8,<4.12" PyYAML \
+            "grpcio==1.80.0" "grpcio-tools==1.76.0" "protobuf==6.33.6" \
+            "mcp>=1.27,<2" "fastmcp>=3,<5" ./pylib/robonix-api
           ./target/debug/rbnx setup "$PWD"
           ROBONIX_CODEGEN_BIN="$PWD/target/debug/robonix-codegen" \
-            RBNX_CODEGEN_PYTHON="$VENV/bin/python" \
+            RBNX_CODEGEN_PYTHON="$SCENE_VENV/bin/python" \
             ./target/debug/rbnx codegen -p system/scene --mcp
           PYTHONPATH="system/scene/rbnx-build/codegen/proto_gen:system/scene/rbnx-build/codegen/robonix_mcp_types:system/scene:pylib/robonix-api" \
-            "$VENV/bin/python" -m pytest -q system/scene/tests
+            "$SCENE_VENV/bin/python" -m pytest -q system/scene/tests
+
+      - name: Sentinel + Keystone RPC & security contract tests
+        if: needs.gate.outputs.run_os_core == 'true' && matrix.run_lint
+        run: PATH="$RUNNER_TEMP/os-core-api-venv/bin:$PATH" bash scripts/test_sentinel_keystone.sh
 
       - name: OS Core daemon startup smoke
         if: needs.gate.outputs.run_os_core == 'true'
         run: |
           set -euo pipefail
           ./target/debug/rbnx --version
-          for bin in robonix-atlas robonix-pilot robonix-executor robonix-keystone robonix-sentinel robonix-chronos robonix-soma robonix-vitals; do
+          for bin in robonix-atlas robonix-pilot robonix-executor robonix-keystone robonix-liaison robonix-chronos robonix-soma robonix-vitals; do
             ./target/debug/"$bin" --help >/dev/null
           done
           ROBONIX_SOURCE_PATH="$PWD" ./target/debug/robonix-atlas \
@@ -289,7 +294,7 @@ jobs:
                   time.sleep(0.2)
           sys.exit("robonix-atlas failed to listen on 127.0.0.1:50051")
           '
-          PYTHONPATH="system/scene:pylib/robonix-api" "$RUNNER_TEMP/os-core-venv/bin/python" -c "import scene_service.web; print('scene_service.web import OK')"
+          PYTHONPATH="system/scene:pylib/robonix-api" "$RUNNER_TEMP/os-core-scene-venv/bin/python" -c "import scene_service.web; print('scene_service.web import OK')"
 
       - name: Upload OS Core runtime binaries for package matrix
         uses: actions/upload-artifact@v4
@@ -332,7 +337,7 @@ jobs:
         run: |
           cargo build --locked --workspace
           ./target/debug/rbnx --version
-          for bin in robonix-atlas robonix-pilot robonix-executor robonix-keystone robonix-sentinel; do
+          for bin in robonix-atlas robonix-pilot robonix-executor robonix-keystone robonix-liaison robonix-chronos robonix-soma robonix-vitals; do
             ./target/debug/"$bin" --help >/dev/null
           done
 
