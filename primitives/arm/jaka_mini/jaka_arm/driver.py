@@ -19,6 +19,7 @@ import time
 
 import numpy as np
 
+from . import extio_bringup
 from . import jaka_sdk  # noqa: F401  (platform loader; must precede jkrc)
 import jkrc  # noqa: E402
 
@@ -54,6 +55,13 @@ class JakaDriver:
         reach_mse_threshold_deg2: float = 1.0,
         move_timeout_s: float = 10.0,
         ik_seed_deg: list[float] | None = None,
+        sdk_user: str = "jaka_sdk",
+        sdk_password: str = "",
+        web_user: str = "jakazu7admin",
+        web_password: str = "",
+        extio_submodule_id: int = 1,
+        extio_autostart: bool = False,
+        extio_start_timeout_s: float = 10.0,
     ):
         self._ip = ip
         self._joint_speed_rad_s = float(joint_speed_rad_s)
@@ -63,6 +71,13 @@ class JakaDriver:
         self._ik_seed_deg = (
             [float(a) for a in ik_seed_deg] if ik_seed_deg is not None else None
         )
+        self._sdk_user = str(sdk_user)
+        self._sdk_password = str(sdk_password)
+        self._web_user = str(web_user)
+        self._web_password = str(web_password)
+        self._extio_submodule_id = int(extio_submodule_id)
+        self._extio_autostart = bool(extio_autostart)
+        self._extio_start_timeout_s = float(extio_start_timeout_s)
         self._lock = threading.RLock()
         self._rc = None
         self._rs485 = None
@@ -96,7 +111,13 @@ class JakaDriver:
     # ---------- lifecycle ----------
 
     def connect(self) -> None:
-        """Login, power on, and enable the controller.
+        """Login, power on, optionally start the extended-IO slave, and enable.
+
+        A non-empty ``sdk_password`` selects the gRPC session required by the
+        controller's extended-IO calls; an empty password keeps the legacy
+        ``login()`` session. When ``extio_autostart`` is enabled on a gRPC
+        session, a stopped extended-IO slave is recovered while the arm is
+        powered but still disarmed.
 
         The RS485 end channel is configured by the end-effector primitive
         through ``rs485_transport()`` after this method returns: power_on
@@ -106,7 +127,10 @@ class JakaDriver:
             if self._connected:
                 return
             self._rc = jkrc.RC(self._ip)
-            ret = self._rc.login()
+            if self._sdk_password:
+                ret = self._rc.login(1, self._sdk_user, self._sdk_password)
+            else:
+                ret = self._rc.login()
             if ret[0] != 0:
                 raise ConnectionError(f"JAKA login failed ({self._ip}): {ret}")
             self._rs485 = Rs485Transport(
@@ -116,6 +140,26 @@ class JakaDriver:
             if power and power[0] != 0:
                 print(f"[jaka_arm] power_on returned {power}", flush=True)
             time.sleep(POWER_ON_SETTLE_S)
+            if (
+                self._sdk_password
+                and self._extio_autostart
+                and not extio_bringup.running(self._rc)
+            ):
+                ok, reason = extio_bringup.ensure_running(
+                    self._rc, self._ip, self._extio_submodule_id,
+                    self._web_user, self._web_password,
+                    self._extio_start_timeout_s,
+                )
+                if not ok:
+                    raise ConnectionError(
+                        f"extended-IO slave {self._extio_submodule_id} is not "
+                        f"running and could not be started: {reason}"
+                    )
+                print(
+                    f"[jaka_arm] extended-IO slave "
+                    f"{self._extio_submodule_id} started by the provider",
+                    flush=True,
+                )
             self._rc.enable_robot()
             self._connected = True
 

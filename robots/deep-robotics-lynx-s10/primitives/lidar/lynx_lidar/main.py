@@ -6,7 +6,7 @@ The S10 carries two RoboSense Airy lidars, driven by ``rslidar_sdk`` on the NX
 (``~/rslidar_ws``). That SDK already publishes standard ``sensor_msgs/PointCloud2``:
 
     /airy_201/points  (frame ``airy_201``) — front lidar, RELIABLE, VERTICAL scan (default source)
-    /airy_202/points  (frame ``airy_202``) — back lidar,  RELIABLE, HORIZONTAL 360-deg scan
+    /airy_202/points  (frame ``airy_202``) — back lidar,  RELIABLE, VERTICAL mount facing backward
 
 The robot's own ``/LIDAR/POINTS`` is the LIO-fused cloud and only publishes
 while the onboard perception stack runs; it is the alternative when available.
@@ -15,6 +15,10 @@ Because the two lidars live in different frames, this primitive exposes ONE
 lidar (configurable) as ``robonix/primitive/lidar/lidar3d`` — merging two
 frames into a single cloud needs a TF transform and is left to a fused source
 (e.g. ``/LIDAR/POINTS``) rather than done here.
+
+When the deployment sets ``scan_topic``, the primitive additionally declares
+the deployment merger's 2D scan as ``robonix/primitive/lidar/lidar``. Engines
+that consume only LaserScan (e.g. slam_toolbox) bind that contract instead.
 """
 
 from __future__ import annotations
@@ -64,6 +68,8 @@ def init(cfg):
     topic = cfg.get("points_topic", "/airy_201/points")
     qos = cfg.get("qos", "reliable")
     timeout = float(cfg.get("sentinel_timeout_s", 15.0))
+    scan_topic = str(cfg.get("scan_topic", "") or "").strip()
+    scan_qos = str(cfg.get("scan_qos", "best_effort"))
 
     try:
         managed = cfg.get("managed_driver", True)
@@ -122,12 +128,31 @@ def init(cfg):
             return Deferred(
                 f"No PointCloud2 received on {topic} within {timeout}s; check lidar power/UDP"
             )
+        if scan_topic:
+            # Imported lazily so 3D-only deployments do not require LaserScan.
+            from sensor_msgs.msg import LaserScan  # type: ignore
+
+            if not lynx_lidar.wait_for_topic(scan_topic, LaserScan, timeout):
+                shutdown()
+                return Deferred(
+                    f"No LaserScan received on {scan_topic} within {timeout}s; "
+                    "check the deployment scan merger"
+                )
         if any(process.poll() is not None for process in processes):
             raise RuntimeError("Lidar helper exited; inspect lidar logs")
         lynx_lidar.declare_ros2_topic("robonix/primitive/lidar/lidar3d", topic, qos=qos)
+        if scan_topic:
+            lynx_lidar.declare_ros2_topic(
+                "robonix/primitive/lidar/lidar", scan_topic, qos=scan_qos
+            )
         monitor = threading.Thread(target=watch, daemon=True)
         monitor.start()
-        log.info("lynx_lidar ready: lidar3d=%s (qos=%s)", topic, qos)
+        log.info(
+            "lynx_lidar ready: lidar3d=%s (qos=%s)%s",
+            topic,
+            qos,
+            f", lidar2d={scan_topic} (qos={scan_qos})" if scan_topic else "",
+        )
         return Ok()
     except Exception as error:
         shutdown()

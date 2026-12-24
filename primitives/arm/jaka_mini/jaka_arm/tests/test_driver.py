@@ -1,11 +1,21 @@
 # SPDX-License-Identifier: Apache-2.0
 # -*- coding: utf-8 -*-
 """Unit tests for JakaDriver against a FakeRC stub (no hardware required)."""
+import sys
 import threading
 import time
+import types
 import unittest
+from unittest.mock import patch
 
 import numpy as np
+
+# Stub the vendor SDK modules so importing jaka_arm.driver does not require the
+# platform-specific jaka_sdk binaries to be present in the checkout.
+sys.modules["jaka_arm.jaka_sdk"] = types.ModuleType("jaka_arm.jaka_sdk")
+_fake_jkrc = types.ModuleType("jkrc")
+_fake_jkrc.RC = object
+sys.modules["jkrc"] = _fake_jkrc
 
 from jaka_arm.driver import JakaDriver, ABS
 
@@ -266,6 +276,109 @@ class TestRobotStatus(unittest.TestCase):
         self.assertTrue(d.enable_once())
         self.assertEqual(rc.enable_calls, 1)
         self.assertTrue(d.is_enabled())
+
+
+class FakeConnectRC:
+    """Minimal controller session stub recording connect-time SDK calls."""
+
+    def __init__(self, extio_running=False):
+        self.extio_running = bool(extio_running)
+        self.calls = []
+        self.login_args = None
+        self.enable_calls = 0
+
+    def login(self, *args):
+        self.login_args = args
+        self.calls.append("login")
+        return (0,)
+
+    def power_on(self):
+        self.calls.append("power_on")
+        return (0,)
+
+    def is_extio_running(self):
+        self.calls.append("is_extio_running")
+        return (0, 1 if self.extio_running else 0)
+
+    def enable_robot(self):
+        self.enable_calls += 1
+        self.calls.append("enable_robot")
+        return (0,)
+
+
+class TestConnect(unittest.TestCase):
+    def _connect(self, rc, **kwargs):
+        with patch("jaka_arm.driver.jkrc.RC", return_value=rc), patch(
+            "jaka_arm.driver.time.sleep", lambda *_: None
+        ):
+            driver = JakaDriver(ip="127.0.0.1", **kwargs)
+            driver.connect()
+        return driver
+
+    def test_legacy_login_when_sdk_password_empty(self):
+        rc = FakeConnectRC()
+        driver = self._connect(rc, extio_autostart=True)
+        self.assertTrue(driver._connected)
+        self.assertEqual(rc.login_args, ())
+        self.assertEqual(rc.calls, ["login", "power_on", "enable_robot"])
+        self.assertEqual(rc.enable_calls, 1)
+
+    def test_grpc_login_with_sdk_password(self):
+        rc = FakeConnectRC(extio_running=True)
+        driver = self._connect(
+            rc,
+            sdk_user="user", sdk_password="secret", extio_autostart=True,
+        )
+        self.assertTrue(driver._connected)
+        self.assertEqual(rc.login_args, (1, "user", "secret"))
+        self.assertEqual(
+            rc.calls,
+            ["login", "power_on", "is_extio_running", "enable_robot"],
+        )
+
+    def test_extio_not_probed_when_autostart_disabled(self):
+        rc = FakeConnectRC(extio_running=False)
+        self._connect(rc, sdk_password="secret", extio_autostart=False)
+        self.assertEqual(rc.login_args, (1, "jaka_sdk", "secret"))
+        self.assertEqual(rc.calls, ["login", "power_on", "enable_robot"])
+
+    def test_extio_autostart_recovers_stopped_slave(self):
+        rc = FakeConnectRC(extio_running=False)
+        with patch(
+            "jaka_arm.driver.extio_bringup.running", return_value=False
+        ), patch(
+            "jaka_arm.driver.extio_bringup.ensure_running",
+            return_value=(True, ""),
+        ) as ensure:
+            driver = self._connect(
+                rc,
+                sdk_password="secret",
+                web_user="admin",
+                web_password="websecret",
+                extio_submodule_id=54052,
+                extio_autostart=True,
+                extio_start_timeout_s=4.5,
+            )
+        self.assertTrue(driver._connected)
+        ensure.assert_called_once_with(
+            rc, "127.0.0.1", 54052, "admin", "websecret", 4.5
+        )
+        self.assertEqual(rc.calls, ["login", "power_on", "enable_robot"])
+
+    def test_extio_autostart_failure_blocks_enable(self):
+        rc = FakeConnectRC(extio_running=False)
+        with patch(
+            "jaka_arm.driver.extio_bringup.running", return_value=False
+        ), patch(
+            "jaka_arm.driver.extio_bringup.ensure_running",
+            return_value=(False, "slave down"),
+        ):
+            with self.assertRaises(ConnectionError):
+                self._connect(
+                    rc, sdk_password="secret", extio_autostart=True
+                )
+        self.assertEqual(rc.enable_calls, 0)
+        self.assertFalse(rc.calls[-1] == "enable_robot")
 
 
 class TestIkSeedFallback(unittest.TestCase):

@@ -1,0 +1,59 @@
+# AgileX Piper 6-DoF arm primitive with one package identity and two backends.
+# `backend: ros2` preserves the original piper_ros behavior.
+# `backend: sdk` selects direct piper_sdk MCP/gripper/health capabilities.
+# The selector and all backend-specific defaults are documented in config.spec.
+manifestVersion: 1
+
+package:
+  name: robonix.primitive.agilex.piper.arm
+  version: 0.1.0
+  vendor: robonix
+  description: AgileX Piper 6-DoF arm primitive with selectable ROS 2 and direct-SDK backends.
+  license: Apache-2.0
+  tags: [primitive, arm, agilex, piper, ros2]
+  maintainers: ["lhw2002426 <lhw2002426@users.noreply.github.com>"]
+
+build: bash scripts/build.sh
+start: bash scripts/start.sh
+
+capabilities:
+  - name: robonix/primitive/arm/driver
+    transport: grpc
+  - name: robonix/primitive/arm/joint_states
+    transport: ros2
+  - name: robonix/primitive/arm/joint_command
+    transport: ros2
+  - name: robonix/primitive/arm/end_pose
+    transport: ros2
+  - name: robonix/primitive/arm/pos_command
+    transport: ros2
+  - name: robonix/primitive/arm/arm_status
+    transport: ros2
+  - name: robonix/primitive/arm/status
+    transport: mcp
+  - name: robonix/primitive/arm/set_enabled
+    transport: mcp
+  - name: robonix/primitive/arm/enable_arm
+    transport: mcp
+  - name: robonix/primitive/arm/disable_arm
+    transport: mcp
+  - name: robonix/primitive/arm/enable_gripper
+    transport: mcp
+  - name: robonix/primitive/arm/disable_gripper
+    transport: mcp
+  - name: robonix/primitive/arm/jog_joint
+    transport: mcp
+  - name: robonix/primitive/arm/execute_joint_trajectory
+    transport: mcp
+  - name: robonix/primitive/arm/set_gripper
+    transport: mcp
+  - name: robonix/primitive/arm/set_gripper_zero
+    transport: mcp
+  - name: robonix/primitive/arm/emergency_stop
+    transport: mcp
+  - name: robonix/primitive/arm/motion_lock
+    transport: grpc
+  - name: robonix/primitive/health/state
+    transport: grpc
+  - name: robonix/primitive/health/stream
+    transport: grpc

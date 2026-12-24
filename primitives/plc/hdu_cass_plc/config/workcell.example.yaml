@@ -1,0 +1,16 @@
+# Control cabinet (HDU / CASS) connection and Cartesian workspace box. Copy to config/workcell.yaml and edit for the site.
+tcp:
+  host: 192.168.1.50
+  port: 2000
+  # Only these hosts are allowed to connect (exact match); [] or null means unlimited.
+  allowed_hosts: [192.168.1.50]
+
+# Cartesian workspace box (constrains MCS targets only; null means that axis is unlimited).
+workspace:
+  enabled: true
+  x: [0.0, 180.0]
+  y: [0.0, 150.0]
+  z: [-50.0, 0.0]
+  rx: null
+  ry: null
+  rz: null

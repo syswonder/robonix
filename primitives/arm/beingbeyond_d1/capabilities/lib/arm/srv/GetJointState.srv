@@ -1,0 +1,7 @@
+# Read current arm joint positions and velocities (on-demand rpc). Values are
+# absolute radians / rad·s⁻¹, one per joint in info.joint_names order.
+---
+bool ok                 # false = state unavailable (driver/hardware not ready)
+string message          # non-empty on failure: human-readable reason
+float64[] positions     # current joint angles (rad); empty when ok=false
+float64[] velocities    # current joint velocities (rad/s); empty when ok=false
