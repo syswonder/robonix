@@ -226,9 +226,8 @@ jobs:
           # Per-package venv 1: robonix-api + chronos bindings + sentinel/keystone RPC client
           API_VENV="$RUNNER_TEMP/os-core-api-venv"
           uv venv "$API_VENV" --python /usr/bin/python3
-          uv pip install --python "$API_VENV/bin/python" -q \
-            pytest "maturin>=1.12,<2" PyYAML \
-            "./pylib/robonix-api[codegen]"
+          VIRTUAL_ENV="$API_VENV" uv sync --active --frozen --package robonix-api --extra codegen --no-managed-python --python /usr/bin/python3
+          uv pip install --python "$API_VENV/bin/python" -q pytest "maturin>=1.12,<2"
 
           # 1. Chronos Rust<->Python bindings + Chronos/Soma runtime unit tests
           cargo clippy --locked -p robonix-chronos-clock --features python --all-targets -- -D warnings
@@ -267,7 +266,7 @@ jobs:
 
       - name: Sentinel + Keystone RPC & security contract tests
         if: needs.gate.outputs.run_os_core == 'true' && matrix.run_lint
-        run: PATH="$RUNNER_TEMP/os-core-api-venv/bin:$PATH" bash scripts/test_sentinel_keystone.sh
+        run: RBNX_TEST_PYTHON="$RUNNER_TEMP/os-core-api-venv/bin/python" bash scripts/test_sentinel_keystone.sh
 
       - name: OS Core daemon startup smoke
         if: needs.gate.outputs.run_os_core == 'true'
