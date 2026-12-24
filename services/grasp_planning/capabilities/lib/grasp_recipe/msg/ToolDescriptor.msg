@@ -1,0 +1,6 @@
+string kind
+string tool_id
+string revision
+string tcp_frame_id
+bool opening_width_range_valid
+float64 max_opening_width_m
