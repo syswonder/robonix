@@ -177,19 +177,33 @@ def cmd_validate_all(args: argparse.Namespace) -> int:
         f"{len(robot_manifests)} robot manifests, and {len(config_specs)} config.spec files..."
     )
 
+    seen_pkg_dirs: set[Path] = set()
     for m in pkg_manifests:
         rel = m.relative_to(REPO_ROOT)
-        rc, out = run_cmd([rbnx, "validate", str(m)], cwd=REPO_ROOT, timeout=30)
-        if rc != 0:
-            failures.append(f"rbnx validate {rel}: {out.strip().splitlines()[-1] if out.strip() else rc}")
-            print(f"FAIL [pkg] {rel}\n{out}")
+        try:
+            yaml.safe_load(m.read_text(encoding="utf-8"))
+        except Exception as exc:
+            failures.append(f"YAML parse {rel}: {exc}")
+            print(f"FAIL [pkg-yaml] {rel}: {exc}")
+        if m.name == "package_manifest.yaml" and m.parent not in seen_pkg_dirs:
+            seen_pkg_dirs.add(m.parent)
+            rc, out = run_cmd([rbnx, "validate", str(m.parent)], cwd=REPO_ROOT, timeout=30)
+            if rc != 0:
+                failures.append(f"rbnx validate {m.parent.relative_to(REPO_ROOT)}: {out.strip().splitlines()[-1] if out.strip() else rc}")
+                print(f"FAIL [pkg] {m.parent.relative_to(REPO_ROOT)}\n{out}")
 
     for m in robot_manifests:
         rel = m.relative_to(REPO_ROOT)
-        rc, out = run_cmd([rbnx, "validate", str(m)], cwd=REPO_ROOT, timeout=30)
-        if rc != 0:
-            failures.append(f"rbnx validate {rel}: {out.strip().splitlines()[-1] if out.strip() else rc}")
-            print(f"FAIL [robot] {rel}\n{out}")
+        try:
+            yaml.safe_load(m.read_text(encoding="utf-8"))
+        except Exception as exc:
+            failures.append(f"YAML parse {rel}: {exc}")
+            print(f"FAIL [robot-yaml] {rel}: {exc}")
+        if m.name == "robonix_manifest.yaml":
+            rc, out = run_cmd([rbnx, "validate", str(m.parent)], cwd=REPO_ROOT, timeout=30)
+            if rc != 0:
+                failures.append(f"rbnx validate {m.parent.relative_to(REPO_ROOT)}: {out.strip().splitlines()[-1] if out.strip() else rc}")
+                print(f"FAIL [robot] {m.parent.relative_to(REPO_ROOT)}\n{out}")
         # Verify local relative package paths referenced by the robot manifest exist
         try:
             doc = yaml.safe_load(m.read_text(encoding="utf-8")) or {}
@@ -305,12 +319,12 @@ def cmd_test_category(args: argparse.Namespace) -> int:
     for d in selected_dirs:
         rel_dir = d.relative_to(REPO_ROOT).as_posix()
         manifest_ok = True
-        for m in pkg_dirs[d]:
-            rc, out = run_cmd([rbnx, "validate", str(m)], cwd=REPO_ROOT, env=env, timeout=30)
+        if (d / "package_manifest.yaml").exists():
+            rc, out = run_cmd([rbnx, "validate", str(d)], cwd=REPO_ROOT, env=env, timeout=30)
             if rc != 0:
                 manifest_ok = False
                 hard_failures.append(f"{rel_dir}: rbnx validate failed")
-                print(f"FAIL validate {m}:\n{out}")
+                print(f"FAIL validate {d}:\n{out}")
 
         # Python syntax check for all .py files in package
         py_files = [p for p in d.rglob("*.py") if ".venv" not in p.parts and "__pycache__" not in p.parts]

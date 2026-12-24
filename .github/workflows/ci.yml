@@ -345,6 +345,8 @@ jobs:
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
+        with:
+          submodules: recursive
       - uses: actions/download-artifact@v4
         with:
           name: rbnx-tools-x86_64
@@ -373,6 +375,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          submodules: recursive
       - uses: actions/download-artifact@v4
         with:
           name: rbnx-tools-${{ matrix.arch }}
@@ -383,7 +386,7 @@ jobs:
           apt-get install -y -qq --no-install-recommends \
             python3-pip python3-yaml python3-colcon-common-extensions \
             git curl unzip libasio-dev
-          python3 -m pip install -q pytest ./pylib/robonix-api
+          python3 -m pip install -q uv pytest "grpcio==1.80.0" "grpcio-tools==1.76.0" "protobuf==6.33.6" ./pylib/robonix-api
           chmod +x "$RUNNER_TEMP/rbnx-bin/rbnx" "$RUNNER_TEMP/rbnx-bin/robonix-codegen"
           "$RUNNER_TEMP/rbnx-bin/rbnx" setup "$PWD"
       - name: Validate, syntax-check, and build discovered packages
