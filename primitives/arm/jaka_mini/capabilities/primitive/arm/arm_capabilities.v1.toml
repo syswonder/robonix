@@ -1,0 +1,10 @@
+# Local definition of the standard pick-stack capability descriptor.
+[contract]
+id = "robonix/primitive/arm/arm_capabilities"
+version = "1"
+kind = "primitive"
+idl = "pick_pilot/srv/Empty.srv"
+description = "Static arm motion capabilities and the frame its poses use."
+
+[mode]
+type = "rpc"

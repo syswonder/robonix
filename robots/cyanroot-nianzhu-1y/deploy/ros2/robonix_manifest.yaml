@@ -49,6 +49,8 @@ primitive:
     path: ../../primitives/jetson_health
   - name: front_camera
     path: ${ROBONIX_SOURCE_PATH}/primitives/camera/orbbec
+    config:
+      camera_model: gemini330_series
   - name: usb_camera
     path: ../../primitives/uvc_camera
   - name: voice_direction

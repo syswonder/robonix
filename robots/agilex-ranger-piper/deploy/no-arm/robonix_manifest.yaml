@@ -184,6 +184,8 @@ service:
     config:
       params_file: ../../config/nav2_params.yaml
       bt_xml_file: ../../config/navigate.xml
+      dynamic_speed:
+        max_linear_speed_mps: 0.3
       scan_projection:
         enabled: true
         min_height_m: 0.30

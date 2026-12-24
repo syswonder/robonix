@@ -1,0 +1,9 @@
+string operation_id
+string run_id
+---
+bool ok
+string message
+string result_json
+string run_id
+string state
+string detail

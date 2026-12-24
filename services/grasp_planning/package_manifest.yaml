@@ -1,0 +1,24 @@
+manifestVersion: 1
+package:
+  name: robonix.service.grasp_planning
+  version: 0.3.0
+  description: Generate planar grasp candidates from calibrated detections and workcell
+    profiles.
+  tags:
+  - service
+  - manipulation
+  maintainers:
+  - Chenyantt <101006730+Chenyantt@users.noreply.github.com>
+  license: MIT
+build: bash scripts/build.sh
+start: bash scripts/start.sh
+capabilities:
+- name: robonix/service/grasp_planning/plan
+  path: capabilities/plan.pick.v1.toml
+  transport: mcp
+- name: robonix/service/perception/grasp_pose/grasp_request
+  path: capabilities/canonical/grasp_request.v2.toml
+  transport: mcp
+- name: robonix/service/perception/grasp_pose/plan_place
+  path: capabilities/canonical/plan_place.v2.toml
+  transport: mcp

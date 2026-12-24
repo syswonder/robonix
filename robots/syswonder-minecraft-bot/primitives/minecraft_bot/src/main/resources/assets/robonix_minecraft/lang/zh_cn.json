@@ -1,0 +1,10 @@
+{
+  "itemGroup.robonix_minecraft.robonix": "Robonix 专用",
+  "block.robonix_minecraft.elevator_controller": "Robonix 电梯控制器",
+  "block.robonix_minecraft.redstone_io": "Robonix 通用红石 I/O 模块",
+  "block.robonix_minecraft.elevator_station": "Robonix 可复用电梯层站基座",
+  "block.robonix_minecraft.rtk_base_station": "Robonix RTK 基准站",
+  "item.robonix_minecraft.rtk_mapper": "Robonix RTK 测绘仪",
+  "item.robonix_minecraft.indoor_mapper": "Robonix 室内建图仪",
+  "block.robonix_minecraft.fiducial_marker": "Robonix 视觉定位标牌"
+}

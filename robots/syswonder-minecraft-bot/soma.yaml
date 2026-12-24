@@ -1,0 +1,25 @@
+urdf:
+  path: ./minecraft_player.urdf
+  root_link: minecraft_view_base
+  model_name: minecraft_player
+
+robot:
+  id: minecraft_player
+  display_name: "Minecraft player"
+  family: simulated_player
+  root_part: body
+  dimensions: { length_m: 0.6, width_m: 0.6, height_m: 1.8 }
+  footprint:
+    base_frame: minecraft_view_base
+    points:
+      - [0.3, 0.3]
+      - [0.3, -0.3]
+      - [-0.3, -0.3]
+      - [-0.3, 0.3]
+
+description:
+  summary: "A Minecraft player controlled through the Minecraft Mod primitive."
+  can_do:
+    - "Move, turn, observe RGB-D frames, and interact with supported blocks."
+  cannot_do:
+    - "Move vertically or roll through the chassis capability."

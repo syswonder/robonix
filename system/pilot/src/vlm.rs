@@ -1088,6 +1088,227 @@ impl VlmClient {
     }
 }
 
+/// How the stream walk ended, as far as the record is concerned.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StreamEnd {
+    /// The upstream finished the reply; the record can be `ok`.
+    Complete,
+    /// The consumer stopped reading, so the reply was abandoned.
+    Abandoned,
+}
+
+#[derive(Default)]
+struct AccumulatedToolCall {
+    id: String,
+    name: String,
+    arguments: String,
+}
+
+/// Decode a complete SSE line, rejecting invalid UTF-8, and forward visible
+/// output plus activity. Provider reasoning is never copied into assistant text.
+async fn process_stream_line(
+    line: &[u8],
+    tc_acc: &mut BTreeMap<u32, AccumulatedToolCall>,
+    finish: &mut String,
+    tx: &tokio::sync::mpsc::Sender<Result<VlmStreamItem>>,
+    call: &mut Call,
+) -> Result<Option<StreamEnd>> {
+    let line = std::str::from_utf8(line)
+        .context("VLM SSE line contains invalid UTF-8")?
+        .trim();
+    if line.is_empty() || line.starts_with(':') {
+        return Ok(None);
+    }
+    let Some(data) = line.strip_prefix("data:") else {
+        return Ok(None);
+    };
+    let data = data.trim();
+    if data == "[DONE]" {
+        return Ok(Some(StreamEnd::Complete));
+    }
+
+    let v: Value = serde_json::from_str(data).context("deserialize VLM stream chunk")?;
+    call.observe(&v);
+    if let Some(usage) = parse_usage(&v)
+        && tx.send(Ok(VlmStreamItem::Usage(usage))).await.is_err()
+    {
+        return Ok(Some(StreamEnd::Abandoned));
+    }
+    let Some(choice) = v
+        .get("choices")
+        .and_then(Value::as_array)
+        .and_then(|choices| choices.first())
+    else {
+        return Ok(None);
+    };
+
+    if let Some(content) = choice
+        .get("delta")
+        .and_then(|delta| delta.get("content"))
+        .and_then(Value::as_str)
+        && !content.is_empty()
+        && tx
+            .send(Ok(VlmStreamItem::TextDelta(content.to_string())))
+            .await
+            .is_err()
+    {
+        return Ok(Some(StreamEnd::Abandoned));
+    }
+    // A thinking model streams this for as long as it reasons, with no
+    // `content` in sight. Forward it so the planner's idle timer measures the
+    // stream rather than the answer. `reasoning_content` is what DeepSeek-style
+    // endpoints emit and what GLM, Kimi and Qwen follow; `reasoning` is the
+    // spelling of gateways that pass OpenRouter's field through.
+    if let Some(reasoning) = choice
+        .get("delta")
+        .and_then(|delta| {
+            delta
+                .get("reasoning_content")
+                .or_else(|| delta.get("reasoning"))
+        })
+        .and_then(Value::as_str)
+        && !reasoning.is_empty()
+        && tx
+            .send(Ok(VlmStreamItem::ReasoningDelta(reasoning.to_string())))
+            .await
+            .is_err()
+    {
+        return Ok(Some(StreamEnd::Abandoned));
+    }
+    if let Some(tc_chunks) = choice
+        .get("delta")
+        .and_then(|delta| delta.get("tool_calls"))
+        .and_then(Value::as_array)
+    {
+        for tc in tc_chunks {
+            let index = tc.get("index").and_then(Value::as_u64).unwrap_or(0) as u32;
+            let entry = tc_acc.entry(index).or_default();
+            if let Some(id) = tc.get("id").and_then(Value::as_str) {
+                entry.id = id.to_string();
+            }
+            if let Some(func) = tc.get("function") {
+                if let Some(name) = func.get("name").and_then(Value::as_str) {
+                    entry.name.push_str(name);
+                }
+                if let Some(args) = func.get("arguments").and_then(Value::as_str) {
+                    entry.arguments.push_str(args);
+                }
+            }
+        }
+    }
+    if let Some(fr) = choice.get("finish_reason").and_then(Value::as_str) {
+        *finish = fr.to_string();
+    }
+    Ok(None)
+}
+
+/// The chunk's usage when it reports both prompt and completion counts.
+fn parse_usage(value: &Value) -> Option<VlmUsage> {
+    let usage = Usage::from_response(value);
+    Some(VlmUsage {
+        prompt_tokens: usage.input_tokens?,
+        completion_tokens: usage.output_tokens?,
+        cached_tokens: usage.cached_input_tokens,
+        model: usage.provider_model,
+    })
+}
+
+fn build_openai_messages(messages: &[Message]) -> Result<Vec<ChatCompletionRequestMessage>> {
+    let mut out = Vec::with_capacity(messages.len());
+    for m in messages {
+        let msg = match m.role.as_str() {
+            "system" => ChatCompletionRequestSystemMessageArgs::default()
+                .content(m.content.clone().unwrap_or_default())
+                .build()?
+                .into(),
+            "user" => {
+                if let Some(image) = &m.image_base64 {
+                    let text = m.content.clone().unwrap_or_default();
+                    let mut parts: Vec<ChatCompletionRequestUserMessageContentPart> = Vec::new();
+                    if !text.is_empty() {
+                        parts.push(ChatCompletionRequestUserMessageContentPart::Text(
+                            ChatCompletionRequestMessageContentPartText { text },
+                        ));
+                    }
+                    let media_type =
+                        crate::history::image_media_type(image).unwrap_or("image/jpeg");
+                    let url = format!("data:{media_type};base64,{image}");
+                    parts.push(ChatCompletionRequestUserMessageContentPart::ImageUrl(
+                        ChatCompletionRequestMessageContentPartImage {
+                            image_url: ImageUrl {
+                                url,
+                                detail: Some(ImageDetail::Auto),
+                            },
+                        },
+                    ));
+                    ChatCompletionRequestUserMessageArgs::default()
+                        .content(ChatCompletionRequestUserMessageContent::Array(parts))
+                        .build()?
+                        .into()
+                } else {
+                    ChatCompletionRequestUserMessageArgs::default()
+                        .content(m.content.clone().unwrap_or_default())
+                        .build()?
+                        .into()
+                }
+            }
+            "assistant" => {
+                let mut b = ChatCompletionRequestAssistantMessageArgs::default();
+                if let Some(c) = &m.content
+                    && !c.is_empty()
+                {
+                    b.content(c.clone());
+                }
+                if let Some(tcs) = &m.tool_calls {
+                    let oai_tcs: Vec<ChatCompletionMessageToolCalls> = tcs
+                        .iter()
+                        .map(|tc| {
+                            ChatCompletionMessageToolCalls::Function(
+                                ChatCompletionMessageToolCall {
+                                    id: tc.id.clone(),
+                                    function: FunctionCall {
+                                        name: tc.function.name.clone(),
+                                        arguments: tc.function.arguments.clone(),
+                                    },
+                                },
+                            )
+                        })
+                        .collect();
+                    b.tool_calls(oai_tcs);
+                }
+                b.build()?.into()
+            }
+            "tool" => {
+                let id = m.tool_call_id.clone().unwrap_or_default();
+                ChatCompletionRequestToolMessageArgs::default()
+                    .tool_call_id(id)
+                    .content(m.content.clone().unwrap_or_default())
+                    .build()?
+                    .into()
+            }
+            other => anyhow::bail!("unknown message role '{other}'"),
+        };
+        out.push(msg);
+    }
+    Ok(out)
+}
+
+fn build_openai_tools(tools: &[ToolDef]) -> Result<Vec<ChatCompletionTools>> {
+    tools
+        .iter()
+        .map(|t| -> Result<ChatCompletionTools> {
+            let func: FunctionObject = FunctionObjectArgs::default()
+                .name(&t.function.name)
+                .description(&t.function.description)
+                .parameters(t.function.parameters.clone())
+                .build()?;
+            Ok(ChatCompletionTools::Function(ChatCompletionTool {
+                function: func,
+            }))
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -1758,225 +1979,4 @@ mod tests {
         assert_eq!(record["attempts"], 4);
         drop(silent);
     }
-}
-
-/// How the stream walk ended, as far as the record is concerned.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum StreamEnd {
-    /// The upstream finished the reply; the record can be `ok`.
-    Complete,
-    /// The consumer stopped reading, so the reply was abandoned.
-    Abandoned,
-}
-
-#[derive(Default)]
-struct AccumulatedToolCall {
-    id: String,
-    name: String,
-    arguments: String,
-}
-
-/// Decode a complete SSE line, rejecting invalid UTF-8, and forward visible
-/// output plus activity. Provider reasoning is never copied into assistant text.
-async fn process_stream_line(
-    line: &[u8],
-    tc_acc: &mut BTreeMap<u32, AccumulatedToolCall>,
-    finish: &mut String,
-    tx: &tokio::sync::mpsc::Sender<Result<VlmStreamItem>>,
-    call: &mut Call,
-) -> Result<Option<StreamEnd>> {
-    let line = std::str::from_utf8(line)
-        .context("VLM SSE line contains invalid UTF-8")?
-        .trim();
-    if line.is_empty() || line.starts_with(':') {
-        return Ok(None);
-    }
-    let Some(data) = line.strip_prefix("data:") else {
-        return Ok(None);
-    };
-    let data = data.trim();
-    if data == "[DONE]" {
-        return Ok(Some(StreamEnd::Complete));
-    }
-
-    let v: Value = serde_json::from_str(data).context("deserialize VLM stream chunk")?;
-    call.observe(&v);
-    if let Some(usage) = parse_usage(&v)
-        && tx.send(Ok(VlmStreamItem::Usage(usage))).await.is_err()
-    {
-        return Ok(Some(StreamEnd::Abandoned));
-    }
-    let Some(choice) = v
-        .get("choices")
-        .and_then(Value::as_array)
-        .and_then(|choices| choices.first())
-    else {
-        return Ok(None);
-    };
-
-    if let Some(content) = choice
-        .get("delta")
-        .and_then(|delta| delta.get("content"))
-        .and_then(Value::as_str)
-        && !content.is_empty()
-        && tx
-            .send(Ok(VlmStreamItem::TextDelta(content.to_string())))
-            .await
-            .is_err()
-    {
-        return Ok(Some(StreamEnd::Abandoned));
-    }
-    // A thinking model streams this for as long as it reasons, with no
-    // `content` in sight. Forward it so the planner's idle timer measures the
-    // stream rather than the answer. `reasoning_content` is what DeepSeek-style
-    // endpoints emit and what GLM, Kimi and Qwen follow; `reasoning` is the
-    // spelling of gateways that pass OpenRouter's field through.
-    if let Some(reasoning) = choice
-        .get("delta")
-        .and_then(|delta| {
-            delta
-                .get("reasoning_content")
-                .or_else(|| delta.get("reasoning"))
-        })
-        .and_then(Value::as_str)
-        && !reasoning.is_empty()
-        && tx
-            .send(Ok(VlmStreamItem::ReasoningDelta(reasoning.to_string())))
-            .await
-            .is_err()
-    {
-        return Ok(Some(StreamEnd::Abandoned));
-    }
-    if let Some(tc_chunks) = choice
-        .get("delta")
-        .and_then(|delta| delta.get("tool_calls"))
-        .and_then(Value::as_array)
-    {
-        for tc in tc_chunks {
-            let index = tc.get("index").and_then(Value::as_u64).unwrap_or(0) as u32;
-            let entry = tc_acc.entry(index).or_default();
-            if let Some(id) = tc.get("id").and_then(Value::as_str) {
-                entry.id = id.to_string();
-            }
-            if let Some(func) = tc.get("function") {
-                if let Some(name) = func.get("name").and_then(Value::as_str) {
-                    entry.name.push_str(name);
-                }
-                if let Some(args) = func.get("arguments").and_then(Value::as_str) {
-                    entry.arguments.push_str(args);
-                }
-            }
-        }
-    }
-    if let Some(fr) = choice.get("finish_reason").and_then(Value::as_str) {
-        *finish = fr.to_string();
-    }
-    Ok(None)
-}
-
-/// The chunk's usage when it reports both prompt and completion counts.
-fn parse_usage(value: &Value) -> Option<VlmUsage> {
-    let usage = Usage::from_response(value);
-    Some(VlmUsage {
-        prompt_tokens: usage.input_tokens?,
-        completion_tokens: usage.output_tokens?,
-        cached_tokens: usage.cached_input_tokens,
-        model: usage.provider_model,
-    })
-}
-
-fn build_openai_messages(messages: &[Message]) -> Result<Vec<ChatCompletionRequestMessage>> {
-    let mut out = Vec::with_capacity(messages.len());
-    for m in messages {
-        let msg = match m.role.as_str() {
-            "system" => ChatCompletionRequestSystemMessageArgs::default()
-                .content(m.content.clone().unwrap_or_default())
-                .build()?
-                .into(),
-            "user" => {
-                if let Some(image) = &m.image_base64 {
-                    let text = m.content.clone().unwrap_or_default();
-                    let mut parts: Vec<ChatCompletionRequestUserMessageContentPart> = Vec::new();
-                    if !text.is_empty() {
-                        parts.push(ChatCompletionRequestUserMessageContentPart::Text(
-                            ChatCompletionRequestMessageContentPartText { text },
-                        ));
-                    }
-                    let media_type =
-                        crate::history::image_media_type(image).unwrap_or("image/jpeg");
-                    let url = format!("data:{media_type};base64,{image}");
-                    parts.push(ChatCompletionRequestUserMessageContentPart::ImageUrl(
-                        ChatCompletionRequestMessageContentPartImage {
-                            image_url: ImageUrl {
-                                url,
-                                detail: Some(ImageDetail::Auto),
-                            },
-                        },
-                    ));
-                    ChatCompletionRequestUserMessageArgs::default()
-                        .content(ChatCompletionRequestUserMessageContent::Array(parts))
-                        .build()?
-                        .into()
-                } else {
-                    ChatCompletionRequestUserMessageArgs::default()
-                        .content(m.content.clone().unwrap_or_default())
-                        .build()?
-                        .into()
-                }
-            }
-            "assistant" => {
-                let mut b = ChatCompletionRequestAssistantMessageArgs::default();
-                if let Some(c) = &m.content
-                    && !c.is_empty()
-                {
-                    b.content(c.clone());
-                }
-                if let Some(tcs) = &m.tool_calls {
-                    let oai_tcs: Vec<ChatCompletionMessageToolCalls> = tcs
-                        .iter()
-                        .map(|tc| {
-                            ChatCompletionMessageToolCalls::Function(
-                                ChatCompletionMessageToolCall {
-                                    id: tc.id.clone(),
-                                    function: FunctionCall {
-                                        name: tc.function.name.clone(),
-                                        arguments: tc.function.arguments.clone(),
-                                    },
-                                },
-                            )
-                        })
-                        .collect();
-                    b.tool_calls(oai_tcs);
-                }
-                b.build()?.into()
-            }
-            "tool" => {
-                let id = m.tool_call_id.clone().unwrap_or_default();
-                ChatCompletionRequestToolMessageArgs::default()
-                    .tool_call_id(id)
-                    .content(m.content.clone().unwrap_or_default())
-                    .build()?
-                    .into()
-            }
-            other => anyhow::bail!("unknown message role '{other}'"),
-        };
-        out.push(msg);
-    }
-    Ok(out)
-}
-
-fn build_openai_tools(tools: &[ToolDef]) -> Result<Vec<ChatCompletionTools>> {
-    tools
-        .iter()
-        .map(|t| -> Result<ChatCompletionTools> {
-            let func: FunctionObject = FunctionObjectArgs::default()
-                .name(&t.function.name)
-                .description(&t.function.description)
-                .parameters(t.function.parameters.clone())
-                .build()?;
-            Ok(ChatCompletionTools::Function(ChatCompletionTool {
-                function: func,
-            }))
-        })
-        .collect()
 }

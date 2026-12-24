@@ -1,0 +1,6 @@
+---
+bool ok
+string message
+string error_code
+bool stopped
+Pose pose
