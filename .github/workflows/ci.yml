@@ -352,8 +352,7 @@ jobs:
       - name: Validate all package_manifest, robonix_manifest, and config.spec
         run: |
           chmod +x "$RUNNER_TEMP/rbnx-bin/rbnx" "$RUNNER_TEMP/rbnx-bin/robonix-codegen"
-          mkdir -p "$HOME/.robonix"
-          printf "robonix_source_path: \"%s\"\n" "$PWD" > "$HOME/.robonix/config.yaml"
+          "$RUNNER_TEMP/rbnx-bin/rbnx" setup "$PWD"
           python3 -m pip install -q PyYAML
           python3 scripts/ci_discover_packages.py validate-all --rbnx "$RUNNER_TEMP/rbnx-bin/rbnx"
 
@@ -386,8 +385,7 @@ jobs:
             git curl unzip libasio-dev
           python3 -m pip install -q pytest ./pylib/robonix-api
           chmod +x "$RUNNER_TEMP/rbnx-bin/rbnx" "$RUNNER_TEMP/rbnx-bin/robonix-codegen"
-          mkdir -p "$HOME/.robonix"
-          printf "robonix_source_path: \"%s\"\n" "$PWD" > "$HOME/.robonix/config.yaml"
+          "$RUNNER_TEMP/rbnx-bin/rbnx" setup "$PWD"
       - name: Validate, syntax-check, and build discovered packages
         shell: bash
         run: |
