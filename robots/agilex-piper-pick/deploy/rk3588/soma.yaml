@@ -1,0 +1,113 @@
+urdf:
+  path: ${ROBONIX_DEPLOY_DIR}/urdf/piper.urdf
+  root_link: base_link
+  model_name: piper
+robot:
+  id: piper_grasp_01
+  display_name: AgileX Piper 6-DoF arm + Orbbec Gemini 336L RGB-D + gripper
+  family: manipulator
+  root_part: arm
+  dimensions:
+    length_m: 0.85
+    width_m: 0.3
+    height_m: 0.4
+  mass_kg: 4.2
+tree:
+  id: arm
+  part_type: manipulator
+  human_label: AgileX Piper 6-DoF arm, table-mounted
+  link: base_link
+  manipulator:
+    dof: 6
+    base_link: base_link
+    end_effector_link: link6
+    joints:
+    - joint1
+    - joint2
+    - joint3
+    - joint4
+    - joint5
+    - joint6
+    reach_m: 0.75
+    max_payload_kg: 1.5
+  provided_by:
+  - contract: robonix/primitive/arm/info
+    provider_id: piper_ctl
+  - contract: robonix/primitive/arm/get_state
+    provider_id: piper_ctl
+  - contract: robonix/primitive/arm/move_pose
+    provider_id: piper_ctl
+  - contract: robonix/primitive/arm/move_joints
+    provider_id: piper_ctl
+  - contract: robonix/primitive/arm/solve_ik
+    provider_id: piper_ctl
+  children:
+  - id: gripper
+    part_type: end_effector
+    human_label: Piper factory two-finger parallel gripper (binary open/close)
+    link: link6
+    end_effector:
+      modality: parallel_jaw
+      max_width_m: 0.08
+      max_payload_kg: 1.5
+    provided_by:
+    - contract: robonix/primitive/gripper/info
+      provider_id: piper_ctl
+    - contract: robonix/primitive/gripper/get_state
+      provider_id: piper_ctl
+    - contract: robonix/primitive/gripper/grip
+      provider_id: piper_ctl
+    - contract: robonix/primitive/gripper/open
+      provider_id: piper_ctl
+  - id: wrist_camera
+    part_type: sensor
+    human_label: Orbbec Gemini 336L wrist camera; local calibration required
+    link: link6
+    sensor:
+      modality: rgbd
+      placement: end_effector_wrist
+      resolution:
+      - 1280
+      - 720
+      framerate_hz: 10
+      depth_range_m:
+      - 0.2
+      - 3.0
+    provided_by:
+    - contract: robonix/primitive/camera/rgb
+      provider_id: orbbec_camera
+    - contract: robonix/primitive/camera/depth
+      provider_id: orbbec_camera
+    - contract: robonix/primitive/camera/camera_info
+      provider_id: orbbec_camera
+    - contract: robonix/primitive/camera/capture
+      provider_id: orbbec_camera
+description:
+  summary: Piper tabletop manipulation using standard arm/gripper/camera primitives
+    and the unmodified generic pick pipeline.
+  can_do:
+  - Return an empty stationary tool to the locally taught ready joint target.
+  - Read fresh measured arm, gripper and camera feedback.
+  - Observe at ready, detect a described object, plan a calibrated tabletop grasp,
+    lift and verify gripper contact.
+  cannot_do:
+  - Move a mobile base; this body has none.
+  - Claim collision-checked paths when using the native_pose backend.
+  - Use site calibration after changing the wrist camera mounting or observation pose
+    without revalidation.
+  notes:
+  - The only arm controller is the serial-bound Piper SDK primitive. ROS joint_states
+    are measured feedback for TF, not a command interface.
+  - All observation joints, calibration, device serials and credentials are local
+    to the installation.
+  - Default pick holds the object. Automatic placement and arm enabling are disabled
+    in the published profile.
+  - Home is forbidden with a held object. Fresh empty feedback can reconcile an earlier
+    carrying record.
+  - Planar camera capture provides calibrated RGB. The standard capture interface
+    does not claim validated exposure-time RGB-D extrinsics.
+manipulation_pipeline:
+  detector: object_detect_for_arm
+  planner: grasp_planning
+  motion: arm_manipulation
+  skill: pick
