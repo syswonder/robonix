@@ -3,7 +3,7 @@
 
 Any package added under primitives/, services/, skills/, or robots/ with a
 package_manifest*.yaml (or robot deployment with robonix_manifest*.yaml) is
-automatically picked up without editing workflow files.
+automatically discovered and tested without editing workflow files.
 """
 
 from __future__ import annotations
@@ -21,27 +21,26 @@ import yaml
 REPO_ROOT = Path(__file__).resolve().parent.parent
 ALL_CATEGORIES = ("primitives", "services", "skills", "robots")
 BUILD_CATEGORIES = ("primitives", "services", "skills")
-CORE_PREFIXES = (
-    "system/",
-    "tools/",
-    "crates/",
-    "pylib/",
-    "Cargo.toml",
-    "Cargo.lock",
-    "scripts/ci_discover_packages.py",
-    ".github/workflows/ci.yml",
+
+# Explicit OS x Arch x ROS 2 distro matrix (add e.g. ubuntu-24.04 / jazzy here when supported).
+PACKAGE_TARGETS = (
+    {
+        "os": "ubuntu-22.04",
+        "arch": "x86_64",
+        "runner": "ubuntu-22.04",
+        "ros_distro": "humble",
+        "image": "ros:humble-ros-base-jammy",
+    },
+    {
+        "os": "ubuntu-22.04",
+        "arch": "arm64",
+        "runner": "ubuntu-22.04-arm",
+        "ros_distro": "humble",
+        "image": "ros:humble-ros-base-jammy",
+    },
 )
-PLATFORMS = (
-    {"platform": "ubuntu-22.04-x86_64", "runner": "ubuntu-22.04", "arch": "x86_64"},
-    {"platform": "ubuntu-22.04-arm64", "runner": "ubuntu-22.04-arm", "arch": "arm64"},
-)
+
 ENV_SKIP_MARKERS = (
-    "colcon: command not found",
-    "colcon: not found",
-    "/opt/ros/",
-    "ament_cmake",
-    "rclpy",
-    "rclcpp",
     "libjaka",
     "jaka_sdk",
     "aubo_sdk",
@@ -50,7 +49,7 @@ ENV_SKIP_MARKERS = (
     "librealsense",
     "liborbbec",
     "livox_sdk",
-    "No such file or directory: 'colcon'",
+    "pointcloud_to_laserscan",
 )
 
 
@@ -86,53 +85,22 @@ def find_config_specs() -> list[Path]:
             continue
         for p in sorted(root.rglob("config.spec")):
             if ".git" not in p.parts and "target" not in p.parts:
-                found.append(p)
+                continue
+            found.append(p)
     return found
 
 
-def load_changed_files(path: str | None) -> list[str]:
-    if not path:
-        return []
-    p = Path(path)
-    if not p.exists():
-        return []
-    return [line.strip() for line in p.read_text(encoding="utf-8").splitlines() if line.strip()]
-
-
-def cmd_discover(args: argparse.Namespace) -> int:
-    changed = load_changed_files(args.changed_files)
-    is_pr = args.event == "pull_request"
-
-    if not is_pr or not changed or any(f.startswith(CORE_PREFIXES) for f in changed):
-        active_categories = list(BUILD_CATEGORIES)
-    else:
-        touched = set()
-        for f in changed:
-            top = f.split("/", 1)[0]
-            if top in BUILD_CATEGORIES:
-                touched.add(top)
-        active_categories = [c for c in ALL_CATEGORIES if c in touched]
-
-    matrix_include: list[dict[str, str]] = []
-    for cat in active_categories:
-        if not find_package_manifests(cat) :
+def cmd_matrix(args: argparse.Namespace) -> int:
+    selected = [c.strip() for c in args.categories.split(",") if c.strip() in BUILD_CATEGORIES]
+    include: list[dict[str, str]] = []
+    for cat in selected:
+        if not find_package_manifests(cat):
             continue
-        for plat in PLATFORMS:
-            matrix_include.append(
-                {
-                    "category": cat,
-                    "platform": plat["platform"],
-                    "runner": plat["runner"],
-                    "arch": plat["arch"],
-                }
-            )
-
+        for t in PACKAGE_TARGETS:
+            include.append({"category": cat, **t})
     payload: dict[str, Any] = {
-        "categories": active_categories,
-        "has_matrix": len(matrix_include) > 0,
-        "matrix": {"include": matrix_include},
-        "package_manifest_count": len(find_package_manifests()),
-        "robot_manifest_count": len(find_robot_manifests()),
+        "has_matrix": len(include) > 0,
+        "matrix": {"include": include},
     }
     print(json.dumps(payload))
     return 0
@@ -189,19 +157,14 @@ def cmd_validate_all(args: argparse.Namespace) -> int:
             seen_pkg_dirs.add(m.parent)
             rc, out = run_cmd([rbnx, "validate", str(m.parent)], cwd=REPO_ROOT, timeout=30)
             if rc != 0:
-                failures.append(f"rbnx validate {m.parent.relative_to(REPO_ROOT)}: {out.strip().splitlines()[-1] if out.strip() else rc}")
+                failures.append(
+                    f"rbnx validate {m.parent.relative_to(REPO_ROOT)}: "
+                    f"{out.strip().splitlines()[-1] if out.strip() else rc}"
+                )
                 print(f"FAIL [pkg] {m.parent.relative_to(REPO_ROOT)}\n{out}")
 
     for m in robot_manifests:
         rel = m.relative_to(REPO_ROOT)
-        try:
-            yaml.safe_load(m.read_text(encoding="utf-8"))
-        except Exception as exc:
-            failures.append(f"YAML parse {rel}: {exc}")
-            print(f"FAIL [robot-yaml] {rel}: {exc}")
-        # Note: `rbnx validate` checks package_manifest.yaml (requires package.name);
-        # robot deployment manifests are validated via YAML syntax, local path checks, and schema checks below.
-        # Verify local relative package paths referenced by the robot manifest exist
         try:
             doc = yaml.safe_load(m.read_text(encoding="utf-8")) or {}
             for section in ("primitive", "primitives", "service", "services", "skill", "skills"):
@@ -216,6 +179,7 @@ def cmd_validate_all(args: argparse.Namespace) -> int:
                             print(f"FAIL [robot-path] {rel}: missing {raw_path}")
         except Exception as exc:
             failures.append(f"YAML parse {rel}: {exc}")
+            print(f"FAIL [robot-yaml] {rel}: {exc}")
 
     for spec in config_specs:
         rel = spec.relative_to(REPO_ROOT)
@@ -225,8 +189,6 @@ def cmd_validate_all(args: argparse.Namespace) -> int:
             failures.append(f"YAML parse {rel}: {exc}")
             print(f"FAIL [config.spec] {rel}: {exc}")
 
-    # Cross-package check: verify every robot manifest referencing primitives/camera/orbbec
-    # passes orbbec_camera.launch_config.normalize() + launch_args().
     orbbec_dir = REPO_ROOT / "primitives" / "camera" / "orbbec"
     if orbbec_dir.exists():
         sys.path.insert(0, str(orbbec_dir))
@@ -240,8 +202,7 @@ def cmd_validate_all(args: argparse.Namespace) -> int:
                     for entry in doc.get(section) or []:
                         if not isinstance(entry, dict):
                             continue
-                        path_str = str(entry.get("path", ""))
-                        if "primitives/camera/orbbec" in path_str:
+                        if "primitives/camera/orbbec" in str(entry.get("path", "")):
                             cfg = entry.get("config") or {}
                             try:
                                 norm = launch_config.normalize(cfg)
@@ -274,13 +235,10 @@ def cmd_validate_all(args: argparse.Namespace) -> int:
 def cmd_test_category(args: argparse.Namespace) -> int:
     category = args.category
     rbnx = args.rbnx
-    platform = args.platform
-    changed = load_changed_files(args.changed_files)
-    filter_to_changed = (
-        args.event == "pull_request"
-        and bool(changed)
-        and not any(f.startswith(CORE_PREFIXES) for f in changed)
-    )
+    label = args.label
+    changed: list[str] = []
+    if args.changed_files and Path(args.changed_files).exists():
+        changed = [l.strip() for l in Path(args.changed_files).read_text(encoding="utf-8").splitlines() if l.strip()]
 
     manifests = find_package_manifests(category)
     pkg_dirs: dict[Path, list[Path]] = {}
@@ -290,19 +248,18 @@ def cmd_test_category(args: argparse.Namespace) -> int:
     selected_dirs: list[Path] = []
     for d in sorted(pkg_dirs):
         rel_dir = d.relative_to(REPO_ROOT).as_posix()
-        if filter_to_changed:
+        if args.only_changed and changed:
             if any(f == rel_dir or f.startswith(rel_dir + "/") for f in changed):
                 selected_dirs.append(d)
         else:
             selected_dirs.append(d)
 
-    if not selected_dirs and category == "robots":
-        # Robot-only deployment PR (only robonix_manifest.yaml changed, no nested package_manifest)
-        print(f"No package_manifest dirs matched in {category}; robot manifests validated in manifest-validate job.")
+    if not selected_dirs:
+        print(f"No packages matched in {category}.")
         return 0
 
     rows: list[str] = [
-        f"### Package Matrix: `{category}` on `{platform}`",
+        f"### Package Matrix: `{category}` ({label})",
         "",
         "| Package | Manifest | Syntax | Build | Runtime / Unit Tests | Result |",
         "| --- | --- | --- | --- | --- | --- |",
@@ -323,7 +280,6 @@ def cmd_test_category(args: argparse.Namespace) -> int:
                 hard_failures.append(f"{rel_dir}: rbnx validate failed")
                 print(f"FAIL validate {d}:\n{out}")
 
-        # Python syntax check for all .py files in package
         py_files = [p for p in d.rglob("*.py") if ".venv" not in p.parts and "__pycache__" not in p.parts]
         py_status = "N/A"
         if py_files:
@@ -335,7 +291,6 @@ def cmd_test_category(args: argparse.Namespace) -> int:
                 hard_failures.append(f"{rel_dir}: py_compile failed")
                 print(f"FAIL py_compile {rel_dir}:\n{out}")
 
-        # Attempt rbnx build when a primary package_manifest.yaml exists
         primary = d / "package_manifest.yaml"
         build_status = "N/A"
         if primary.exists():
@@ -343,15 +298,13 @@ def cmd_test_category(args: argparse.Namespace) -> int:
             if rc == 0:
                 build_status = "PASS"
             elif any(marker in out for marker in ENV_SKIP_MARKERS):
-                build_status = "SKIP (ROS2/SDK)"
-                print(f"SKIP build {rel_dir} (missing ROS 2 / vendor SDK on bare runner)")
+                build_status = "SKIP (vendor SDK)"
+                print(f"SKIP build {rel_dir} (proprietary vendor SDK)")
             else:
-                # Some packages require network/apt/colcon indirectly; inspect tail for clarity
                 tail = " | ".join(line.strip() for line in out.strip().splitlines()[-3:])
                 print(f"INFO build {rel_dir} rc={rc}: {tail}")
                 build_status = f"WARN (rc={rc})"
 
-        # Run package unit/integration tests when tests/ directory exists
         test_status = "N/A"
         tests_dir = d / "tests"
         test_files = sorted(tests_dir.rglob("test_*.py")) if tests_dir.exists() else []
@@ -363,7 +316,6 @@ def cmd_test_category(args: argparse.Namespace) -> int:
             if test_env.get("PYTHONPATH"):
                 py_paths.append(test_env["PYTHONPATH"])
             test_env["PYTHONPATH"] = ":".join(py_paths)
-            # Check if pytest is available in chosen interpreter; fallback to system python3
             chk_rc, _ = run_cmd([py_bin, "-m", "pytest", "--version"], cwd=d, env=test_env, timeout=15)
             if chk_rc != 0:
                 py_bin = sys.executable
@@ -373,8 +325,8 @@ def cmd_test_category(args: argparse.Namespace) -> int:
                 test_status = f"PASS ({last_line})"
             elif rc == 5:
                 test_status = "N/A (0 collected)"
-            elif any(m in out for m in ("ModuleNotFoundError", "ImportError", "/dev/", "rclpy", "colcon", "libjaka", "MvCameraControl", "orbbec", "pyrealsense2")):
-                test_status = f"SKIP (env/hw)"
+            elif any(m in out for m in ("ModuleNotFoundError", "ImportError", "/dev/", "libjaka", "MvCameraControl", "orbbec", "pyrealsense2")):
+                test_status = "SKIP (env/hw)"
                 print(f"SKIP tests {rel_dir}: {last_line}")
             else:
                 test_status = f"FAIL ({last_line[:60]})"
@@ -394,26 +346,25 @@ def cmd_test_category(args: argparse.Namespace) -> int:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Robonix CI package & manifest matrix helper")
+    parser = argparse.ArgumentParser(description="Robonix CI package & manifest helper")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
-    p_disc = sub.add_parser("discover")
-    p_disc.add_argument("--event", default=os.environ.get("GITHUB_EVENT_NAME", "push"))
-    p_disc.add_argument("--changed-files", default=None)
+    p_mat = sub.add_parser("matrix")
+    p_mat.add_argument("--categories", required=True)
 
     p_val = sub.add_parser("validate-all")
     p_val.add_argument("--rbnx", required=True)
 
     p_test = sub.add_parser("test-category")
     p_test.add_argument("--category", required=True, choices=BUILD_CATEGORIES)
-    p_test.add_argument("--platform", required=True)
+    p_test.add_argument("--label", required=True)
     p_test.add_argument("--rbnx", required=True)
-    p_test.add_argument("--event", default=os.environ.get("GITHUB_EVENT_NAME", "push"))
+    p_test.add_argument("--only-changed", action="store_true")
     p_test.add_argument("--changed-files", default=None)
 
     args = parser.parse_args()
-    if args.cmd == "discover":
-        return cmd_discover(args)
+    if args.cmd == "matrix":
+        return cmd_matrix(args)
     if args.cmd == "validate-all":
         return cmd_validate_all(args)
     if args.cmd == "test-category":

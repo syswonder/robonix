@@ -1,12 +1,9 @@
-# Robonix CI — Systematic, Auto-Discovering Multi-Platform Matrix
+# Robonix CI — Standard Multi-Platform & Multi-Distro Matrix
 #
-# Structure:
-#   Stage 0 (preflight): Security (gitleaks), portability, English docs/mdformat,
-#                        commit authorship, and auto-discovery of package/robot manifests.
-#   Stage 1 (core):      Rust workspace matrix (Ubuntu 22.04 x86_64, Ubuntu 22.04 ARM64,
-#                        Debian 12 x86_64) + Core Python libraries & services.
-#   Stage 2 (packages):  Full manifest & config.spec validation + ROS 2 Humble Ubuntu 22.04
-#                        package build/test matrix across x86_64 and ARM64.
+# Built on standard GitHub Actions used by ROS 2 / Rust distro monorepos:
+#   - dorny/paths-filter@v3        (monorepo path-based change detection)
+#   - dtolnay/rust-toolchain       + Swatinem/rust-cache@v2
+#   - ros:<distro>-ros-base-<os>   (explicit OS x Arch x ROS 2 distro matrix)
 #
 # Adding a new package under primitives/, services/, skills/, or robots/ with a
 # package_manifest*.yaml or robonix_manifest*.yaml automatically registers it in CI.
@@ -21,6 +18,7 @@ on:
 
 permissions:
   contents: read
+  pull-requests: read
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
@@ -31,18 +29,81 @@ env:
 
 jobs:
   # ──────────────────────────────────────────────────────────────────────────
-  # Stage 0: Preflight (Security, Portability, Docs, Authorship, Discovery)
+  # Stage 0: Preflight & Monorepo Change Detection (dorny/paths-filter)
   # ──────────────────────────────────────────────────────────────────────────
   preflight:
-    name: Preflight / Security, Docs & Discovery
+    name: Preflight (ubuntu-22.04 · x86_64)
     runs-on: ubuntu-22.04
     outputs:
-      matrix: ${{ steps.discover.outputs.matrix }}
-      has_matrix: ${{ steps.discover.outputs.has_matrix }}
+      run_core_rust: ${{ steps.scope.outputs.run_core_rust }}
+      run_core_python: ${{ steps.scope.outputs.run_core_python }}
+      has_pkg_matrix: ${{ steps.scope.outputs.has_pkg_matrix }}
+      pkg_matrix: ${{ steps.scope.outputs.pkg_matrix }}
+      only_changed_pkgs: ${{ steps.scope.outputs.only_changed_pkgs }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+
+      - name: Detect changed monorepo scopes
+        id: changes
+        if: github.event_name == 'pull_request'
+        uses: dorny/paths-filter@v3
+        with:
+          filters: |
+            core_rust:
+              - 'system/**'
+              - 'tools/**'
+              - 'crates/**'
+              - 'capabilities/**'
+              - 'Cargo.toml'
+              - 'Cargo.lock'
+              - '.github/workflows/ci.yml'
+              - 'scripts/ci_discover_packages.py'
+            core_python:
+              - 'pylib/**'
+              - 'system/**'
+              - 'services/memory/**'
+              - 'services/verifier/**'
+              - 'examples/webots/**'
+              - 'testing/**'
+              - '.github/workflows/ci.yml'
+            primitives:
+              - 'primitives/**'
+            services:
+              - 'services/**'
+            skills:
+              - 'skills/**'
+            robots:
+              - 'robots/**'
+
+      - name: Compute active matrix scopes
+        id: scope
+        run: |
+          if [ "${{ github.event_name }}" != "pull_request" ] || [ "${{ steps.changes.outputs.core_rust }}" = "true" ]; then
+            run_core_rust=true
+            run_core_python=true
+            cats="primitives,services,skills"
+            only_changed=false
+          else
+            run_core_rust=false
+            run_core_python="${{ steps.changes.outputs.core_python || 'false' }}"
+            cats=""
+            [ "${{ steps.changes.outputs.primitives }}" = "true" ] && cats="${cats:+$cats,}primitives"
+            [ "${{ steps.changes.outputs.services }}" = "true" ] && cats="${cats:+$cats,}services"
+            [ "${{ steps.changes.outputs.skills }}" = "true" ] && cats="${cats:+$cats,}skills"
+            only_changed=true
+          fi
+          info=$(python3 scripts/ci_discover_packages.py matrix --categories "$cats")
+          echo "Scope: core_rust=$run_core_rust core_python=$run_core_python cats=[$cats] only_changed=$only_changed"
+          echo "$info"
+          {
+            echo "run_core_rust=$run_core_rust"
+            echo "run_core_python=$run_core_python"
+            echo "only_changed_pkgs=$only_changed"
+            echo "has_pkg_matrix=$(python3 -c 'import json,sys; print("true" if json.loads(sys.argv[1])["has_matrix"] else "false")' "$info")"
+            echo "pkg_matrix=$(python3 -c 'import json,sys; print(json.dumps(json.loads(sys.argv[1])["matrix"]))' "$info")"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Scan for committed secrets (gitleaks)
         run: |
@@ -85,90 +146,77 @@ jobs:
         run: |
           python3 -m unittest scripts/tests/test_check_commit_authorship.py
           case "$EVENT_NAME" in
-            pull_request)
-              base="$PR_BASE_SHA"
-              head="$PR_HEAD_SHA"
-              ;;
-            *)
-              base="$PUSH_BASE_SHA"
-              head="$WORKFLOW_HEAD_SHA"
-              ;;
+            pull_request) base="$PR_BASE_SHA"; head="$PR_HEAD_SHA" ;;
+            *)            base="$PUSH_BASE_SHA"; head="$WORKFLOW_HEAD_SHA" ;;
           esac
           python3 scripts/check_commit_authorship.py --base "$base" --head "$head"
 
-      - name: Auto-discover package & manifest matrix
-        id: discover
-        run: |
-          changed_file="$RUNNER_TEMP/changed_files.txt"
-          : > "$changed_file"
-          if [ "${{ github.event_name }}" = "pull_request" ]; then
-            git diff --name-only "${{ github.event.pull_request.base.sha }}...${{ github.event.pull_request.head.sha }}" > "$changed_file" || true
-          fi
-          info=$(python3 scripts/ci_discover_packages.py discover --event "${{ github.event_name }}" --changed-files "$changed_file")
-          echo "$info"
-          matrix=$(python3 -c "import json,sys; d=json.loads(sys.argv[1]); print(json.dumps(d['matrix']))" "$info")
-          has_matrix=$(python3 -c "import json,sys; d=json.loads(sys.argv[1]); print('true' if d['has_matrix'] else 'false')" "$info")
-          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
-          echo "has_matrix=$has_matrix" >> "$GITHUB_OUTPUT"
-
   # ──────────────────────────────────────────────────────────────────────────
-  # Stage 1A: Core Rust Workspace Matrix (Ubuntu 22.04 x86_64 & ARM64)
+  # Stage 1A: System Rust Matrix (Ubuntu 22.04 x86_64 & ARM64)
+  #   - Core changes / push: full fmt, clippy, workspace build, tests & RPC checks
+  #   - Package-only PRs:    fast cached build of rbnx + robonix-codegen only
   # ──────────────────────────────────────────────────────────────────────────
-  core-rust:
-    name: Core / Rust (${{ matrix.label }})
+  system-rust:
+    name: System / Rust (${{ matrix.os }} · ${{ matrix.arch }})
+    needs: [preflight]
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - label: ubuntu-22.04 x86_64
-            runner: ubuntu-22.04
+          - os: ubuntu-22.04
             arch: x86_64
+            runner: ubuntu-22.04
             run_lint: true
-          - label: ubuntu-22.04 arm64
-            runner: ubuntu-22.04-arm
+          - os: ubuntu-22.04
             arch: arm64
+            runner: ubuntu-22.04-arm
             run_lint: false
     steps:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
 
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
 
-      - name: Cache cargo registry + target
-        uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@v2
         with:
-          key: rust-${{ matrix.arch }}
+          prefix-key: rust-${{ matrix.os }}-${{ matrix.arch }}
+
+      - name: Fast rbnx & codegen build (package-only PR)
+        if: needs.preflight.outputs.run_core_rust != 'true'
+        run: cargo build -p robonix-cli -p robonix-codegen
 
       - name: cargo fmt --check
-        if: matrix.run_lint
+        if: needs.preflight.outputs.run_core_rust == 'true' && matrix.run_lint
         run: cargo fmt --all -- --check
 
       - name: cargo clippy (lib + bins + tests)
-        if: matrix.run_lint
+        if: needs.preflight.outputs.run_core_rust == 'true' && matrix.run_lint
         run: cargo clippy --workspace --tests -- -D warnings
 
       - name: cargo build --workspace
+        if: needs.preflight.outputs.run_core_rust == 'true'
         run: cargo build --workspace
 
       - name: Pilot RTDL controls through Executor
-        if: matrix.run_lint
+        if: needs.preflight.outputs.run_core_rust == 'true' && matrix.run_lint
         run: cargo test -p robonix-pilot planner::tests::rtdl_controls_cross_the_executor_rpc_boundary -- --ignored --exact
 
       - name: cargo test --workspace --all-targets
+        if: needs.preflight.outputs.run_core_rust == 'true'
         run: cargo test --workspace --all-targets
 
       - name: Test Keystone and Sentinel across running services
+        if: needs.preflight.outputs.run_core_rust == 'true'
         run: |
           python3 -m pip install -q "grpcio==1.80.0" "grpcio-tools==1.76.0"
           bash scripts/test_sentinel_keystone.sh
 
       - name: Webots LaserScan normalization regression
-        if: matrix.run_lint
+        if: needs.preflight.outputs.run_core_rust == 'true' && matrix.run_lint
         run: python3 examples/webots/primitives/tiago_lidar/tests/test_scan_normalize.py
 
       - name: Upload rbnx & robonix-codegen binaries
@@ -181,15 +229,17 @@ jobs:
             target/debug/robonix-codegen
 
   # ──────────────────────────────────────────────────────────────────────────
-  # Stage 1B: Core Rust Build & Startup Smoke on Debian 12 (bookworm x86_64)
+  # Stage 1B: System Rust Portability on Debian 12 (bookworm · x86_64)
   # ──────────────────────────────────────────────────────────────────────────
-  core-rust-debian:
-    name: Core / Rust (debian-12 x86_64)
+  system-rust-debian:
+    name: System / Rust (debian-12 · x86_64)
+    needs: [preflight]
+    if: needs.preflight.outputs.run_core_rust == 'true'
     runs-on: ubuntu-22.04
     container:
       image: debian:bookworm
     steps:
-      - name: Install system build dependencies
+      - name: Install build toolchain
         run: |
           apt-get update -qq
           apt-get install -y -qq --no-install-recommends \
@@ -198,13 +248,11 @@ jobs:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
-      - name: Cache cargo registry + target
-        uses: Swatinem/rust-cache@v2
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
         with:
-          key: rust-debian12-x86_64
-      - name: Build core workspace & verify startup flags
+          prefix-key: rust-debian-12-x86_64
+      - name: Build workspace & verify core binary startup
         run: |
           cargo build --workspace
           ./target/debug/rbnx --version
@@ -213,10 +261,12 @@ jobs:
           ./target/debug/robonix-executor --help >/dev/null
 
   # ──────────────────────────────────────────────────────────────────────────
-  # Stage 1C: Core Python Libraries & System Services
+  # Stage 1C: System Python Libraries & Services (ubuntu-22.04 · x86_64)
   # ──────────────────────────────────────────────────────────────────────────
-  core-python:
-    name: Core / Python (${{ matrix.suite }})
+  system-python:
+    name: System / Python — ${{ matrix.suite }} (ubuntu-22.04 · x86_64)
+    needs: [preflight]
+    if: needs.preflight.outputs.run_core_python == 'true'
     runs-on: ubuntu-22.04
     strategy:
       fail-fast: false
@@ -250,7 +300,7 @@ jobs:
         if: matrix.suite == 'chronos-bindings' || matrix.suite == 'atlas-metadata'
         uses: Swatinem/rust-cache@v2
         with:
-          key: rust-py-${{ matrix.suite }}
+          prefix-key: rust-py-${{ matrix.suite }}
 
       - name: Suite — chronos-bindings
         if: matrix.suite == 'chronos-bindings'
@@ -337,11 +387,11 @@ jobs:
           python3 -m unittest discover -s testing -p "test_*.py" -v
 
   # ──────────────────────────────────────────────────────────────────────────
-  # Stage 2A: Global Manifest & Schema Validation (All 62+ pkgs & 16+ robots)
+  # Stage 2A: All Package & Robot Manifests Validation
   # ──────────────────────────────────────────────────────────────────────────
   manifest-validate:
-    name: Packages / Manifest & Schema Validation
-    needs: [core-rust]
+    name: Packages / Manifests & Robots (ubuntu-22.04 · x86_64)
+    needs: [system-rust]
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
@@ -359,18 +409,18 @@ jobs:
           python3 scripts/ci_discover_packages.py validate-all --rbnx "$RUNNER_TEMP/rbnx-bin/rbnx"
 
   # ──────────────────────────────────────────────────────────────────────────
-  # Stage 2B: Auto-Discovered Package Build & Test Matrix (ROS 2 Humble 22.04)
+  # Stage 2B: Auto-Discovered Package Matrix (OS x Arch x ROS 2 Distro)
   # ──────────────────────────────────────────────────────────────────────────
   package-matrix:
-    name: Packages / ${{ matrix.category }} (${{ matrix.platform }})
-    needs: [preflight, core-rust]
-    if: needs.preflight.outputs.has_matrix == 'true'
+    name: Packages / ${{ matrix.category }} (${{ matrix.os }} · ${{ matrix.arch }} · ros2-${{ matrix.ros_distro }})
+    needs: [preflight, system-rust]
+    if: needs.preflight.outputs.has_pkg_matrix == 'true'
     runs-on: ${{ matrix.runner }}
     container:
-      image: ros:humble-ros-base-jammy
+      image: ${{ matrix.image }}
     strategy:
       fail-fast: false
-      matrix: ${{ fromJson(needs.preflight.outputs.matrix) }}
+      matrix: ${{ fromJson(needs.preflight.outputs.pkg_matrix) }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -380,7 +430,7 @@ jobs:
         with:
           name: rbnx-tools-${{ matrix.arch }}
           path: ${{ runner.temp }}/rbnx-bin
-      - name: Prepare ROS 2 Humble & Python tools
+      - name: Prepare ROS 2 ${{ matrix.ros_distro }} & Python build/test tools
         run: |
           apt-get update -qq
           apt-get install -y -qq --no-install-recommends \
@@ -389,20 +439,47 @@ jobs:
           python3 -m pip install -q uv pytest "grpcio==1.80.0" "grpcio-tools==1.76.0" "protobuf==6.33.6" ./pylib/robonix-api
           chmod +x "$RUNNER_TEMP/rbnx-bin/rbnx" "$RUNNER_TEMP/rbnx-bin/robonix-codegen"
           "$RUNNER_TEMP/rbnx-bin/rbnx" setup "$PWD"
-      - name: Validate, syntax-check, and build discovered packages
+      - name: Validate, build, and run tests for discovered packages
         shell: bash
         run: |
           set +u
-          source /opt/ros/humble/setup.bash
+          source "/opt/ros/${{ matrix.ros_distro }}/setup.bash"
           set -u
           changed_file="$RUNNER_TEMP/changed_files.txt"
           : > "$changed_file"
           if [ "${{ github.event_name }}" = "pull_request" ]; then
             git diff --name-only "${{ github.event.pull_request.base.sha }}...${{ github.event.pull_request.head.sha }}" > "$changed_file" || true
           fi
+          extra_flag=""
+          [ "${{ needs.preflight.outputs.only_changed_pkgs }}" = "true" ] && extra_flag="--only-changed"
           python3 scripts/ci_discover_packages.py test-category \
             --category "${{ matrix.category }}" \
-            --platform "${{ matrix.platform }}" \
+            --label "${{ matrix.os }} · ${{ matrix.arch }} · ros2-${{ matrix.ros_distro }}" \
             --rbnx "$RUNNER_TEMP/rbnx-bin/rbnx" \
-            --event "${{ github.event_name }}" \
-            --changed-files "$changed_file"
+            --changed-files "$changed_file" \
+            $extra_flag
+
+  # ──────────────────────────────────────────────────────────────────────────
+  # Final Gate: Single Stable Status Check for Branch Protection
+  # ──────────────────────────────────────────────────────────────────────────
+  ci-summary:
+    name: CI / Summary
+    if: always()
+    needs: [preflight, system-rust, system-rust-debian, system-python, manifest-validate, package-matrix]
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Verify all required stages succeeded or were validly skipped
+        run: |
+          for res in \
+            "${{ needs.preflight.result }}" \
+            "${{ needs.system-rust.result }}" \
+            "${{ needs.system-rust-debian.result }}" \
+            "${{ needs.system-python.result }}" \
+            "${{ needs.manifest-validate.result }}" \
+            "${{ needs.package-matrix.result }}"; do
+            if [ "$res" != "success" ] && [ "$res" != "skipped" ]; then
+              echo "CI failed: job result=$res"
+              exit 1
+            fi
+          done
+          echo "All active CI matrix stages passed."
