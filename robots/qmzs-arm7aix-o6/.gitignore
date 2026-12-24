@@ -12,6 +12,7 @@ __pycache__/
 
 # -- Robonix runtime/build artifacts ---------------------------------
 rbnx-boot/
+rbnx-build/
 .run/
 logs/
 *.log

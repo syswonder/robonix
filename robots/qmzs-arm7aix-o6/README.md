@@ -37,12 +37,13 @@ See [`docs/validation.md`](docs/validation.md) for detailed evidence. These are 
 ```
 robonix_manifest.yaml   # full-robot manifest: catalog metadata / system / primitive / service / skill
 soma.yaml               # robot description: the arm + hand + camera components and their external capabilities
-urdf/                   # the single complete URDF and meshes (arm7aix.urdf + meshes/)
+urdf/                   # the lightweight combined URDF (meshes fetched from Hub when needed)
 config/                 # robot-specific configuration (currently only the hand-eye calibration output directory, generated at runtime and not committed)
 services/               # two MCP services: arm7aix_control / linker_hand_control (released with this repository)
 assets/                 # catalog page preview image (optional; assets/robot.jpg, 1600x1000)
 docs/                   # calibration instructions, validation records
 build.sh start.sh setup.sh ros2_env.sh   # convenience entry points
+scripts/fetch_assets.sh # optional cached download of the URDF mesh set from Robonix Hub
 .env.example            # VLM credential template (.env is not committed)
 LICENSE                 # MulanPSL-2.0
 ```
@@ -95,6 +96,27 @@ ip -details link show can2
 
 The first run clones the primitives/skills into `rbnx-boot/cache/` and compiles the vendored OrbbecSDK_ROS2 with colcon, which takes a while (only needed once).
 Common causes of build failure: `rbnx` is not on PATH, ROS 2 is not sourced, or the network cannot reach GitHub.
+
+## Mesh assets
+
+The large STL meshes referenced by `urdf/arm7aix.urdf` live in the Robonix Hub
+asset **`qmzs-arm7aix-meshes` v1**, shared with the `qmzs_arm7aix` arm primitive.
+The archive is 3.21 MiB and has SHA-256
+`eb28533c5602d05c26327fe4f58f43026770ee3877751bab828eb504cdc05c2f`.
+They are not needed for URDF parsing, TF publication, reading joint state or
+sending joint commands, so `./build.sh` and normal startup do not download them.
+
+To view or render the mesh-complete model on a development host:
+
+```bash
+bash scripts/fetch_assets.sh
+# Open rbnx-boot/assets/urdf/arm7aix.urdf in the mesh consumer.
+```
+
+The script uses a fixed Hub URL, pins the SHA-256 and caches the verified zip in
+`${ROBONIX_ASSETS_CACHE:-$HOME/.cache/robonix/assets}`. It assembles
+`rbnx-boot/assets/urdf/meshes/` plus a copy of the checked-in URDF without
+writing binaries into the tracked `urdf/` directory.
 
 ## Hand-eye calibration (required; outputs are not committed)
 
