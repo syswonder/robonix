@@ -1,0 +1,18 @@
+{
+  "about": "Built-in leak scan rules. Private words live in an external denylist file passed with --denylist, never in this repository.",
+  "text_rules": [
+    {"name": "cjk-character", "regex": "[\\u3000-\\u303f\\u3400-\\u4dbf\\u4e00-\\u9fff\\uf900-\\ufaff\\uff00-\\uffef]"},
+    {"name": "private-key", "regex": "-{5}BEGIN [A-Z ]*PRIVATE KEY-{5}"},
+    {"name": "aws-access-key", "regex": "\\bAKIA[0-9A-Z]{16}\\b"},
+    {"name": "github-token", "regex": "\\bgh[pousr]_[A-Za-z0-9]{36,}"},
+    {"name": "sk-api-key", "regex": "\\bsk-[A-Za-z0-9_-]{20,}"},
+    {"name": "slack-token", "regex": "\\bxox[abprs]-[A-Za-z0-9-]{10,}"},
+    {"name": "secret-assignment", "regex": "(?i)\\b(api[_-]?key|secret|token|passw(or)?d)\\b\\s*[:=]\\s*['\"][^'\"\\s]{12,}['\"]"},
+    {"name": "private-ipv4", "regex": "\\b(10\\.\\d{1,3}|172\\.(1[6-9]|2\\d|3[01])|192\\.168)\\.\\d{1,3}\\.\\d{1,3}\\b"},
+    {"name": "link-local-ipv4", "regex": "\\b169\\.254\\.\\d{1,3}\\.\\d{1,3}\\b"},
+    {"name": "mdns-hostname", "regex": "\\b[A-Za-z0-9-]+\\.local\\b(?![\\w(])"},
+    {"name": "internal-record-id", "regex": "\\bD(\\d{2,4}\\b|\\u25a1)"},
+    {"name": "internal-quote-id", "regex": "\\b20\\d{6}-\\d{3}\\b"}
+  ],
+  "forbidden_suffixes": [".stcm", ".log", ".env", ".pem", ".key", ".db3", ".mcap", ".bag"]
+}

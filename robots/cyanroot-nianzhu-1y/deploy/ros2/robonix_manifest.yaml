@@ -1,0 +1,74 @@
+# Deployment of a mobile care robot: a differential base with its own
+# laser, IMU, navigation and maps (chassis primitive, vendor ROS 2 node
+# backend), a Jetson Orin Nano, an RGB-D camera, a USB camera and a
+# four-microphone array. Not yet run on hardware from this package.
+# robonix_manifest.yaml is the same robot with the vendor C++ SDK backend.
+# The vendor ROS 2 node must be running; it does not report a navigation
+# speed ceiling, so set nav_max_linear_mps before using navigation.
+manifestVersion: 1
+name: cyanroot-nianzhu-1y-ros2
+
+catalog:
+  name: robonix.robot.cyanroot.nianzhu_1y
+  version: 0.1.0
+  description: Nianzhu-1Y is a mobile AI care robot for senior living and long-term care communities.
+  license: Apache-2.0
+  tags: [robot, deploy, care, mobile, companion, navigation, speech]
+  maintainers:
+    - CyanRoot <hi@cyanroot.com>
+
+env:
+  ROS_DOMAIN_ID: "0"
+
+system:
+  atlas:
+    listen: 127.0.0.1:50051
+  executor:
+    listen: 127.0.0.1:50061
+  pilot:
+    listen: 127.0.0.1:50071
+    vlm:
+      upstream: ${VLM_BASE_URL}
+      api_key: ${VLM_API_KEY}
+      model: ${VLM_MODEL}
+      api_format: openai
+  liaison:
+    listen: 127.0.0.1:50081
+  soma:
+    listen: 127.0.0.1:50091
+    robot_yaml: ../../soma.yaml
+
+primitive:
+  - name: chassis
+    path: ../../primitives/chassis_ros2
+    config:
+      backend: ros2
+      laser_frame: laser_link
+      # Set nav_max_linear_mps to the measured vendor speed ceiling before navigation.
+  - name: board_health
+    path: ../../primitives/jetson_health
+  - name: front_camera
+    path: ${ROBONIX_SOURCE_PATH}/primitives/camera/orbbec
+  - name: usb_camera
+    path: ../../primitives/uvc_camera
+  - name: voice_direction
+    path: ../../primitives/xvf3800_doa
+  - name: audio
+    path: ${ROBONIX_SOURCE_PATH}/primitives/audio/alsa
+  - name: robot_description
+    path: ${ROBONIX_SOURCE_PATH}/primitives/description/robot_description
+
+service:
+  - name: speech
+    path: ${ROBONIX_SOURCE_PATH}/services/speech
+    config:
+      speech_backend: tencent
+      default_speaker_provider_id: audio
+  - name: memory
+    path: ${ROBONIX_SOURCE_PATH}/services/memory
+
+skill:
+  - name: web_search
+    path: ../../skills/web_search
+    config:
+      enabled: true

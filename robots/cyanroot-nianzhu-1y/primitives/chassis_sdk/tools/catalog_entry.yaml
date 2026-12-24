@@ -1,0 +1,4 @@
+# The entry to add to the Robonix package catalog when this package is
+# published. tools/catalog_check.py compares the manifest against it.
+name: robonix.primitive.slamtec.slamware_sdk.chassis
+repo: ""  # set when the public repository exists

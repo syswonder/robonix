@@ -1,0 +1,20 @@
+[project]
+name = "robonix-primitive-xmos-xvf3800-doa"
+version = "0.1.0"
+description = "Read-only speaker direction and voice energy from an XMOS XVF3800 microphone array."
+license = "Apache-2.0"
+requires-python = ">=3.10"
+dependencies = ["robonix-api>=0.1.0rc1,<0.2"]
+
+[project.optional-dependencies]
+test = ["pytest>=7"]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["xvf3800_doa"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
