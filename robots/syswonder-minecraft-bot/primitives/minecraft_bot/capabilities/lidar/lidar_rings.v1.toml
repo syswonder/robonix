@@ -1,0 +1,9 @@
+# Multi-ring collision LiDAR point cloud in lidar_frame_id.
+[contract]
+id      = "robonix/primitive/lidar/lidar_rings"
+version = "1"
+kind    = "primitive"
+idl     = "common_interfaces/sensor_msgs/msg/PointCloud2.msg"
+
+[mode]
+type = "topic_out"
