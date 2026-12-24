@@ -1,0 +1,9 @@
+[contract]
+id = "robonix/primitive/arm/joint_enable"
+version = "1"
+kind = "primitive"
+idl = "common_interfaces/std_msgs/msg/Empty.msg"
+description = "Enable all seven ARM7AIX drives in POS_VEL at measured positions without creating a motion target."
+
+[mode]
+type = "topic_in"
