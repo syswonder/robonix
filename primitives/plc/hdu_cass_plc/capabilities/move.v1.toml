@@ -1,0 +1,13 @@
+# 运动到 ACS 或 MCS 下的目标位置。阻塞到轴组到位；无 STOP、无速度参数。
+# 位置参数变长：ACS 正好 config.dof 个，MCS 可以 3 个（姿态按 0 补齐）或 6 个。
+# 关节行程由 PLC 判定；本层另加一个笛卡尔工作空间框（workcell.yaml 的
+# workspace 小节，只判 MCS 目标），越界时在发帧前拒绝并回 transport_error=12。
+[contract]
+id      = "robonix/primitive/hdu_cass_plc/move"
+version = "1"
+kind    = "primitive"
+idl     = "hdu_cass_plc/srv/Move.srv"
+description = "Move to a target in ACS (joints, deg) or MCS (x,y,z mm [+ rx,ry,rz deg], base frame). Blocks until arrival. No abort, no speed field. MCS targets outside the configured workspace box (deploy config/workcell.yaml, section workspace) are rejected before any frame is sent, returning transport_error=12 with limit_detail; ACS targets are passed through and judged by the PLC's joint limits. Omitting target_host/target_port uses the TCP target from the same config file."
+
+[mode]
+type = "rpc"

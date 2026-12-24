@@ -1,0 +1,10 @@
+# 轴组回零，阻塞到 PLC 回 ACK。
+[contract]
+id      = "robonix/primitive/hdu_cass_plc/home"
+version = "1"
+kind    = "primitive"
+idl     = "hdu_cass_plc/srv/Home.srv"
+description = "Home the axis group; blocks until the PLC acknowledges completion. Sends native CASS HOME (0x03); the PLC defines the home pose and sequence."
+
+[mode]
+type = "rpc"

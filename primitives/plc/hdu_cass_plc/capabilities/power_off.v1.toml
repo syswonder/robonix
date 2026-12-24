@@ -1,0 +1,10 @@
+# 下电并失能轴组。不是急停。
+[contract]
+id      = "robonix/primitive/hdu_cass_plc/power_off"
+version = "1"
+kind    = "primitive"
+idl     = "hdu_cass_plc/srv/PowerOff.srv"
+description = "Power off and disable the axis group. Not an emergency stop: there is no software abort in this protocol."
+
+[mode]
+type = "rpc"

@@ -1,0 +1,36 @@
+# 读取指定坐标系下的实际位置，并给出可用的状态位。
+#
+# coord_system
+#   0 = ACS  关节角（度），个数 = 清单 config.dof，顺序 p1..p<dof>
+#   1 = MCS  x,y,z (mm) + rx,ry,rz (度)，基座系，欧拉顺序 XYZ，固定 6 个
+#
+# position 的长度由坐标系决定：
+#   ACS  dof 个（本原语按 config.dof 截断；PLC 固件实际按 6 维回，多出的轴丢弃）
+#   MCS  恒 6 个
+# 仅 valid=true 时有意义；失败时为空数组。
+#
+# 注意：读 MCS 需要 PLC 自己做**正解（FK）**。PLC 支持 MCS 运动只证明它实现了
+# 逆解（IK），不保证能读回笛卡尔位姿。不支持时 plc_status=2，原样透出。
+# 本层不参与任何坐标换算，只在两种坐标系之间做长度与单位约定。
+#
+# powered / homed 是**推断值**，不是 PLC 上报的：PLC 只回位置和 busy，
+# 没有使能状态与回零状态这两个量。这里按本进程内的命令历史推断，
+# 进程重启、断链、连接级失败都会归零为 false。调用方可据此保守判断，
+# 但不能当成设备真实状态。
+string target_host
+int32 target_port
+int32 coord_system
+---
+bool transport_ok
+int32 transport_error
+# 0 OK / 1 参数非法 / 2 运动失败 / 3 未知命令 / 4 未就绪 / 5 超时；transport_ok=false 时为 -1
+int32 plc_status
+int32 plc_err
+bool busy
+# 仅 transport_ok && plc_status==0 时为 true，此时 position 才有意义
+bool valid
+# ACS 时 dof 个关节角；MCS 时固定 6 个（x,y,z,rx,ry,rz）。
+# 单位：ACS 全为度；MCS 平移 mm、姿态度。
+float64[] position
+bool powered
+bool homed

@@ -1,0 +1,17 @@
+# 轴组回零，阻塞到 PLC 回 ACK（即轴组到位）。
+#
+# 回零位姿与流程由 PLC 固件常量决定（ARM1_tsHomePos）。
+# config/workcell.yaml 只含 tcp（目标 + 白名单）与 workspace（笛卡尔限位框）两节，
+# 不决定回零目标。回零速度与加减速由 PLC 侧的运动参数决定，这里改不了。
+#
+# 若现场需要先使能才能回零，按 power_on -> home 的顺序调用；语义层不会替你
+# 补这一步（PLC 在未使能时会回 plc_status=4）。
+string target_host
+int32 target_port
+---
+bool transport_ok
+int32 transport_error
+int32 plc_status
+int32 plc_err
+bool busy
+float64 elapsed_s

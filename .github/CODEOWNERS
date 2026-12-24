@@ -67,6 +67,7 @@ primitives/hand/linker_o6/    @Ciliphen
 /primitives/imu/wit/                                     @sherry-part
 /primitives/lidar/livox_mid360/                          @enkerewpo
 /primitives/lidar/lslidar_n10p/                          @sherry-part
+/primitives/plc/hdu_cass_plc/                            @shadosider
 
 # --- Services (monorepo migration) ---
 /services/arm_manipulation/                              @Chenyantt

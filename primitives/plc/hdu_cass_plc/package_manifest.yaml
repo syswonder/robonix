@@ -1,0 +1,45 @@
+manifestVersion: 1
+
+build: bash scripts/build.sh
+start: bash scripts/start.sh
+# CMD_SHUTDOWN 负责真正的会话关闭（0x0A 握手 → 等 FIN），并在关会话之前
+# 给连过的目标发一次 POWER_OFF（shutdown_power_off，默认开）；stop 只做幂等收尾。
+stop: bash scripts/stop.sh
+
+package:
+  name: robonix.primitive.hdu.cass.plc
+  version: 0.1.0
+  description: >-
+    控制柜（HDU / CASS）轴组的 RPC 原语：读取位姿/状态、上电、下电、MCS/ACS 运动与回零。
+  tags:
+    - primitive
+    - motion
+    - plc
+  maintainers:
+    - shadosider <1439107161@qq.com>
+    - MuoTT <muott0927@gmail.com>
+    - dongfeng114 <475602519@qq.com>
+  license: Apache-2.0
+
+# 五条语义契约。get_state 包装 read_pos（多带推断状态），power/move/home
+# 各有对应实现。不提供静态描述契约，调用方直接读部署仓库的 config/workcell.yaml。
+#
+# 这里只列 contract id，不区分传输——传输是运行时由装饰器声明的：
+#   get_state / move / home  → @arm.grpc + @arm.mcp
+#   power_on  / power_off    → 仅 @arm.mcp
+capabilities:
+  - name: robonix/primitive/hdu_cass_plc/get_state
+    path: capabilities/get_state.v1.toml
+    transport: [grpc, mcp]
+  - name: robonix/primitive/hdu_cass_plc/move
+    path: capabilities/move.v1.toml
+    transport: [grpc, mcp]
+  - name: robonix/primitive/hdu_cass_plc/home
+    path: capabilities/home.v1.toml
+    transport: [grpc, mcp]
+  - name: robonix/primitive/hdu_cass_plc/power_on
+    path: capabilities/power_on.v1.toml
+    transport: [mcp]
+  - name: robonix/primitive/hdu_cass_plc/power_off
+    path: capabilities/power_off.v1.toml
+    transport: [mcp]

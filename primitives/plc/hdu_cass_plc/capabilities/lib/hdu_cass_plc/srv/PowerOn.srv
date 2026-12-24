@@ -1,0 +1,11 @@
+# 上电并使能轴组。
+#
+# ⚠ 使能瞬间抱闸松开。垂直轴会靠电机力矩顶住；若目标位置与当前位置差得
+#   多，可能出现「咚」的一下。首次调用前把轴组置于安全位、清空工作空间。
+string target_host
+int32 target_port
+---
+bool transport_ok
+int32 transport_error
+int32 plc_status
+int32 plc_err

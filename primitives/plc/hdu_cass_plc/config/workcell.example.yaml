@@ -1,0 +1,16 @@
+# 控制柜（HDU / CASS）连接与笛卡尔工作空间框。复制为 config/workcell.yaml 后按现场修改。
+tcp:
+  host: 192.168.1.50
+  port: 2000
+  # 只允许连接这些主机（精确匹配）；[] 或 null 表示不限。
+  allowed_hosts: [192.168.1.50]
+
+# 笛卡尔工作空间框（仅约束 MCS 目标；null 表示该轴不限）。
+workspace:
+  enabled: true
+  x: [0.0, 180.0]
+  y: [0.0, 150.0]
+  z: [-50.0, 0.0]
+  rx: null
+  ry: null
+  rz: null
