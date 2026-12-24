@@ -13,4 +13,4 @@ The [deployment example](../../skills/go2_sport_actions/examples/seven-skills.ya
 
 Client IDL copies in the action package must match this package; regression tests check that equality and real loopback gRPC calls with a motion-disabled backend. This package can be built independently without the action package's Python modules.
 
-License: Apache-2.0 (see LICENSE).
+See the [Go2 notice](../../NOTICE) for the Apache-2.0 attribution.
