@@ -1,0 +1,10 @@
+# Query arm metadata: the ordered joint names, their count, and a model tag.
+# Call before driving joints — move_joint / get_state operate on exactly these
+# joints, in this order. All joint values (move_joint / get_state / move_pose
+# solution) are absolute radians.
+---
+bool ok                # false = metadata unavailable (driver/hardware not ready)
+string message         # non-empty on failure: human-readable reason
+string[] joint_names   # ordered arm joint names; empty when ok=false
+uint32 num_joints      # == len(joint_names); the length move_joint expects
+string model           # driver/model tag, e.g. "beingbeyond_d1_arm"
