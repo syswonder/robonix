@@ -1048,6 +1048,360 @@ fn resolve_endpoint(
     )))
 }
 
+#[derive(Debug)]
+pub struct AtlasService {
+    registry: Arc<AtlasRegistry>,
+}
+
+impl AtlasService {
+    pub fn new(registry: Arc<AtlasRegistry>) -> Self {
+        Self { registry }
+    }
+}
+
+#[tonic::async_trait]
+impl pb::atlas_server::Atlas for AtlasService {
+    async fn register_primitive(
+        &self,
+        req: Request<pb::RegisterRequest>,
+    ) -> Result<Response<pb::RegisterResponse>, Status> {
+        let r = req.into_inner();
+        let id = self
+            .registry
+            .register(
+                &r.id,
+                pb::Kind::Primitive,
+                &r.namespace,
+                &r.capability_md_path,
+                &r.capability_md,
+            )
+            .await?;
+        Ok(Response::new(pb::RegisterResponse { id }))
+    }
+
+    async fn register_service(
+        &self,
+        req: Request<pb::RegisterRequest>,
+    ) -> Result<Response<pb::RegisterResponse>, Status> {
+        let r = req.into_inner();
+        let id = self
+            .registry
+            .register(
+                &r.id,
+                pb::Kind::Service,
+                &r.namespace,
+                &r.capability_md_path,
+                &r.capability_md,
+            )
+            .await?;
+        Ok(Response::new(pb::RegisterResponse { id }))
+    }
+
+    async fn register_skill(
+        &self,
+        req: Request<pb::RegisterRequest>,
+    ) -> Result<Response<pb::RegisterResponse>, Status> {
+        let r = req.into_inner();
+        let id = self
+            .registry
+            .register(
+                &r.id,
+                pb::Kind::Skill,
+                &r.namespace,
+                &r.capability_md_path,
+                &r.capability_md,
+            )
+            .await?;
+        Ok(Response::new(pb::RegisterResponse { id }))
+    }
+
+    async fn unregister(
+        &self,
+        req: Request<pb::UnregisterRequest>,
+    ) -> Result<Response<pb::UnregisterResponse>, Status> {
+        let r = req.into_inner();
+        let was_present = self.registry.unregister(&r.id).await;
+        Ok(Response::new(pb::UnregisterResponse { was_present }))
+    }
+
+    async fn heartbeat(
+        &self,
+        req: Request<pb::HeartbeatRequest>,
+    ) -> Result<Response<pb::HeartbeatResponse>, Status> {
+        let r = req.into_inner();
+        self.registry.heartbeat(&r.id).await?;
+        Ok(Response::new(pb::HeartbeatResponse {}))
+    }
+
+    async fn set_lifecycle_state(
+        &self,
+        req: Request<pb::SetLifecycleStateRequest>,
+    ) -> Result<Response<pb::SetLifecycleStateResponse>, Status> {
+        let r = req.into_inner();
+        let new_state = pb::LifecycleState::try_from(r.state).map_err(|_| {
+            Status::invalid_argument(format!("unknown LifecycleState value: {}", r.state))
+        })?;
+        let prev = self
+            .registry
+            .set_lifecycle_state(&r.id, new_state, &r.detail)
+            .await?;
+        Ok(Response::new(pb::SetLifecycleStateResponse {
+            previous_state: prev as i32,
+        }))
+    }
+
+    async fn declare_capability(
+        &self,
+        req: Request<pb::DeclareCapabilityRequest>,
+    ) -> Result<Response<pb::DeclareCapabilityResponse>, Status> {
+        let r = req.into_inner();
+        let transport = parse_transport(r.transport)?;
+        let endpoint = self
+            .registry
+            .declare_with_time(
+                &r.provider_id,
+                &r.contract_id,
+                transport,
+                &r.endpoint,
+                r.params.unwrap_or_default(),
+                &r.description,
+                r.time_descriptor,
+            )
+            .await?;
+        Ok(Response::new(pb::DeclareCapabilityResponse { endpoint }))
+    }
+
+    async fn query(
+        &self,
+        req: Request<pb::QueryRequest>,
+    ) -> Result<Response<pb::QueryResponse>, Status> {
+        let r = req.into_inner();
+        let transport = Transport::try_from(r.transport).unwrap_or(Transport::Unspecified);
+        let kind = pb::Kind::try_from(r.kind).unwrap_or(pb::Kind::Unspecified);
+        let providers = self
+            .registry
+            .query_with_prefix(&r.id, kind, &r.contract_id, &r.namespace_prefix, transport)
+            .await;
+        Ok(Response::new(pb::QueryResponse { providers }))
+    }
+
+    async fn connect_capability(
+        &self,
+        req: Request<pb::ConnectCapabilityRequest>,
+    ) -> Result<Response<pb::ConnectCapabilityResponse>, Status> {
+        let r = req.into_inner();
+        let transport = parse_transport(r.transport)?;
+        let (channel_id, endpoint, params, time_descriptor) = self
+            .registry
+            .connect(&r.consumer_id, &r.provider_id, &r.contract_id, transport)
+            .await?;
+        Ok(Response::new(pb::ConnectCapabilityResponse {
+            channel_id,
+            endpoint,
+            params: Some(params),
+            time_descriptor,
+        }))
+    }
+
+    async fn disconnect_capability(
+        &self,
+        req: Request<pb::DisconnectCapabilityRequest>,
+    ) -> Result<Response<pb::DisconnectCapabilityResponse>, Status> {
+        let r = req.into_inner();
+        let was_open = self.registry.disconnect(&r.channel_id).await;
+        Ok(Response::new(pb::DisconnectCapabilityResponse { was_open }))
+    }
+
+    async fn inspect_atlas(
+        &self,
+        _req: Request<pb::InspectAtlasRequest>,
+    ) -> Result<Response<pb::InspectAtlasResponse>, Status> {
+        let json = self.registry.inspect_json().await?;
+        Ok(Response::new(pb::InspectAtlasResponse { json }))
+    }
+
+    async fn query_contract(
+        &self,
+        req: Request<pb::QueryContractRequest>,
+    ) -> Result<Response<pb::QueryContractResponse>, Status> {
+        let r = req.into_inner();
+        let id = r.contract_id.trim();
+        if id.is_empty() {
+            return Err(Status::invalid_argument("contract_id required"));
+        }
+        let resp = match self.registry.contracts().get(id) {
+            Some(d) => pb::QueryContractResponse {
+                contract: Some(d.clone()),
+                found: true,
+            },
+            None => pb::QueryContractResponse {
+                contract: Some(pb::ContractDescriptor::default()),
+                found: false,
+            },
+        };
+        Ok(Response::new(resp))
+    }
+
+    async fn list_contracts(
+        &self,
+        req: Request<pb::ListContractsRequest>,
+    ) -> Result<Response<pb::ListContractsResponse>, Status> {
+        let r = req.into_inner();
+        let contracts = self
+            .registry
+            .contracts()
+            .list_with_prefix(&r.namespace_prefix);
+        Ok(Response::new(pb::ListContractsResponse { contracts }))
+    }
+}
+
+const DEFAULT_EVICTION_INTERVAL_MS: u64 = 10_000; // check every 10s
+const DEFAULT_HEARTBEAT_TIMEOUT_MS: u64 = 90_000; // mark TERMINATED after 90s
+const DEFAULT_GC_AFTER_TERMINATED_MS: u64 = 600_000; // drop record 10 min after TERMINATED
+
+fn read_env_u64(name: &str, default: u64) -> u64 {
+    std::env::var(name)
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(default)
+}
+
+/// Two-phase eviction:
+///   1. heartbeat lapsed > `timeout_ms` AND state is not yet TERMINATED →
+///      transition to TERMINATED, drop the provider's channels (so consumers
+///      stop dialing a corpse).
+///   2. state is TERMINATED AND last_heartbeat older than `gc_after_ms` →
+///      remove the record entirely.
+///
+/// Phase 1 keeps a debug-friendly "yes that provider died, here's why" view in
+/// `rbnx caps` for `gc_after_ms` after the lapse; phase 2 frees memory.
+async fn eviction_loop(
+    registry: Arc<AtlasRegistry>,
+    timeout_ms: u64,
+    gc_after_ms: u64,
+    interval_ms: u64,
+) -> Result<()> {
+    if timeout_ms == 0 {
+        info!("[atlas] heartbeat eviction disabled (timeout=0)");
+        return Ok(());
+    }
+    info!(
+        "[atlas] heartbeat eviction: terminate-after={timeout_ms}ms \
+         gc-after-terminated={gc_after_ms}ms interval={interval_ms}ms"
+    );
+    let interval = std::time::Duration::from_millis(interval_ms);
+    loop {
+        tokio::time::sleep(interval).await;
+        let mut state = registry.inner.write().await;
+        let now_ns = robonix_chronos_clock::steady_time()
+            .context("Chronos steady time read failed during heartbeat eviction")?
+            .timestamp_ns;
+        // Validate all ages before any lifecycle/channel mutation. A regression
+        // must stop this operation, rather than treating a provider as fresh.
+        let ages_ms: HashMap<String, u64> = state
+            .providers
+            .iter()
+            .map(|(id, provider)| {
+                let elapsed_ns = now_ns
+                    .checked_sub(provider.last_heartbeat_steady_ns)
+                    .context("Chronos steady time regressed during heartbeat eviction")?;
+                Ok((id.clone(), elapsed_ns / 1_000_000))
+            })
+            .collect::<Result<_>>()?;
+
+        // Phase 1: lapsed → TERMINATED.
+        let lapsed: Vec<String> = state
+            .providers
+            .iter()
+            .filter(|(id, provider)| {
+                ages_ms[*id] > timeout_ms && provider.state() != pb::LifecycleState::StateTerminated
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in &lapsed {
+            if let Some(provider) = state.providers.get_mut(id) {
+                provider.pushed_state = Some(pb::LifecycleState::StateTerminated);
+                provider.state_detail = format!("heartbeat lapsed > {timeout_ms}ms");
+            }
+            let dropped = state.drop_channels_of(id);
+            warn!(
+                "[atlas] '{id}' → TERMINATED (heartbeat lapsed > {timeout_ms}ms, \
+                 channels_dropped={dropped})"
+            );
+        }
+
+        // Phase 2: TERMINATED long enough → drop the record.
+        let stale: Vec<String> = state
+            .providers
+            .iter()
+            .filter(|(id, provider)| {
+                provider.state() == pb::LifecycleState::StateTerminated
+                    && ages_ms[*id] > timeout_ms.saturating_add(gc_after_ms)
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in &stale {
+            state.providers.remove(id);
+            warn!("[atlas] '{id}' GC'd from registry (TERMINATED > {gc_after_ms}ms)");
+        }
+    }
+}
+
+/// Start the Atlas gRPC server on `listen` using the given registry.
+/// Supervise heartbeat eviction alongside the Atlas service. Steady clock
+/// failure or eviction task failure stops the server with an error. Dropping
+/// this future also cancels eviction, so it cannot retain an orphan registry.
+pub async fn serve_atlas(registry: Arc<AtlasRegistry>, listen: SocketAddr) -> Result<()> {
+    let timeout_ms = read_env_u64(
+        "ROBONIX_ATLAS_HEARTBEAT_TIMEOUT_MS",
+        DEFAULT_HEARTBEAT_TIMEOUT_MS,
+    );
+    let gc_after_ms = read_env_u64(
+        "ROBONIX_ATLAS_GC_AFTER_TERMINATED_MS",
+        DEFAULT_GC_AFTER_TERMINATED_MS,
+    );
+    let interval_ms = read_env_u64(
+        "ROBONIX_ATLAS_EVICTION_INTERVAL_MS",
+        DEFAULT_EVICTION_INTERVAL_MS,
+    );
+    let mut eviction_tasks = tokio::task::JoinSet::new();
+    eviction_tasks.spawn(eviction_loop(
+        Arc::clone(&registry),
+        timeout_ms,
+        gc_after_ms,
+        interval_ms,
+    ));
+
+    let svc = AtlasService::new(Arc::clone(&registry));
+
+    info!("[atlas] gRPC listening on {listen}");
+    let (shutdown, stopped) = tokio::sync::oneshot::channel();
+    let server = tonic::transport::Server::builder()
+        .add_service(pb::atlas_server::AtlasServer::new(svc))
+        .serve_with_shutdown(listen, async {
+            let _ = stopped.await;
+        });
+    tokio::pin!(server);
+    tokio::select! {
+        result = &mut server => result.context("Atlas server failed"),
+        result = eviction_tasks.join_next(), if timeout_ms != 0 => {
+            let failure = match result {
+                Some(Ok(Err(error))) => error,
+                Some(Err(error)) => anyhow::Error::from(error).context("Atlas heartbeat eviction task failed"),
+                _ => anyhow::anyhow!("Atlas heartbeat eviction stopped unexpectedly"),
+            };
+            let _ = shutdown.send(());
+            // Drain accepted connections so embedded callers cannot keep using
+            // a registry whose mandatory eviction task has stopped.
+            match tokio::time::timeout(std::time::Duration::from_secs(5), &mut server).await {
+                Ok(Ok(())) => Err(failure),
+                Ok(Err(error)) => Err(failure.context(format!("Atlas server shutdown also failed: {error}"))),
+                Err(_) => Err(failure.context("Atlas server shutdown timed out")),
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod endpoint_tests {
     use super::*;
@@ -1874,359 +2228,5 @@ cross_namespace = true
         assert!(rewritten.starts_with("/odom__"), "{rewritten}");
         assert!(!rewritten.contains('~'), "{rewritten}");
         assert_eq!(rewritten.len(), "/odom__".len() + 8);
-    }
-}
-
-#[derive(Debug)]
-pub struct AtlasService {
-    registry: Arc<AtlasRegistry>,
-}
-
-impl AtlasService {
-    pub fn new(registry: Arc<AtlasRegistry>) -> Self {
-        Self { registry }
-    }
-}
-
-#[tonic::async_trait]
-impl pb::atlas_server::Atlas for AtlasService {
-    async fn register_primitive(
-        &self,
-        req: Request<pb::RegisterRequest>,
-    ) -> Result<Response<pb::RegisterResponse>, Status> {
-        let r = req.into_inner();
-        let id = self
-            .registry
-            .register(
-                &r.id,
-                pb::Kind::Primitive,
-                &r.namespace,
-                &r.capability_md_path,
-                &r.capability_md,
-            )
-            .await?;
-        Ok(Response::new(pb::RegisterResponse { id }))
-    }
-
-    async fn register_service(
-        &self,
-        req: Request<pb::RegisterRequest>,
-    ) -> Result<Response<pb::RegisterResponse>, Status> {
-        let r = req.into_inner();
-        let id = self
-            .registry
-            .register(
-                &r.id,
-                pb::Kind::Service,
-                &r.namespace,
-                &r.capability_md_path,
-                &r.capability_md,
-            )
-            .await?;
-        Ok(Response::new(pb::RegisterResponse { id }))
-    }
-
-    async fn register_skill(
-        &self,
-        req: Request<pb::RegisterRequest>,
-    ) -> Result<Response<pb::RegisterResponse>, Status> {
-        let r = req.into_inner();
-        let id = self
-            .registry
-            .register(
-                &r.id,
-                pb::Kind::Skill,
-                &r.namespace,
-                &r.capability_md_path,
-                &r.capability_md,
-            )
-            .await?;
-        Ok(Response::new(pb::RegisterResponse { id }))
-    }
-
-    async fn unregister(
-        &self,
-        req: Request<pb::UnregisterRequest>,
-    ) -> Result<Response<pb::UnregisterResponse>, Status> {
-        let r = req.into_inner();
-        let was_present = self.registry.unregister(&r.id).await;
-        Ok(Response::new(pb::UnregisterResponse { was_present }))
-    }
-
-    async fn heartbeat(
-        &self,
-        req: Request<pb::HeartbeatRequest>,
-    ) -> Result<Response<pb::HeartbeatResponse>, Status> {
-        let r = req.into_inner();
-        self.registry.heartbeat(&r.id).await?;
-        Ok(Response::new(pb::HeartbeatResponse {}))
-    }
-
-    async fn set_lifecycle_state(
-        &self,
-        req: Request<pb::SetLifecycleStateRequest>,
-    ) -> Result<Response<pb::SetLifecycleStateResponse>, Status> {
-        let r = req.into_inner();
-        let new_state = pb::LifecycleState::try_from(r.state).map_err(|_| {
-            Status::invalid_argument(format!("unknown LifecycleState value: {}", r.state))
-        })?;
-        let prev = self
-            .registry
-            .set_lifecycle_state(&r.id, new_state, &r.detail)
-            .await?;
-        Ok(Response::new(pb::SetLifecycleStateResponse {
-            previous_state: prev as i32,
-        }))
-    }
-
-    async fn declare_capability(
-        &self,
-        req: Request<pb::DeclareCapabilityRequest>,
-    ) -> Result<Response<pb::DeclareCapabilityResponse>, Status> {
-        let r = req.into_inner();
-        let transport = parse_transport(r.transport)?;
-        let endpoint = self
-            .registry
-            .declare_with_time(
-                &r.provider_id,
-                &r.contract_id,
-                transport,
-                &r.endpoint,
-                r.params.unwrap_or_default(),
-                &r.description,
-                r.time_descriptor,
-            )
-            .await?;
-        Ok(Response::new(pb::DeclareCapabilityResponse { endpoint }))
-    }
-
-    async fn query(
-        &self,
-        req: Request<pb::QueryRequest>,
-    ) -> Result<Response<pb::QueryResponse>, Status> {
-        let r = req.into_inner();
-        let transport = Transport::try_from(r.transport).unwrap_or(Transport::Unspecified);
-        let kind = pb::Kind::try_from(r.kind).unwrap_or(pb::Kind::Unspecified);
-        let providers = self
-            .registry
-            .query_with_prefix(&r.id, kind, &r.contract_id, &r.namespace_prefix, transport)
-            .await;
-        Ok(Response::new(pb::QueryResponse { providers }))
-    }
-
-    async fn connect_capability(
-        &self,
-        req: Request<pb::ConnectCapabilityRequest>,
-    ) -> Result<Response<pb::ConnectCapabilityResponse>, Status> {
-        let r = req.into_inner();
-        let transport = parse_transport(r.transport)?;
-        let (channel_id, endpoint, params, time_descriptor) = self
-            .registry
-            .connect(&r.consumer_id, &r.provider_id, &r.contract_id, transport)
-            .await?;
-        Ok(Response::new(pb::ConnectCapabilityResponse {
-            channel_id,
-            endpoint,
-            params: Some(params),
-            time_descriptor,
-        }))
-    }
-
-    async fn disconnect_capability(
-        &self,
-        req: Request<pb::DisconnectCapabilityRequest>,
-    ) -> Result<Response<pb::DisconnectCapabilityResponse>, Status> {
-        let r = req.into_inner();
-        let was_open = self.registry.disconnect(&r.channel_id).await;
-        Ok(Response::new(pb::DisconnectCapabilityResponse { was_open }))
-    }
-
-    async fn inspect_atlas(
-        &self,
-        _req: Request<pb::InspectAtlasRequest>,
-    ) -> Result<Response<pb::InspectAtlasResponse>, Status> {
-        let json = self.registry.inspect_json().await?;
-        Ok(Response::new(pb::InspectAtlasResponse { json }))
-    }
-
-    async fn query_contract(
-        &self,
-        req: Request<pb::QueryContractRequest>,
-    ) -> Result<Response<pb::QueryContractResponse>, Status> {
-        let r = req.into_inner();
-        let id = r.contract_id.trim();
-        if id.is_empty() {
-            return Err(Status::invalid_argument("contract_id required"));
-        }
-        let resp = match self.registry.contracts().get(id) {
-            Some(d) => pb::QueryContractResponse {
-                contract: Some(d.clone()),
-                found: true,
-            },
-            None => pb::QueryContractResponse {
-                contract: Some(pb::ContractDescriptor::default()),
-                found: false,
-            },
-        };
-        Ok(Response::new(resp))
-    }
-
-    async fn list_contracts(
-        &self,
-        req: Request<pb::ListContractsRequest>,
-    ) -> Result<Response<pb::ListContractsResponse>, Status> {
-        let r = req.into_inner();
-        let contracts = self
-            .registry
-            .contracts()
-            .list_with_prefix(&r.namespace_prefix);
-        Ok(Response::new(pb::ListContractsResponse { contracts }))
-    }
-}
-
-const DEFAULT_EVICTION_INTERVAL_MS: u64 = 10_000; // check every 10s
-const DEFAULT_HEARTBEAT_TIMEOUT_MS: u64 = 90_000; // mark TERMINATED after 90s
-const DEFAULT_GC_AFTER_TERMINATED_MS: u64 = 600_000; // drop record 10 min after TERMINATED
-
-fn read_env_u64(name: &str, default: u64) -> u64 {
-    std::env::var(name)
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(default)
-}
-
-/// Two-phase eviction:
-///   1. heartbeat lapsed > `timeout_ms` AND state is not yet TERMINATED →
-///      transition to TERMINATED, drop the provider's channels (so consumers
-///      stop dialing a corpse).
-///   2. state is TERMINATED AND last_heartbeat older than `gc_after_ms` →
-///      remove the record entirely.
-///
-/// Phase 1 keeps a debug-friendly "yes that provider died, here's why" view in
-/// `rbnx caps` for `gc_after_ms` after the lapse; phase 2 frees memory.
-async fn eviction_loop(
-    registry: Arc<AtlasRegistry>,
-    timeout_ms: u64,
-    gc_after_ms: u64,
-    interval_ms: u64,
-) -> Result<()> {
-    if timeout_ms == 0 {
-        info!("[atlas] heartbeat eviction disabled (timeout=0)");
-        return Ok(());
-    }
-    info!(
-        "[atlas] heartbeat eviction: terminate-after={timeout_ms}ms \
-         gc-after-terminated={gc_after_ms}ms interval={interval_ms}ms"
-    );
-    let interval = std::time::Duration::from_millis(interval_ms);
-    loop {
-        tokio::time::sleep(interval).await;
-        let mut state = registry.inner.write().await;
-        let now_ns = robonix_chronos_clock::steady_time()
-            .context("Chronos steady time read failed during heartbeat eviction")?
-            .timestamp_ns;
-        // Validate all ages before any lifecycle/channel mutation. A regression
-        // must stop this operation, rather than treating a provider as fresh.
-        let ages_ms: HashMap<String, u64> = state
-            .providers
-            .iter()
-            .map(|(id, provider)| {
-                let elapsed_ns = now_ns
-                    .checked_sub(provider.last_heartbeat_steady_ns)
-                    .context("Chronos steady time regressed during heartbeat eviction")?;
-                Ok((id.clone(), elapsed_ns / 1_000_000))
-            })
-            .collect::<Result<_>>()?;
-
-        // Phase 1: lapsed → TERMINATED.
-        let lapsed: Vec<String> = state
-            .providers
-            .iter()
-            .filter(|(id, provider)| {
-                ages_ms[*id] > timeout_ms && provider.state() != pb::LifecycleState::StateTerminated
-            })
-            .map(|(id, _)| id.clone())
-            .collect();
-        for id in &lapsed {
-            if let Some(provider) = state.providers.get_mut(id) {
-                provider.pushed_state = Some(pb::LifecycleState::StateTerminated);
-                provider.state_detail = format!("heartbeat lapsed > {timeout_ms}ms");
-            }
-            let dropped = state.drop_channels_of(id);
-            warn!(
-                "[atlas] '{id}' → TERMINATED (heartbeat lapsed > {timeout_ms}ms, \
-                 channels_dropped={dropped})"
-            );
-        }
-
-        // Phase 2: TERMINATED long enough → drop the record.
-        let stale: Vec<String> = state
-            .providers
-            .iter()
-            .filter(|(id, provider)| {
-                provider.state() == pb::LifecycleState::StateTerminated
-                    && ages_ms[*id] > timeout_ms.saturating_add(gc_after_ms)
-            })
-            .map(|(id, _)| id.clone())
-            .collect();
-        for id in &stale {
-            state.providers.remove(id);
-            warn!("[atlas] '{id}' GC'd from registry (TERMINATED > {gc_after_ms}ms)");
-        }
-    }
-}
-
-/// Start the Atlas gRPC server on `listen` using the given registry.
-/// Supervise heartbeat eviction alongside the Atlas service. Steady clock
-/// failure or eviction task failure stops the server with an error. Dropping
-/// this future also cancels eviction, so it cannot retain an orphan registry.
-pub async fn serve_atlas(registry: Arc<AtlasRegistry>, listen: SocketAddr) -> Result<()> {
-    let timeout_ms = read_env_u64(
-        "ROBONIX_ATLAS_HEARTBEAT_TIMEOUT_MS",
-        DEFAULT_HEARTBEAT_TIMEOUT_MS,
-    );
-    let gc_after_ms = read_env_u64(
-        "ROBONIX_ATLAS_GC_AFTER_TERMINATED_MS",
-        DEFAULT_GC_AFTER_TERMINATED_MS,
-    );
-    let interval_ms = read_env_u64(
-        "ROBONIX_ATLAS_EVICTION_INTERVAL_MS",
-        DEFAULT_EVICTION_INTERVAL_MS,
-    );
-    let mut eviction_tasks = tokio::task::JoinSet::new();
-    eviction_tasks.spawn(eviction_loop(
-        Arc::clone(&registry),
-        timeout_ms,
-        gc_after_ms,
-        interval_ms,
-    ));
-
-    let svc = AtlasService::new(Arc::clone(&registry));
-
-    info!("[atlas] gRPC listening on {listen}");
-    let (shutdown, stopped) = tokio::sync::oneshot::channel();
-    let server = tonic::transport::Server::builder()
-        .add_service(pb::atlas_server::AtlasServer::new(svc))
-        .serve_with_shutdown(listen, async {
-            let _ = stopped.await;
-        });
-    tokio::pin!(server);
-    tokio::select! {
-        result = &mut server => result.context("Atlas server failed"),
-        result = eviction_tasks.join_next(), if timeout_ms != 0 => {
-            let failure = match result {
-                Some(Ok(Err(error))) => error,
-                Some(Err(error)) => anyhow::Error::from(error).context("Atlas heartbeat eviction task failed"),
-                _ => anyhow::anyhow!("Atlas heartbeat eviction stopped unexpectedly"),
-            };
-            let _ = shutdown.send(());
-            // Drain accepted connections so embedded callers cannot keep using
-            // a registry whose mandatory eviction task has stopped.
-            match tokio::time::timeout(std::time::Duration::from_secs(5), &mut server).await {
-                Ok(Ok(())) => Err(failure),
-                Ok(Err(error)) => Err(failure.context(format!("Atlas server shutdown also failed: {error}"))),
-                Err(_) => Err(failure.context("Atlas server shutdown timed out")),
-            }
-        }
     }
 }

@@ -1,0 +1,9 @@
+# Move the 2 head joints (pan/tilt) to absolute angles (radians) and block until
+# reached. The 6 arm joints sharing the same serial link are held at their
+# current pose. Positions the head to a fixed posture (e.g. the hand-eye
+# calibration pose) before perception. ok=false with a reason on failure.
+float64 yaw            # head yaw   (joint_7_head_yaw)   absolute target angle (rad)
+float64 pitch          # head pitch (joint_8_head_pitch) absolute target angle (rad)
+---
+bool ok                # true = reached; false = rejected (non-finite) / hardware error
+string message         # non-empty on failure: human-readable reason
