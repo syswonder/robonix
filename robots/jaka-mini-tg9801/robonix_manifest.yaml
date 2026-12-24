@@ -1,0 +1,251 @@
+manifestVersion: 1
+name: robonix-jaka-mini_with_tg9801_gripper
+
+catalog:
+  name: robonix.robot.jaka.mini_with_tg9801_gripper
+  version: 0.1.0
+  description: Robonix deployment for the JAKA Mini arm with TG-9801 gripper.
+  license: Apache-2.0
+  tags: [robot, deploy, arm, jaka, gripper]
+  maintainers:
+    - Felix Xi <xi.lifeng@qq.com>
+  
+env:
+  ROS_DOMAIN_ID: "0"
+  RMW_IMPLEMENTATION: rmw_zenoh_cpp
+  ROBONIX_ZENOH_MODE: client
+  ROBONIX_ZENOH_ROUTER: tcp/0.0.0.0:7447
+  # Speech backend for build + boot: tencent skips the local model set
+  # (the local backend downloads a ~1 GB Paraformer archive).
+  SPEECH_BACKEND: "tencent"
+  # Host-side package code (robot_description provider) runs on `python3`;
+  # its generated gRPC bindings require grpcio>=1.76, which only the
+  # deployment venv has (system python3 pins grpcio 1.73 for JetPack).
+  # The venv lives next to this manifest under robots/jaka-mini-tg9801;
+  # start.sh/build.sh export ROBONIX_SOURCE_PATH (the main repo root), so
+  # ${ROBONIX_SOURCE_PATH} expands at boot. The venv itself is created by
+  # build.sh.
+  PATH: "${ROBONIX_SOURCE_PATH}/robots/jaka-mini-tg9801/.venv/bin:${PATH}"
+
+system:
+  atlas:
+    listen: 0.0.0.0:50051
+  soma:
+    listen: 0.0.0.0:50091
+    # The ROS 2 runtime reader (soma_runtime_ros.py) imports rclpy +
+    # sensor_msgs + nav_msgs; the boot shell may not have ROS sourced, so
+    # source the system ROS install in a bash wrapper. Message modules come
+    # from /opt/ros/humble packages (README prerequisites; no build-tree
+    # path involved). No $VAR here: rbnx expands $VAR/${VAR} at boot.
+    runtime_reader_command:
+      - bash
+      - -c
+      - "source /opt/ros/humble/setup.bash && exec python3 -u {script} {config}"
+  # execution layer — Pilot sends RTDL plans here
+  executor:
+    listen: 0.0.0.0:50061
+  # interaction layer — VLM planner; env vars come from .vlmkey (see start.sh)
+  pilot:
+    listen: 0.0.0.0:50071
+    log: debug
+    vlm:
+      upstream: ${VLM_BASE_URL}
+      api_key: ${VLM_API_KEY}
+      model: ${VLM_MODEL}
+  vitals:
+    listen: 0.0.0.0:50093
+  # user-input gateway (rbnx chat) in front of Pilot
+  liaison:
+    listen: 0.0.0.0:50081
+
+primitive:
+  - name: robot_description
+    path: ${ROBONIX_SOURCE_PATH}/primitives/description/robot_description
+    # Native mode: robot_state_publisher runs on the host (needs
+    # ros-humble-robot-state-publisher, installed by setup-native-boot.sh).
+    # Keeps the whole deployment docker-free.
+    manifest: package_manifest.native.yaml
+
+  # jaka_arm instance: provider id = name; config is delivered through
+  # Driver(CMD_INIT, config_json). The package lives in the main repo under
+  # primitives/arm/jaka_mini (see its config.spec). It owns the single jkrc session
+  # and the end RS485 transport; it carries no gripper contracts.
+  - name: jaka_arm
+    path: ${ROBONIX_SOURCE_PATH}/primitives/arm/jaka_mini
+    config:
+      ip: 10.5.5.100
+      # Fallback IK seed for grasp poses the controller cannot reach from the
+      # current joint configuration; measured on the real arm.
+      grasp_ik_seed_deg: [46.2, -20.6, -76.1, 0.0, -83.4, 76.2]
+      # SAFETY GATE: commands are rejected while false. Enabled 2026-12-17
+      # for live pick after confirming the arm is stationary, empty and safe.
+      motion_enabled: true
+      joint_speed_rad_s: 0.5
+      linear_speed_mm_s: 50.0
+      state_publish_hz: 50.0
+      base_frame: world
+      # The arm-manipulation service scales the configured speeds by the
+      # workcell/profile speed_scale (0.8 here → 0.4 rad/s and 40 mm/s).
+      # Keep this below the service's 75 s MCP client timeout; the
+      # workcell's own motion_timeout_s is 120 s.
+      move_timeout_s: 70.0
+      # Exit homing: on boot teardown (Ctrl-C / `rbnx shutdown`) the arm
+      # returns here before power-off. The gripper primitive is stopped first
+      # (reverse manifest order) and releases any held object before this
+      # move. All-zeros = JAKA reference pose, matching the skill's jaka_home
+      # default; calibrate on-site if a safer park pose is wanted. Only
+      # honored while motion_enabled is true. Absent key = no motion on exit.
+      shutdown_home_joints: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+
+  # jaka_gripper instance: TG-9801 over the controller end RS485L channel.
+  # Must be listed AFTER jaka_arm: Soma activates primitives in manifest order
+  # (the arm powers on and enables the controller first) and stops them in
+  # reverse order (the gripper releases a held object before the arm homes and
+  # powers off). It uses jaka_arm's internal RS485 transport instead of
+  # opening a second jkrc session, which the controller does not permit.
+  - name: jaka_gripper
+    path: ${ROBONIX_SOURCE_PATH}/primitives/gripper/tg9801
+    config:
+      arm_provider_id: jaka_arm
+      # SAFETY GATE: grip/open commands are rejected while false.
+      motion_enabled: true
+      # 20 (not 50) on this demo branch: the demo object (a raw egg)
+      # cracks at higher force (applied once at activation; verify on the
+      # real object, adjust down/up).
+      gripper_force: 20
+      gripper_speed: 1100
+
+  # Orbbec Gemini 336L (USB 2bc5:0807) — same hardware agilex drives, so the
+  # 330-series launch file applies. Provides camera/rgb|camera_info; depth is
+  # disabled in this deployment (depth_width/height/fps: 0) and the pick path
+  # uses the planar 2D homography. 1280x720 to match the hand-eye calibration
+  # image plane — DO NOT drop the resolution without re-calibrating.
+  - name: orbbec_camera
+    path: ${ROBONIX_SOURCE_PATH}/primitives/camera/orbbec
+    config:
+      launch_file: gemini_330_series.launch.py
+      camera_name: camera
+      depth_registration: true
+      enable_d2c_viewer: false
+      color_width: 1280
+      color_height: 720
+      color_fps: 30
+      color_format: MJPG
+      depth_width: 0
+      depth_height: 0
+      depth_fps: 0
+      sentinel_timeout_s: 30.0
+      # Calibrated-frame contract used by the pick stack: the camera derives
+      # its camera_key from the actual device (serial, intrinsics, resolution,
+      # format, processing) at activation and compares it with this expected
+      # value; it must equal camera_key in config/grasp/calibration.json.
+      expected_camera_key: "b7d0eb72e5c2228e2491a565f52a9714b1ac0caeb15473db2a2c42743af27089"
+
+  # USB audio (UGREEN CM564, card 0) for the voice path. ALSA reports
+  # 48 kHz-only playback/capture, so both directions go through `plughw`
+  # and the rates are pinned to 16 kHz: liaison's ASR/voiceprint requests
+  # are fixed at 16 kHz pcm_s16le, and the TTS contract returns 16 kHz.
+  # speaker_sample_rate defaults to 24000 and would play TTS 1.5x fast.
+  - name: audio_driver
+    path: ${ROBONIX_SOURCE_PATH}/primitives/audio/alsa
+    config:
+      mic_device: "plughw:CARD=Audio,DEV=0"
+      mic_sample_rate: 16000
+      speaker_device: "plughw:CARD=Audio,DEV=0"
+      speaker_sample_rate: 16000
+
+  # Client-side audio: exposes the operator PC's microphone and speaker through
+  # the standard audio contracts. `reverse` makes the robot listen on 60002 and
+  # robonix-client dial out, so no client IP goes in this file. No TLS/auth —
+  # keep it on a trusted LAN or Tailscale.
+  - name: audio_client_bridge
+    path: ${ROBONIX_SOURCE_PATH}/primitives/audio/client_bridge
+    config:
+      transport: reverse
+      listen_host: 0.0.0.0
+      listen_port: 60002
+
+service:
+  - name: client_gateway
+    path: ${ROBONIX_SOURCE_PATH}/services/client_gateway
+
+  # Speech uses the Tencent Cloud backend (realtime ASR + TTS). No local model
+  # download: the local backend pulls a ~1 GB Paraformer archive, and Whisper's
+  # one-shot weights are 20 GB. Secrets stay in the operator environment
+  # (TENCENTCLOUD_SECRET_ID / TENCENTCLOUD_SECRET_KEY, sourced from .vlmkey by
+  # start.sh); only the non-secret AppID goes in the manifest. Liaison
+  # (system.liaison) drives the voice loop
+  # mic -> asr_stream -> voiceprint(absent -> degraded) -> pilot -> tts.
+  - name: speech
+    path: ${ROBONIX_SOURCE_PATH}/services/speech
+    config:
+      speech_backend: tencent
+      tencent_asr_appid: "${TENCENT_ASR_APPID}"
+      tencent_asr_engine: 16k_zh
+      tencent_tts_voice_type: 402000
+      tencent_tts_region: ap-guangzhou
+      default_speaker_provider_id: audio_driver
+
+  # ── generic pick stack (tracking main) ──────────────────────────────────
+  # Detection -> grasp planning -> arm motion, bound to the provider ids below.
+  # All three read the deployment workcell/profile assets from config/.
+  # Detection is VLM-only here (open vocabulary); this deployment has no depth.
+  - name: object_detect_for_arm
+    url: https://github.com/syswonder/service-object-detect-for-arm-rbnx
+    branch: main
+    config:
+      camera_provider_id: orbbec_camera
+      camera_protocol: standard
+      optical_frame_id: camera_color_optical_frame
+      camera_revision: "b7d0eb72e5c2228e2491a565f52a9714b1ac0caeb15473db2a2c42743af27089"
+      workcell_path: config/manipulation/workcell.yaml
+      backend: vlm
+      vlm_base_url: ${DETECT_VLM_BASE_URL}
+      vlm_api_key: ${DETECT_VLM_API_KEY}
+      vlm_model: ${DETECT_VLM_MODEL}
+      max_frame_age_s: 6.0
+      clock_skew_tolerance_s: 0.5
+      vlm_timeout_s: 30.0
+      min_confidence: 0.5
+      selection: unique
+
+  - name: grasp_planning
+    path: ${ROBONIX_SOURCE_PATH}/services/grasp_planning
+    config:
+      workcell_path: config/manipulation/workcell.yaml
+      profiles_path: config/manipulation/grasp_profiles.yaml
+      default_profile_id: tabletop
+
+  - name: arm_manipulation
+    path: ${ROBONIX_SOURCE_PATH}/services/arm_manipulation
+    config:
+      arm_provider_id: jaka_arm
+      arm_state_max_age_s: 2.0
+      motion_state_path: rbnx-boot/motion/requests.json
+      workcell_path: config/manipulation/workcell.yaml
+
+skill:
+  # Hardware-independent pick/place/home orchestration. Replaces the former
+  # jaka-grasp skill: the pick stack reaches the arm, gripper and camera only
+  # through the standard primitive contracts, so the skill has no JAKA code.
+  - name: pick
+    path: ${ROBONIX_SOURCE_PATH}/skills/pick
+    config:
+      object_detect_for_arm_provider_id: object_detect_for_arm
+      grasp_planning_provider_id: grasp_planning
+      arm_manipulation_provider_id: arm_manipulation
+      end_effector_kind: gripper
+      # The TG-9801 gripper is its own primitive; arm motion still comes from
+      # arm_manipulation (which uses jaka_arm).
+      end_effector_provider_id: jaka_gripper
+      workcell_path: config/manipulation/workcell.yaml
+      profiles_path: config/manipulation/grasp_profiles.yaml
+      default_profile_id: tabletop
+      task_state_path: rbnx-boot/pick/operations.json
+      gripper_feedback_transport: grpc
+      # jaka_arm's RS485 transport suppresses gripper acquisition while an arm
+      # motion is active (a concurrent bus read previously crashed the
+      # controller SDK), so the cached gripper timestamp freezes during a move.
+      # Carrying moves can outlast the gripper refresh interval; the skill
+      # schema caps this at 10 s.
+      tool_feedback_max_age_s: 10.0

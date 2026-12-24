@@ -1,0 +1,9 @@
+# Robonix Hub mesh asset (robot_mesh).
+# STL meshes are not committed: upload jaka-mini-tg9801-meshes-v1.zip to https://hub.robonix.cn
+# (asset type "robot mesh", asset ID `jaka-mini-tg9801-meshes`, version `v1`,
+# robot `jaka-mini-tg9801`, license Apache-2.0). Published versions are immutable;
+# bump the version (e.g. v2) to update.
+# After approval, fill in the public download URL and SHA-256 below, then run
+# `bash scripts/fetch_meshes.sh` to fetch and unpack them into urdf/meshes/.
+url: ""
+sha256: ""
