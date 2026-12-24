@@ -24,12 +24,12 @@ NUM_AXES = len(AXIS_NAMES)
 # (name, finger, type, joint_index, description). Endpoint semantics follow
 # JointInfo.msg: bend 0=extended/1=flexed, oppose 0=neutral/1=full opposition.
 AXES = [
-    ("thumb_cmc_pitch", "thumb", "bend", 0, "拇指掌指关节屈曲：0=伸直, 1=屈曲"),
-    ("thumb_cmc_yaw", "thumb", "oppose", 0, "拇指对掌/侧摆：0=中立, 1=完全对掌"),
-    ("index_mcp_pitch", "index", "bend", 0, "食指掌指关节屈曲：0=伸直, 1=屈曲"),
-    ("middle_mcp_pitch", "middle", "bend", 0, "中指掌指关节屈曲：0=伸直, 1=屈曲"),
-    ("ring_mcp_pitch", "ring", "bend", 0, "无名指掌指关节屈曲：0=伸直, 1=屈曲"),
-    ("pinky_mcp_pitch", "pinky", "bend", 0, "小指掌指关节屈曲：0=伸直, 1=屈曲"),
+    ("thumb_cmc_pitch", "thumb", "bend", 0, "Thumb CMC flexion: 0=open, 1=closed"),
+    ("thumb_cmc_yaw", "thumb", "oppose", 0, "Thumb CMC opposition/abduction: 0=neutral, 1=full opposition"),
+    ("index_mcp_pitch", "index", "bend", 0, "Index MCP flexion: 0=open, 1=closed"),
+    ("middle_mcp_pitch", "middle", "bend", 0, "Middle MCP flexion: 0=open, 1=closed"),
+    ("ring_mcp_pitch", "ring", "bend", 0, "Ring MCP flexion: 0=open, 1=closed"),
+    ("pinky_mcp_pitch", "pinky", "bend", 0, "Pinky MCP flexion: 0=open, 1=closed"),
 ]
 _NAMES = [a[0] for a in AXES]
 
