@@ -1,0 +1,61 @@
+diff --git a/rtabmap_util/src/MapsManager.cpp b/rtabmap_util/src/MapsManager.cpp
+index 848676d..a385261 100644
+--- a/rtabmap_util/src/MapsManager.cpp
++++ b/rtabmap_util/src/MapsManager.cpp
+@@ -541,13 +541,18 @@ std::map<int, rtabmap::Transform> MapsManager::updateMapCaches(
+ 		}
+ 
+ 		bool occupancySavedInDB = memory && uStrNumCmp(memory->getDatabaseVersion(), "0.11.10")>=0?true:false;
++		// The clouds are assembled from the cached local grids and can be regenerated at any time:
++		// while one has a subscriber, every pose needs its grid, also one evicted below and since returned.
++		bool cloudsSubscribed = cloudMapPub_->get_subscription_count() != 0 ||
++				cloudObstaclesPub_->get_subscription_count() != 0 ||
++				cloudGroundPub_->get_subscription_count() != 0;
+ 		for(std::map<int, rtabmap::Transform>::iterator iter=filteredPoses.begin(); iter!=filteredPoses.end(); ++iter)
+ 		{
+ 			if(!iter->second.isNull())
+ 			{
+ 				rtabmap::SensorData data;
+ 				if(iter->first == 0 || (
+-					(fullUpdateNeeded || addedNodes->find(iter->first) == addedNodes->end()) && 
++					(fullUpdateNeeded || cloudsSubscribed || addedNodes->find(iter->first) == addedNodes->end()) &&
+ 						!uContains(localMaps_.localGrids(), iter->first)))
+ 				{
+ 					UDEBUG("Data required for %d", iter->first);
+@@ -689,6 +694,17 @@ std::map<int, rtabmap::Transform> MapsManager::updateMapCaches(
+ 
+ 		localMaps_.clear(true);
+ 
++		// Keep local grids only for nodes still in the graph. Without this, grids of nodes
++		// transferred to Long-Term Memory stay cached for as long as a map topic has a subscriber.
++		if(mapCacheCleanup_)
++		{
++			rtabmap::LocalGridCache kept;
++			for(std::map<int, rtabmap::Transform>::const_iterator iter=poses.begin(); iter!=poses.end(); ++iter)
++			{
++				localMaps_.shareTo(iter->first, kept);
++			}
++			localMaps_ = kept;
++		}
+ 
+ 		for(std::map<int, pcl::PointCloud<pcl::PointXYZRGB>::Ptr >::iterator iter=groundClouds_.begin();
+ 			iter!=groundClouds_.end();)
+@@ -924,7 +940,8 @@ void MapsManager::publishMaps(
+ 			std::map<int, LocalGrid>::const_iterator jter = localMaps_.find(iter->first);
+ 			if(updateGround  && assembledGroundPoses_.find(iter->first) == assembledGroundPoses_.end())
+ 			{
+-				if(iter->first > 0)
++				// Without its grid the node is not assembled yet: the cache loads it on the next update.
++				if(iter->first > 0 && jter!=localMaps_.end())
+ 				{
+ 					assembledGroundPoses_.insert(*iter);
+ 				}
+@@ -975,7 +992,7 @@ void MapsManager::publishMaps(
+ 			}
+ 			if(updateObstacles  && assembledObstaclePoses_.find(iter->first) == assembledObstaclePoses_.end())
+ 			{
+-				if(iter->first > 0)
++				if(iter->first > 0 && jter!=localMaps_.end())
+ 				{
+ 					assembledObstaclePoses_.insert(*iter);
+ 				}

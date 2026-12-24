@@ -1,0 +1,47 @@
+# Build artifacts
+rbnx-build/
+build/
+install/
+log/
+logs/
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.egg-info/
+.eggs/
+dist/
+.venv/
+/benchmark_results/
+/benchmark_data/
+
+# Proto generated (should be regenerated via build)
+proto_gen/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*~
+
+# Docker
+.docker/
+
+# Maps (binary data)
+maps/*.pcd
+maps/*.ply
+maps/*.pgm
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Runtime map store (per-map_id: rtabmap.db + occupancy.* + cloud.pcd)
+/maps/
+# Runtime graph checkpoint history (the default sits alongside maps/).
+slam-checkpoints/
+
+# Built by scripts/build_mapping_autotrim.sh on the build target.
+scripts/libmapping_autotrim.so
+/docker/maps/
