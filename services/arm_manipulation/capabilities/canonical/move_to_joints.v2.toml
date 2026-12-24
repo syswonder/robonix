@@ -1,0 +1,8 @@
+[contract]
+id = "robonix/service/manipulation/move_to_joints"
+version = "2"
+kind = "service"
+idl = "arm_motion/srv/MoveToJoints.srv"
+cross_namespace = true
+[mode]
+type = "rpc"
