@@ -1,10 +1,10 @@
-# 数据集与训练产物（大文件，不入库）
+# Dataset and training outputs (large files, not committed)
 dataset/
 runs/
 
-# 预训练 / 下载的基座权重
+# Pretrained / downloaded base weights
 *.pt
 
-# python 缓存
+# Python cache
 __pycache__/
 *.pyc

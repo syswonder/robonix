@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """
-YOLO OBB 训练脚本
+YOLO OBB training script
 
-用法:
-    conda activate bb_gpu          # 需装了 ultralytics + CUDA 的环境
+Usage:
+    conda activate bb_gpu          # env with ultralytics + CUDA
     python tools/yolo_train/train.py
 
-产物:
-    tools/yolo_train/runs/train/weights/best.pt   (训练好的权重)
-把 best.pt 拷到 skill 的 models/ 下即可上机推理（见本目录 README.md）。
+Output:
+    tools/yolo_train/runs/train/weights/best.pt   (trained weights)
+Copy best.pt to the skill's models/ to run inference on the robot (see this directory's README.md).
 """
 from __future__ import annotations
 import os, warnings
@@ -19,7 +19,7 @@ from ultralytics import YOLO
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 if __name__ == "__main__":
-    model = YOLO("yolo11x-obb.pt")  # 首次运行会自动下载（约 56MB）
+    model = YOLO("yolo11x-obb.pt")  # auto-downloaded on first run (~56MB)
 
     model.train(
         data=os.path.join(HERE, "data.yaml"),

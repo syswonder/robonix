@@ -73,7 +73,7 @@ def main():
 
         target_quatpose = np.zeros(7, dtype=float)
         target_quatpose[0:3] = p_target
-        target_quatpose[3:7] = q_target_xyzw  # D1Kinematics 按 xyzw 解释
+        target_quatpose[3:7] = q_target_xyzw  # D1Kinematics interprets this as xyzw
 
         # 5) IK
         max_outer_iters = 30

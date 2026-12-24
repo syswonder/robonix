@@ -1,29 +1,29 @@
 #!/usr/bin/env python3
 """Quick test: click on image → see computed world coordinates.
 
-用法:
-    python tools/arm_calibration/test_calib.py                    # 默认加载 handeye_calib.npz
-    python tools/arm_calibration/test_calib.py --calib handeye_calib.20260717_095620.npz  # 回溯某份备份
+Usage:
+    python tools/arm_calibration/test_calib.py                    # load handeye_calib.npz by default
+    python tools/arm_calibration/test_calib.py --calib handeye_calib.20260717_095620.npz  # revisit a backup
 """
 import argparse, math, os, sys, time
 import cv2, numpy as np
 
-# vision.py 是 tools/ 下共用的相机封装（父目录）；beingbeyond_d1_sdk 走真机环境的安装。
+# vision.py is the shared camera wrapper under tools/ (parent dir); beingbeyond_d1_sdk comes from the real-robot env install.
 _HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(_HERE))
 from vision import RealSenseCamera
 from beingbeyond_d1_sdk.head_arm import HeadArmRobot
 from beingbeyond_d1_sdk.urdf_path import get_default_urdf_path
 
-_ap = argparse.ArgumentParser(description="验证手眼标定：点图看解算世界坐标")
+_ap = argparse.ArgumentParser(description="Verify hand-eye calibration: click image to see solved world coords")
 _ap.add_argument("--calib", default="handeye_calib.npz",
-                 help="要加载的标定 npz（相对本目录或绝对路径）；默认 handeye_calib.npz，"
-                      "可指定某份备份回溯验证")
+                 help="Calibration npz to load (relative to this dir or absolute); default handeye_calib.npz, "
+                      "may point to a backup for re-verification")
 _args = _ap.parse_args()
 
 CALIB = _args.calib if os.path.isabs(_args.calib) else os.path.join(_HERE, _args.calib)
 if not os.path.exists(CALIB):
-    sys.exit(f"标定文件不存在: {CALIB}")
+    sys.exit(f"Calibration file not found: {CALIB}")
 print(f"[Calib] {CALIB}")
 data = np.load(CALIB)
 H = data["H"]

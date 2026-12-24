@@ -34,7 +34,7 @@ import tty
 import cv2
 import numpy as np
 
-# vision.py 是 tools/ 下共用的相机封装（父目录）；beingbeyond_d1_sdk 走真机环境的安装。
+# vision.py is the shared camera wrapper under tools/ (parent dir); beingbeyond_d1_sdk comes from the real-robot env install.
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from vision import RealSenseCamera
 from beingbeyond_d1_sdk.pin_kinematics import D1Kinematics, D1KinematicsConfig
@@ -172,14 +172,14 @@ def load_calib():
 # ═══════════════════════════════════════════════════════════════════════════
 
 def main():
-    print("\033[91m⚠ 急停按钮请保持触手可及！\033[0m")
-    print("\033[93m⚠ 校准期间头部不要移动！\033[0m\n")
+    print("\033[91m⚠ Keep the emergency stop button within reach!\033[0m")
+    print("\033[93m⚠ Do not move the head during calibration!\033[0m\n")
 
     # ── Check for existing calibration ─────────────────────────────────
     existing = os.path.exists(SAVE_PATH)
     if existing:
         H_old, hy_old, hp_old = load_calib()
-        print("  Already calibrated. Recalibrate? 旧标定会自动备份，不会覆盖丢失。(y/N)")
+        print("  Already calibrated. Recalibrate? The old calibration is backed up automatically, nothing is lost. (y/N)")
         if input("  > ").strip().lower() != 'y':
             print("  Exiting.")
             return
@@ -195,8 +195,9 @@ def main():
     cam = RealSenseCamera(width=1280, height=720, hz=30)
 
     # ── Default setup (same as click_goto) ────────────────────────────
-    # 手保持半开（与 test_click_goto.py 的 "firm" 档 _map_hand(0.65) 一致），
-    # 手指别全闭合、也别全张开，避免遮挡末端对准桌面参考点。
+    # Keep the hand half-open (matches "firm" level _map_hand(0.65) in test_click_goto.py),
+    # fingers neither fully closed nor fully open, so they do not occlude the EE
+    # pointing at the table reference points.
     HAND_HALF = [0.416, 0.8, 0.351, 0.377, 0.0, 0.0]   # _map_hand(0.65)
     HAND_OPEN = [0.0, 0.8, 0.0, 0.0, 0.0, 0.0]
     print("[Init] Safe posture ...")
@@ -205,7 +206,7 @@ def main():
     robot.wait_until_reached(q_init, active_joint_indices=range(8))
     time.sleep(0.3)
     hand.set_joint_pos(HAND_HALF)
-    hand_closed = True   # True=半开(HAND_HALF)，False=全开(HAND_OPEN)；B 键切换
+    hand_closed = True   # True=half-open (HAND_HALF), False=fully open (HAND_OPEN); B toggles
 
     # Fixed head
     HEAD_YAW = math.radians(-10.0)
@@ -412,20 +413,21 @@ def main():
                     print(f"  Mean XY: {errs_xy.mean():.1f}mm  Mean Z: {errs_z.mean():.1f}mm")
 
                     if errs_xy.mean() < 20:
-                        # 不覆盖：已有标定先按其修改时间重命名备份，再写新文件。
+                        # Do not overwrite: rename any existing calibration by its
+                        # modification time as a backup before writing the new file.
                         if os.path.exists(SAVE_PATH):
                             ts = time.strftime(
                                 "%Y%m%d_%H%M%S",
                                 time.localtime(os.path.getmtime(SAVE_PATH)))
                             root, ext = os.path.splitext(SAVE_PATH)
                             backup = f"{root}.{ts}{ext}"
-                            # 极小概率同秒重名，加序号避免覆盖已有备份
+                            # Very unlikely same-second collision: add a suffix to avoid overwriting a backup
                             i = 1
                             while os.path.exists(backup):
                                 backup = f"{root}.{ts}_{i}{ext}"
                                 i += 1
                             os.rename(SAVE_PATH, backup)
-                            print(f"  📦 旧标定已备份 -> {backup}")
+                            print(f"  📦 Old calibration backed up -> {backup}")
                         np.savez(
                             SAVE_PATH,
                             H=H, plane=plane,

@@ -8,15 +8,15 @@ Head is set to calibration position automatically.
 Usage:
     conda activate bb_d1
     python tools/arm_calibration/test_click_goto.py
-    python tools/arm_calibration/test_click_goto.py --calib handeye_calib.20260717_095620.npz  # 回溯某份备份
+    python tools/arm_calibration/test_click_goto.py --calib handeye_calib.20260717_095620.npz  # revisit a backup
 """
 import argparse, math, os, sys, time
 
 import cv2, numpy as np
 from scipy.spatial.transform import Rotation as R
 
-# ik_scipy 是同目录兄弟；vision.py 在父目录 tools/（各工具共用）；
-# beingbeyond_d1_sdk 走真机环境的安装。
+# ik_scipy is a sibling in this dir; vision.py is in the parent tools/ (shared by all tools);
+# beingbeyond_d1_sdk comes from the real-robot env install.
 _HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, _HERE)
 sys.path.insert(0, os.path.dirname(_HERE))
@@ -27,15 +27,15 @@ from beingbeyond_d1_sdk.pin_kinematics import D1Kinematics, D1KinematicsConfig
 from beingbeyond_d1_sdk.urdf_path import get_default_urdf_path
 from ik_scipy import scipy_ik, scipy_ik_multi_restart
 
-_ap = argparse.ArgumentParser(description="验证手眼标定：点图后机械臂末端实际移动到点击位置")
+_ap = argparse.ArgumentParser(description="Verify hand-eye calibration: click image and the arm moves its EE to that point")
 _ap.add_argument("--calib", default="handeye_calib.npz",
-                 help="要加载的标定 npz（相对本目录或绝对路径）；默认 handeye_calib.npz，"
-                      "可指定某份备份回溯验证")
+                 help="Calibration npz to load (relative to this dir or absolute); default handeye_calib.npz, "
+                      "may point to a backup for re-verification")
 _args = _ap.parse_args()
 
 CALIB = _args.calib if os.path.isabs(_args.calib) else os.path.join(_HERE, _args.calib)
 if not os.path.exists(CALIB):
-    sys.exit(f"标定文件不存在: {CALIB}")
+    sys.exit(f"Calibration file not found: {CALIB}")
 
 def _map_hand(t):
     """Map t∈[0,1] to 6D joint positions."""

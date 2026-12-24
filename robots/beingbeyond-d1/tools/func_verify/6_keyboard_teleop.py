@@ -149,7 +149,7 @@ class EETeleopController:
         self.ori_step = float(ori_step)
         self.max_offset = np.asarray(max_offset, dtype=float).reshape(3)
 
-        # toggle_flag 作为 hand_pos 的标志位（0 或 1）
+        # toggle_flag is used as the hand_pos flag (0 or 1)
         self.toggle_flag = 0.0
 
         self._help_template = """
@@ -372,7 +372,7 @@ def main() -> int:
 
 
                     hand_pos = float(controller.toggle_flag)
-                    hand_q_norm = map_hand(hand_pos)  # 6 维
+                    hand_q_norm = map_hand(hand_pos)  # 6-DOF
 
 
                     q_headarm_cmd = np.concatenate(

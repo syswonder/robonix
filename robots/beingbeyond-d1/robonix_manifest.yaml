@@ -102,7 +102,7 @@ service:
       # 16k_zh = basic Chinese realtime engine. Do NOT switch to 16k_zh_en —
       # it is the LLM engine and bills from a separate quota pool.
       tencent_asr_engine: 16k_zh
-      # 501001 = zhilan. Verified end-to-end: "机械臂已就位" returns
+      # 501001 = zhilan. Verified end-to-end: "arm is in position" returns
       # 58240 PCM bytes ≈ 1.82 s at 16 kHz. The premium sibling 501002 returned
       # only 5888 bytes (≈0.18 s) for the same text — audio truncated despite an
       # HTTP success — so stay on the basic voice until that is understood.

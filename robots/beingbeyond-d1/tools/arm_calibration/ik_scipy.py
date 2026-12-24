@@ -1,17 +1,17 @@
 #!/usr/bin/env python3
 """
-scipy.optimize 驱动的 IK 求解器 — 参考 roboarm 实现。
+scipy.optimize-driven IK solver — modeled on the roboarm implementation.
 
-与 roboarm arm_base._ik_cost_function 一致的设计：
-  - 姿态误差分解为 tilt（EE Z轴指向）和 yaw（绕Z旋转）
-  - 位置 / tilt / yaw 分别归一化加权
-  - SLSQP 优化器 + URDF 关节限位
-  - 当前位置作为初始猜测（避免漂移）
+Design consistent with roboarm arm_base._ik_cost_function:
+  - Orientation error split into tilt (EE Z-axis direction) and yaw (rotation about Z)
+  - Position / tilt / yaw normalized and weighted separately
+  - SLSQP optimizer + URDF joint limits
+  - Current position as initial guess (avoids drift)
 
-优势：
-  - tilt/yaw 分离 → 可以放松 yaw 权重（桌面抓取绕Z旋转不重要）
-  - Z 轴权重 → 优先保证 EE 高度
-  - 多起点重启 → 避免局部极小
+Advantages:
+  - Tilt/yaw split → yaw weight can be relaxed (Z rotation is unimportant for tabletop grasping)
+  - Z-axis weight → prioritizes EE height
+  - Multi-start restarts → avoids local minima
 
 Usage:
     from ik_scipy import scipy_ik, scipy_ik_multi_restart
@@ -31,24 +31,24 @@ ARM_IDX = slice(2, 8)   # [joint_1 .. joint_6]
 
 def _rotation_error_tilt_yaw(R_current: np.ndarray, R_target: np.ndarray):
     """
-    将旋转误差分解为 tilt（Z轴夹角）和 yaw（绕Z旋转角）。
+    Decompose rotation error into tilt (angle between Z axes) and yaw (rotation about Z).
 
     Returns:
-        tilt_rad: 当前Z轴与目标Z轴之间的角度 (0 ~ π)
-        yaw_rad:  绕目标Z轴，当前X轴投影与目标X轴的夹角 (-π ~ π)
+        tilt_rad: angle between current Z axis and target Z axis (0 ~ π)
+        yaw_rad:  angle between current X axis projected onto target XY plane and target X axis, about target Z (-π ~ π)
     """
-    # Z 轴（EE 指向）
+    # Z axis (EE pointing direction)
     z_cur = R_current[:, 2]
     z_tgt = R_target[:, 2]
 
-    # Tilt: Z轴夹角
+    # Tilt: angle between Z axes
     cos_tilt = np.clip(np.dot(z_cur, z_tgt), -1.0, 1.0)
     tilt_rad = float(np.arccos(cos_tilt))
 
-    # Yaw: 绕目标Z轴，把当前X轴投影到目标XY平面，与目标X轴的夹角
-    # 如果 tilt 很小（Z轴基本对齐），直接用 atan2
+    # Yaw: about target Z, angle between current X projected onto target XY plane and target X
+    # If tilt is small (Z axes basically aligned), atan2 directly
     x_cur = R_current[:, 0]
-    # 投影当前X到目标XY平面
+    # Project current X onto target XY plane
     x_proj = x_cur - np.dot(x_cur, z_tgt) * z_tgt
     norm_proj = np.linalg.norm(x_proj)
     if norm_proj < 1e-10:
@@ -57,7 +57,7 @@ def _rotation_error_tilt_yaw(R_current: np.ndarray, R_target: np.ndarray):
         x_proj /= norm_proj
         x_tgt = R_target[:, 0]
         y_tgt = R_target[:, 1]
-        # x_proj 在目标XY平面上的坐标
+        # Coordinates of x_proj in target XY plane
         proj_x = np.dot(x_proj, x_tgt)
         proj_y = np.dot(x_proj, y_tgt)
         yaw_rad = float(np.arctan2(proj_y, proj_x))
@@ -75,11 +75,11 @@ def _ik_cost(
     yaw_tol: float,
     z_weight: float,
 ) -> float:
-    """IK 代价函数 — 与 roboarm 结构一致。"""
-    # 正向运动学
+    """IK cost function — same structure as roboarm."""
+    # Forward kinematics
     T_cur = kin.ee_in_base(q_head, q_arm)
 
-    # 位置误差
+    # Position error
     p_cur = T_cur[:3, 3]
     p_tgt = T_target[:3, 3]
     dx = p_cur[0] - p_tgt[0]
@@ -87,10 +87,10 @@ def _ik_cost(
     dz = p_cur[2] - p_tgt[2]
     pos_error = np.sqrt(dx*dx + dy*dy + dz*dz)
 
-    # Z轴单独加权：加权平方和 = dx² + dy² + z_weight * dz²
+    # Z weighted separately: weighted sum of squares = dx² + dy² + z_weight * dz²
     pos_term = (dx*dx + dy*dy + z_weight * dz*dz) / (pos_tol * pos_tol)
 
-    # 姿态误差 (tilt / yaw 分解)
+    # Orientation error (tilt / yaw split)
     R_cur = T_cur[:3, :3]
     R_tgt = T_target[:3, :3]
     tilt_rad, yaw_rad = _rotation_error_tilt_yaw(R_cur, R_tgt)
@@ -107,15 +107,15 @@ def scipy_ik(
     q_head: np.ndarray,         # (2,) head joints (fixed)
     q_arm_init: np.ndarray,     # (6,) arm initial guess
     *,
-    pos_tol: float = 0.01,      # 位置容差 (m) — roboarm 默认 1cm
-    tilt_tol_deg: float = 5.0,  # tilt 容差 (度) — roboarm 默认 5°
-    yaw_tol_deg: float = 10.0,  # yaw 容差 (度) — roboarm 默认 10°
-    z_weight: float = 3.0,      # Z 轴额外权重 (>1=优先保证高度)
+    pos_tol: float = 0.01,      # position tolerance (m) — roboarm default 1cm
+    tilt_tol_deg: float = 5.0,  # tilt tolerance (deg) — roboarm default 5°
+    yaw_tol_deg: float = 10.0,  # yaw tolerance (deg) — roboarm default 10°
+    z_weight: float = 3.0,      # extra Z-axis weight (>1 = prioritize height)
     max_iters: int = 200,       # SLSQP maxiter
     verbose: bool = False,
 ) -> Tuple[np.ndarray, np.ndarray, float, int]:
     """
-    SLSQP 数值 IK（arm-only, head 固定），参考 roboarm 实现。
+    SLSQP numerical IK (arm-only, head fixed), modeled on roboarm.
 
     Returns (q_head, q_arm, final_cost, iterations).
     """
@@ -156,11 +156,11 @@ def scipy_ik_multi_restart(
     q_arm_current: np.ndarray,
     *,
     n_restarts: int = 5,
-    noise_scale: float = 0.3,   # rad — roboarm 风格，稍大的噪声
+    noise_scale: float = 0.3,   # rad — roboarm-style, slightly larger noise
     **kwargs,
 ) -> Tuple[np.ndarray, np.ndarray, float, int]:
     """
-    多起点 SLSQP IK。
+    Multi-start SLSQP IK.
 
     Returns the best (lowest cost) solution.
     """

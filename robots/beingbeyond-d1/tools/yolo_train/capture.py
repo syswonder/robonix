@@ -1,32 +1,33 @@
 #!/usr/bin/env python3
 """
-数据集采集工具 —— D1 相机 + 头部控制 + 实时 YOLO 检测预览 + 拍照存图。
+Dataset capture tool — D1 camera + head control + realtime YOLO preview + photo saving.
 
-训练流程的第 0 步：拍训练照，顺便实时看当前模型的检测效果。
-存图落到 dataset/raw/，正是 json2label.py 的输入目录。
+Step 0 of the training pipeline: take training photos and watch the current model's detections live.
+Saved images land in dataset/raw/, the input directory for json2label.py.
 
-源自 Beingbeyond_D1 `block_grasp/test_detect_fixed.py`，import/路径已改为
-相对本目录（vision.py / detect.py 是同目录兄弟）。"fixed" = 推理前把相机
-RGB 转 BGR，匹配训练数据格式（否则颜色类别会认错）。
+Adapted from Beingbeyond_D1 `block_grasp/test_detect_fixed.py`; imports/paths changed to
+relative to this directory (vision.py / detect.py are siblings). "fixed" = converts camera
+RGB to BGR before inference to match the training data format (otherwise colour classes are misidentified).
 
-⚠ 真机脚本：直接开 /dev/ttyUSB0 串口、RealSense、cv2 窗口，需要
-`beingbeyond_d1_sdk` + `pyrealsense2`（不在本仓库，需在真机环境跑，见 README）。
+⚠ Real-robot script: directly opens /dev/ttyUSB0 serial, RealSense, cv2 windows; needs
+`beingbeyond_d1_sdk` + `pyrealsense2` (not in this repo; run on the real-robot env, see README).
 
-键盘:
-    A / D     头部 yaw   左 / 右
-    W / S     头部 pitch 上 / 下
-    H         头部回标定位 (yaw=-10°, pitch=35°)
-    SPACE     拍照存到 dataset/raw/
-    Q / ESC   退出
+Keyboard:
+    A / D     head yaw   left / right
+    W / S     head pitch up / down
+    H         head home (yaw=-10°, pitch=35°)
+    SPACE     save photo to dataset/raw/
+    Q / ESC   quit
 
-模型可选：找不到权重时进入纯预览+采集模式（不做检测叠加），采集训练照不需要模型。
-机械臂默认停靠在 HOME_POSITION（与 skill 的 move_home 一致），让开相机视野。
+Model is optional: if weights are not found it enters preview+capture-only mode (no detection
+overlay); capturing training photos needs no model.
+The arm parks at HOME_POSITION by default (matching the skill's move_home), clearing the camera view.
 
-用法:
+Usage:
     conda activate bb_d1
-    python tools/yolo_train/capture.py                 # 无模型也能跑：纯预览+采集
-    python tools/yolo_train/capture.py --no-head       # 无机械臂，仅相机采集
-    python tools/yolo_train/capture.py --model runs/train/weights/best.pt  # 带检测预览
+    python tools/yolo_train/capture.py                 # works without a model: preview+capture only
+    python tools/yolo_train/capture.py --no-head       # camera capture only, no arm
+    python tools/yolo_train/capture.py --model runs/train/weights/best.pt  # with detection preview
 """
 from __future__ import annotations
 
@@ -42,7 +43,7 @@ import cv2
 import numpy as np
 from scipy.spatial.transform import Rotation as R
 
-# vision.py 是 tools/ 下各工具共用的相机封装，放在父目录。
+# vision.py is the camera wrapper shared by tools under tools/, kept in the parent directory.
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from vision import RealSenseCamera
 from detect import detect_objects_in_frame, draw_box, load_model
@@ -54,15 +55,15 @@ HEAD_YAW_LIMIT = 90.0
 HEAD_PITCH_LIMIT = 60.0
 WINDOW = "D1  |  A/D yaw  W/S pitch  H home  SPACE save  Q quit"
 
-# 和 click_goto / calibrate_handeye 保持一致的标定头部姿态
+# Calibration head pose consistent with click_goto / calibrate_handeye
 CALIB_HEAD_YAW_DEG = -10.0
 CALIB_HEAD_PITCH_DEG = 35.0
 
-# 机械臂默认停靠位（与 vertical_grasp_object_skill 的 move_home 完全一致），
-# 采集时让机械臂停在这里、让开相机视野。
+# Default arm park position (identical to vertical_grasp_object_skill's move_home),
+# so the arm stays here during capture and clears the camera view.
 HOME_POSITION = (0.12, -0.23, 0.32)
-# 末端目标朝向 + 重力下垂补偿——与 skill controller 的 move_home 一致
-# （值取自 block_grasp.config；此脚本不 import block_grasp，故内联）。
+# Target EE orientation + gravity sag compensation — consistent with the skill controller's move_home
+# (values from block_grasp.config; this script does not import block_grasp, hence inlined).
 EE_ROLL_DEG = 178.0
 EE_PITCH_DEG = 61.0
 EE_YAW_DEG = -175.0
@@ -98,8 +99,8 @@ class HeadController:
         time.sleep(0.3)
 
         # ── Park arm at HOME_POSITION, out of camera view ───────────────
-        # 复刻 skill move_home 的位姿：目标朝向 R_target（EE RPY）+ 重力下垂补偿，
-        # 否则臂停的位置/朝向和 move_home 对不上。
+        # Replicate the skill move_home pose: target orientation R_target (EE RPY) + gravity sag compensation,
+        # otherwise the parked position/orientation does not match move_home.
         q_full = np.asarray(self._r.get_positions(), dtype=float)
         q_head, q_arm = self._kin.split_q(q_full)
         hx, hy, hz = HOME_POSITION
@@ -124,7 +125,7 @@ class HeadController:
                 np.asarray(self._r.get_positions(), dtype=float)))
             print(f"[Init] parked at EE={np.round(T_ach[:3, 3], 3)}", flush=True)
         else:
-            print(f"[Init] ⚠ HOME IK 未收敛 (err={err:.4f} ≥ 0.05)，臂停在原姿态未移动。", flush=True)
+            print(f"[Init] ⚠ HOME IK did not converge (err={err:.4f} ≥ 0.05), arm left in its current pose.", flush=True)
 
     @property
     def yaw(self): return math.degrees(self._yaw)
@@ -192,16 +193,16 @@ def main():
         model = load_model(args.model, device="cpu")
         print(f"       Classes: {list(model.names.values())}")
     else:
-        print(f"[Init] 未找到模型 {args.model}")
-        print("       → 仅预览 + 采集模式（不做检测叠加）。训练出 best.pt 后用 --model 指定即可。")
+        print(f"[Init] Model not found: {args.model}")
+        print("       → preview + capture mode only (no detection overlay). After training best.pt, pass it with --model.")
 
     # ── Save dir ───────────────────────────────────────────────────────
     os.makedirs(args.save_dir, exist_ok=True)
-    # 从已有文件中找到最大编号，避免覆盖
+    # Find the highest existing number so files are not overwritten
     existing = [int(f.split(".")[0]) for f in os.listdir(args.save_dir)
                 if f.endswith(".jpg") and f.split(".")[0].isdigit()]
     saved = max(existing) + 1 if existing else 0
-    print(f"[Save] 从 {saved:05d}.jpg 开始编号 ({len(existing)} 张已有)")
+    print(f"[Save] starting at {saved:05d}.jpg ({len(existing)} existing)")
 
     # ── Shared state (main ↔ inference thread) ─────────────────────────
     lock = threading.Lock()

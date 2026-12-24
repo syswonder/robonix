@@ -29,8 +29,8 @@ import time
 import numpy as np
 from scipy.spatial.transform import Rotation as R
 
-# 自包含：ik_scipy / config / vision 都是同目录兄弟（从 Beingbeyond_D1
-# block_grasp 搬来并改成相对 import）。beingbeyond_d1_sdk 仍走真机环境的安装。
+# Self-contained: ik_scipy / config / vision are siblings in this directory (moved from Beingbeyond_D1
+# block_grasp and switched to relative imports). beingbeyond_d1_sdk still comes from the real-robot env install.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from beingbeyond_d1_sdk.pin_kinematics import D1Kinematics, D1KinematicsConfig
@@ -93,7 +93,7 @@ def _move_to(robot, kin, q_state, p_target, R_target, label):
         q_head, q_arm = kin.split_q(cmd)
     # Largest single-step joint change along this move — a big value here (even
     # if below the reject threshold) means the solver reshuffled the arm mid-path.
-    print(f"  [{label}] 过程最大单步关节变化 {math.degrees(max_dq):.1f}°")
+    print(f"  [{label}] max per-step joint change {math.degrees(max_dq):.1f}°")
     return (q_head, q_arm)
 
 
@@ -183,14 +183,14 @@ def _fit(samples):
 
 
 def main():
-    ap = argparse.ArgumentParser(description="D1 重力下垂标定")
+    ap = argparse.ArgumentParser(description="D1 gravity-sag calibration")
     ap.add_argument("--reverse", action="store_true",
-                    help="从远到近遍历，与正向对比迟滞（判断机械背隙）")
+                    help="Sweep far-to-near to compare hysteresis with forward (diagnoses mechanical backlash)")
     args = ap.parse_args()
     xs = list(reversed(CALIB_X)) if args.reverse else list(CALIB_X)
 
-    print("\033[91m⚠ 急停按钮请保持触手可及！机械臂将下降到接近桌面的抓取高度。\033[0m")
-    print(f"[遍历方向] {'远→近 (reverse)' if args.reverse else '近→远 (forward)'}\n")
+    print("\033[91m⚠ Keep the emergency stop button within reach! The arm will descend close to the table grasp height.\033[0m")
+    print(f"[Sweep direction] {'far→near (reverse)' if args.reverse else 'near→far (forward)'}\n")
 
     urdf = get_default_urdf_path()
     kin = D1Kinematics(D1KinematicsConfig(urdf_path=urdf))
@@ -212,67 +212,67 @@ def main():
     q_state = _startup(robot, kin, R_target)
 
     print("\n" + "=" * 60)
-    print(f"  桌面 z_table={z_table:.3f} m   名义抓取高度 z={z_grasp:.3f} m")
-    print(f"  (即末端 EE 原点应在桌面上方 {GRASP_Z_OFFSET*1000:.0f} mm)")
-    print(f"  ★ 下垂补偿已关闭，量的是原始下垂 ★")
-    print(f"  当前 config 的 GRAVITY_SAG_FACTOR = {GRAVITY_SAG_FACTOR}")
-    print("  每点停住后，用尺子量【同一个末端参考点】到桌面的垂直距离(mm)")
+    print(f"  table z_table={z_table:.3f} m   nominal grasp height z={z_grasp:.3f} m")
+    print(f"  (i.e. EE origin should be {GRASP_Z_OFFSET*1000:.0f} mm above the table)")
+    print(f"  ★ Sag compensation is disabled, measuring raw sag ★")
+    print(f"  Current config GRAVITY_SAG_FACTOR = {GRAVITY_SAG_FACTOR}")
+    print("  After stopping at each point, measure with a ruler the vertical distance from the SAME EE reference point to the table (mm)")
     print("=" * 60)
 
     samples = []  # (dist_m, h_meas_m)
     try:
         for x in xs:
             dist = math.hypot(x, CALIB_Y)
-            print(f"\n=== 点 x={x:.2f} y={CALIB_Y:.2f}  径向 dist={dist:.3f} m ===")
+            print(f"\n=== point x={x:.2f} y={CALIB_Y:.2f}  radial dist={dist:.3f} m ===")
             s = _move_to(robot, kin, q_state,
                          np.array([x, CALIB_Y, z_appr]), R_target, "approach")
             if s is None:
-                print("  跳过该点（approach 不可达）")
+                print("  skipping point (approach unreachable)")
                 continue
             q_state = s
             s = _move_to(robot, kin, q_state,
                          np.array([x, CALIB_Y, z_grasp]), R_target, "descend")
             if s is None:
-                print("  跳过该点（descend 不可达）")
+                print("  skipping point (descend unreachable)")
                 _move_to(robot, kin, q_state,
                          np.array([x, CALIB_Y, z_appr]), R_target, "lift")
                 continue
             q_state = s
             T = kin.ee_in_base(*q_state)
             j = [f"{math.degrees(v):.1f}" for v in q_state[1]]
-            print(f"  已到位，名义 EE z(FK)={T[2,3]:.3f} m（目标 {z_grasp:.3f}）")
-            print(f"  臂关节(°): j1={j[0]} j2={j[1]} j3={j[2]} "
+            print(f"  reached, nominal EE z(FK)={T[2,3]:.3f} m (target {z_grasp:.3f})")
+            print(f"  arm joints(°): j1={j[0]} j2={j[1]} j3={j[2]} "
                   f"j4={j[3]} j5={j[4]} j6={j[5]}")
-            raw = input("  量末端到桌面距离(mm)，直接回车=跳过: ").strip()
+            raw = input("  Measure EE-to-table distance (mm), Enter to skip: ").strip()
             if raw:
                 try:
                     h_mm = float(raw)
                     samples.append((dist, h_mm / 1000.0))
-                    print(f"  ✓ 记录 dist={dist:.3f}m  h={h_mm:.1f}mm")
+                    print(f"  ✓ recorded dist={dist:.3f}m  h={h_mm:.1f}mm")
                 except ValueError:
-                    print("  无效输入，跳过")
+                    print("  invalid input, skipped")
             # Lift back to approach height before travelling to the next point
             q_state = _move_to(robot, kin, q_state,
                                np.array([x, CALIB_Y, z_appr]), R_target, "lift") or q_state
     except KeyboardInterrupt:
-        print("\n[中断]")
+        print("\n[Interrupted]")
     finally:
         robot.close()
 
     # ── Fit ──
     print("\n" + "=" * 60)
     if len(samples) < 2:
-        print("样本不足（<2 点），无法拟合。")
+        print("Not enough samples (<2 points), cannot fit.")
         return
     factor, K, r2 = _fit(samples)
-    print("拟合模型  h = K − factor·dist³   (h=末端到桌面, dist=径向距离)")
-    print(f"{'dist(m)':>8} {'h(mm)':>8} {'下垂(mm)':>10}")
+    print("Fit model  h = K − factor·dist³   (h=EE-to-table, dist=radial distance)")
+    print(f"{'dist(m)':>8} {'h(mm)':>8} {'sag(mm)':>10}")
     for di, hi in samples:
         print(f"{di:8.3f} {hi*1000:8.1f} {(K-hi)*1000:10.1f}")
-    print(f"\n  建议 GRAVITY_SAG_FACTOR = {factor:.3f}   (R²={r2:.3f})")
+    print(f"\n  Suggested GRAVITY_SAG_FACTOR = {factor:.3f}   (R²={r2:.3f})")
     if factor < 0:
-        print("  ⚠ factor 为负：远点反而更高？检查测量或桌面是否水平。")
-    print("  → 填入本目录 config.py 的 GRAVITY_SAG_FACTOR，并同步到 skill 侧 block_grasp.config")
+        print("  ⚠ factor is negative: far points higher? Check measurements or table levelness.")
+    print("  → Fill into GRAVITY_SAG_FACTOR in config.py in this directory, and sync to the skill's block_grasp.config")
     print("=" * 60)
 
 

@@ -100,7 +100,7 @@ PLACE_DISTANCE_THRESHOLD: float = 0.05  # 5 cm
 # Named drop positions addressable by name in grasp_block's position argument.
 # The per-colour PLACE_POSITIONS above are also addressable by colour name.
 NAMED_POSITIONS: dict[str, list[float]] = {
-    "中间": [0.198, 0.107],
+    "middle": [0.198, 0.107],
 }
 
 # Arm parks here after placing to clear the camera view; also the fallback

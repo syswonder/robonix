@@ -1,13 +1,13 @@
 # YOLO OBB dataset configuration.
-# path 指向本目录下的 dataset/（json2label.py 的输出）。
-# 若把 dataset/ 放到别处，把 path 改成绝对路径即可。
-# 参考: https://docs.ultralytics.com/datasets/obb/
+# path points to dataset/ under this directory (json2label.py output).
+# If dataset/ lives elsewhere, set path to an absolute path.
+# Reference: https://docs.ultralytics.com/datasets/obb/
 
 path: ./dataset
 train: images/train
 val: images/val
 
-# 类别名——顺序即索引，必须与 json2label.py 的 CLASS_NAMES 完全一致。
+# Class names — order is the index and must exactly match CLASS_NAMES in json2label.py.
 names:
   0: red_cube
   1: blue_cube
@@ -15,7 +15,7 @@ names:
   3: yellow_cube
 nc: 4
 
-# 数据增强（可选，取消注释覆盖默认）
+# Augmentation (optional; uncomment to override defaults)
 # hsv_h: 0.15
 # hsv_s: 0.8
 # hsv_v: 0.5

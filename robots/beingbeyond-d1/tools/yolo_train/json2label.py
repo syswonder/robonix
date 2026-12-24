@@ -1,17 +1,17 @@
 #!/usr/bin/env python3
 """
-LabelMe JSON → YOLO OBB 标签 + train/val 划分。
+LabelMe JSON → YOLO OBB labels + train/val split.
 
-用法:
+Usage:
     python tools/yolo_train/json2label.py
 
-输入:  tools/yolo_train/dataset/raw/*.jpg + *.json  (LabelMe 多边形标注)
-输出:  tools/yolo_train/dataset/
+Input:  tools/yolo_train/dataset/raw/*.jpg + *.json  (LabelMe polygon annotations)
+Output: tools/yolo_train/dataset/
          images/train/  images/val/
-         labels/train/  labels/val/    (YOLO OBB 格式)
-         labels_preview/               (标注可视化)
+         labels/train/  labels/val/    (YOLO OBB format)
+         labels_preview/               (annotation visualisation)
 
-注意: CLASS_NAMES 的顺序即类别索引，必须与 data.yaml 的 names 完全一致。
+Note: the order of CLASS_NAMES is the class index and must exactly match names in data.yaml.
 """
 import json, os, shutil, sys
 import cv2, numpy as np
@@ -34,7 +34,7 @@ def labelme_to_obb(img_path, json_path, label_dir, preview_dir):
     for s in shapes:
         name = s["label"]
         if name not in CLASS_NAMES:
-            print(f"  ⚠ 未知类别 '{name}': {json_path}")
+            print(f"  ⚠ unknown class '{name}': {json_path}")
             continue
         cid = CLASS_NAMES.index(name)
         pts = np.array(s["points"], dtype=np.float32)
@@ -50,7 +50,7 @@ def labelme_to_obb(img_path, json_path, label_dir, preview_dir):
     with open(os.path.join(label_dir, base + ".txt"), "w") as f:
         f.writelines(lines)
 
-    # 预览图
+    # preview image
     img = cv2.imread(img_path)
     if img is not None:
         h, w = img.shape[:2]
@@ -69,7 +69,7 @@ def labelme_to_obb(img_path, json_path, label_dir, preview_dir):
 
 def main():
     if not os.path.isdir(SRC):
-        print(f"❌ {SRC} 不存在")
+        print(f"❌ {SRC} does not exist")
         sys.exit(1)
 
     imgs = sorted(f for f in os.listdir(SRC)
@@ -78,10 +78,10 @@ def main():
         os.path.join(SRC, os.path.splitext(f)[0] + ".json"))]
 
     missing = len(imgs) - len(paired)
-    print(f"图片: {len(imgs)}  有标注: {len(paired)}" +
-          (f"  缺JSON: {missing}" if missing else ""))
+    print(f"images: {len(imgs)}  labelled: {len(paired)}" +
+          (f"  missing JSON: {missing}" if missing else ""))
     if not paired:
-        print("❌ 没找到已标注的图片")
+        print("❌ no labelled images found")
         sys.exit(1)
 
     tmp = os.path.join(OUT, "labels_tmp")
@@ -95,9 +95,9 @@ def main():
         base = os.path.splitext(f)[0]
         if labelme_to_obb(os.path.join(SRC, f), os.path.join(SRC, base + ".json"), tmp, prev):
             ok += 1
-    print(f"转换: {ok}/{len(paired)}")
+    print(f"converted: {ok}/{len(paired)}")
 
-    # 划分 train/val
+    # split train/val
     rng = np.random.RandomState(42)
     idx = rng.permutation(len(paired))
     n = int(len(paired) * TRAIN_RATIO)
@@ -119,7 +119,7 @@ def main():
     shutil.rmtree(tmp)
     print(f"✅ train: {n}  val: {len(paired)-n}")
     print(f"   {OUT}/images/  +  {OUT}/labels/")
-    print(f"   预览: {prev}/")
+    print(f"   preview: {prev}/")
 
 
 if __name__ == "__main__":
