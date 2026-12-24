@@ -386,6 +386,7 @@ jobs:
           name: os-core-bins-${{ matrix.arch }}
           path: ${{ runner.temp }}/rbnx-bin
       - name: Prepare ROS 2 ${{ matrix.ros_distro }} (${{ matrix.rmw }}) & native Python tools
+        shell: bash
         run: |
           set -euo pipefail
           rmw_apt="ros-${{ matrix.ros_distro }}-$(echo '${{ matrix.rmw }}' | tr '_' '-')"
