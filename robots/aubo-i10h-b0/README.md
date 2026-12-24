@@ -74,6 +74,15 @@ Someone stays at the emergency stop throughout. Nothing here powers the arm, rel
 
 A failed or canceled run leaves the arm where it stopped. Bring it back to the photo pose on the pendant before the next run.
 
+## URDF collision meshes
+
+`model/aubo_i10H_B0.urdf` stays in-repo for Soma robot description. The 7 vendor AUBO i10H collision `.STL` meshes (`link0.STL`–`link6.STL`) are hosted on Robonix Hub Assets (`aubo-i10h-b0-meshes` v1) instead of Git:
+
+- URL: `https://hub.robonix.cn/download/robot-assets/robot_mesh/aubo-i10h-b0-meshes/v1/aubo-i10h-b0-meshes-v1.tar.gz`
+- SHA-256: `e64667b477b8883301878306b1db1e7d8c5c50050e9c18dca77bc94f19f3e77a`
+
+Run `scripts/fetch_assets.sh` when 3D mesh rendering is needed (it verifies the checksum, caches the archive under `${ROBONIX_ASSETS_CACHE:-$HOME/.cache/robonix/assets}`, and extracts to `model/meshes/aubo_i10H/collision/`).
+
 ## Limits
 
 - `required_runtime: ""`: `moveLine` over RPC runs with the controller runtime Stopped.

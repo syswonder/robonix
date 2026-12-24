@@ -3,5 +3,6 @@ rbnx-boot/
 .runtime/
 .env
 vendor/*.whl
+model/meshes/
 __pycache__/
 *.pyc
