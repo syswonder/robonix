@@ -1,0 +1,15 @@
+[Unit]
+Description=Lynx camera web view (RTSP + depth camera, JPEG over SSH tunnel)
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/outdoorNav-workspace/robonix/robots/deep-robotics-lynx-s10
+# The depth entry subscribes to ROS topics, so the service needs a sourced
+# ROS environment on the outdoor stack's domain; RTSP entries ignore it.
+ExecStart=/bin/bash -c "set +u; export ROS_DOMAIN_ID=80 ROS_LOCALHOST_ONLY=0 RMW_IMPLEMENTATION=rmw_fastrtps_cpp; source /opt/ros/humble/setup.bash; exec /usr/bin/python3 %h/outdoorNav-workspace/robonix/robots/deep-robotics-lynx-s10/tools/camera_view/server.py --config %h/outdoorNav-workspace/robonix/robots/deep-robotics-lynx-s10/tools/camera_view/config.json"
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,48 @@
+name: outdoor_delivery
+task: 导航到快递点
+steps:
+  - status: in_progress
+    content: 正在查询模拟地图上的快递点。
+    rtdl:
+      op: do
+      cap: scene.scene_list_outdoor_targets
+      args: {}
+      expect:
+        contract: robonix/system/scene/list_outdoor_targets
+        success: true
+        capture:
+          map_id: {select: '$', path: $.map_id}
+          version: {select: '$', path: $.map_version}
+          target:
+            select: $.targets[]
+            where:
+              all:
+                - {path: $.name, op: eq, value: 快递点}
+                - {path: $.enabled, op: eq, value: true}
+            path: $.target_id
+  - status: in_progress
+    content: 正在规划路线。
+    rtdl:
+      op: do
+      cap: scene.scene_resolve_outdoor_target
+      args:
+        map_id: {var: map_id}
+        map_version: {var: version}
+        target_id: {var: target}
+      expect:
+        contract: robonix/system/scene/resolve_outdoor_target
+        success: true
+        capture:
+          request: {select: '$', path: $.execution_json}
+  - status: in_progress
+    content: 正在向模拟山猫下发导航任务。
+    rtdl:
+      op: do
+      cap: outdoor_execution.navigation_outdoor_follow_reference
+      args:
+        request_json: {var: request}
+      expect:
+        contract: robonix/service/navigation_outdoor/follow_reference
+        success: true
+  - status: done
+    content: 模拟导航任务已完成。
