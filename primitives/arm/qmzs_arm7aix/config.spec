@@ -18,11 +18,6 @@ config:
   # the motors and move the physical arm.
   joint_command_topic: /arm7aix/joint_command
   pos_command_topic: /arm7aix/pos_command
-  # These package-local topic_in controls use std_msgs/msg/Empty.
-  # joint_enable enables all seven drives in POS_VEL at measured positions.
-  # joint_disable cancels motion and disables all drives; the arm may lose hold torque.
-  joint_enable_topic: /arm7aix/joint_enable
-  joint_disable_topic: /arm7aix/joint_disable
 
   # Type: finite float, rad/s; default 0.5; allowed range: > 0.
   # Sets the maximum planned speed for joint targets. Actual motion may be
@@ -62,8 +57,6 @@ config:
 #   end_pose_topic: /arm7aix/end_pose
 #   joint_command_topic: /arm7aix/joint_command
 #   pos_command_topic: /arm7aix/pos_command
-#   joint_enable_topic: /arm7aix/joint_enable
-#   joint_disable_topic: /arm7aix/joint_disable
 #   joint_command_speed_rad_s: 0.5
 #   pos_command_linear_speed_m_s: 0.15
 #   state_period_sec: 0.05

@@ -1,9 +1,0 @@
-[contract]
-id = "robonix/primitive/arm/joint_disable"
-version = "1"
-kind = "primitive"
-idl = "common_interfaces/std_msgs/msg/Empty.msg"
-description = "Cancel active and pending motion, then disable all seven ARM7AIX drives; holding torque is removed."
-
-[mode]
-type = "topic_in"

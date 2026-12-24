@@ -1,12 +1,12 @@
 ---
-description: Control one 7-DoF ARM7AIX arm over U2CAN; joint/TCP feedback, joint and endpoint targets, and joint enable/disable extensions.
+description: Control one 7-DoF ARM7AIX arm over U2CAN; joint/TCP feedback, joint and endpoint targets, and standard drive-state control.
 ---
 
 # ARM7AIX arm primitive
 
 This provider controls one 7-DoF ARM7AIX arm connected through a U2CAN serial adapter. Only POS_VEL joint motion is exposed. MIT zero-gravity mode, torque commands and teaching playback remain available only through the bundled Python SDK in `arm7aix/` and are not part of this primitive.
 
-Besides the four standard Robonix arm contracts, the package registers two ARM7AIX-specific `topic_in` extensions, `joint_enable` and `joint_disable`. The primitive exposes no gripper or hand joint: `joint_states` contains exactly the seven arm joints. It also provides no action goal handles, no environment collision avoidance and no camera/perception integration.
+The primitive registers the standard Robonix arm contracts `joint_states`, `end_pose`, `joint_command`, `pos_command` and the `enable` RPC; it has no package-local contract definitions. It exposes no gripper or hand joint: `joint_states` contains exactly the seven arm joints. It also provides no action goal handles, no environment collision avoidance and no camera/perception integration.
 
 ## Feedback
 
@@ -33,14 +33,14 @@ An unreachable target, an IK solve that does not converge, or a trajectory that 
 
 > The bundled SDK also implements Cartesian path motions (MoveL, MoveC, blended waypoints) with IK interval subdivision, solution selection by continuity, joint-limit margin and singularity ratio, adaptive damping, 7-DoF null-space optimisation and `motion.singularity_escape_enabled` (default on). Those motions are **not** exposed by this primitive; only the single-endpoint `pos_command` behaviour described above is reachable from Robonix. When used directly through the SDK, the singularity-escape transition moves the tool and does not check for obstacles, so confirm the swept volume first.
 
-## Enable and disable extensions
+## Drive-state control
 
-Both are package-local extensions and are not part of the Robonix common arm capability catalogue. Their default topics are `/arm7aix/joint_enable` and `/arm7aix/joint_disable`; both are configurable in the deployment manifest.
+`robonix/primitive/arm/enable` is the canonical gRPC contract defined by `arm/srv/Enable.srv`. The request has one boolean, `enabled`; the response carries `ok` (the request was handled), `message` (a reason on rejection or failure), and `confirmed` (measured motor feedback agrees with the requested state). Robonix never reports `ok=true` or `confirmed=true` without a successful SDK transition and feedback check.
 
-- `robonix/primitive/arm/joint_enable` accepts `std_msgs/msg/Empty`. It puts all seven drives into POS_VEL using their measured angles as the hold target. The command does not create a new motion target, but the mode transition may cause small position corrections. It is refused, with the reason logged, while a motion is active or a target is pending. The SDK also refuses the enable when a fault is latched, fresh feedback is missing, a motor error is reported, the measured position is outside the configured limits, or the current motor mode is unsupported; nothing is enabled in those cases.
-- `robonix/primitive/arm/joint_disable` accepts `std_msgs/msg/Empty`. It clears the pending target(s), requests an abort of the active motion, then disables all seven drives. **Disabling removes motor holding torque, so the arm may fall under gravity; confirm mechanical support and site safety first.** This interface is not a hardware emergency stop and returns no per-command result. If the SDK cannot confirm the disable, it preserves the hold intent where possible, latches a fault and logs it.
+- `enabled=true` puts all seven drives into POS_VEL using their measured angles as the hold target. It does not create a new motion target or clear faults, but the mode transition may cause small position corrections. It is refused with `ok=false, confirmed=false` while a motion is active or a target is pending. The SDK also refuses enable when a fault is latched, fresh feedback is missing, a motor error is reported, the measured position is outside configured limits, or the current motor mode is unsupported; nothing is enabled in those cases.
+- `enabled=false` clears the pending target(s), requests an abort of the active motion, then disables all seven drives. **Disabling removes motor holding torque, so the arm may fall under gravity; confirm mechanical support and site safety first.** This is not a hardware emergency stop. If the SDK cannot confirm the disable, the RPC returns `ok=false, confirmed=false`; the SDK preserves the hold intent where possible and latches a fault. Neither request clears or hides a fault.
 
-Deactivation or shutdown of the primitive does not issue `joint_disable`: the current trajectory is stopped and position is held, but the drives remain enabled.
+Deactivation or shutdown of the primitive does not disable the arm: the current trajectory is stopped and position is held, but the drives remain enabled.
 
 ## Input-stream behaviour
 
@@ -48,7 +48,7 @@ Deactivation or shutdown of the primitive does not issue `joint_disable`: the cu
 
 At most one target is executed and at most one newer target is kept pending. A message that arrives while the arm is moving replaces the pending target (it does not extend a queue), so a high-rate input cannot build an unbounded backlog and must not be used as a high-rate servo interface. Invalid, out-of-limit, unreachable or failed commands are written to the primitive log; callers must judge completion from joint feedback, not from the publish call. The planner's internal `wait=True` blocks only the local worker thread, not the external publisher.
 
-Activation connects to the U2CAN adapter and starts reading feedback only. The first valid motion command automatically enables all seven drives in POS_VEL; a caller may instead send `joint_enable` first to control when the drives are energised. If activation cannot obtain fresh feedback from all seven motors within `feedback_timeout_sec` (default 2.0 s), activation fails and no motion command is accepted until the hardware is fixed and the primitive is activated again.
+Activation connects to the U2CAN adapter and starts reading feedback only. The first valid motion command automatically enables all seven drives in POS_VEL; a caller may instead call `enable(enabled=true)` first to control when the drives are energised. If activation cannot obtain fresh feedback from all seven motors within `feedback_timeout_sec` (default 2.0 s), activation fails and no motion command is accepted until the hardware is fixed and the primitive is activated again.
 
 ## Diagnostics and logging
 

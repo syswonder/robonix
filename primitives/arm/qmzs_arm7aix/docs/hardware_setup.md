@@ -53,5 +53,5 @@ Until activation succeeds, the provider publishes no `/arm7aix/joint_states` fee
 ## Before the first motion
 
 - Verify that `config/arm7aix.yaml` matches the physical arm: serial port, motor IDs, zero offsets, directions, gear ratios, joint limits and `installation.base_rpy`. A mismatched zero offset or direction can move the arm the wrong way or trip a limit.
-- Confirm the workspace is clear and the hardware emergency stop is reachable and independent of this software. `joint_disable` removes holding torque and is not an emergency stop.
+- Confirm the workspace is clear and the hardware emergency stop is reachable and independent of this software. The standard `enable` RPC with `enabled=false` removes holding torque and is not an emergency stop.
 - Activation only reads feedback; the first valid `joint_command` or `pos_command` enables all seven drives automatically. See [`CAPABILITY.md`](../CAPABILITY.md) for the exact enable/disable semantics and the endpoint-only limits of `pos_command`.

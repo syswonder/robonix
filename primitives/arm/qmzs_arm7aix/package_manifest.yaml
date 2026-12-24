@@ -5,8 +5,7 @@ package:
   version: 0.1.0
   description: >-
     ARM7AIX 7-DoF arm primitive over a U2CAN serial adapter: measured joint
-    and TCP feedback, joint and TCP targets, plus package-local joint
-    enable/disable extensions.
+    and TCP feedback, joint and TCP targets, and standard drive-state control.
   license: MulanPSL-2.0
   tags: [primitive, arm, arm7aix, qmzs, u2can, damiao]
   maintainers:
@@ -24,7 +23,5 @@ capabilities:
     transport: ros2
   - name: robonix/primitive/arm/pos_command
     transport: ros2
-  - name: robonix/primitive/arm/joint_enable
-    transport: ros2
-  - name: robonix/primitive/arm/joint_disable
-    transport: ros2
+  - name: robonix/primitive/arm/enable
+    transport: grpc

@@ -15,7 +15,6 @@ import yaml
 from geometry_msgs.msg import Pose as RosPose
 from robonix_api import Err, Ok, Primitive
 from sensor_msgs.msg import JointState as RosJointState
-from std_msgs.msg import Empty as RosEmpty
 
 from arm7aix import Arm7Aix, Pose
 from arm7aix.motor.damiao import motor_status_name
@@ -25,8 +24,7 @@ JOINT_STATES = "robonix/primitive/arm/joint_states"
 END_POSE = "robonix/primitive/arm/end_pose"
 JOINT_COMMAND = "robonix/primitive/arm/joint_command"
 POS_COMMAND = "robonix/primitive/arm/pos_command"
-JOINT_ENABLE = "robonix/primitive/arm/joint_enable"
-JOINT_DISABLE = "robonix/primitive/arm/joint_disable"
+ENABLE = "robonix/primitive/arm/enable"
 
 
 @dataclass(frozen=True)
@@ -40,6 +38,8 @@ provider = Primitive(
     id=os.environ.get("RBNX_INSTANCE_NAME", "arm7aix_controller"),
     namespace="robonix/primitive/arm",
 )
+import arm_pb2  # noqa: E402
+
 logger = logging.getLogger("arm7aix_controller")
 
 settings: dict = {}
@@ -64,8 +64,6 @@ joint_limits: dict[str, tuple[float, float]] = {}
 pose_frame = "base_link"
 joint_command_subscription = None
 pos_command_subscription = None
-joint_enable_subscription = None
-joint_disable_subscription = None
 command_generation = 0
 motor_control_lock = threading.Lock()
 diagnostic_history_lock = threading.Lock()
@@ -287,45 +285,63 @@ def _active_sdk_for_control(action: str) -> Arm7Aix | None:
     return current
 
 
-def _on_joint_enable(_message: RosEmpty) -> None:
+@provider.grpc(ENABLE)
+def enable_drive_state(request: "arm_pb2.Enable_Request") -> "arm_pb2.Enable_Response":
+    """Set the measured drive state through the canonical arm enable RPC."""
+    if request.enabled:
+        return _enable_drives()
+    return _disable_drives()
+
+
+def _enable_drives() -> "arm_pb2.Enable_Response":
     """Enable all seven joints in POS_VEL while holding their measured positions."""
     global motion_ready
     with motor_control_lock:
-        current = _active_sdk_for_control("joint_enable")
+        current = _active_sdk_for_control("enable")
         if current is None:
-            return
+            return arm_pb2.Enable_Response(
+                ok=False, message="ARM7AIX controller is not active", confirmed=False
+            )
         with hardware_lock:
             with command_queue_lock:
                 pending_motion = not command_queue.empty()
             busy = motion_active.is_set() or pending_motion
         if busy:
-            logger.error("joint_enable rejected: a motion command is active or pending")
-            return
+            message = "enable rejected: a motion command is active or pending"
+            logger.error(message)
+            return arm_pb2.Enable_Response(ok=False, message=message, confirmed=False)
         try:
             current.enable_pos_vel()
             motion_ready = True
-            logger.info("joint_enable completed: all seven joints enabled in POS_VEL")
+            message = "all seven joints enabled in POS_VEL at their measured positions"
+            logger.info("enable completed: %s", message)
+            return arm_pb2.Enable_Response(ok=True, message=message, confirmed=True)
         except Exception as exc:  # noqa: BLE001 - report the hardware/configuration reason
-            logger.error("joint_enable failed: %s", exc, exc_info=True)
+            logger.error("enable failed: %s", exc, exc_info=True)
+            return arm_pb2.Enable_Response(ok=False, message=str(exc), confirmed=False)
 
 
-def _on_joint_disable(_message: RosEmpty) -> None:
+def _disable_drives() -> "arm_pb2.Enable_Response":
     """Cancel queued/current motion, then disable all seven drives."""
     global motion_ready
     discarded = _invalidate_pending_motion_commands()
-    current = _active_sdk_for_control("joint_disable")
+    current = _active_sdk_for_control("disable")
     if current is None:
-        return
+        return arm_pb2.Enable_Response(
+            ok=False, message="ARM7AIX controller is not active", confirmed=False
+        )
     with motor_control_lock:
         try:
             current.disable()
             motion_ready = False
-            logger.info(
-                "joint_disable completed: all seven drives disabled; discarded %d pending target(s)",
-                discarded,
-            )
+            message = f"all seven drives disabled; discarded {discarded} pending target(s)"
+            logger.info("disable completed: %s", message)
+            return arm_pb2.Enable_Response(ok=True, message=message, confirmed=True)
         except Exception as exc:  # noqa: BLE001 - report disable/communication failures
-            logger.error("joint_disable failed: %s", exc, exc_info=True)
+            logger.error("disable failed: %s", exc, exc_info=True)
+            return arm_pb2.Enable_Response(
+                ok=False, message=str(exc), confirmed=False
+            )
 
 
 def _on_joint_command(message: RosJointState) -> None:
@@ -416,7 +432,7 @@ def _run_motion_commands() -> None:
         try:
             with motor_control_lock:
                 if not _motion_command_is_current(command):
-                    logger.info("discarded stale %s target after joint_disable", command.kind)
+                    logger.info("discarded stale %s target after disable", command.kind)
                     continue
                 if not motion_ready:
                     # Enabling is deferred until the first valid, explicit target.
@@ -425,7 +441,7 @@ def _run_motion_commands() -> None:
                 if not _motion_command_is_current(command):
                     current.disable()
                     motion_ready = False
-                    logger.info("discarded stale %s target after joint_disable", command.kind)
+                    logger.info("discarded stale %s target after disable", command.kind)
                     continue
 
             with hardware_lock:
@@ -472,7 +488,7 @@ def _run_motion_commands() -> None:
             if _motion_command_is_current(command):
                 logger.error("ARM7AIX %s command failed: %s", command.kind, exc, exc_info=True)
             else:
-                logger.info("ARM7AIX %s command cancelled by joint_disable: %s", command.kind, exc)
+                logger.info("ARM7AIX %s command cancelled by disable: %s", command.kind, exc)
         finally:
             motion_active.clear()
 
@@ -591,7 +607,7 @@ def _log_runtime_diagnostics(arm_state) -> None:
                     logger.info("motor temperature returned below warning threshold: %s", name)
 
             if index < len(motor_enabled) and motor_enabled[index] is False:
-                # An intentional joint_disable sets the SDK's enabled intent false.
+                # An intentional disable sets the SDK's enabled intent false.
                 # Report feedback-disabled joints only while the arm should be active.
                 if arm_state.enabled:
                     current_disabled_joints.add(name)
@@ -723,7 +739,6 @@ def on_init(cfg: dict):
     global motor_temperature_warning_c, motor_temperature_critical_c
     global feedback_timeout_s, pos_vel_feedback_timeout_s
     global joint_command_subscription, pos_command_subscription
-    global joint_enable_subscription, joint_disable_subscription
 
     try:
         settings.clear()
@@ -786,12 +801,6 @@ def on_init(cfg: dict):
         settings["pos_command_topic"] = str(
             settings.get("pos_command_topic", "/arm7aix/pos_command")
         )
-        settings["joint_enable_topic"] = str(
-            settings.get("joint_enable_topic", "/arm7aix/joint_enable")
-        )
-        settings["joint_disable_topic"] = str(
-            settings.get("joint_disable_topic", "/arm7aix/joint_disable")
-        )
         settings["joint_command_speed_rad_s"] = _positive_finite(
             settings, "joint_command_speed_rad_s", 0.5
         )
@@ -811,8 +820,6 @@ def on_init(cfg: dict):
             "end_pose_topic",
             "joint_command_topic",
             "pos_command_topic",
-            "joint_enable_topic",
-            "joint_disable_topic",
         ):
             if not settings[topic_key].startswith("/"):
                 raise ValueError(f"config.{topic_key} must be an absolute ROS 2 topic name")
@@ -844,20 +851,6 @@ def on_init(cfg: dict):
                 topic=settings["pos_command_topic"],
                 msg_type=RosPose,
                 callback=_on_pos_command,
-                qos=1,
-            )
-            joint_enable_subscription = provider.create_subscription(
-                JOINT_ENABLE,
-                topic=settings["joint_enable_topic"],
-                msg_type=RosEmpty,
-                callback=_on_joint_enable,
-                qos=1,
-            )
-            joint_disable_subscription = provider.create_subscription(
-                JOINT_DISABLE,
-                topic=settings["joint_disable_topic"],
-                msg_type=RosEmpty,
-                callback=_on_joint_disable,
                 qos=1,
             )
             ros_bound = True

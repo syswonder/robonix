@@ -1,6 +1,6 @@
 # primitive-qmzs-arm7aix-rbnx
 
-Robonix primitive for the **ARM7AIX 7-DoF arm** driven over a **U2CAN** USB-to-classic-CAN serial adapter. It exposes the standard Robonix arm topic contracts plus package-local joint enable/disable extensions, and nothing else.
+Robonix primitive for the **ARM7AIX 7-DoF arm** driven over a **U2CAN** USB-to-classic-CAN serial adapter. It exposes the standard Robonix arm contracts for feedback, motion and drive-state control, and nothing else.
 
 Catalog name: `robonix.primitive.qmzs.arm7aix.arm`.
 
@@ -10,16 +10,15 @@ Catalog name: `robonix.primitive.qmzs.arm7aix.arm`.
 
 ## Capability surface
 
-| Contract                              | Mode        | Transport | Default topic            | Message                      |
-| ------------------------------------- | ----------- | --------- | ------------------------ | ---------------------------- |
-| `robonix/primitive/arm/joint_states`  | `topic_out` | ROS 2     | `/arm7aix/joint_states`  | `sensor_msgs/msg/JointState` |
-| `robonix/primitive/arm/end_pose`      | `topic_out` | ROS 2     | `/arm7aix/end_pose`      | `geometry_msgs/msg/Pose`     |
-| `robonix/primitive/arm/joint_command` | `topic_in`  | ROS 2     | `/arm7aix/joint_command` | `sensor_msgs/msg/JointState` |
-| `robonix/primitive/arm/pos_command`   | `topic_in`  | ROS 2     | `/arm7aix/pos_command`   | `geometry_msgs/msg/Pose`     |
-| `robonix/primitive/arm/joint_enable`  | `topic_in`  | ROS 2     | `/arm7aix/joint_enable`  | `std_msgs/msg/Empty`         |
-| `robonix/primitive/arm/joint_disable` | `topic_in`  | ROS 2     | `/arm7aix/joint_disable` | `std_msgs/msg/Empty`         |
+| Contract                              | Mode        | Transport | Interface / default topic | Message / service                |
+| ------------------------------------- | ----------- | --------- | ------------------------- | -------------------------------- |
+| `robonix/primitive/arm/joint_states`  | `topic_out` | ROS 2     | `/arm7aix/joint_states`   | `sensor_msgs/msg/JointState`     |
+| `robonix/primitive/arm/end_pose`      | `topic_out` | ROS 2     | `/arm7aix/end_pose`       | `geometry_msgs/msg/Pose`         |
+| `robonix/primitive/arm/joint_command` | `topic_in`  | ROS 2     | `/arm7aix/joint_command`  | `sensor_msgs/msg/JointState`     |
+| `robonix/primitive/arm/pos_command`   | `topic_in`  | ROS 2     | `/arm7aix/pos_command`    | `geometry_msgs/msg/Pose`         |
+| `robonix/primitive/arm/enable`        | `rpc`       | gRPC      | `arm/srv/Enable.srv`      | request `enabled` → confirmation |
 
-The first four are the **standard** arm contracts and mirror the Robonix global `capabilities/primitive/arm/*.v1.toml` definitions. `joint_enable` and `joint_disable` are **package-local extensions**: they are registered by this package only and are not part of the global arm capability catalog.
+All five are **canonical contracts** defined under the main repository's `capabilities/primitive/arm/*.v1.toml`; this package carries no local contract copies. Lifecycle uses the shared `robonix/lifecycle/driver` selected by omitting an explicit driver declaration from the manifest.
 
 Feedback is measured joint data: `joint_states` reports seven joint positions (rad), velocities (rad/s) and torques (Nm); `end_pose` reports the measured tool pose relative to `base_link` in metres with an xyzw quaternion. `Pose` messages have no `frame_id` field, so the reference frame is fixed by the instance's `pose_frame` setting. See [`CAPABILITY.md`](CAPABILITY.md) for message-level semantics.
 
@@ -45,8 +44,6 @@ The primitive receives its instance configuration through `Driver(CMD_INIT)`. De
 | `end_pose_topic`               | `/arm7aix/end_pose`      | measured TCP pose topic                                                                                                    |
 | `joint_command_topic`          | `/arm7aix/joint_command` | joint target input topic                                                                                                   |
 | `pos_command_topic`            | `/arm7aix/pos_command`   | TCP target input topic                                                                                                     |
-| `joint_enable_topic`           | `/arm7aix/joint_enable`  | enable extension input topic                                                                                               |
-| `joint_disable_topic`          | `/arm7aix/joint_disable` | disable extension input topic                                                                                              |
 | `joint_command_speed_rad_s`    | `0.5`                    | maximum planned joint speed for `joint_command`                                                                            |
 | `pos_command_linear_speed_m_s` | `0.15`                   | TCP translation speed limit for `pos_command`                                                                              |
 | `state_period_sec`             | `0.05`                   | feedback publication period (20 Hz)                                                                                        |
@@ -134,33 +131,30 @@ ros2 topic pub --once /arm7aix/pos_command geometry_msgs/msg/Pose \
   "{position: {x: 0.30, y: 0.0, z: 0.25},
     orientation: {x: 0.0, y: 0.0, z: 0.0, w: 1.0}}"
 
-# Enable at the measured positions, or disable all seven drives.
-ros2 topic pub --once /arm7aix/joint_enable std_msgs/msg/Empty "{}"
-ros2 topic pub --once /arm7aix/joint_disable std_msgs/msg/Empty "{}"
 ```
 
 `ros2 topic pub --once` returning only means the message was published. These are topic streams with no action goal handle or per-command result; confirm outcomes with feedback and the primitive log. See [`CAPABILITY.md`](CAPABILITY.md#input-stream-behaviour).
 
+Drive state uses the standard gRPC `robonix/primitive/arm/enable` contract (`arm/srv/Enable.srv`): send `enabled: true` to enable all seven drives in POS_VEL while holding their measured positions, or `enabled: false` to cancel motion and disable all seven drives. The response's `ok` reports whether the request was handled and `confirmed` reports measured feedback agreement; `message` explains a rejection or hardware failure. This replaces the earlier package-local enable/disable topics and returns a result unlike a fire-and-forget topic publish.
+
 ## Safety
 
-- **Motion is enabled automatically.** Activation only connects and reads feedback. The first valid `joint_command` or `pos_command` enables all seven drives in POS_VEL and starts moving; there is no motion-enable gate in this primitive. Send `joint_enable` first if you want to control when drives are energised.
-- **`joint_disable` is not an emergency stop.** It cancels pending and active motion and disables the drives, which removes holding torque — the arm may fall under gravity. Confirm mechanical support and site safety first. A hardware emergency stop must remain available and independent.
+- **Motion is enabled automatically.** Activation only connects and reads feedback. The first valid `joint_command` or `pos_command` enables all seven drives in POS_VEL and starts moving; there is no motion-enable gate in this primitive. Call `enable(enabled=true)` first if you want to control when drives are energised and receive confirmation.
+- **`enable(enabled=false)` is not an emergency stop.** It cancels pending and active motion and disables the drives, which removes holding torque — the arm may fall under gravity. Confirm mechanical support and site safety first. A hardware emergency stop must remain available and independent.
 - **`pos_command` constrains the endpoint only.** It solves IK for one TCP target and moves there in joint space; the intermediate TCP path and orientation angular velocity are not constrained. Do not use it as a straight-line Cartesian motion or a high-rate servo interface. Multi-start IK cannot guarantee reachability outside the workspace, and there is no environment collision map: verify the sweep volume is clear before moving.
 - Self-collision checking is independently controlled by `kinematics.self_collision.enabled` in the SDK config and is **off** by default.
 - **One target at a time.** At most one target executes and one newer target is kept pending; later messages replace the pending target. Do not stream targets faster than the arm can execute them and expect every intermediate point to be visited.
-- **Shutdown does not disable the arm.** Deactivation stops the current trajectory and holds position, but leaves the drives enabled. Only an explicit `joint_disable` removes holding torque.
+- **Shutdown does not disable the arm.** Deactivation stops the current trajectory and holds position, but leaves the drives enabled. Only an explicit `enable(enabled=false)` request removes holding torque.
 - Clear the workspace, confirm joint limits and the configured base mounting (`installation.base_rpy`), and keep the hardware e-stop reachable before enabling or sending any target. Motion faults, rejected targets and planning failures are written to `rbnx-boot/logs/arm7aix_controller.log`; do not diagnose a missing outcome from the absence of an error message alone.
 
 ## Repository layout
 
 ```
 primitive-qmzs-arm7aix-rbnx/
-├── package_manifest.yaml            # package identity + six capabilities
+├── package_manifest.yaml            # package identity + five standard capabilities
 ├── config.spec                      # instance config keys, defaults, ranges
 ├── CAPABILITY.md                    # contract behaviour and safety caveats
 ├── README.md
-├── LICENSE                          # Mulan PSL v2.0
-├── capabilities/primitive/arm/      # 4 standard contracts + 2 local extensions
 ├── arm7aix_controller/
 │   ├── __init__.py
 │   └── main.py                      # primitive: lifecycle, topics, motion worker
@@ -186,4 +180,4 @@ primitive-qmzs-arm7aix-rbnx/
 
 ## License
 
-Mulan Permissive Software License, Version 2 (MulanPSL-2.0). The full text is in [`LICENSE`](LICENSE).
+Mulan Permissive Software License, Version 2 (MulanPSL-2.0). The license is the main repository's root [`LICENSE`](../../../LICENSE); this package carries no separate copy.
