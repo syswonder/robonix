@@ -1,0 +1,14 @@
+manifestVersion: 1
+package:
+  name: robonix.primitive.v4l2
+  version: 0.1.0
+  description: V4L2 video device colour snapshots, from a mono camera or one eye of a side-by-side stereo camera.
+  maintainers: ["Xhn <xiahaonan@tlaic.ac.cn>"]
+  license: MulanPSL-2.0
+  tags: [primitive, camera, v4l2]
+build: bash scripts/build.sh
+start: bash scripts/start.sh
+capabilities:
+  - name: robonix/primitive/camera/snapshot
+    transport: grpc
+depends: []
