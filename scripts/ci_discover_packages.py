@@ -663,7 +663,7 @@ def cmd_test_category(args: argparse.Namespace) -> int:
             if test_files:
                 py_bin, test_env = _select_test_python(d, env)
                 rc, out = run_cmd(
-                    [py_bin, "-m", "pytest", "-q", *[str(f) for f in test_files]],
+                    [py_bin, "-m", "pytest", "-q", "--import-mode=importlib", *[str(f) for f in test_files]],
                     cwd=d,
                     env=test_env,
                     timeout=180,
