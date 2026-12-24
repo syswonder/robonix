@@ -64,7 +64,7 @@ jobs:
 
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.11"
+          python-version: "3.13"
 
       - name: Check Markdown formatting (mdformat)
         run: |
@@ -352,6 +352,8 @@ jobs:
       - name: Validate all package_manifest, robonix_manifest, and config.spec
         run: |
           chmod +x "$RUNNER_TEMP/rbnx-bin/rbnx" "$RUNNER_TEMP/rbnx-bin/robonix-codegen"
+          mkdir -p "$HOME/.robonix"
+          printf "robonix_source_path: \"%s\"\n" "$PWD" > "$HOME/.robonix/config.yaml"
           python3 -m pip install -q PyYAML
           python3 scripts/ci_discover_packages.py validate-all --rbnx "$RUNNER_TEMP/rbnx-bin/rbnx"
 
@@ -383,6 +385,8 @@ jobs:
             python3-pip python3-yaml python3-colcon-common-extensions \
             git curl unzip libasio-dev
           chmod +x "$RUNNER_TEMP/rbnx-bin/rbnx" "$RUNNER_TEMP/rbnx-bin/robonix-codegen"
+          mkdir -p "$HOME/.robonix"
+          printf "robonix_source_path: \"%s\"\n" "$PWD" > "$HOME/.robonix/config.yaml"
       - name: Validate, syntax-check, and build discovered packages
         shell: bash
         run: |
