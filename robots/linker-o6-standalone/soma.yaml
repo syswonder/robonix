@@ -75,8 +75,8 @@ tree:
 description:
   summary: "A standalone LinkerHand O6 five-finger dexterous hand (six axes) on a CAN bus, with no arm, no mobile base and no camera. This deployment provides the hand_gesture skill (a rhythmic finger 'dance') and the hand_pose skill (conservative static hand gestures)."
   can_do:
-    - "Make the hand 'dance': every finger wiggles open/closed rhythmically for a requested duration, then the hand returns to open (gesture_dance, from the hand_gesture skill). Use this for requests like 'dance' / 'wiggle your fingers' / '跳个舞' / '动动手指'."
-    - "Show a named conservative static hand gesture (open/paper, fist/rock, point/one, peace/scissors/victory/two, three, thumbs_up/like, six/shaka/phone, claw/half_grip, relaxed/rest), hold it briefly, then return to open (show_gesture, from the hand_pose skill). Use this for requests like '比个耶' / '握拳' / '点赞' / 'show peace sign' / 'make a fist'."
+    - "Make the hand 'dance': every finger wiggles open/closed rhythmically for a requested duration, then the hand returns to open (gesture_dance, from the hand_gesture skill). Use this for requests like 'dance' / 'wiggle your fingers'."
+    - "Show a named conservative static hand gesture (open/paper, fist/rock, point/one, peace/scissors/victory/two, three, thumbs_up/like, six/shaka/phone, claw/half_grip, relaxed/rest), hold it briefly, then return to open (show_gesture, from the hand_pose skill). Use this for requests like 'show peace sign' / 'make a fist'."
     - "Move any individual hand axis to a precise position, and set per-axis speed and torque ceilings, through the hand primitive's contracts directly."
     - "Report the current position, motion and faults of the hand (get_state)."
   cannot_do:
