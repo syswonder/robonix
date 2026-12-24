@@ -1,0 +1,12 @@
+[contract]
+id = "robonix/primitive/arm/execute_trajectory/cancel"
+version = "1"
+kind = "primitive"
+idl = "arm/srv/CancelMotion.srv"
+description = "Cancel only the specified execute_trajectory run and report stop confirmation."
+
+[mode]
+type = "rpc"
+
+[semantics]
+user_invocable = false

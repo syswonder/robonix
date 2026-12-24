@@ -1,0 +1,12 @@
+[contract]
+id = "robonix/primitive/arm/get_state"
+version = "1"
+kind = "primitive"
+idl = "arm/srv/GetArmState.srv"
+description = "Read one measured arm state, including acquisition time and pose validity."
+
+[mode]
+type = "rpc"
+
+[semantics]
+user_invocable = false

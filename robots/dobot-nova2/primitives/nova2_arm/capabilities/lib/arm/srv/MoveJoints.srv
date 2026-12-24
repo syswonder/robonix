@@ -1,0 +1,18 @@
+# Specify every controlled joint exactly once, in any order. Match finite
+# positions in radians by name. Reject unknown joints and positions outside
+# joint limits before dispatch.
+# Follow the submission, retry and completion rules in MotionStatus.
+string request_id
+float64 deadline_unix_s
+string expected_instance_id
+string expected_configuration_revision
+string[] joint_names
+float64[] positions_rad
+float64 speed_scale
+---
+bool ok
+string message
+bool accepted
+string run_id
+string state
+string outcome

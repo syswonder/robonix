@@ -1,0 +1,134 @@
+manifestVersion: 1
+name: dobot-nova2
+catalog:
+  name: robonix.robot.dobot.nova2
+  version: 0.3.0
+  description: Dobot Nova2 V3 TCP arm, TG-9801 RS485 gripper and Orbbec SDK USB camera with shared pick and place services.
+  tags:
+  - robot
+  - deploy
+  - manipulator
+  - dobot
+  - nova2
+  maintainers:
+  - Chenyantt <101006730+Chenyantt@users.noreply.github.com>
+  license: MIT
+env:
+  ROBONIX_PROVIDER_BIND_HOST: 127.0.0.1
+  ROBONIX_ADVERTISE_HOST: 127.0.0.1
+system:
+  atlas:
+    listen: 127.0.0.1:50051
+    log: info
+  executor:
+    listen: 127.0.0.1:50061
+    log: info
+  soma:
+    listen: 127.0.0.1:50091
+    robot_yaml: soma.yaml
+  pilot:
+    listen: 127.0.0.1:50071
+    log: info
+    vlm:
+      upstream: ${VLM_BASE_URL}
+      api_key: ${VLM_API_KEY}
+      model: ${VLM_MODEL}
+      api_format: openai
+  liaison:
+    listen: 127.0.0.1:50081
+    log: info
+primitive:
+- name: nova2_arm
+  path: primitives/nova2_arm
+  config:
+    robot_ip: 192.168.5.1
+    protocol: v3
+    dashboard_port: 29999
+    motion_port: 30003
+    feedback_port: 30004
+    socket_timeout_s: 3.0
+    feedback_timeout_s: 2.0
+    motion_timeout_s: 300.0
+    default_velocity_percent: 60
+    max_velocity_percent: 80
+    acceleration_percent: 60
+    pick_trial: true
+- name: tg9801_gripper
+  path: primitives/tg9801_gripper
+  config:
+    port: /dev/ttyUSB0
+    windows_port: COM3
+    baudrate: 115200
+    device_id: 1
+    protocol: modbus
+    adaptive_status_scheme: three_is_holding
+    timeout_s: 0.5
+    default_speed: 300
+    default_force_percent: 80
+    max_speed: 1500
+    max_force_percent: 80
+    motion_enabled: true
+    position_control_enabled: false
+    pick_trial: true
+- name: orbbec_camera
+  path: primitives/orbbec_camera
+  config:
+    backend: auto
+    serial_number: CPC8763000EG
+    color_width: 1280
+    color_height: 720
+    color_format: MJPG
+    color_fps: 10
+    publish_fps: 8
+    jpeg_quality: 88
+    startup_timeout_s: 30.0
+    max_frame_age_s: 10.0
+    expected_camera_key: e6d4e0b7fed362438a82f61c38f66937ed3dbf49feac4a95a3e73f17eee4d120
+service:
+- name: object_detect_for_arm
+  config:
+    workcell_path: config/manipulation/workcell.yaml
+    camera_provider_id: orbbec_camera
+    camera_protocol: standard
+    optical_frame_id: camera_color_optical_frame
+    camera_revision: e6d4e0b7fed362438a82f61c38f66937ed3dbf49feac4a95a3e73f17eee4d120
+    backend: yolo
+    max_frame_age_s: 10.0
+    vlm_timeout_s: 30.0
+    clock_skew_tolerance_s: 0.5
+    min_confidence: 0.5
+    yolo_model_path: models/yolo/fasteners/best.onnx
+    yolo_imgsz: 768
+    yolo_iou: 0.45
+    yolo_roi_px: []
+    selection: rightmost
+    yolo_class_aliases_json: '{"橙色螺头":"orange_head","橙色螺栓":"orange_bolt","黄色螺栓":"yellow_bolt"}'  # i18n-ok: retained deployment labels and instructions
+  url: https://github.com/syswonder/service-object-detect-for-arm-rbnx
+  branch: main
+- name: grasp_planning
+  path: ${ROBONIX_SOURCE_PATH}/services/grasp_planning
+  config:
+    workcell_path: config/manipulation/workcell.yaml
+    profiles_path: config/manipulation/grasp_profiles.yaml
+    default_profile_id: tabletop
+- name: arm_manipulation
+  path: ${ROBONIX_SOURCE_PATH}/services/arm_manipulation
+  config:
+    arm_provider_id: nova2_arm
+    arm_state_max_age_s: 2.0
+    motion_state_path: rbnx-boot/motion/requests.json
+    workcell_path: config/manipulation/workcell.yaml
+skill:
+- name: pick
+  path: ${ROBONIX_SOURCE_PATH}/skills/pick
+  config:
+    object_detect_for_arm_provider_id: object_detect_for_arm
+    grasp_planning_provider_id: grasp_planning
+    arm_manipulation_provider_id: arm_manipulation
+    end_effector_provider_id: tg9801_gripper
+    workcell_path: config/manipulation/workcell.yaml
+    profiles_path: config/manipulation/grasp_profiles.yaml
+    default_profile_id: tabletop
+    end_effector_kind: gripper
+    gripper_feedback_transport: grpc
+    tool_feedback_max_age_s: 2.0

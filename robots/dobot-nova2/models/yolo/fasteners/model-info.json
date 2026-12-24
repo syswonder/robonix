@@ -1,0 +1,12 @@
+{
+  "model": "best.onnx",
+  "sha256": "4f457328f07b40b39bda119d567dffc72a9bc3a77e43a61cd221fbbe6099eeec",
+  "classes": {
+    "0": "orange_head",
+    "1": "orange_bolt",
+    "2": "yellow_bolt"
+  },
+  "imgsz": 768,
+  "training": "YOLO11n-OBB, batch01+batch03 augmentation, fruit negatives and real full-frame supervision; final fasteners_v4",
+  "validation": "One held-out new arrangement (holdout05), 8 temporal frames: each class two detections in every frame at conf0.5; fixed model unchanged. All three selected targets generate pure grasp candidates. No physical grasp or general accuracy validation."
+}

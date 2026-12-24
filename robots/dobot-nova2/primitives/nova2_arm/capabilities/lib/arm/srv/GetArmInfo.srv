@@ -1,0 +1,20 @@
+# Change instance_id on restart and configuration_revision when the frame,
+# joint set, limits or motion configuration changes.
+# Joint names must be unique within this arm.
+# Limits follow joint_names; an empty pair of arrays means unavailable.
+# Advertise only supported operations by leaf name (e.g. move_joints).
+# Each motion operation includes its matching status and cancel endpoints.
+# enable_policy: REQUIRED or NOT_APPLICABLE. Never infer enable from IDLE.
+---
+bool ok
+string message
+string instance_id
+string configuration_revision
+string base_frame_id
+string controlled_frame_id
+string[] joint_names
+float64[] lower_limits_rad
+float64[] upper_limits_rad
+string[] operations
+string[] path_types
+string enable_policy

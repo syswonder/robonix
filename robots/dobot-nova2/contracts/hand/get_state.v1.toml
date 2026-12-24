@@ -1,0 +1,12 @@
+[contract]
+id = "robonix/primitive/hand/get_state"
+version = "1"
+kind = "primitive"
+idl = "hand/srv/GetHandState.srv"
+description = "Read measured joint positions, motion and faults with optional physical contact forces."
+
+[mode]
+type = "rpc"
+
+[semantics]
+user_invocable = false
