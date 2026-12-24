@@ -15,9 +15,10 @@ SIM = Path(__file__).resolve().parents[1]   # piper_linker_sim/
 
 sys.path.insert(0, str(SIM))
 import manipulation as M  # noqa: E402
+from model_assets import model_root  # noqa: E402
 
 
-m = mujoco.MjModel.from_xml_path(str(SIM / 'scene.xml'))
+m = mujoco.MjModel.from_xml_path(str(model_root() / 'scene.xml'))
 d = mujoco.MjData(m)
 mj = M.Manipulator(m, d, None)
 mujoco.mj_resetData(m, d)

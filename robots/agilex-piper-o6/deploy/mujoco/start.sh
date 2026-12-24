@@ -45,6 +45,9 @@ else
 fi
 
 # -- 2. Simulation service (with bridge client) --------------------------------
+bash "$DEPLOY_DIR/scripts/fetch-assets.sh"
+export PIPER_MUJOCO_MODEL_DIR="$DEPLOY_DIR/rbnx-build/assets/mujoco"
+
 if sim_healthy; then
   echo "[start] sim already running at $SIM_URL (bridge connection status: $BRIDGE_HEALTH_URL/health)"
 else

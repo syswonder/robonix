@@ -23,9 +23,10 @@ sys.path.insert(0, str(SIM))
 sys.path.insert(0, str(SIM / 'tools'))
 import manipulation as M  # noqa: E402
 from fit_grasp import hand_cloud_local  # noqa: E402
+from model_assets import model_root  # noqa: E402
 
 
-SCENE = str(SIM / 'scene.xml')
+SCENE = str(model_root() / 'scene.xml')
 KP, FR = 20.0, 10.0
 CLOSE = [1.30, 0.58, 1.60, 1.60, 1.60, 1.60]
 

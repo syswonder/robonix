@@ -52,7 +52,7 @@ For detailed capability descriptions, grasp implementation details and known bou
 |-- .gitignore
 |-- .python-version
 |-- pyproject.toml / uv.lock         # simulator Python dependencies
-|-- UPSTREAM.md                      # upstream commits, licenses, which files this deployment distributes
+|-- UPSTREAM.md                      # upstream commits, licenses, and Hub-hosted model assets
 |-- assets/
 |   `-- robot.jpg                    # the single retained preview image
 |-- LICENSES/                        # AgileX MIT / LinkerHand Apache-2.0
@@ -63,7 +63,7 @@ For detailed capability descriptions, grasp implementation details and known bou
 |-- primitives/
 |   |-- arm/                         # piper_linker_arm primitive (ROS topic capabilities)
 |   `-- common/                      # shared provider modules from the reference package
-|-- scripts/                         # primitive orchestration (build/start/stop, docker exec into container)
+|-- scripts/                         # primitive orchestration and pinned Hub asset fetcher
 |-- tests/                           # deterministic integration scenarios (Robonix fake VLM driven, see tests/README.md)
 |-- skills/
 |   `-- piper_linker/                # simulation body skill (MCP <-> simulator HTTP API)
@@ -72,8 +72,9 @@ For detailed capability descriptions, grasp implementation details and known bou
 |       `-- piper_linker/main.py
 `-- piper_linker_sim/                # MuJoCo simulation body (scene + robot models + HTTP API)
     |-- scene.xml                    # table + 3 task objects + 3 place zones + 2 cameras
-    |-- piper/                       # Piper MJCF + 84 upstream meshes, plus adapter.stl and link6_trimmed.stl
-    |-- linkerhand_o6_right/         # O6 right-hand MJCF + 12 meshes
+    |-- piper/                       # Piper MJCF (the 86 mesh files are provisioned from Hub at build time)
+    |-- linkerhand_o6_right/         # O6 right-hand MJCF (the 12 STL meshes are provisioned from Hub)
+    |-- model_assets.py              # resolves the assembled model root for the server and tools
     |-- server.py                    # HTTP API + bridge client + rendering
     |-- web_viewer.py / web/         # Three.js r180 WebGL live geometry front end (/legacy keeps old MJPEG)
     |-- manipulation.py              # pick/place state machine + async IK + C2 continuous joint trajectory
@@ -86,6 +87,25 @@ The combined URDF is **not** stored inside this deployment: it lives at [`../../
 
 > `reference/` (a copy of the syswonder reference package) and the upstream clones `agx_arm_sim/` and `linkerhand-urdf/` were kept only in the local working directory of the standalone source repository and were excluded by `.gitignore`; none of them are part of this migration. See [`UPSTREAM.md`](UPSTREAM.md).
 
+## Runtime mesh assets (Robonix Hub)
+
+The lightweight MJCF XML stays in git; the large rendering/collision meshes are **not committed**. The simulator needs them at runtime, so they are published as an immutable Robonix Hub `sim_scene` asset:
+
+| Asset                          | Kind / version     | Contents                                                                          | Archive size | SHA-256                                                            |
+| ------------------------------ | ------------------ | --------------------------------------------------------------------------------- | -----------: | ------------------------------------------------------------------ |
+| `agilex-piper-o6-mujoco-scene` | `sim_scene` / `v1` | 86 Piper files (72 OBJ + 14 STL) and 12 O6 hand STL files: 45.90 MiB uncompressed |    12.70 MiB | `5b18926656589a6cca7ef5af8bcc2bce5ad88975e6675512b08cc47d1cb4e49d` |
+
+Immutable download URL: <https://hub.robonix.cn/download/robot-assets/sim_scene/agilex-piper-o6-mujoco-scene/v1/agilex-piper-o6-mujoco-scene-v1.zip>.
+
+`bash build.sh` first runs [`scripts/fetch-assets.sh`](scripts/fetch-assets.sh), and `start.sh` runs it again as an idempotent preparation step. The script:
+
+1. downloads the pinned URL into `${ROBONIX_ASSETS_CACHE:-$HOME/.cache/robonix/assets}/<sha256>.zip` using a partial file and atomic rename;
+2. verifies the archive's SHA-256 before caching or extraction and fails on any mismatch;
+3. extracts locally to `rbnx-build/assets/mujoco/` and overlays the canonical tracked `scene.xml`, `piper/piper.xml` and `linkerhand_o6_right/linkerhand_o6_right.xml` from git;
+4. reuses a verified cache archive without network access on later builds.
+
+`piper_linker_sim/model_assets.py` points the server and development tools at that assembled tree (override with `PIPER_MUJOCO_MODEL_DIR`). The XML's `/xml` viewer still reads the canonical tracked XML. The optional URDF meshes are a separate `robot_mesh` asset described in [`../../urdf/README.md`](../../urdf/README.md); absence of mesh files does not affect URDF parsing, TF publication or joint control.
+
 ## Usage
 
 Before the first run, the deployment root needs a local `.venv` holding the simulator's Python dependencies (`mujoco` etc.); `start.sh` launches the simulator with `.venv/bin/python`. The manifest resolves the shared packages `${ROBONIX_SOURCE_PATH}/primitives/description/robot_description` and `${ROBONIX_SOURCE_PATH}/services/client_gateway`, so `ROBONIX_SOURCE_PATH` must point at the Robonix source checkout when the manifest is expanded (it is normally derived by `rbnx setup`; export it yourself if it is unset). The `robonix-ros-humble` container must also be running (see "Known boundaries").
@@ -94,8 +114,8 @@ Before the first run, the deployment root needs a local `.venv` holding the simu
 cd <deployment root>
 uv sync                                # creates .venv from pyproject.toml / uv.lock
 cp .env.example .env && vim .env      # fill in VLM_API_KEY
-bash build.sh                          # rbnx build (codegen, generates MCP types)
-bash start.sh                          # container bridge -> simulation -> rbnx boot
+bash build.sh                          # fetch + verify Hub meshes, then rbnx build/codegen
+bash start.sh                          # ensure Hub meshes -> container bridge -> simulation -> rbnx boot
 # in another terminal
 rbnx chat
 ```
@@ -162,10 +182,7 @@ For the hand, 0 = open and the upper limit = maximum flexion; DIP/IP coupling is
 
 ## Robot description and meshes
 
-The canonical combined URDF is [`../../urdf/roboarm.urdf`](../../urdf/roboarm.urdf), relative to this deployment root. It is self-contained: meshes are referenced by paths relative to the URDF directory rather than `package://`:
-
-- `../../urdf/meshes/piper/` - 8 Piper STL files, including `adapter.stl`
-- `../../urdf/meshes/hand/` - 12 LinkerHand O6 right-hand STL files
+The canonical combined URDF is [`../../urdf/roboarm.urdf`](../../urdf/roboarm.urdf), relative to this deployment root. It is self-contained model text: its relative `meshes/...` references only name optional rendering/collision geometry, which is hosted in the Hub `agilex-piper-o6-meshes` `robot_mesh` asset and fetched by [`../../urdf/scripts/fetch-assets.sh`](../../urdf/scripts/fetch-assets.sh) into `../../urdf/rbnx-build/assets/urdf/`. The meshes are not required for URDF parsing, TF or joint control.
 
 `soma.yaml` sets `urdf.path: ../../urdf/roboarm.urdf`; Soma serves that URDF to the shared `primitives/description/robot_description` primitive, which runs `robot_state_publisher` to publish the TF tree. The deployment has no local `urdf/` copy, no `urdf/make_urdf.py` generator and no separate `robot_state_publisher` process. See [`../../urdf/README.md`](../../urdf/README.md) for the model package, its provenance and its licensing.
 
@@ -209,7 +226,7 @@ Both paths were exercised successfully:
 ## License and provenance
 
 - This project's own code is **MulanPSL-2.0**; the license text is the main repository's root [`LICENSE`](../../../../LICENSE). The standalone source repository's duplicate root `LICENSE` was intentionally not migrated.
-- Third-party model data distributed with this deployment (AgileX Piper meshes and MJCF, LinkerHand O6 meshes): license texts are in [`LICENSES/`](LICENSES/); upstream commits, per-file byte-level verification results and which files this deployment actually distributes are in [`UPSTREAM.md`](UPSTREAM.md); the per-file change list is in [`piper_linker_sim/PROVENANCE.md`](piper_linker_sim/PROVENANCE.md).
+- Third-party model data used by this deployment (AgileX Piper meshes and MJCF, LinkerHand O6 meshes): the rigid meshes are hosted as the Hub asset above, while license texts remain in [`LICENSES/`](LICENSES/); upstream commits, per-file byte-level verification results and the asset mapping are in [`UPSTREAM.md`](UPSTREAM.md); the per-file change list is in [`piper_linker_sim/PROVENANCE.md`](piper_linker_sim/PROVENANCE.md).
 - The original source's demo recordings and re-test report (full-stack recordings, their final frame and the WebGL refresh-rate re-test report) stay in the standalone source repository and are not part of this migration. This deployment keeps only the single retained preview `assets/robot.jpg` shown at the top of this README.
 - Robonix catalog identity: `robonix.robot.agilex.piper_linkerhand_mujoco` (declared in the `catalog:` block of `robonix_manifest.yaml`).
 

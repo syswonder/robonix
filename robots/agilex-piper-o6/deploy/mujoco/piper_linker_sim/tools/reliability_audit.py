@@ -23,9 +23,10 @@ SIM = Path(__file__).resolve().parents[1]   # piper_linker_sim/
 
 sys.path.insert(0, str(SIM))
 import manipulation as M  # noqa: E402
+from model_assets import model_root  # noqa: E402
 
 
-SCENE = str(SIM / 'scene.xml')
+SCENE = str(model_root() / 'scene.xml')
 
 # Thresholds
 # Clipping only looks at **depth**, not vertex count: the grasp is now produced by real contact force (2.5 N at the fingertip),

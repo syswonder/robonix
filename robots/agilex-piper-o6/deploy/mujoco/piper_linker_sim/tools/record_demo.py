@@ -26,9 +26,10 @@ sys.path.insert(0, str(SIM))
 from PIL import Image  # noqa: E402
 
 import manipulation as M  # noqa: E402
+from model_assets import model_root  # noqa: E402
 
 
-SCENE = str(SIM / 'scene.xml')
+SCENE = str(model_root() / 'scene.xml')
 
 
 def main() -> int:

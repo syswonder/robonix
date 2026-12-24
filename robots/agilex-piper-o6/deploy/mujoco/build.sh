@@ -6,4 +6,6 @@ set -euo pipefail
 cd "$(dirname "$0")"
 export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
 
+bash scripts/fetch-assets.sh
+
 rbnx build "$@"

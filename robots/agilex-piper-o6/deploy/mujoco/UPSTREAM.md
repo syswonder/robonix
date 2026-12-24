@@ -1,6 +1,8 @@
 # Upstream sources and licenses (UPSTREAM)
 
-The model data distributed with this deployment comes from the upstream projects below. The per-file provenance and change list is in [`piper_linker_sim/PROVENANCE.md`](piper_linker_sim/PROVENANCE.md). This file records the **reproducible upstream coordinates (commits), the licenses, and which files this deployment actually distributes**.
+The model data used by this deployment comes from the upstream projects below. The per-file provenance and change list is in [`piper_linker_sim/PROVENANCE.md`](piper_linker_sim/PROVENANCE.md). This file records the **reproducible upstream coordinates (commits), the licenses, and which files are packaged into the Robonix Hub asset**.
+
+The large meshes are not tracked in the main repository. They are published as the immutable Hub `sim_scene` asset `agilex-piper-o6-mujoco-scene` `v1` (archive `agilex-piper-o6-mujoco-scene-v1.zip`, 12.70 MiB, SHA-256 `5b18926656589a6cca7ef5af8bcc2bce5ad88975e6675512b08cc47d1cb4e49d`). [`scripts/fetch-assets.sh`](scripts/fetch-assets.sh) downloads and verifies it, then `rbnx-build/assets/mujoco/` contains the logical `piper/` and `linkerhand_o6_right/` model directories plus the canonical tracked XML overlaid from git. Paths below describe that logical model tree.
 
 This project's own code is licensed under **MulanPSL-2.0**; the license text is the main repository's root [`LICENSE`](../../../../LICENSE). The standalone source repository's duplicate root `LICENSE` was intentionally not migrated.
 
@@ -14,12 +16,12 @@ ______________________________________________________________________
 | Commit   | `f8cd8b147c75d59e14f90fb0646770eefa268ed0` (2026-07-29, "update mujoco model")                                                                                           |
 | License  | **MIT** - declared in upstream `README.md` section License; the upstream repository has **no LICENSE file** (the root of that commit was checked through the GitHub API) |
 
-Files distributed with this deployment:
+Meshes in the Hub MuJoCo bundle (paths under `rbnx-build/assets/mujoco/` after extraction); the small XML is overlaid from git:
 
-| File                                                        | Notes                                                                                                                                                                                                                                                                                                                                                         |
-| ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `piper_linker_sim/piper/*.stl` `*.obj` (84 upstream meshes) | **Unmodified, byte-for-byte identical** - 84/84 passed `cmp` against upstream `agx_arm_sim/mujoco/agilex_arm/agilex_piper/assets/`                                                                                                                                                                                                                            |
-| `piper_linker_sim/piper/piper.xml`                          | **Modified** - differs from upstream by 173 lines: removed the link7/link8 two-finger gripper (including joint7/8 and its actuators) and fitted the LinkerHand O6 instead, switched the link6 collision mesh to `link6_trimmed.stl`, trimmed the `home` keyframe from 8 to 6 dimensions, and changed the spotlight target from `link8` to `rh_hand_base_link` |
+| File                                                   | Notes                                                                                                                                                                                                                                                                                                                                                         |
+| ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `piper/*.stl` `*.obj` (84 upstream meshes)             | **Unmodified, byte-for-byte identical** - 84/84 passed `cmp` against upstream `agx_arm_sim/mujoco/agilex_arm/agilex_piper/assets/`                                                                                                                                                                                                                            |
+| `piper/piper.xml` (tracked in git, not in the archive) | **Modified** - differs from upstream by 173 lines: removed the link7/link8 two-finger gripper (including joint7/8 and its actuators) and fitted the LinkerHand O6 instead, switched the link6 collision mesh to `link6_trimmed.stl`, trimmed the `home` keyframe from 8 to 6 dimensions, and changed the spotlight target from `link8` to `rh_hand_base_link` |
 
 The same `piper_linker_sim/piper/` directory also holds two project-generated meshes that are not upstream files: `adapter.stl` (converted from the adapter CAD, see section 3) and `link6_trimmed.stl` (a trimmed version of upstream `link6.stl`, see `piper_linker_sim/PROVENANCE.md` section 2).
 
@@ -35,12 +37,12 @@ License text: [`LICENSES/AgileX-MIT.txt`](LICENSES/AgileX-MIT.txt)
 | Commit   | `075cc7d42cc1e756bdcbece0fc069a0779fc5237` (2026-08-06, "Rename O30i directory to O30") |
 | License  | **Apache-2.0** - upstream ships a LICENSE file                                          |
 
-Files distributed with this deployment:
+Meshes in the Hub MuJoCo bundle (paths under `rbnx-build/assets/mujoco/` after extraction); the small XML is overlaid from git:
 
-| File                                                           | Notes                                                                                                                                                                                                           |
-| -------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `piper_linker_sim/linkerhand_o6_right/meshes/*.STL` (12 files) | **Unmodified, byte-for-byte identical** - 12/12 passed `cmp` against upstream `O6/right/meshes/`                                                                                                                |
-| `piper_linker_sim/linkerhand_o6_right/linkerhand_o6_right.xml` | **Converted and generated** from upstream `O6/right/linkerhand_o6_right.urdf` by a tool of this project; all values are taken from the URDF. The converter `piper_linker_sim/tools/urdf_to_mjcf.py` is retained |
+| File                                                                               | Notes                                                                                                                                                                                                           |
+| ---------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `linkerhand_o6_right/meshes/*.STL` (12 files)                                      | **Unmodified, byte-for-byte identical** - 12/12 passed `cmp` against upstream `O6/right/meshes/`                                                                                                                |
+| `linkerhand_o6_right/linkerhand_o6_right.xml` (tracked in git, not in the archive) | **Converted and generated** from upstream `O6/right/linkerhand_o6_right.urdf` by a tool of this project; all values are taken from the URDF. The converter `piper_linker_sim/tools/urdf_to_mjcf.py` is retained |
 
 License text: [`LICENSES/LinkerHand-Apache-2.0.txt`](LICENSES/LinkerHand-Apache-2.0.txt)
 

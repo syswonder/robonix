@@ -14,8 +14,10 @@ import mujoco
 import mujoco.viewer
 import numpy as np
 
+from model_assets import model_root
+
 ROOT = Path(__file__).resolve().parent
-MODEL_PATH = ROOT / "scene.xml"
+MODEL_PATH = model_root() / "scene.xml"
 
 
 def main() -> None:

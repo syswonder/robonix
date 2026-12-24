@@ -37,13 +37,19 @@ from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
 
 import manipulation
+from model_assets import model_root
 
 ROOT = Path(__file__).resolve().parent
+MODEL_ROOT = model_root()
 WIDTH, HEIGHT = 640, 480
 STREAM_FPS = 30
 
 app = FastAPI(title="Piper Linker Hand O6 MuJoCo")
-model = mujoco.MjModel.from_xml_path(str(ROOT / "scene.xml"))
+if not (MODEL_ROOT / "scene.xml").is_file():
+    raise FileNotFoundError(
+        f"MuJoCo model assets are missing at {MODEL_ROOT}; run bash build.sh first"
+    )
+model = mujoco.MjModel.from_xml_path(str(MODEL_ROOT / "scene.xml"))
 data = mujoco.MjData(model)
 
 # ---------------------------------------------------------------------------
@@ -538,7 +544,7 @@ async def reload_model():
     global model, data, renderer, _last_frame_time, manipulator
     try:
         with lock:
-            new_model = mujoco.MjModel.from_xml_path(str(ROOT / "scene.xml"))
+            new_model = mujoco.MjModel.from_xml_path(str(MODEL_ROOT / "scene.xml"))
     except ValueError as e:
         return JSONResponse({"ok": False, "error": str(e)}, status_code=400)
     key = new_model.key("home")
