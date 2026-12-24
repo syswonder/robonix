@@ -31,19 +31,18 @@
 name: Webots Integration Tests
 
 on:
-  push:
-    branches: [dev, main, dev-ci-test]
-  schedule:
-    # 03:00 in Beijing, on the default branch.
-    - cron: "0 19 * * *"
+  # Paused from automatic push/schedule/PR triggers; run manually via GitHub Actions
+  # "Run workflow" (or ChatOps workflow_call) whenever an E2E Webots report is needed.
   workflow_dispatch:
     inputs:
+      ref:
+        description: "Git ref / branch / commit SHA to test (defaults to workflow branch)"
+        required: false
+        default: ""
       gpu_id:
         description: "GPU index visible on the selected self-hosted runner; defaults to vars.ROBONIX_CI_GPU_ID or 0"
         required: false
         default: ""
-  pull_request_target:
-    types: [labeled, synchronize, reopened]
   # Lets the ChatOps bot (ci-bot.yml) invoke this whole pipeline on an
   # authorized `@robonix-ci test` comment and read back the result summary.
   workflow_call:
