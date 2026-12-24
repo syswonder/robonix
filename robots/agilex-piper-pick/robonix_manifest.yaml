@@ -1,0 +1,150 @@
+# Robonix deploy manifest for AgileX Piper + Orbbec vertical-grasp workspace.
+#
+# Current package profile on this branch:
+#   primitive: orbbec_camera -> piper_ctl -> piper_description
+#   service:   llm_detect -> grasp_pose -> roboarm_ik
+#   skill:     pick
+#
+# Compared with the older deploy shape on `main`, this branch keeps the
+# `pick ok` pipeline (grasp_pose + roboarm_ik) but now fetches every remote
+# package from the `syswonder` GitHub organization.
+#
+# Boot order is declaration order:
+#   1. rbnx starts system services.
+#   2. soma starts primitive packages.
+#   3. rbnx starts service packages.
+#   4. soma initializes skill packages after the stage2 trigger.
+#
+# Keep providers before consumers.
+
+manifestVersion: 1
+name: robonix-piper-grasp-deploy
+catalog:
+  name: robonix.robot.agilex.piper_grasp
+  version: 0.2.0
+  description: Robonix deploy manifest for AgileX Piper with Orbbec Dabai DCW and llm_detect + grasp_pose + roboarm_ik vertical grasp pipeline.
+  license: MulanPSL-2.0
+  tags: [robot, deploy, agilex, piper_grasp, camera, manipulation, perception, grasp]
+  maintainers:
+    - lhw2002426 <lhw2002426@users.noreply.github.com>
+
+env: {}
+
+system:
+  atlas:
+    listen: 127.0.0.1:50051
+    log: info
+  executor:
+    listen: 127.0.0.1:50061
+    log: info
+  pilot:
+    listen: 127.0.0.1:50071
+    log: info
+    vlm:
+      upstream: ${VLM_BASE_URL}
+      api_key: ${VLM_API_KEY}
+      model: ${PILOT_MODEL}
+      api_format: openai
+  liaison:
+    listen: 127.0.0.1:50081
+    log: info
+  soma:
+    listen: 127.0.0.1:50091
+    log: info
+    provider_id: soma
+    robot_yaml: soma.yaml
+    config: soma_config.local.yaml
+
+primitive:
+  # Orbbec Dabai DCW RGB camera. Depth is disabled for vertical grasp.
+  - name: orbbec_camera
+    url: https://github.com/syswonder/primitive-orbbec-dabai_dcw-camera-rbnx
+    branch: main
+    config:
+      camera_name: camera
+      enable_depth: false
+      depth_registration: false
+      enable_d2c_viewer: false
+      color_width: 1280
+      color_height: 720
+      color_fps: 10
+      color_format: YUYV
+      depth_width: 640
+      depth_height: 400
+      depth_fps: 10
+      sentinel_timeout_s: 30.0
+
+  # Piper control must start before piper_description and roboarm_ik.
+  - name: piper_ctl
+    path: ${ROBONIX_SOURCE_PATH}/primitives/arm/agilex_piper
+    config:
+      can_port: can_piper
+      can_bitrate: 1000000
+      can_usb_address: "1-4.1:1.0"
+      auto_can_setup: false
+      auto_enable: true
+      gripper_exist: true
+      gripper_val_mutiple: 2
+      model_joint_states_topic: /joint_states
+      sentinel_timeout_s: 30.0
+
+  # Publishes the Soma-owned Piper model.
+  - name: piper_description
+    path: ${ROBONIX_SOURCE_PATH}/primitives/description/robot_description
+    manifest: package_manifest.native.yaml
+    config: {}
+
+service:
+  # RGB image -> VLM bbox. Depth is intentionally skipped.
+  - name: llm_detect
+    url: https://github.com/syswonder/service-object-detect-rbnx
+    branch: main
+    config:
+      llm_base_url: ${VLM_BASE_URL}
+      llm_api_key: ${VLM_API_KEY}
+      llm_model: ${VLM_MODEL}
+      llm_timeout_s: 60.0
+      temperature: 0.0
+      rotation_cam2arm: true
+      skip_depth: true
+      rgb_topic: ""
+      camera_info_topic: ""
+
+  # Bbox center -> arm/base_link top-down grasp pose.
+  - name: grasp_pose
+    url: https://github.com/syswonder/service-grasp-pose-rbnx
+    branch: main
+    config:
+      hand_eye_calibration_file: ../../hand-eye-data/2d_homography.npy
+      default_desktop_height: -0.21
+      catch_offset: 0.00
+      box_rotation_deg: 0.0
+      output_frame: "arm/base_link"
+      approach_dist: 0.30
+
+  # Executes explicit gRPC execute_grasp/reset/teach_safe/put_down calls from pick skill.
+  - name: roboarm_ik
+    url: https://github.com/syswonder/service-roboarm-ik-rbnx
+    branch: main
+    config:
+      # Fixed observation pose used by manipulation/reset before detection.
+      # Units are degrees for joint1..joint6.
+      init_joints_deg: [-1.837021, 93.526178, -36.180726, -5.065302, 17.399731, -0.323827]
+      # init_joints_deg: [0.023987, 72.176551, -59.083526, -3.669045, 59.316402, -2.063901]
+
+      teach_safe_joints_deg: [3.358211, 2.0, -2.0, -6.708426, 18.580102, 5.898858]
+      # put_down first carries the object here, then opens the gripper, then
+      # returns to teach_safe_joints_deg. Units are degrees for joint1..joint6.
+      put_down_joints_deg: [2.990407, 166.783154, -70.978190, -4.119805, 1.697096, 10.370476]
+      reset_feedback_timeout_s: 8.0
+      carry_to_teach_safe_waypoints_deg:
+        - [1.711088, 81.721467, -80.833939, -3.718019, 49.375697, -6.657454]
+      max_gripper_width: 0.08
+
+skill:
+  # User-facing pick(object_name) skill.
+  - name: pick
+    url: https://github.com/syswonder/skill-pick-vertical-grasp-rbnx
+    branch: main
+    config:
+      park_at_teach_safe_after_pick: true
