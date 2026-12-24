@@ -1,4 +1,4 @@
-# 上电并使能轴组。使能瞬间抱闸松开。
+# Power on and enable the axis group. The brake releases at the moment of enable.
 [contract]
 id      = "robonix/primitive/hdu_cass_plc/power_on"
 version = "1"

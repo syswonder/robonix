@@ -1,24 +1,35 @@
-"""PLC 会话管理：串行、白名单、冷却、失效后不重连。
+"""PLC session management: serialized, whitelist, cooldown, no reconnect after loss.
 
-**本模块不实现协议。** 字节布局、CRC、载荷、切帧全部在 ``plc_sdk`` 里，
-那是标准件，只读不改。这里只回答「什么时候能连、连上了怎么排队」——
-这部分是**部署策略**，不是协议。
+**This module does not implement the protocol.** Byte layout, CRC, payload, and
+framing all live in ``plc_sdk``, which is a standard component and is read-only.
+This module only answers "when can we connect, and how do we queue once
+connected" — this part is **deployment policy**, not protocol.
 
-为什么要这一层（每条都来自 ``plc_sdk/protocol.py`` 与联调实测）
+Why this layer exists (every point comes from ``plc_sdk/protocol.py`` and
+bench testing)
 -------------------------------------------------------
-1. **同一目标串行**：PLC 是单连接服务器，同一时刻只服务一条命令。并发必须在
-   进程内排队，多开连接只会互相挤掉。拿不到锁就按 ``queue_timeout_s`` 等，
-   超时回 ``TE_QUEUE_FULL(5)``。
-2. **白名单在发 SYN 之前**：不在 ``allowed_hosts`` 里的目标回 ``TE_FORBIDDEN(6)``，
-   一个字节都不发。AA55 没有会话隔离，网段里任何认这个帧的设备都会被驱动。
-3. **建连失败要冷却**：失败后 ``connect_backoff_s`` 内不再发 SYN。
-4. **超时/断链后不自动重连**：通道失效说明那条命令的 ACK 可能还躺在 socket 里，
-   重连只会让状态机更乱。此时该目标被标记为 poisoned，后续请求直接回
-   ``TE_LINK(1)``，等操作方断电复位并重启服务。
-   自动重连看起来更友好，但会把「必须复位」变成「时好时坏」——更难查。
-   唯一例外是 ``reconnect_grace_s``：刚建连后 PING 不应答，通常是 PLC 还在从
-   上一次断开里恢复（实测约 8 s 空窗），等一会儿再试一次是同一条目标内部的
-   动作，不算重连。
+1. **Serialize per target**: the PLC is a single-connection server and only
+   serves one command at a time. Concurrency must be queued in-process;
+   opening multiple connections only crowds each other out. If the lock is
+   not available, wait up to ``queue_timeout_s``; on timeout return
+   ``TE_QUEUE_FULL(5)``.
+2. **Whitelist before sending SYN**: targets not in ``allowed_hosts`` get
+   ``TE_FORBIDDEN(6)`` and not a single byte is sent. AA55 has no session
+   isolation; any device on the network segment that accepts this frame will
+   be driven.
+3. **Connect failures need a cooldown**: after a failure, no SYN is sent for
+   ``connect_backoff_s``.
+4. **No auto-reconnect after timeout/broken link**: a lost channel means the
+   ACK for that command may still be sitting in the socket, and reconnecting
+   only makes the state machine messier. At that point the target is marked
+   poisoned, subsequent requests directly return ``TE_LINK(1)``, and the
+   operator must power-cycle and restart the service.
+   Auto-reconnect looks friendlier, but turns "must reset" into "flaky" —
+   which is harder to debug.
+   The only exception is ``reconnect_grace_s``: if PING does not answer right
+   after connecting, the PLC is usually still recovering from the previous
+   disconnect (about 8 s gap measured). Waiting a while and retrying once is
+   an action within the same target, not a reconnect.
 """
 
 from __future__ import annotations
@@ -42,25 +53,30 @@ from .plc_sdk.client import (
 
 log = logging.getLogger("hdu_cass_plc.link")
 
-# PLC 的坐标维度是**设备属性**（固件 ARM1_tsCoordType），本工程为 6 维。
-# 发 3 维会被回 status=1(BAD_ARG)，所以这里固定，不暴露给调用方。
-# 这是**协议线宽**（ACS 与 MCS 都按 6 维收），不是「本体有几个关节」——
-# 本体的关节数由清单 config.dof 决定，见 conventions.WIRE_DIM。
+# The PLC coordinate dimension is a **device property** (firmware
+# ARM1_tsCoordType); this project is 6-dimensional. Sending 3 dimensions gets
+# status=1(BAD_ARG) back, so it is fixed here and not exposed to callers.
+# This is the **protocol wire width** (both ACS and MCS are received as 6
+# dimensions), not "how many joints the body has" — the body's joint count is
+# determined by manifest config.dof, see conventions.WIRE_DIM.
 COORD_TYPE = 1
 
-# 这些 transport_error 说明链路本身已不可信（发送失败 / 等 ACK 超时 /
-# 应答格式错 / 建连失败）。出现一次就把目标标记为 poisoned：PLC 单会话，
-# 脏通道上继续发帧只会让状态机更难恢复。
-# 5（忙）、6（白名单）、7（参数）不算——它们说明链路是好的。
+# These transport_error values mean the link itself is no longer trustworthy
+# (send failed / ACK wait timed out / bad reply format / connect failed). Once
+# one appears, mark the target poisoned: the PLC is single-session, and
+# continuing to send frames on a dirty channel only makes the state machine
+# harder to recover.
+# 5 (busy), 6 (whitelist), 7 (arg) do not count — they mean the link is fine.
 _CHANNEL_LOST = frozenset({1, 2, 3, 4})
 
 
 @dataclass
 class Reply:
-    """一条命令的结果，字段与契约应答一一对应。
+    """Result of one command; fields correspond one-to-one with the contract reply.
 
-    成功的 ``Reply`` 来自 ``plc_sdk.Result``；失败的直接在这里造，
-    ``plc_status`` 恒为 -1（PLC 根本没说话）。
+    A successful ``Reply`` comes from ``plc_sdk.Result``; failures are
+    constructed directly here, with ``plc_status`` always -1 (the PLC never
+    spoke).
     """
 
     transport_ok: bool = False
@@ -85,7 +101,7 @@ class Reply:
 
     @classmethod
     def from_client(cls, res) -> "Reply":
-        """``plc_sdk.Result`` → ``Reply``。字段改名只发生在这里。"""
+        """``plc_sdk.Result`` -> ``Reply``. Field renaming happens only here."""
         if not res.transport_ok:
             return cls(
                 transport_ok=False,
@@ -105,7 +121,7 @@ class Reply:
 
 
 class PoolError(Exception):
-    """带传输错误码的会话错误。``transport_error`` 直接进契约应答。"""
+    """Session error carrying a transport error code. ``transport_error`` goes straight into the contract reply."""
 
     def __init__(self, transport_error: int, message: str):
         self.transport_error = int(transport_error)
@@ -113,7 +129,7 @@ class PoolError(Exception):
 
 
 class _Target:
-    """一个 ``host:port`` 的运行状态。"""
+    """Runtime state for one ``host:port``."""
 
     __slots__ = (
         "host", "port", "lock", "waiters", "client",
@@ -123,12 +139,12 @@ class _Target:
     def __init__(self, host: str, port: int):
         self.host = host
         self.port = port
-        self.lock = threading.Lock()      # 串行：PLC 单会话
+        self.lock = threading.Lock()      # serialized: PLC is single-session
         self.waiters = 0
         self.client: RobonixClient | None = None
         self.last_used = 0.0
         self.backoff_until = 0.0
-        self.poisoned = ""                # 非空 = 通道失效，不再重连
+        self.poisoned = ""                # non-empty = channel lost, no reconnect
         self.requests = 0
 
     @property
@@ -137,7 +153,7 @@ class _Target:
 
 
 class TargetPool:
-    """按 ``(host, port)`` 管理会话。线程安全。"""
+    """Manage sessions by ``(host, port)``. Thread-safe."""
 
     def __init__(
         self,
@@ -163,7 +179,7 @@ class TargetPool:
         self._lock = threading.Lock()
         self._targets: dict = {}
 
-    # ── 目标管理 ────────────────────────────────────────────────────────
+    # ── target management ───────────────────────────────────────────────
     def _target_for(self, host: str, port: int) -> _Target:
         key = (host, port)
         with self._lock:
@@ -177,13 +193,13 @@ class TargetPool:
         if not host or not (0 < port < 65536):
             raise PoolError(
                 TE_BAD_ARG,
-                "目标地址不合法：%r:%r（请求没填，workcell.yaml 里也没有）"
+                "invalid target address: %r:%r (not given in request, not in workcell.yaml either)"
                 % (host, port),
             )
         if self._allowed and host not in self._allowed:
             raise PoolError(
                 TE_FORBIDDEN,
-                "目标 %s 不在白名单 %s 里（workcell.yaml 的 tcp.allowed_hosts）"
+                "target %s is not in whitelist %s (tcp.allowed_hosts in workcell.yaml)"
                 % (host, ", ".join(self._allowed)),
             )
 
@@ -192,7 +208,7 @@ class TargetPool:
             if target.waiters >= self._max_queue_depth:
                 raise PoolError(
                     TE_QUEUE_FULL,
-                    "%s 已有 %d 个请求在排队（max_queue_depth=%d）"
+                    "%s already has %d requests queued (max_queue_depth=%d)"
                     % (target.endpoint, target.waiters, self._max_queue_depth),
                 )
             target.waiters += 1
@@ -202,7 +218,7 @@ class TargetPool:
             if target.waiters:
                 target.waiters -= 1
 
-    # ── 建连 / 拆除 ─────────────────────────────────────────────────────
+    # ── connect / teardown ──────────────────────────────────────────────
     def _new_client(self, target: _Target) -> RobonixClient:
         return RobonixClient(
             target.host,
@@ -213,26 +229,27 @@ class TargetPool:
         )
 
     def _open(self, target: _Target) -> RobonixClient:
-        """建连并 PING 一次。失败抛 :class:`PoolError`。"""
+        """Connect and PING once. Raises :class:`PoolError` on failure."""
         try:
             cli = self._new_client(target)
             cli.connect()
         except (PlcLinkError, OSError) as exc:
             target.backoff_until = time.monotonic() + self._backoff
             raise PoolError(
-                TE_LINK, "连接 %s 失败：%s" % (target.endpoint, exc)
+                TE_LINK, "failed to connect to %s: %s" % (target.endpoint, exc)
             ) from exc
 
         if cli.ping(timeout=self._io_timeout).transport_ok:
             return cli
 
-        # 连上了但不回 ACK：PLC 多半还在从上一次断开里恢复。
-        # 这是唯一允许「等一会儿再试」的场景，而且仍在该目标的串行锁内。
+        # Connected but no ACK: the PLC is most likely still recovering from
+        # the previous disconnect. This is the only allowed "wait and retry"
+        # case, and it still holds this target's serial lock.
         cli.close()
         if self._grace > 0:
             log.warning(
-                "%s 已连上但 PING 无应答，等 %.1fs 后重试一次"
-                "（PLC 从断开到重新 Accept 有约 8 s 空窗）",
+                "%s connected but PING got no reply; waiting %.1fs then retrying once"
+                " (the PLC has an ~8 s gap between disconnect and accepting again)",
                 target.endpoint, self._grace,
             )
             time.sleep(self._grace)
@@ -245,13 +262,13 @@ class TargetPool:
             except (PlcLinkError, OSError) as exc:
                 target.backoff_until = time.monotonic() + self._backoff
                 raise PoolError(
-                    TE_LINK, "连接 %s 失败：%s" % (target.endpoint, exc)
+                    TE_LINK, "failed to connect to %s: %s" % (target.endpoint, exc)
                 ) from exc
 
         target.backoff_until = time.monotonic() + self._backoff
         raise PoolError(
             TE_LINK,
-            "%s 已连上但 PING 无应答：PLC 可能停在旧会话上，需要断电复位"
+            "%s connected but PING got no reply: the PLC may be stuck on an old session and needs a power-cycle"
             % target.endpoint,
         )
 
@@ -260,11 +277,12 @@ class TargetPool:
         if cli is None:
             return
         if reason:
-            log.info("%s 关闭会话：%s", target.endpoint, reason)
+            log.info("%s closing session: %s", target.endpoint, reason)
         try:
-            # 必须走 0x0A 握手，裸关 socket 会让 PLC 卡在旧会话上。
+            # Must go through the 0x0A handshake; a bare socket close leaves
+            # the PLC stuck on an old session.
             cli.close_session(quiet=True)
-        except Exception:  # noqa: BLE001  关闭路径不允许抛
+        except Exception:  # noqa: BLE001  the close path must not raise
             pass
         try:
             cli.close()
@@ -272,37 +290,40 @@ class TargetPool:
             pass
 
     def poison(self, host: str, port: int, reason: str) -> None:
-        """把目标标记为「通道已失效」，之后不再自动重连。
+        """Mark the target as "channel lost"; no auto-reconnect afterwards.
 
-        只由 :meth:`session` 的使用方按 ``Result.transport_error`` 触发：
-        ``plc_sdk`` 的公开 API 已经把这个维度编码在 ``transport_error`` 里，
-        不需要去读它的私有字段。
+        Triggered only by users of :meth:`session` based on
+        ``Result.transport_error``: the public API of ``plc_sdk`` already
+        encodes this dimension in ``transport_error``, so there is no need to
+        read its private fields.
 
-        顺手关掉旧会话（不阻塞：拿不到锁说明有请求在途，此时锁的持有者
-        本身也会在返回后看到 poisoned）。这样 ``stats()`` 不再对一个已失效
-        的通道显示 connected。
+        Also closes the old session (non-blocking: if the lock cannot be
+        acquired, a request is in flight and the lock holder will itself see
+        poisoned after returning). This way ``stats()`` no longer shows
+        connected for a lost channel.
         """
         target = self._target_for(host, port)
         if not target.poisoned:
             target.poisoned = reason
             log.warning(
-                "%s 通道已失效（%s）：按协议不自动重连，请断电复位 PLC 后重启服务",
+                "%s channel lost (%s): by protocol no auto-reconnect; power-cycle the PLC and restart the service",
                 target.endpoint, reason,
             )
         if target.lock.acquire(blocking=False):
             try:
-                self._close_target(target, reason="通道失效")
+                self._close_target(target, reason="channel lost")
             finally:
                 target.lock.release()
-        # 否则有请求在途：锁持有者返回后 session() 退出，下一次 _ensure_connected
-        # 会按 poisoned 直接拒绝；target.client 仍指向已失效的 client，
-        # 但 targets()/stats() 都不再把它当成可用连接。
+        # Otherwise a request is in flight: the lock holder exits session()
+        # after returning, and the next _ensure_connected rejects directly
+        # based on poisoned; target.client still points to the lost client,
+        # but neither targets() nor stats() treats it as a usable connection.
 
     def _ensure_connected(self, target: _Target) -> None:
         if target.poisoned:
             raise PoolError(
                 TE_LINK,
-                "%s 通道已失效（%s）：按协议不自动重连，请断电复位 PLC 后重启服务"
+                "%s channel lost (%s): by protocol no auto-reconnect; power-cycle the PLC and restart the service"
                 % (target.endpoint, target.poisoned),
             )
 
@@ -313,7 +334,7 @@ class TargetPool:
                     self._idle_timeout > 0
                     and time.monotonic() - target.last_used > self._idle_timeout
                 ):
-                    self._close_target(target, reason="空闲超时")
+                    self._close_target(target, reason="idle timeout")
                 else:
                     return
             else:
@@ -323,16 +344,16 @@ class TargetPool:
         if now < target.backoff_until:
             raise PoolError(
                 TE_LINK,
-                "%s 建连冷却中，还剩 %.1fs（connect_backoff_s）"
+                "%s in connect cooldown, %.1fs remaining (connect_backoff_s)"
                 % (target.endpoint, target.backoff_until - now),
             )
 
         target.client = self._open(target)
 
-    # ── 对外入口 ────────────────────────────────────────────────────────
+    # ── public entry points ─────────────────────────────────────────────
     @contextmanager
     def session(self, host: str, port: int):
-        """借出一条已连接且 PING 通过的会话；退出时归还（会话保持常驻）。"""
+        """Borrow a connected session that passed PING; returned on exit (sessions stay resident)."""
         host = (host or "").strip()
         port = int(port or 0)
         self._check_target(host, port)
@@ -344,11 +365,11 @@ class TargetPool:
             if not target.lock.acquire(timeout=self._queue_timeout):
                 raise PoolError(
                     TE_QUEUE_FULL,
-                    "%s 排队超时（%.1fs）：PLC 单会话，同一时刻只能有一条命令"
+                    "%s queue timeout (%.1fs): the PLC is single-session and can only serve one command at a time"
                     % (target.endpoint, self._queue_timeout),
                 )
             acquired = True
-            # 排队期间别人可能已经把它标记失效，重新判一次。
+            # Someone else may have marked it lost while we were queued; check again.
             self._ensure_connected(target)
             target.requests += 1
             try:
@@ -360,15 +381,18 @@ class TargetPool:
                 target.lock.release()
             self._unreserve(target)
 
-    # ── 诊断 ────────────────────────────────────────────────────────────
+    # ── diagnostics ─────────────────────────────────────────────────────
     def targets(self) -> list:
-        """当前**真的连着**且通道未失效的目标 ``(host, port)``。
+        """Targets ``(host, port)`` that are **actually connected** right now with the channel not lost.
 
-        关栈下电据此逐个发帧。刻意排除两类目标：
-        - 从没连上的（``client is None``）：为下电新建一条连接，在 PLC 已断电或
-          停在旧会话时只会卡在握手超时里，把关栈拖住；
-        - 已 poisoned 的：通道上的迟到的帧还没读干净，``session()`` 也会直接
-          拒绝，发 POWER_OFF 不可能得到可信的确认。
+        Shutdown power-off sends frames to each of these. Deliberately excludes
+        two kinds of targets:
+        - never connected (``client is None``): creating a new connection for
+          power-off would only hang in the handshake timeout when the PLC is
+          already powered off or stuck on an old session, stalling shutdown;
+        - already poisoned: late frames on the channel are not drained yet,
+          ``session()`` also rejects directly, and sending POWER_OFF cannot
+          get a trustworthy confirmation.
         """
         with self._lock:
             targets = list(self._targets.values())
@@ -392,19 +416,22 @@ class TargetPool:
         return out
 
     def close(self) -> None:
-        """关闭全部会话。按 0x0A → ACK → FIN 的顺序，PLC 才肯重新监听。
+        """Close all sessions. Only in the order 0x0A -> ACK -> FIN will the PLC listen again.
 
-        兜底：2 s 内拿不到某个目标的串行锁（请求卡在 I/O 里）时只裸关 socket，
-        不等待、不走握手——关闭流程不允许被一条在途命令卡死。
+        Fallback: if a target's serial lock cannot be acquired within 2 s
+        (a request stuck in I/O), just close the socket bare, without waiting
+        or handshake — the close path must not be blocked by an in-flight
+        command.
         """
         with self._lock:
             targets = list(self._targets.values())
             self._targets.clear()
         for t in targets:
-            # 有人正在用就等它用完；等不到就裸关 socket，不让关闭流程卡死。
+            # If someone is using it, wait until done; otherwise close the
+            # socket bare so shutdown does not hang.
             if t.lock.acquire(timeout=2.0):
                 try:
-                    self._close_target(t, reason="关闭")
+                    self._close_target(t, reason="close")
                 finally:
                     t.lock.release()
             else:
@@ -416,22 +443,25 @@ class TargetPool:
                         pass
 
 
-# ── 传输配置 ────────────────────────────────────────────────────────────────
-# 清单 config: 里允许出现的传输字段与默认值。**表外的键会被拒绝**：
-# 拼错的键静默忽略，会让「我以为配了」一路走到现场。
+# ── transport config ────────────────────────────────────────────────────────
+# Transport fields allowed in manifest config: and their defaults. **Keys not
+# in the table are rejected**: a typo'd key being silently ignored lets "I
+# thought I configured it" go all the way to the field.
 TRANSPORT_DEFAULTS = {
     "connect_timeout_s": 3.0,
     "io_timeout_s": 3.0,
-    "power_timeout_s": 25.0,          # 固件上限 20 s，留余量
+    "power_timeout_s": 25.0,          # firmware limit is 20 s; leave margin
     "queue_timeout_s": 5.0,
     "max_queue_depth": 8,
-    "idle_timeout_s": 0.0,            # 0 = 常驻（推荐：断开一次就少一次机会）
-    "move_speed_mm_s": 200.0,         # 只用于估 MCS 目标的 ACK 超时
-    # 已不参与估算：ACS 不再按角度估超时（走 unknown_move_timeout_s）；
-    # 此键保留只为兼容旧清单：写了不会报错，也不参与任何计算。
+    "idle_timeout_s": 0.0,            # 0 = resident (recommended: one less chance lost per disconnect)
+    "move_speed_mm_s": 200.0,         # only used to estimate ACK timeout for MCS targets
+    # No longer used in estimation: ACS no longer estimates timeout from angle
+    # (uses unknown_move_timeout_s); this key remains only for old manifest
+    # compatibility: writing it is not an error and it takes no part in any
+    # calculation.
     "move_speed_deg_s": 90.0,
     "home_timeout_s": 120.0,
-    "unknown_move_timeout_s": 120.0,  # 与固件 ARM1_tsWaitMov 一致
+    "unknown_move_timeout_s": 120.0,  # matches firmware ARM1_tsWaitMov
     "connect_backoff_s": 5.0,
     "reconnect_grace_s": 8.0,
 }
@@ -441,41 +471,47 @@ _FLOAT_KEYS = tuple(
     if k not in ("max_queue_depth",)
 )
 
-# 由 workcell.yaml 提供、不在这里配置的键。传进来直接忽略（不是报错）：
-# 目标地址、端口、白名单是部署事实，调用方另行传入。
+# Keys provided by workcell.yaml and not configured here. Passed in, they are
+# silently ignored (not an error): target address, port, and whitelist are
+# deployment facts passed separately by the caller.
 _IGNORED_KEYS = (
     "allowed_hosts", "default_port", "port", "host",
     "workcell_file", "config_file",
 )
 
-# 清单 config: 里的语义字段：由 main.py 解释，不属于传输层。
+# Semantic fields in manifest config: interpreted by main.py, not part of the
+# transport layer.
 SEMANTIC_KEYS = (
     "dof", "supports_mcs", "reject_zero_target", "shutdown_power_off",
 )
 
-# 清单 config: 里所有由 main.py 解释、不属于传输层的键。
+# All keys in manifest config: interpreted by main.py and not part of the
+# transport layer.
 NON_TRANSPORT_KEYS = frozenset(SEMANTIC_KEYS) | frozenset(_IGNORED_KEYS)
 
 
 def transport_config(cfg: dict, *, ignored=()) -> dict:
-    """校验并归一化传输参数。非法值抛 ``ValueError``（由 INIT 转 Err）。
+    """Validate and normalize transport parameters. Raises ``ValueError`` on invalid values (turned into Err by INIT).
 
-    ``ignored`` 是「归调用方管、这里不管」的键（例如语义字段 dof）：
-    它们会被跳过而不是报错。目标地址 / 端口 / 白名单永远不在这里读——它们来自
-    ``workcell.yaml``，由调用方另行传入，避免两处各写一半。
+    ``ignored`` are keys "the caller's business, not this module's" (e.g. the
+    semantic field dof): they are skipped rather than rejected. Target address
+    / port / whitelist are never read here — they come from ``workcell.yaml``
+    and are passed separately by the caller, avoiding each side specifying
+    half.
 
-    表外的键一律报错：拼错的键静默忽略是最坏的静默失败。
+    Any key not in the table raises an error: silently ignoring a typo'd key
+    is the worst kind of silent failure.
     """
     if not isinstance(cfg, dict):
-        raise ValueError("config 必须是映射，收到 %r" % (type(cfg).__name__,))
+        raise ValueError("config must be a mapping, got %r" % (type(cfg).__name__,))
 
     passthrough = set(_IGNORED_KEYS) | set(ignored)
     keys = set(cfg) - passthrough
     unknown = sorted(keys - set(TRANSPORT_DEFAULTS))
     if unknown:
         raise ValueError(
-            "传输配置里有不认识的键：%s（允许 %s）"
-            % ("、".join(unknown), "、".join(sorted(TRANSPORT_DEFAULTS)))
+            "unknown key(s) in transport config: %s (allowed: %s)"
+            % (", ".join(unknown), ", ".join(sorted(TRANSPORT_DEFAULTS)))
         )
 
     out = {}
@@ -484,38 +520,38 @@ def transport_config(cfg: dict, *, ignored=()) -> dict:
         try:
             val = float(raw)
         except (TypeError, ValueError):
-            raise ValueError("%s 必须是数字，收到 %r" % (key, raw)) from None
+            raise ValueError("%s must be a number, got %r" % (key, raw)) from None
         if not math.isfinite(val) or val < 0:
-            raise ValueError("%s 必须是非负有限数，收到 %r" % (key, raw))
+            raise ValueError("%s must be a non-negative finite number, got %r" % (key, raw))
         out[key] = val
 
     try:
         depth = int(cfg.get("max_queue_depth", TRANSPORT_DEFAULTS["max_queue_depth"]))
     except (TypeError, ValueError):
-        raise ValueError("max_queue_depth 必须是整数") from None
+        raise ValueError("max_queue_depth must be an integer") from None
     if depth < 1:
-        raise ValueError("max_queue_depth 必须 >= 1，收到 %d" % depth)
+        raise ValueError("max_queue_depth must be >= 1, got %d" % depth)
     out["max_queue_depth"] = depth
 
     if out["power_timeout_s"] < out["io_timeout_s"]:
         raise ValueError(
-            "power_timeout_s(%.1f) 小于 io_timeout_s(%.1f)：POWER_ON 要等 PLC "
-            "内部完成，用普通往返超时打必然误判"
+            "power_timeout_s(%.1f) is less than io_timeout_s(%.1f): POWER_ON waits for the PLC "
+            "to finish internally; using a normal round-trip timeout will certainly misjudge"
             % (out["power_timeout_s"], out["io_timeout_s"])
         )
     if out["home_timeout_s"] <= 0 or out["home_timeout_s"] < out["io_timeout_s"]:
         raise ValueError(
-            "home_timeout_s(%.1f) 必须为正且不小于 io_timeout_s(%.1f)"
+            "home_timeout_s(%.1f) must be positive and not less than io_timeout_s(%.1f)"
             % (out["home_timeout_s"], out["io_timeout_s"])
         )
     return out
 
 
-# ── 门面 ────────────────────────────────────────────────────────────────────
+# ── facade ──────────────────────────────────────────────────────────────────
 class CassPlc:
-    """命令门面。只调 ``plc_sdk`` 的公开 API，不改它。
+    """Command facade. Calls only the public API of ``plc_sdk`` and does not modify it.
 
-    提供 read_pos / move / home / power_on / power_off。
+    Provides read_pos / move / home / power_on / power_off.
     """
 
     def __init__(self, *, default_port: int, allowed_hosts=(), **transport):
@@ -539,17 +575,20 @@ class CassPlc:
             connect_backoff=transport.get("connect_backoff_s", 5.0),
             reconnect_grace=transport.get("reconnect_grace_s", 8.0),
         )
-        # 每个目标最近一次读到的 **MCS** 位置：只用于估 MCS MOVE 的等待上限。
-        # ACS（关节角）不写进来——角度与毫米不可比，混用只会估出无意义的超时。
+        # Latest **MCS** position read per target: used only to estimate the
+        # wait limit for MCS MOVE.
+        # ACS (joint angles) is not stored here — angles and millimeters are
+        # not comparable; mixing them only yields meaningless timeouts.
         self._last_pos: dict = {}
 
     @classmethod
     def from_mapping(cls, cfg: dict, *, default_port: int, allowed_hosts=()) -> "CassPlc":
-        """从清单 config: 建实例。
+        """Build an instance from manifest config:.
 
-        目标地址 / 端口 / 白名单来自 ``workcell.yaml``（由调用方传入）；
-        ``cfg`` 里只认传输调参，其余键交给 ``transport_config`` 判断（未知键报错，
-        语义字段由调用方通过 ``ignored`` 显式排除）。
+        Target address / port / whitelist come from ``workcell.yaml`` (passed
+        by the caller); ``cfg`` only recognizes transport tuning, and the rest
+        of the keys are judged by ``transport_config`` (unknown keys raise,
+        semantic fields are explicitly excluded by the caller via ``ignored``).
         """
         return cls(
             default_port=default_port,
@@ -557,16 +596,18 @@ class CassPlc:
             **transport_config(cfg or {}),
         )
 
-    # ── 内部 ────────────────────────────────────────────────────────────
+    # ── internals ───────────────────────────────────────────────────────
     def _endpoint(self, host: str, port: int) -> tuple:
         return (host or "").strip(), int(port or 0) or self.default_port
 
     def _move_timeout(self, host: str, port: int, coord_system: int, target) -> float:
-        """按距离估 MOVE 的等待上限。协议没有速度字段，ACK 在到位后才回。
+        """Estimate the wait limit for MOVE from distance. The protocol has no speed field; ACK comes only after arrival.
 
-        只对 MCS 估：MCS 的距离是毫米，有明确的 ``move_speed_mm_s``。ACS 是关节
-        角，各关节的角速度不同（``move_speed_deg_s`` 只是个粗略平均），按它估出来
-        的超时没有意义，反而可能在慢速关节上误判超时。ACS 直接用固件上限。
+        Estimate only for MCS: MCS distance is in millimeters and has an
+        explicit ``move_speed_mm_s``. ACS is joint angles; each joint has a
+        different angular speed (``move_speed_deg_s`` is only a rough
+        average), so the timeout estimated from it is meaningless and may
+        falsely time out on slow joints. ACS uses the firmware limit directly.
         """
         if int(coord_system) != int(conv.MCS):
             return self.unknown_move_timeout_s
@@ -578,14 +619,15 @@ class CassPlc:
             dist = math.dist(tuple(base[:3]), tuple(target[:3]))
         except (TypeError, ValueError):
             return self.unknown_move_timeout_s
-        # ×3 + 15 s：不含加减速，且 ACK 在动作完成后才发。
+        # x3 + 15 s: excludes acceleration/deceleration, and ACK is sent only after the motion completes.
         return max(30.0, min(self.unknown_move_timeout_s, dist / speed * 3.0 + 15.0))
 
     def _run(self, host: str, port: int, fn) -> Reply:
-        """借一条会话执行 ``fn(client)``；池错误折成 ``Reply``。
+        """Borrow a session and execute ``fn(client)``; pool errors become ``Reply``.
 
-        ``plc_sdk`` 用 ``transport_error`` 表达「链路 / 超时 / 坏帧」，这些码
-        一旦出现，通道就不再可信：本层把它标记为 poisoned，之后不再自动重连。
+        ``plc_sdk`` uses ``transport_error`` to express "link / timeout / bad
+        frame"; once such a code appears the channel is no longer trustworthy:
+        this layer marks it poisoned and no longer auto-reconnects.
         """
         try:
             with self._pool.session(host, port) as cli:
@@ -594,8 +636,8 @@ class CassPlc:
             log.warning("%s:%s %s", host, port, exc)
             return Reply.failure(exc.transport_error, str(exc))
         except ValueError as exc:
-            # plc_sdk 的 pack_* 在参数非法时自己会返回 TE_BAD_ARG，
-            # 走到这里说明是别的地方抛的（例如非有限数）。
+            # plc_sdk's pack_* returns TE_BAD_ARG itself for invalid args;
+            # reaching here means something else raised (e.g. a non-finite number).
             log.warning("%s:%s %s", host, port, exc)
             return Reply.failure(TE_BAD_ARG, str(exc))
 
@@ -603,14 +645,16 @@ class CassPlc:
             self._pool.poison(host, port, "transport_error=%d" % reply.transport_error)
         return reply
 
-    # ── 命令 ────────────────────────────────────────────────────────────
+    # ── commands ────────────────────────────────────────────────────────
     def read_pos(self, host, port, coord_system):
         host, port = self._endpoint(host, port)
 
         def run(cli):
             res = cli.read_pos(coord_system=int(coord_system), coord_type=COORD_TYPE)
-            # 只缓存 MCS 读数：它才有「毫米距离」的含义，供 MOVE 估超时。
-            # ACS 是关节角，混进来会让下一次 MCS 的估算拿角度当毫米。
+            # Cache only MCS readings: only they mean "millimeter distance",
+            # for estimating MOVE timeout.
+            # ACS is joint angles; mixing it in would make the next MCS
+            # estimate treat angles as millimeters.
             if res.ok and int(coord_system) == int(conv.MCS):
                 self._last_pos[(host, port)] = tuple(res.values)
             return res
@@ -631,9 +675,11 @@ class CassPlc:
                 if int(coord_system) == int(conv.MCS):
                     self._last_pos[(host, port)] = target
                 else:
-                    # ACS 动作让之前缓存的 MCS 位置失效。留着它，下一次 MCS
-                    # 的超时估算会拿一个过期的基准算距离——估小了就是提前
-                    # ACK 超时，而 ACK 超时会把目标标记为 poisoned。
+                    # ACS motion invalidates the previously cached MCS
+                    # position. Keeping it would make the next MCS timeout
+                    # estimate compute distance from a stale baseline —
+                    # underestimating means an early ACK timeout, and an ACK
+                    # timeout marks the target poisoned.
                     self._last_pos.pop((host, port), None)
             return res
 
@@ -654,21 +700,21 @@ class CassPlc:
     def home(self, host, port):
         host, port = self._endpoint(host, port)
         def run(cli):
-            # HOME 即使 PLC 报了运动错误也可能改变位置。
+            # HOME may change position even if the PLC reports a motion error.
             self._last_pos.pop((host, port), None)
             return cli.home(timeout=self.home_timeout_s)
         return self._run(host, port, run)
 
-    # ── 诊断 ────────────────────────────────────────────────────────────
+    # ── diagnostics ─────────────────────────────────────────────────────
     def stats(self) -> dict:
         return self._pool.stats()
 
     def targets(self) -> list:
-        """本进程建过链的目标 ``(host, port)``。关栈下电据此逐个发帧。"""
+        """Targets ``(host, port)`` this process has connected to. Shutdown power-off sends frames to each of these."""
         return self._pool.targets()
 
     def close(self) -> None:
-        """释放全部会话。必须走完 0x0A 握手，裸断会让 PLC 卡在旧会话上。"""
+        """Release all sessions. Must complete the 0x0A handshake; a bare disconnect leaves the PLC stuck on an old session."""
         self._pool.close()
 
     def __repr__(self) -> str:
@@ -678,13 +724,14 @@ class CassPlc:
 
 
 def build(cfg, *, default_port: int, allowed_hosts) -> CassPlc:
-    """按原语 config 建门面。配置非法时抛 `ValueError`（由 init 转成 Err）。
+    """Build the facade from primitive config. Raises `ValueError` on invalid config (turned into Err by init).
 
-    目标地址 / 端口 / 白名单来自 ``workcell.yaml``；``cfg`` 里只认传输调参，
-    语义字段（dof 等）与部署字段由调用方排除后传入。
+    Target address / port / whitelist come from ``workcell.yaml``; ``cfg``
+    only recognizes transport tuning; semantic fields (dof etc.) and
+    deployment fields are excluded by the caller before being passed in.
     """
     plc = CassPlc.from_mapping(
         cfg, default_port=default_port, allowed_hosts=allowed_hosts,
     )
-    log.info("cass_plc 就绪：%r", plc)
+    log.info("cass_plc ready: %r", plc)
     return plc

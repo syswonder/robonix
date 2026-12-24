@@ -1,4 +1,4 @@
-"""原生 HOME 回归测试：只用 mock，不连 PLC。"""
+"""Native HOME regression tests: mocks only, no PLC connection."""
 import ast
 import sys
 import unittest
@@ -58,7 +58,7 @@ class TestNativeHome(unittest.TestCase):
         self.assertEqual(arm.default_port, 2000)
 
     def test_handler_calls_home_and_records_only_success(self):
-        # 在不注册任何运行时服务的情况下加载真实处理函数体。
+        # Load the real handler function body without registering any runtime services.
         source = Path(__file__).resolve().parents[1] / "hdu_cass_plc/main.py"
         tree = ast.parse(source.read_text())
         fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_home_fields")

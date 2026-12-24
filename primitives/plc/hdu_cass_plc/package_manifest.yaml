@@ -2,15 +2,16 @@ manifestVersion: 1
 
 build: bash scripts/build.sh
 start: bash scripts/start.sh
-# CMD_SHUTDOWN 负责真正的会话关闭（0x0A 握手 → 等 FIN），并在关会话之前
-# 给连过的目标发一次 POWER_OFF（shutdown_power_off，默认开）；stop 只做幂等收尾。
+# CMD_SHUTDOWN handles the actual session close (0x0A handshake → wait for FIN), and
+# before closing the session sends one POWER_OFF to each connected target
+# (shutdown_power_off, enabled by default); stop only does idempotent cleanup.
 stop: bash scripts/stop.sh
 
 package:
   name: robonix.primitive.hdu.cass.plc
   version: 0.1.0
   description: >-
-    控制柜（HDU / CASS）轴组的 RPC 原语：读取位姿/状态、上电、下电、MCS/ACS 运动与回零。
+    RPC primitive for the control cabinet (HDU / CASS) axis group: read pose/state, power on, power off, MCS/ACS motion, and homing.
   tags:
     - primitive
     - motion
@@ -21,12 +22,14 @@ package:
     - dongfeng114 <475602519@qq.com>
   license: Apache-2.0
 
-# 五条语义契约。get_state 包装 read_pos（多带推断状态），power/move/home
-# 各有对应实现。不提供静态描述契约，调用方直接读部署仓库的 config/workcell.yaml。
+# Five semantic contracts. get_state wraps read_pos (with extra inferred state);
+# power/move/home each have a corresponding implementation. No static description
+# contract is provided; callers read the deployment repo's config/workcell.yaml directly.
 #
-# 这里只列 contract id，不区分传输——传输是运行时由装饰器声明的：
+# Only contract ids are listed here, without distinguishing transports — transports
+# are declared at runtime by decorators:
 #   get_state / move / home  → @arm.grpc + @arm.mcp
-#   power_on  / power_off    → 仅 @arm.mcp
+#   power_on  / power_off    → @arm.mcp only
 capabilities:
   - name: robonix/primitive/hdu_cass_plc/get_state
     path: capabilities/get_state.v1.toml

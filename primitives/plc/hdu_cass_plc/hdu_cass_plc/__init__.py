@@ -1,12 +1,15 @@
-"""CASS 控制柜语义层原语（gRPC + MCP）。
+"""CASS control cabinet semantic layer primitive (gRPC + MCP).
 
-入口在 :mod:`hdu_cass_plc.main`。五条契约的 mode 都是 ``rpc``；传输上
-get_state / move / home 同时提供 gRPC 与 MCP，power_on / power_off 只提供 MCP。
+The entry point is in :mod:`hdu_cass_plc.main`. The mode of all five contracts is
+``rpc``; over transport, get_state / move / home provide both gRPC and MCP, while
+power_on / power_off provide only MCP.
 
-本包只认坐标与单位；AA55 帧、CRC、载荷编解码全部在
-:mod:`hdu_cass_plc.plc_sdk` 里（协议标准件，只读不改），连接管理在
-:mod:`hdu_cass_plc.link`，同进程直调，不经过任何网络跳转。
-坐标换算（正解 / 逆解）在 PLC 里，本包不做运动学计算。
+This package only handles coordinates and units; AA55 framing, CRC, and payload
+encoding/decoding are all in :mod:`hdu_cass_plc.plc_sdk` (standard protocol component,
+read-only, not modified), connection management is in :mod:`hdu_cass_plc.link`, invoked
+directly in-process with no network hop.
+Coordinate conversion (forward / inverse kinematics) is in the PLC; this package does
+no kinematics computation.
 """
 
 __all__ = []

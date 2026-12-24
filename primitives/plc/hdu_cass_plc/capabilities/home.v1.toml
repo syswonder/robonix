@@ -1,4 +1,4 @@
-# 轴组回零，阻塞到 PLC 回 ACK。
+# Home the axis group; blocks until the PLC returns ACK.
 [contract]
 id      = "robonix/primitive/hdu_cass_plc/home"
 version = "1"

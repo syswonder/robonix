@@ -1,8 +1,9 @@
-# 下电并失能轴组。
+# Power off and disable the axis group.
 #
-# ⚠ 这不是急停。失能后抱闸会抱死，但重力负载仍可能带来下沉或
-#   姿态漂移；协议里也没有任何中止命令。真正的急停必须是独立硬回路，
-#   不能依赖本契约。
+# ⚠ This is not an emergency stop. After disabling, the brake engages, but gravity
+#   loads may still cause sagging or pose drift; the protocol also has no abort
+#   command of any kind. A true emergency stop must be an independent hardwired
+#   circuit and must not rely on this contract.
 string target_host
 int32 target_port
 ---

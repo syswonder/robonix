@@ -1,11 +1,13 @@
-# 轴组回零，阻塞到 PLC 回 ACK（即轴组到位）。
+# Home the axis group; blocks until the PLC returns ACK (i.e. the axis group arrives).
 #
-# 回零位姿与流程由 PLC 固件常量决定（ARM1_tsHomePos）。
-# config/workcell.yaml 只含 tcp（目标 + 白名单）与 workspace（笛卡尔限位框）两节，
-# 不决定回零目标。回零速度与加减速由 PLC 侧的运动参数决定，这里改不了。
+# The home pose and sequence are determined by the PLC firmware constant (ARM1_tsHomePos).
+# config/workcell.yaml only contains the two sections tcp (target + whitelist) and
+# workspace (Cartesian limit box); it does not determine the home target. Homing speed
+# and acceleration/deceleration are determined by PLC-side motion parameters and cannot
+# be changed here.
 #
-# 若现场需要先使能才能回零，按 power_on -> home 的顺序调用；语义层不会替你
-# 补这一步（PLC 在未使能时会回 plc_status=4）。
+# If the site requires enabling before homing, call in the order power_on -> home; the
+# semantic layer will not do this step for you (the PLC returns plc_status=4 when not enabled).
 string target_host
 int32 target_port
 ---

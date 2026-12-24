@@ -1,12 +1,17 @@
-"""会话管理（link.py）的纯逻辑单测：不需要 PLC、不需要 robonix 运行时。
+"""Pure-logic unit tests for session management (link.py): no PLC, no robonix runtime needed.
 
-这里钉住四件事，都是「错了会在现场表现为诡异故障」的：
-1. 白名单在**发 SYN 之前**判（te=6），不在白名单的目标一个字节都不发；
-2. 目标地址非法（请求没填、配置也没有）报 te=7，不是去连 ""；
-3. 传输参数表外的键必须报错（拼错的键静默忽略是最坏的静默失败）；
-4. poisoned 的目标之后一律 te=1，不做自动重连。
+These pin down four things, all of which "would show up as weird field failures
+if wrong":
+1. The whitelist is checked **before sending SYN** (te=6); not a single byte is
+   sent to a target not in the whitelist;
+2. An invalid target address (not given in request, not in config either) gives
+   te=7 rather than trying to connect to "";
+3. Keys outside the transport parameter table must raise (silently ignoring a
+   typo'd key is the worst kind of silent failure);
+4. A poisoned target always returns te=1 afterwards, with no auto-reconnect.
 
-真正的收发、超时、握手在 plc_sdk 里，属于标准件；这里只测包在它外面的策略。
+Actual send/receive, timeouts, and handshakes live in plc_sdk and are a standard
+component; here we only test the policy wrapping it.
 """
 
 from __future__ import annotations
@@ -33,10 +38,10 @@ class TestTransportConfig(unittest.TestCase):
         self.assertEqual(out["max_queue_depth"], 4)
 
     def test_unknown_key_rejected(self):
-        # io_timeout 少一个 s：静默忽略等于「用默认值」，现场不会发现。
+        # io_timeout is missing the trailing s: silently ignoring it equals "use the default", which would go unnoticed in the field.
         with self.assertRaises(ValueError) as ctx:
             link.transport_config({"io_timeout": 3})
-        self.assertIn("不认识", str(ctx.exception))
+        self.assertIn("unknown", str(ctx.exception))
 
     def test_negative_rejected(self):
         with self.assertRaises(ValueError):
@@ -51,25 +56,26 @@ class TestTransportConfig(unittest.TestCase):
             link.transport_config({"max_queue_depth": 0})
 
     def test_power_shorter_than_io_rejected(self):
-        # POWER_ON 要等 PLC 内部完成，用普通往返超时打必然误判。
+        # POWER_ON waits for the PLC to finish internally; using a normal round-trip timeout will certainly misjudge.
         with self.assertRaises(ValueError):
             link.transport_config({"io_timeout_s": 10.0, "power_timeout_s": 3.0})
 
     def test_semantic_keys_ignored(self):
-        # 清单里的语义字段交给 main.py，不属于传输层。
+        # Semantic fields in the manifest go to main.py, not the transport layer.
         out = link.transport_config(
             {"dof": 6}, ignored=link.SEMANTIC_KEYS
         )
         self.assertNotIn("dof", out)
 
     def test_workcell_file_ignored(self):
-        # 部署字段不该让传输层报错。
+        # Deployment fields should not make the transport layer raise.
         out = link.transport_config({"workcell_file": "config/workcell.yaml"})
         self.assertNotIn("workcell_file", out)
 
     def test_shutdown_power_off_is_semantic(self):
-        # 关栈下电由 main.py 解释。它必须列在 SEMANTIC_KEYS 里，否则
-        # transport_config 会把它当未知键、INIT 直接失败。
+        # Shutdown power-off is interpreted by main.py. It must be listed in
+        # SEMANTIC_KEYS, otherwise transport_config would treat it as an unknown
+        # key and INIT would fail immediately.
         self.assertIn("shutdown_power_off", link.SEMANTIC_KEYS)
         out = link.transport_config(
             {"shutdown_power_off": False}, ignored=link.SEMANTIC_KEYS
@@ -79,11 +85,11 @@ class TestTransportConfig(unittest.TestCase):
 
 class TestReply(unittest.TestCase):
     def test_failure_shape(self):
-        r = link.Reply.failure(6, "不在白名单")
+        r = link.Reply.failure(6, "not in whitelist")
         self.assertFalse(r.transport_ok)
         self.assertEqual(r.transport_error, 6)
-        self.assertEqual(r.plc_status, -1)    # PLC 根本没说话
-        self.assertIn("白名单", r.detail)
+        self.assertEqual(r.plc_status, -1)    # the PLC never spoke
+        self.assertIn("whitelist", r.detail)
 
     def test_from_client_link_failure(self):
         class FakeResult:
@@ -116,7 +122,7 @@ class TestReply(unittest.TestCase):
 
 
 class TestPoolGuard(unittest.TestCase):
-    """白名单 / 地址校验发生在建连之前 —— 这三条不碰网络。"""
+    """Whitelist / address validation happens before connecting -- these three do not touch the network."""
 
     def setUp(self):
         self.pool = link.TargetPool(allowed_hosts=("192.168.0.104",))
@@ -143,7 +149,7 @@ class TestPoolGuard(unittest.TestCase):
         self.assertEqual(ctx.exception.transport_error, link.TE_FORBIDDEN)
 
     def test_empty_whitelist_means_unrestricted(self):
-        # 显式 [] = 不限制；但地址本身仍要合法。
+        # Explicit [] = unrestricted; but the address itself must still be valid.
         pool = link.TargetPool(allowed_hosts=())
         try:
             with self.assertRaises(link.PoolError) as ctx:
@@ -163,7 +169,7 @@ class TestPoison(unittest.TestCase):
                 with pool.session("10.0.0.1", 2000):
                     pass
             self.assertEqual(ctx.exception.transport_error, link.TE_LINK)
-            self.assertIn("断电复位", str(ctx.exception))
+            self.assertIn("power-cycle", str(ctx.exception))
         finally:
             pool.close()
 
@@ -177,8 +183,10 @@ class TestPoison(unittest.TestCase):
             pool.close()
 
     def test_targets_only_connected_and_healthy(self):
-        # 关栈下电只对「真的连着、通道没坏」的目标发帧：不凭空建连（PLC 已断电
-        # 时会卡在握手超时），也不在 poisoned 通道上发（session() 本来就拒绝）。
+        # Shutdown power-off only sends frames to targets "really connected
+        # with a healthy channel": no ad-hoc connections (when the PLC is
+        # already powered off, it would hang in the handshake timeout), and no
+        # frames on poisoned channels (session() already rejects them).
         class FakeClient:
             connected = True
 
@@ -186,11 +194,11 @@ class TestPoison(unittest.TestCase):
         try:
             self.assertEqual(pool.targets(), [])
 
-            # 只有 _Target 被建出来、却从没连上：不算。
+            # Only a _Target exists but was never connected: not counted.
             pool.poison("10.0.0.1", 2000, "seeded")
             self.assertEqual(pool.targets(), [])
 
-            # 连上且没 poisoned：算。
+            # Connected and not poisoned: counted.
             pool._target_for("10.0.0.2", 2000).client = FakeClient()
             self.assertEqual(pool.targets(), [("10.0.0.2", 2000)])
         finally:
@@ -224,11 +232,11 @@ class TestPoison(unittest.TestCase):
 
 class TestConstants(unittest.TestCase):
     def test_coord_type_is_six_dimensional(self):
-        # 本工程固件 ARM1_tsCoordType = 1；发 3 维会被回 status=1。
+        # This project's firmware ARM1_tsCoordType = 1; sending 3 dimensions gets status=1 back.
         self.assertEqual(link.COORD_TYPE, 1)
 
     def test_channel_lost_excludes_non_link_codes(self):
-        # 忙 / 白名单 / 参数错说明链路是好的，不能因此判定通道失效。
+        # Busy / whitelist / bad-arg mean the link is healthy and must not be judged channel-lost.
         for good in (5, 6, 7):
             self.assertNotIn(good, link._CHANNEL_LOST)
         for bad in (1, 2, 3, 4):

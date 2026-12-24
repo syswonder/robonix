@@ -1,48 +1,53 @@
-# 运动到指定坐标系下的目标位置，阻塞到 PLC 回 ACK（即轴组到位）。
+# Move to a target position in the specified coordinate system; blocks until the PLC returns ACK (i.e. the axis group arrives).
 #
 # coord_system
-#   0 = ACS  关节角（度），个数 = 清单 config.dof
-#   1 = MCS  x,y,z (mm) + rx,ry,rz (度)，基座系，欧拉顺序 XYZ
-#             （先绕基座 X、再绕基座 Y、最后绕基座 Z，即 R = Rz·Ry·Rx）
+#   0 = ACS  joint angles (deg), count = manifest config.dof
+#   1 = MCS  x,y,z (mm) + rx,ry,rz (deg), base frame, Euler order XYZ
+#             (first about base X, then base Y, finally base Z, i.e. R = Rz·Ry·Rx)
 #
-# position 是**变长**的，长度决定含义：
-#   ACS  正好 dof 个（config.dof）—— 关节角没有「只给一半」这回事
-#   MCS  3 个 = 只给 x,y,z，姿态的 rx,ry,rz **按 0 补齐**
-#        6 个 = 平移 + 姿态全给
-#   其余长度一律拒绝（transport_error=7，一帧不发）。
+# position is **variable-length**; the length determines the meaning:
+#   ACS  exactly dof values (config.dof) — there is no such thing as "giving only half" joint angles
+#   MCS  3 values = only x,y,z; orientation rx,ry,rz are **zero-padded**
+#        6 values = translation + orientation all given
+#   All other lengths are rejected (transport_error=7, no frame sent).
 #
-# 注意 3 个 MCS 分量的姿态补 0，不是「沿用当前姿态」：后者要多读一帧
-# READ_POS 才能拿到实测姿态，而现场更常见的诉求是「明确送到这个位姿」。
-# 需要保持当前姿态时，请先 get_state 再原样回填后三位。
+# Note that zero-padding the orientation for 3 MCS components is not "keep the current
+# orientation": the latter requires reading one more READ_POS frame to get the measured
+# orientation, while the more common on-site request is "explicitly go to this pose".
+# To keep the current orientation, call get_state first and copy the last three values back unchanged.
 #
-# 线上载荷恒为 6 维（PLC 固件按 6 个 int32 解析，ACS 与 MCS 都一样）：
-# ACS 的 dof 个关节、MCS 的 3 个平移都在发帧前补 0 到 6。
+# The on-wire payload is always 6-dimensional (the PLC firmware parses 6 int32 values,
+# both for ACS and MCS): the dof joints of ACS and the 3 translations of MCS are
+# zero-padded to 6 before sending.
 #
-# 单位与坐标约定是硬约定，语义层**不做任何换算**：正解、逆解都在 PLC 里，
-# 填错单位不会报错，只会走错地方。
+# Unit and coordinate conventions are hard conventions; the semantic layer **performs no
+# conversion**: forward and inverse kinematics both live in the PLC, and filling in the
+# wrong unit will not raise an error, it will just go to the wrong place.
 #
-# 四个明确的缺口：
-#   1. 没有 STOP —— 下发后软件侧无法中止；
-#   2. 没有速度参数 —— 新命令集取消了 SET_PARAM，速度由 PLC 侧常量决定；
-#   3. 关节行程不在这里判 —— 越界由 PLC 回 plc_status=2。
-#   4. 不做上电检查 —— 未使能时照发，PLC 回 plc_status=4，原样透出。
+# Four explicit gaps:
+#   1. No STOP — cannot be aborted from software after dispatch;
+#   2. No speed parameter — the new command set removed SET_PARAM; speed is determined by PLC-side constants;
+#   3. Joint travel is not checked here — out-of-range is returned by the PLC as plc_status=2.
+#   4. No power-on check — commands are still sent when not enabled; the PLC returns plc_status=4, passed through as-is.
 #
-# 笛卡尔工作空间框（workcell.yaml 的 workspace 小节）**只判 MCS 目标**：
-# 越界时不发帧、回 transport_error=12，并把越限的轴写进 limit_detail。
-# ACS 目标原样下发——本层不做运动学换算，关节限位由 PLC 判。
+# The Cartesian workspace box (the workspace section of workcell.yaml) **checks only
+# MCS targets**: out-of-bounds sends no frame, returns transport_error=12, and writes
+# the violating axes into limit_detail.
+# ACS targets are passed through as-is — this layer does no kinematics; joint limits are
+# judged by the PLC.
 string target_host
 int32 target_port
 int32 coord_system
-# ACS 时 dof 个；MCS 时 3 或 6 个，含义见上。MCS 给 3 个时只判这 3 个轴的限位。
+# dof values for ACS; 3 or 6 for MCS, meaning as above. When MCS gives 3, only these 3 axes are checked against limits.
 float64[] position
 ---
 bool transport_ok
 int32 transport_error
 int32 plc_status
 int32 plc_err
-# 从进入 handler 到拿到 ACK 的墙钟时间：含参数校验、排队、建连与运动本身
+# Wall-clock time from entering the handler to receiving ACK: includes parameter validation, queueing, connection setup, and motion itself
 float64 elapsed_s
-# 仅在 transport_error=12（限位）时非空：哪根轴、目标多少、允许区间多少。
-# 形如 "z=-260.000 不在 [-200.000, 1270.000]"，多轴越界用「；」连接。
-# 其余情况为空串。
+# Non-empty only when transport_error=12 (limit): which axis, target value, allowed interval.
+# Format "z=-260.000 not in [-200.000, 1270.000]"; multiple violating axes are joined with "; ".
+# Empty string otherwise.
 string limit_detail

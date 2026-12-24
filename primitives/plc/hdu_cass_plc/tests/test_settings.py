@@ -1,17 +1,19 @@
-"""工位配置（workcell.yaml）的解析：格式、类型、fail-closed。
+"""Parsing the workcell config (workcell.yaml): format, types, fail-closed.
 
-为什么单独一个文件
-------------------
-这份文件里装着两件「错了很贵」的东西：PLC 的地址、谁可以驱动它，以及运动
-边界。它们的错法不同，但都必须是**启动就炸**而不是运行期才发现：
+Why a separate file
+-------------------
+This file holds two things where "getting it wrong is expensive": the PLC's
+address, who may drive it, and the motion boundaries. They fail differently,
+but all must **blow up at startup** rather than be discovered at runtime:
 
-- 地址读错 → 打到另一台机器上（网段里另一台认 AA55 的设备会被驱动）；
-- 白名单读错 → 要么谁都驱动不了，要么谁都能驱动；
-- 工作空间读错 → 越界目标被放行，或者合法动作被误杀；
-- 键名拼错被静默忽略 → 「我以为配上了」。
+- wrong address -> hits another machine (another AA55-capable device on the subnet gets driven);
+- wrong whitelist -> either nobody can drive it, or anybody can;
+- wrong workspace -> out-of-bounds targets are allowed, or legitimate moves are wrongly rejected;
+- misspelled key silently ignored -> "I thought it was configured".
 
-所以这里逐条钉住：小节、缩进、键名、类型、必填项、重复定义，以及交付的
-模板本身能不能被自己解析。判据（框内/框外）在 `tests/test_limits.py`。
+So this pins down each one: sections, indentation, key names, types, required
+items, duplicates, and whether the shipped template itself can be parsed by
+this parser. The criteria (inside/outside the box) are in `tests/test_limits.py`.
 """
 
 from __future__ import annotations
@@ -27,7 +29,7 @@ from hdu_cass_plc import conventions as conv  # noqa: E402
 from hdu_cass_plc import safety, settings  # noqa: E402
 
 GOOD = """\
-# 注释
+# comment
 tcp:
   host: 192.168.0.104
   port: 2000
@@ -62,7 +64,7 @@ class TestShape(unittest.TestCase):
         self.assertIsNone(got["workspace"]["rx"])
 
     def test_bom_tolerated(self):
-        # Windows 记事本会写 BOM，不能让第一行变成「不认识的小节」。
+        # Windows Notepad writes a BOM; the first line must not become an "unknown section".
         got = settings.parse(
             "﻿tcp:\n  host: 1.2.3.4\n  port: 2000\n  allowed_hosts: [1.2.3.4]\n"
         )
@@ -70,8 +72,8 @@ class TestShape(unittest.TestCase):
 
     def test_inline_comment_stripped(self):
         got = settings.parse(
-            "tcp:\n  host: 10.0.0.1  # 真机\n  port: 2000 # PLC\n"
-            "  allowed_hosts: [10.0.0.1]  # 只放这一台\n"
+            "tcp:\n  host: 10.0.0.1  # real machine\n  port: 2000 # PLC\n"
+            "  allowed_hosts: [10.0.0.1]  # only this one\n"
         )
         self.assertEqual(
             got["tcp"],
@@ -97,7 +99,7 @@ class TestShape(unittest.TestCase):
 
 
 class TestRejections(unittest.TestCase):
-    """所有错误都要带行号 —— 现场是照着报错改文件，不是看源码。"""
+    """All errors must carry a line number -- the field edits the file from the error, not the source."""
 
     def assert_bad(self, text: str, needle: str = "") -> str:
         with self.assertRaises(settings.SettingsError) as ctx:
@@ -108,53 +110,53 @@ class TestRejections(unittest.TestCase):
         return msg
 
     def test_unknown_section(self):
-        self.assert_bad("tcpp:\n  host: 1.2.3.4\n", "不认识的小节")
+        self.assert_bad("tcpp:\n  host: 1.2.3.4\n", "unknown section")
 
     def test_flat_key_hints_its_section(self):
-        # 旧版限位文件就是这个形状（键顶格）。报错要直接说「缩进到 workspace 下面」，
-        # 而不是只说「不认识的小节 x」。
+        # The old limits file had this shape (key at top level). The error should directly say "indent under workspace",
+        # not just "unknown section x".
         msg = self.assert_bad("x: [-1270, 1270]\n")
         self.assertIn("workspace", msg)
-        self.assertIn("第 1 行", msg)
+        self.assertIn("line 1", msg)
 
     def test_section_with_inline_value(self):
-        self.assert_bad("tcp: 192.168.0.104\n", "不能直接跟值")
+        self.assert_bad("tcp: 192.168.0.104\n", "cannot have a value directly")
 
     def test_top_level_without_colon(self):
         self.assert_bad("tcp\n  host: 1.2.3.4\n")
 
     def test_indented_before_any_section(self):
-        self.assert_bad("  host: 1.2.3.4\n", "缩进")
+        self.assert_bad("  host: 1.2.3.4\n", "indent")
 
     def test_unknown_key(self):
-        # prot 拼错成 port 的情况：静默忽略等于「端口悄悄回到默认」。
-        self.assert_bad("tcp:\n  host: 1.2.3.4\n  prot: 2000\n", "不认识的键")
+        # Case where prot is misspelled as port: silently ignoring means "the port quietly falls back to default".
+        self.assert_bad("tcp:\n  host: 1.2.3.4\n  prot: 2000\n", "unknown key")
 
     def test_duplicate_key(self):
-        self.assert_bad("tcp:\n  host: 1.2.3.4\n  host: 5.6.7.8\n  port: 2000\n", "重复")
+        self.assert_bad("tcp:\n  host: 1.2.3.4\n  host: 5.6.7.8\n  port: 2000\n", "duplicate")
 
     def test_duplicate_section(self):
-        self.assert_bad("tcp:\n  host: a\n  port: 1\ntcp:\n  host: b\n  port: 2\n", "重复")
+        self.assert_bad("tcp:\n  host: a\n  port: 1\ntcp:\n  host: b\n  port: 2\n", "duplicate")
 
     def test_line_without_colon(self):
         self.assert_bad("tcp:\n  host 1.2.3.4\n")
 
     def test_missing_value(self):
-        self.assert_bad("tcp:\n  host:\n  port: 2000\n", "缺值")
+        self.assert_bad("tcp:\n  host:\n  port: 2000\n", "missing value")
 
     def test_missing_required_port(self):
         self.assert_bad(
-            "tcp:\n  host: 1.2.3.4\n  allowed_hosts: [1.2.3.4]\n", "缺 port")
+            "tcp:\n  host: 1.2.3.4\n  allowed_hosts: [1.2.3.4]\n", "missing port")
 
     def test_missing_required_host(self):
-        self.assert_bad("tcp:\n  port: 2000\n  allowed_hosts: []\n", "缺 host")
+        self.assert_bad("tcp:\n  port: 2000\n  allowed_hosts: []\n", "missing host")
 
     def test_missing_required_whitelist(self):
-        # 不写白名单 ≠ 不限制：必须由人显式写出来（[] 或 null）。
-        self.assert_bad("tcp:\n  host: 1.2.3.4\n  port: 2000\n", "缺 allowed_hosts")
+        # Not writing the whitelist != unrestricted: it must be written explicitly by a human ([] or null).
+        self.assert_bad("tcp:\n  host: 1.2.3.4\n  port: 2000\n", "missing allowed_hosts")
 
     def test_missing_tcp_section(self):
-        # 只有限位、没有地址：这不是「用默认地址」，是配置没写完。
+        # Limits only, no address: this is not "use the default address", it's an incomplete config.
         with self.assertRaises(settings.SettingsError) as ctx:
             settings.tcp_target(settings.parse("workspace:\n  z: [-200, 900]\n"))
         self.assertIn("tcp", str(ctx.exception))
@@ -168,9 +170,9 @@ class TestRejections(unittest.TestCase):
             settings.section(settings.parse(GOOD), "nope")
 
     def test_kinematics_section_no_longer_recognized(self):
-        # 机型参数已移出本包：正解/逆解都交给 PLC，本层不再有运动学配置。
+        # Model parameters moved out of this package: forward/inverse kinematics are both handed to the PLC; this layer no longer has kinematics config.
         self.assert_bad(
-            "kinematics:\n  dh_a: [1,2,3,4,5,6]\n", "不认识的小节")
+            "kinematics:\n  dh_a: [1,2,3,4,5,6]\n", "unknown section")
 
 
 class TestRemovedHomeConfig(unittest.TestCase):
@@ -202,7 +204,7 @@ class TestHostValue(unittest.TestCase):
             self.parse_host('""')
 
     def test_inner_space_rejected(self):
-        # 带空格几乎一定是引号没配对（或者把两个地址写在一行）。
+        # Spaces almost certainly mean unmatched quotes (or two addresses on one line).
         with self.assertRaises(settings.SettingsError):
             self.parse_host('"192.168.0.104 192.168.0.105"')
 
@@ -232,7 +234,7 @@ class TestPortValue(unittest.TestCase):
 
 
 class TestAllowedHosts(unittest.TestCase):
-    """白名单：精确匹配的地址列表，没有网段、没有通配。"""
+    """Whitelist: an exact-match address list, no CIDR, no wildcards."""
 
     def parse_hosts(self, raw: str):
         return settings.parse(
@@ -268,14 +270,14 @@ class TestAllowedHosts(unittest.TestCase):
             self.assertEqual(self.parse_hosts(raw), (), raw)
 
     def test_cidr_rejected(self):
-        # 网段看起来「更省事」，但这个实现是精确匹配：写进来必须当场炸，
-        # 而不是运行期变成「整段都连不上」。
+        # CIDR looks "easier", but this implementation is exact match: writing it must blow up immediately,
+        # not turn into "nothing can connect" at runtime.
         with self.assertRaises(settings.SettingsError) as ctx:
             self.parse_hosts("[192.168.0.0/24]")
-        self.assertIn("网段", str(ctx.exception))
+        self.assertIn("CIDR", str(ctx.exception))
 
     def test_space_separated_rejected(self):
-        # 空格分隔会被误读成一个带空格的地址；要求逗号。
+        # Space separation would be misread as one address containing spaces; commas are required.
         with self.assertRaises(settings.SettingsError):
             self.parse_hosts("[10.0.0.2 10.0.0.3]")
 
@@ -314,7 +316,7 @@ class TestLimitsValues(unittest.TestCase):
     def test_reversed_rejected(self):
         with self.assertRaises(settings.SettingsError) as ctx:
             self.parse_axis("[700, -700]")
-        self.assertIn("大于", str(ctx.exception))
+        self.assertIn("greater than", str(ctx.exception))
 
     def test_non_numeric_rejected(self):
         with self.assertRaises(settings.SettingsError):
@@ -334,10 +336,11 @@ class TestLimitsValues(unittest.TestCase):
 
 
 class TestTransportConfig(unittest.TestCase):
-    """配置文件里的目标与白名单怎么并进 SDK 参数。
+    """How the target and whitelist from the config file are merged into SDK parameters.
 
-    白名单**只有一个来源**（配置文件）。清单里那份（如果还留着）会被覆盖，
-    INIT 时打一条 warning —— 这条测试钉住「覆盖」这件事，别哪天又变回合并。
+    There is **only one source** for the whitelist (the config file). The one in the
+    manifest (if still present) is overridden, with a warning logged at INIT -- this
+    test pins "override", so don't switch back to merging someday.
     """
 
     TCP = settings.TcpTarget("192.168.0.104", 2000, ("192.168.0.104",))
@@ -351,19 +354,19 @@ class TestTransportConfig(unittest.TestCase):
         self.assertEqual(out["allowed_hosts"], ["192.168.0.104"])
 
     def test_default_target_auto_added(self):
-        # 不填 target_host 是最常用的路径；它必须过得了自己的白名单。
+        # Not setting target_host is the most common path; it must pass its own whitelist.
         tcp = settings.TcpTarget("10.0.0.2", 2000, ("127.0.0.1",))
         out = settings.transport_config({}, tcp)
         self.assertEqual(out["allowed_hosts"], ["127.0.0.1", "10.0.0.2"])
 
     def test_manifest_value_overridden(self):
-        # 老部署件里还留着 allowed_hosts：以配置文件为准，不能两边谁大听谁的。
+        # Old deployment artifacts still have allowed_hosts: the config file wins; don't let whichever side is bigger win.
         out = settings.transport_config(
             {"allowed_hosts": ["127.0.0.1"]}, self.TCP)
         self.assertEqual(out["allowed_hosts"], ["192.168.0.104"])
 
     def test_explicit_unrestricted_stays_empty(self):
-        # 空 = 显式不限制。往里塞默认目标会把它悄悄改成「只允许它」。
+        # Empty = explicitly unrestricted. Stuffing the default target in would secretly turn it into "only this one allowed".
         tcp = settings.TcpTarget("10.0.0.2", 2000, ())
         out = settings.transport_config({}, tcp)
         self.assertEqual(out["allowed_hosts"], [])
@@ -375,21 +378,22 @@ class TestTransportConfig(unittest.TestCase):
 
 
 class TestConfigCandidates(unittest.TestCase):
-    """workcell_file 的解析顺序：部署仓库根优先于包根。
+    """Resolution order for workcell_file: deployment repo root takes priority over package root.
 
-    部署根不是从 ``RBNX_INVOCATION_CWD`` 读的（实测 rbnx 给的是包目录），
-    而是从包根向上找 ``robonix_manifest*.yaml``。见 test_find_deploy_root_*。
+    The deployment root is not read from ``RBNX_INVOCATION_CWD`` (in practice rbnx
+    gives the package directory), but found by walking upward from the package root
+    for ``robonix_manifest*.yaml``. See test_find_deploy_root_*.
     """
 
     def setUp(self):
-        # 包根用临时目录，避免在真实仓库里向上找到部署根、让断言随 cwd 漂移。
+        # Use a temp dir as package root, to avoid finding a real deployment root upward in the real repo and making assertions drift with cwd.
         self.tmp = tempfile.TemporaryDirectory()
         self.pkg = os.path.join(self.tmp.name, "packages", "primitives", "prim")
         os.makedirs(self.pkg)
         self._old_cwd = os.environ.pop("RBNX_INVOCATION_CWD", None)
 
     def tearDown(self):
-        # 测试里可能设过它（test_invocation_cwd_is_a_fallback），先清干净再还原。
+        # Tests may set it (test_invocation_cwd_is_a_fallback); clear it first, then restore.
         os.environ.pop("RBNX_INVOCATION_CWD", None)
         if self._old_cwd is not None:
             os.environ["RBNX_INVOCATION_CWD"] = self._old_cwd
@@ -401,7 +405,7 @@ class TestConfigCandidates(unittest.TestCase):
         )
 
     def test_deploy_root_first(self):
-        # packages/primitives/prim → 部署根在 tmp 顶层（放一个清单当标志）。
+        # packages/primitives/prim -> deployment root is the tmp top level (place a manifest as marker).
         with open(os.path.join(self.tmp.name, "robonix_manifest.yaml"), "w") as fh:
             fh.write("manifestVersion: 1\n")
         cands = settings.config_candidates("config/workcell.yaml", self.pkg)
@@ -411,10 +415,10 @@ class TestConfigCandidates(unittest.TestCase):
         )
 
     def test_layout_no_longer_matters(self):
-        """现场这次故障的回归：RBNX_INVOCATION_CWD 是包目录，cwd 也是包目录。
+        """Regression for this field failure: RBNX_INVOCATION_CWD is the package directory, cwd is the package directory too.
 
-        旧实现会得出「只剩 <包>/config/workcell.yaml」这一个候选，然后 INIT
-        失败。现在部署根能被找到，路径与 cwd / 该变量都无关。
+        The old implementation would arrive at a single candidate "<pkg>/config/workcell.yaml", and then INIT
+        failed. Now the deployment root is found, independent of cwd / that variable.
         """
         with open(os.path.join(self.tmp.name, "robonix_manifest.yaml"), "w") as fh:
             fh.write("manifestVersion: 1\n")
@@ -431,10 +435,10 @@ class TestConfigCandidates(unittest.TestCase):
         )
 
     def test_invocation_cwd_is_a_fallback(self):
-        """旧版 rbnx 把 RBNX_INVOCATION_CWD 设成部署根时，那条候选仍然有效。
+        """When the old rbnx set RBNX_INVOCATION_CWD to the deployment root, that candidate is still valid.
 
-        当前版本给的是包目录（所以只是重复包根候选），但这里不假设——
-        两种都给一次，排在向上找到的部署根之后。
+        The current version gives the package directory (so it's just a duplicate of the package root candidate), but don't assume here --
+        give both once, ordered after the upward-found deployment root.
         """
         os.environ["RBNX_INVOCATION_CWD"] = "/deploy"
         cands = settings.config_candidates("config/workcell.yaml", self.pkg)
@@ -442,11 +446,11 @@ class TestConfigCandidates(unittest.TestCase):
 
     def test_package_root_is_last_resort(self):
         cands = settings.config_candidates("config/workcell.yaml", self.pkg)
-        self.assertEqual(cands[-1], os.path.join(self.pkg, "config/workcell.yaml"))
+        self.assertEqual(cands[-1], os.path.join(self.pkg, "config", "workcell.yaml"))
 
 
 class TestFindDeployRoot(unittest.TestCase):
-    """部署根靠清单文件识别，不靠固定层级 —— url: 包会被克隆到 cache/ 下。"""
+    """Deployment root is identified by manifest file, not fixed depth -- url: packages get cloned under cache/."""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -463,13 +467,13 @@ class TestFindDeployRoot(unittest.TestCase):
         self.assertEqual(settings.find_deploy_root(pkg), os.path.abspath(self.root))
 
     def test_found_from_boot_cache_layout(self):
-        # url: 型包在 rbnx-boot/cache/<sha>/<name> 下，层数不同但标志相同。
+        # url: packages live under rbnx-boot/cache/<sha>/<name>; nesting differs but marker is the same.
         pkg = os.path.join(self.root, "rbnx-boot", "cache", "abc123", "prim")
         os.makedirs(pkg)
         self.assertEqual(settings.find_deploy_root(pkg), os.path.abspath(self.root))
 
     def test_none_without_marker(self):
-        # 单独一棵树（上面那棵自己就带清单，会正确地被找到）。
+        # A standalone tree (the one above has its own manifest and would correctly be found).
         with tempfile.TemporaryDirectory() as bare:
             lonely = os.path.join(bare, "no-manifest-here")
             os.makedirs(lonely)
@@ -484,7 +488,7 @@ class TestFindDeployRoot(unittest.TestCase):
         self.assertEqual(settings.find_deploy_root(pkg), os.path.abspath(self.root))
 
     def test_any_manifest_glob_counts(self):
-        # 文档写的是 robonix_manifest*.yaml，不只是两个固定文件名。
+        # Docs say robonix_manifest*.yaml, not just two fixed filenames.
         os.remove(os.path.join(self.root, "robonix_manifest.yaml"))
         with open(os.path.join(self.root, "robonix_manifest.dev.yaml"), "w") as fh:
             fh.write("manifestVersion: 1\n")
@@ -494,7 +498,7 @@ class TestFindDeployRoot(unittest.TestCase):
 
 
 class TestShippedTemplate(unittest.TestCase):
-    """包内模板必须能被自己解析 —— 否则现场复制过去就 INIT 失败。"""
+    """The in-package template must be parsable by this parser -- otherwise copying it in the field fails INIT."""
 
     def setUp(self):
         here = os.path.dirname(os.path.abspath(__file__))
@@ -509,23 +513,23 @@ class TestShippedTemplate(unittest.TestCase):
         self.assertEqual(tcp.endpoint, "%s:%d" % (tcp.host, tcp.port))
 
     def test_whitelist_covers_default_target(self):
-        # 模板里白名单不能是空的（那等于谁都能驱动），而且必须包含默认目标，
-        # 否则「不填 target_host」这条路径自己就被拒了。
+        # The template whitelist cannot be empty (that means anybody can drive), and must include the default target,
+        # otherwise the "don't set target_host" path rejects itself.
         tcp = settings.tcp_target(self.data, source=self.PATH)
-        self.assertTrue(tcp.allowed_hosts, "模板的白名单不能为空")
+        self.assertTrue(tcp.allowed_hosts, "template whitelist cannot be empty")
         self.assertIn(tcp.host, tcp.allowed_hosts)
 
     def test_all_axes_present(self):
         block = self.data["workspace"]
         for name in settings.AXES:
-            self.assertIn(name, block, "模板里缺 %s 这一行" % name)
+            self.assertIn(name, block, "template is missing the %s line" % name)
 
     def test_limits_box_is_usable(self):
         box = safety.McsLimits.from_section(
             self.data["workspace"], source="<ship>"
         )
         self.assertTrue(box.active)
-        # 一个典型的 MCS 位姿在框内（框只判 MCS，见 safety.py）。
+        # A typical MCS pose is inside the box (the box only checks MCS, see safety.py).
         box.check(conv.MCS, (90.0, 75.0, -46.0, 0.0, 0.0, 0.0))
 
 

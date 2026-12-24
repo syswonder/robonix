@@ -1,12 +1,13 @@
-"""工作空间判据：框内/框外、闭区间、部分分量、ACS 不参与判定。
+"""Workspace criteria: inside/outside the box, closed interval, partial components, ACS not judged.
 
-文件格式（小节、缩进、类型、必填项）在 `tests/test_settings.py`；这里只测
-「给定一个框，某个目标该不该放行」。两半分开的理由：格式错了要改文件，
-判据错了要改代码，混在一起时现场分不清是哪种。
+File format (section, indentation, types, required fields) is in `tests/test_settings.py`;
+here we only test "given a box, should a target pass". The two halves are separate because:
+a format error means fix the file, a criteria error means fix the code; when mixed
+together the field cannot tell which it is.
 
-判据的错法有两种，方向相反，都要钉住：
-- 该拦的没拦（越界目标发下去了）；
-- 合法的动不了（比如姿态限位把「只改平移」的请求卡死）。
+Criteria can be wrong in two opposite ways, both locked down:
+- failing to block what should be blocked (out-of-bounds target gets sent);
+- legal motion blocked (e.g. orientation limits blocking a "translation-only" request).
 """
 
 from __future__ import annotations
@@ -40,7 +41,7 @@ class TestBox(unittest.TestCase):
         self.assertIn("-260.000", ctx.exception.detail())
 
     def test_closed_interval_boundary_passes(self):
-        # 闭区间：写 -200 就是「-200 也允许」。要余量请写 -190。
+        # Closed interval: writing -200 means "-200 is allowed too". For margin, write -190.
         _box(z=(-200.0, 1150.0)).check(conv.MCS, (0.0, 635.0, -200.0, 180.0, 0.0, 90.0))
 
     def test_just_below_boundary_rejected(self):
@@ -68,7 +69,7 @@ class TestBox(unittest.TestCase):
         box.check(conv.MCS, (0.0, 0.0, -9999.0, 0.0, 0.0, 0.0))
 
     def test_all_null_is_not_active(self):
-        # 全是 null 的框等于没框。
+        # An all-null box is no box.
         self.assertFalse(_box().active)
 
     def test_missing_axis_means_unbounded(self):
@@ -79,23 +80,23 @@ class TestBox(unittest.TestCase):
             _box(x=(-1.0, 1.0)).check(2, HOME_MCS)
 
     def test_nan_target_rejected(self):
-        # NaN 参与比较恒为 False，会**绕过**限位，必须单独拦。
+        # NaN comparisons are always False, which **bypasses** limits; must block separately.
         with self.assertRaises(ValueError):
             _box(x=(-700.0, 700.0)).check(
                 conv.MCS, (float("nan"), 0.0, 300.0, 180.0, 0.0, 90.0)
             )
 
     def test_violation_is_value_error(self):
-        # 语义层靠这个继承关系把它和参数错误分开处理（te=12 / te=7）。
+        # The semantic layer relies on this inheritance to handle it separately from parameter errors (te=12 / te=7).
         self.assertTrue(issubclass(safety.LimitViolation, ValueError))
 
 
 class TestCommandDims(unittest.TestCase):
-    """只判调用方真正指定的分量：3 维 MCS 目标不该被当前姿态卡住。"""
+    """Judges only the components the caller actually specified: a 3D MCS target must not be blocked by the current orientation."""
 
     def test_mcs_partial_judges_translation_only(self):
         box = _box(x=(-700.0, 700.0), ry=(-10.0, 10.0))
-        # 姿态 ry=90 越界，但这 3 个分量是「未给、按 0 补齐」，不该参与判定。
+        # Orientation ry=90 is out of bounds, but these 3 components are "not given, zero-padded with 0" and should not be judged.
         target = (0.0, 635.0, 409.0, 180.0, 90.0, 90.0)
         dims = safety.McsLimits.command_dims(conv.MCS, 3)
         box.check(conv.MCS, target, dims)
@@ -108,24 +109,25 @@ class TestCommandDims(unittest.TestCase):
             box.check(conv.MCS, target, dims)
 
     def test_acs_not_judged(self):
-        # ACS 不由本层判定：关节限位在 PLC 里。
+        # ACS is not judged by this layer: joint limits are in the PLC.
         self.assertIsNone(safety.McsLimits.command_dims(conv.ACS, 6))
 
 
 class TestAcsPath(unittest.TestCase):
-    """ACS 目标不参与笛卡尔限位：本层没有本地正解，不做运动学换算。
+    """ACS targets do not participate in Cartesian limits: no local forward kinematics here, no kinematic conversion.
 
-    这不是「漏了」，是画在地图上的边界：要让关节角受笛卡尔框约束，就必须
-    在本层复刻机型参数，参数一错框就整体偏移。关节限位由 PLC 判。
+    This is not "missing" — it is a boundary drawn on the map: to constrain joint angles
+    by the Cartesian box, the machine parameters would have to be replicated here; if a
+    parameter is wrong, the box shifts as a whole. Joint limits are judged by the PLC.
     """
 
     def test_acs_is_not_judged(self):
-        # 这条姿态在 MCS 里会低于 z 下限，但作为 ACS 目标必须原样放行。
+        # This pose would fall below the z lower bound in MCS, but as an ACS target it must pass as-is.
         acs = (90.0, -30.0, 0.0, 0.0, 90.0, 0.0)
         _box(z=(-200.0, 1150.0)).check(conv.ACS, acs)
 
     def test_acs_target_length_not_checked_here(self):
-        # 长度校验在 conventions.position 里做；这里只保证不会因短数组炸。
+        # Length validation is in conventions.position; here we only ensure a short array does not blow up.
         _box(z=(-200.0, 1150.0)).check(conv.ACS, (0.0, 0.0))
 
 
@@ -133,11 +135,11 @@ class TestDescribe(unittest.TestCase):
     def test_enabled(self):
         text = _box(x=(-700.0, 700.0), z=(-200.0, 1150.0)).describe()
         self.assertIn("x[-700.0,700.0]", text)
-        self.assertNotIn("rx", text)          # null 的轴不出现
+        self.assertNotIn("rx", text)          # null axes do not appear
 
     def test_disabled(self):
         box = safety.McsLimits.from_section({"enabled": False}, source="<test>")
-        self.assertIn("未启用", box.describe())
+        self.assertIn("disabled", box.describe())
 
 
 if __name__ == "__main__":

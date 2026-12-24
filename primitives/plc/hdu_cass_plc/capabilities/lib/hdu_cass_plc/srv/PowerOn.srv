@@ -1,7 +1,9 @@
-# 上电并使能轴组。
+# Power on and enable the axis group.
 #
-# ⚠ 使能瞬间抱闸松开。垂直轴会靠电机力矩顶住；若目标位置与当前位置差得
-#   多，可能出现「咚」的一下。首次调用前把轴组置于安全位、清空工作空间。
+# ⚠ The brake releases at the moment of enable. Vertical axes are held by motor
+#   torque; if the target position differs greatly from the current position, there
+#   may be a "thump". Before the first call, place the axis group in a safe position
+#   and clear the workspace.
 string target_host
 int32 target_port
 ---

@@ -1,4 +1,4 @@
-"""处理函数状态跟踪回归测试：只用 mock，不连 PLC。"""
+"""Handler state-tracking regression tests: mocks only, no PLC connection."""
 import ast
 import sys
 import unittest

@@ -1,15 +1,17 @@
-"""plc_sdk 
+"""plc_sdk
 
-对应 PLC 侧 POU：``POUS/TcpServer.XML``。纯标准库（socket / struct / math），
-Python ≥ 3.10。
+Corresponds to the PLC-side POU: ``POUS/TcpServer.XML``. Standard library only
+(socket / struct / math), Python >= 3.10.
 
-分两层：
+Two layers:
 
-- ``protocol``：字节布局、CRC16-Modbus、载荷打包、增量切帧。唯一权威定义。
-- ``client``  ：``RobonixClient``，一条 TCP 连接的同步逐帧握手，返回 ``Result``。
+- ``protocol``: byte layout, CRC16-Modbus, payload packing, incremental frame
+  splitting. The single authoritative definition.
+- ``client``  : ``RobonixClient``, a synchronous frame-by-frame handshake over
+  one TCP connection, returning ``Result``.
 
 
-用法::
+Usage::
 
     from plc_sdk import RobonixClient, MCS, ACS
 
@@ -26,7 +28,7 @@ Python ≥ 3.10。
         r = plc.move((650.0, 336.0, -61.0, 53.0, 66.0, -74.0), MCS,
                      timeout=plc.estimate_move_timeout(cur.values, (650, 336, -61, 53, 66, -74)))
         print(r.line())
-    # 退出 with 时自动发 0x0A 关闭会话
+    # Exiting the with-block automatically sends 0x0A to close the session
 """
 
 from .client import (
@@ -95,7 +97,7 @@ from .protocol import (
     validate_coord,
 )
 
-# 简写：坐标系（0=ACS, 1=MCS）与坐标维度（0=3 维, 1=6 维）
+# Shorthands: coordinate system (0=ACS, 1=MCS) and coordinate dimension (0=3D, 1=6D)
 ACS = COORD_SYSTEM_ACS
 MCS = COORD_SYSTEM_MCS
 XYZ = COORD_TYPE_XYZ
@@ -104,7 +106,7 @@ XYZ_RX_RY_RZ = COORD_TYPE_XYZ_RX_RY_RZ
 __version__ = "0.3.0"
 
 __all__ = [
-    # 客户端
+    # Client
     "RobonixClient",
     "Result",
     "PlcError",
@@ -113,7 +115,7 @@ __all__ = [
     "DEFAULT_PORT",
     "format_position",
     "parse_position",
-    # 传输层错误码
+    # Transport error codes
     "TE_OK",
     "TE_LINK",
     "TE_SEND",
@@ -123,7 +125,7 @@ __all__ = [
     "TE_FORBIDDEN",
     "TE_BAD_ARG",
     "TE_TEXT",
-    # 协议
+    # Protocol
     "SOF",
     "MAX_PAYLOAD",
     "POS_SCALE",
@@ -147,7 +149,7 @@ __all__ = [
     "pack_home",
     "unpack_ack",
     "unpack_ack_pos",
-    # 命令码
+    # Command codes
     "CMD_PING",
     "CMD_POWER_ON",
     "CMD_POWER_OFF",
@@ -156,7 +158,7 @@ __all__ = [
     "CMD_READ_POS",
     "CMD_CLOSE",
     "CMD_ACK",
-    # 坐标
+    # Coordinates
     "COORD_TYPE_XYZ",
     "COORD_TYPE_XYZ_RX_RY_RZ",
     "COORD_TYPE_DIM",
@@ -167,7 +169,7 @@ __all__ = [
     "MCS",
     "XYZ",
     "XYZ_RX_RY_RZ",
-    # 状态
+    # Status
     "STATUS_OK",
     "STATUS_BAD_ARG",
     "STATUS_MOTION_ERROR",

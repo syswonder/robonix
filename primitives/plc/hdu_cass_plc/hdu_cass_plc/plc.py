@@ -1,25 +1,25 @@
-"""语义层到 ``plc_sdk`` 的进程内桥接。
+"""In-process bridge from the semantic layer to ``plc_sdk``.
 
-调用链：
+Call chain:
 
     handler -> PlcBridge -> link.CassPlc -> link.TargetPool -> plc_sdk.RobonixClient -> socket
 
-三层各管一件事，不重叠：
+Each of the three layers handles one thing, with no overlap:
 
-| 层 | 管什么 | 不知道什么 |
+| Layer | Handles | Does not know |
 |---|---|---|
-| ``plc_sdk`` | 字节布局、CRC、SEQ、载荷编解码 | 连接管理、业务配置 |
-| ``link`` | 串行、白名单、冷却、失效后不重连、超时估算 | 坐标语义 |
-| 本模块 | 把 ``plc_sdk.Result`` 改成契约要的形状，收敛错误码 | 协议细节 |
+| ``plc_sdk`` | byte layout, CRC, SEQ, payload encoding/decoding | connection management, business config |
+| ``link`` | serialization, whitelist, cooldown, no reconnect after failure, timeout estimation | coordinate semantics |
+| This module | adapts ``plc_sdk.Result`` to the shape the contract wants, converges error codes | protocol details |
 
-为什么桥接层还要存在（而不是让 main.py 直接调 link）：
-1. **返回类型**：``plc_sdk.Result.values`` 是元组，契约里是 ``float64[] position``。
-   这里原样带出、不截断：按 ACS/MCS 解释维数是语义层的事。
-2. **错误码收敛**：契约对外承诺 0..7 的 ``transport_error``，语义层本地还有
-   ``TE_NOT_READY=11``（服务没起来）与 ``TE_LIMIT=12``（超出工作空间，未发帧）。
-   8/9/10 保留不复用，免得旧日志被误读。
-3. **单实例约束**：PLC 是单会话设计，全进程必须只有一个连接池。
-   桥接对象就是那个唯一持有者，``build()`` 只应被调用一次。
+Why the bridge layer exists (rather than letting main.py call link directly):
+1. **Return type**: ``plc_sdk.Result.values`` is a tuple, while the contract has ``float64[] position``.
+   Passed through as-is, not truncated: interpreting dimensions per ACS/MCS is the semantic layer's job.
+2. **Error code convergence**: the contract promises 0..7 for ``transport_error`` externally, while the semantic layer also has locally
+   ``TE_NOT_READY=11`` (service not up) and ``TE_LIMIT=12`` (outside workspace, no frame sent).
+   8/9/10 are reserved and not reused, so old logs are not misread.
+3. **Single-instance constraint**: the PLC is single-session by design; the whole process must have only one connection pool.
+   The bridge object is that sole owner; ``build()`` should be called only once.
 """
 
 from __future__ import annotations
@@ -42,9 +42,9 @@ from .plc_sdk.client import (
 
 log = logging.getLogger("hdu_cass_plc.plc")
 
-# 与 plc_sdk / 协议同义的传输错误码。语义层原样透出，不做二次编码。
-# 名字保留语义层的叫法（CONNECT / DENIED / BUSY），值直接取自 plc_sdk，
-# 避免两处各写一份数字（那种重复早晚会漂移）。
+# Transport error codes with the same meaning as plc_sdk / protocol. The semantic layer passes them through, no re-encoding.
+# Names keep the semantic layer's naming (CONNECT / DENIED / BUSY); values come directly from plc_sdk,
+# avoiding writing the numbers in two places (that kind of duplication drifts sooner or later).
 TE_NONE = _SDK_TE_OK
 TE_CONNECT = _SDK_TE_LINK
 TE_SEND = _SDK_TE_SEND
@@ -53,44 +53,44 @@ TE_BAD_REPLY = _SDK_TE_BAD_REPLY
 TE_BUSY = _SDK_TE_QUEUE_FULL
 TE_DENIED = _SDK_TE_FORBIDDEN
 TE_BAD_ARG = _SDK_TE_BAD_ARG
-# 8 / 9 / 10 保留未分配，不要复用。
+# 8 / 9 / 10 are reserved and unassigned; do not reuse.
 
-# 目标超出本层的工作空间（`workcell.yaml` 的 workspace 小节）。**未发帧**。
-# 与 TE_BAD_ARG 分开，是因为现场判读完全不同：bad_arg 是「参数形状不对」，
-# limit 是「参数没问题、但那个位置会撞」。混成一个码，日志里就分不清
-# 「是不是我把单位写错了」。
+# Target outside this layer's workspace (the workspace section of `workcell.yaml`). **No frame sent**.
+# Kept separate from TE_BAD_ARG because field interpretation is completely different: bad_arg is "argument shape is wrong",
+# limit is "arguments are fine, but that position would collide". Merging them into one code would make logs unable to tell
+# "did I get the units wrong".
 TE_LIMIT = 12
 
-# 本层自己产生的码：SDK 没初始化好（on_init 失败或已 shutdown）。
-# 与链路无关——上层据此区分「服务没起来」和「PLC 连不上」。
+# Codes produced by this layer itself: SDK not initialized properly (on_init failed or already shut down).
+# Unrelated to the link - upper layers use this to distinguish "service not up" from "PLC unreachable".
 TE_NOT_READY = 11
 
-# 这些码说明「链路本身可疑」，此时 powered/homed 的推断值不再可信。
+# These codes mean "the link itself is suspicious"; the inferred powered/homed values are no longer trusted.
 LINK_LOST_CODES = frozenset(
     {TE_CONNECT, TE_SEND, TE_TIMEOUT, TE_BAD_REPLY, TE_NOT_READY}
 )
 
-# 语义层固定用 6 维（XYZRxRyRz）——这是**协议线宽**，不是本体关节数。
-# 调用方不需要知道「还有 3 维这回事」。
-# 值必须与固件 ARM1_tsCoordType 一致，否则 PLC 回 status=1(BAD_ARG)。
+# The semantic layer is fixed at 6 dimensions (XYZRxRyRz) - this is the **protocol wire width**, not the robot's joint count.
+# Callers do not need to know "there are 3 more dimensions".
+# The value must match firmware ARM1_tsCoordType, otherwise the PLC returns status=1(BAD_ARG).
 CT_XYZ_RX_RY_RZ = int(link.COORD_TYPE)
 
-# PLC 应答 status=0。
+# PLC reply status=0.
 ST_OK = proto.STATUS_OK
 
 
 @dataclass
 class Outcome:
-    """一条命令的结果，字段与契约应答一一对应。"""
+    """Result of one command; fields correspond one-to-one with the contract response."""
 
     transport_ok: bool = False
     transport_error: int = TE_NONE
-    plc_status: int = -1          # transport_ok=False 时置 -1：PLC 根本没说话
+    plc_status: int = -1          # set to -1 when transport_ok=False: the PLC never spoke
     plc_err: int = 0
     plc_busy: int = 0
-    # PLC 原始位置（线上维数，实测 6 个）。截断/解释由语义层按坐标系做：
-    # ACS 取前 config.dof 个，MCS 取 6 个。这里**不做截断**——在传输层把
-    # 多出来的轴静默丢掉，等于替调用方决定「哪个轴不重要」。
+    # Raw PLC position (wire dimension, measured 6). Truncation/interpretation is done by the semantic layer per coordinate system:
+    # ACS takes the first config.dof, MCS takes 6. **No truncation here** - silently dropping
+    # extra axes at the transport layer would decide for the caller "which axis is unimportant".
     position: tuple = ()
 
     @property
@@ -99,7 +99,7 @@ class Outcome:
 
 
 def _outcome(res) -> Outcome:
-    """``link.Reply`` → ``Outcome``。位置原样带出，按坐标系解释留给语义层。"""
+    """``link.Reply`` -> ``Outcome``. Position is passed through as-is; interpretation per coordinate system is left to the semantic layer."""
     return Outcome(
         transport_ok=res.transport_ok,
         transport_error=res.transport_error,
@@ -111,7 +111,7 @@ def _outcome(res) -> Outcome:
 
 
 class PlcBridge:
-    """把契约翻译成 SDK 调用。线程安全性由 link 的连接池负责。"""
+    """Translate contracts into SDK calls. Thread safety is handled by link's connection pool."""
 
     def __init__(self, plc: link.CassPlc):
         self._plc = plc
@@ -135,7 +135,7 @@ class PlcBridge:
         return self._plc.stats()
 
     def targets(self) -> list:
-        """本进程建过链的目标。关栈自动下电要对每个目标各发一帧。"""
+        """Targets this process has connected to. Shutdown auto power-off sends one frame to each target."""
         return self._plc.targets()
 
     def close(self) -> None:
@@ -143,11 +143,11 @@ class PlcBridge:
 
 
 def build(cfg, *, default_port: int, allowed_hosts) -> PlcBridge:
-    """按原语 config 建桥。配置非法时抛 `ValueError`（由 init 转成 Err）。
+    """Build the bridge from the primitive config. Raises `ValueError` on invalid config (converted to Err by init).
 
-    目标地址 / 端口 / 白名单来自 ``workcell.yaml``；``cfg`` 只含传输调参。
-    语义字段（dof / supports_mcs / reject_zero_target）由 main.py 解释，
-    这里显式排除，避免它们被当成未知键报错。
+    Target address / port / whitelist come from ``workcell.yaml``; ``cfg`` contains only transport tuning.
+    Semantic fields (dof / supports_mcs / reject_zero_target) are interpreted by main.py,
+    and are explicitly excluded here so they are not reported as unknown keys.
     """
     transport_keys = {
         k: v for k, v in (cfg or {}).items()

@@ -1,4 +1,4 @@
-# 下电并失能轴组。不是急停。
+# Power off and disable the axis group. Not an emergency stop.
 [contract]
 id      = "robonix/primitive/hdu_cass_plc/power_off"
 version = "1"

@@ -1,7 +1,7 @@
-# 运动到 ACS 或 MCS 下的目标位置。阻塞到轴组到位；无 STOP、无速度参数。
-# 位置参数变长：ACS 正好 config.dof 个，MCS 可以 3 个（姿态按 0 补齐）或 6 个。
-# 关节行程由 PLC 判定；本层另加一个笛卡尔工作空间框（workcell.yaml 的
-# workspace 小节，只判 MCS 目标），越界时在发帧前拒绝并回 transport_error=12。
+# Move to a target position in ACS or MCS. Blocks until the axis group arrives; no STOP, no speed parameter.
+# The position parameter is variable-length: exactly config.dof values for ACS, and 3 (orientation zero-padded) or 6 for MCS.
+# Joint travel is judged by the PLC; this layer adds a Cartesian workspace box (the
+# workspace section of workcell.yaml, checked only for MCS targets) and rejects out-of-bounds targets before any frame is sent with transport_error=12.
 [contract]
 id      = "robonix/primitive/hdu_cass_plc/move"
 version = "1"
