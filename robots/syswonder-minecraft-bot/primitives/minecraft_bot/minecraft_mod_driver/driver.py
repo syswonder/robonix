@@ -3153,7 +3153,7 @@ def initialize_camera(config: dict[str, Any]):
         )
         if lidar_rings:
             lidar_rings_publisher = minecraft_lidar.create_publisher(
-                "robonix/primitive/lidar/lidar_rings",
+                "robonix/primitive/lidar/lidar3d",
                 topic=lidar_rings_topic,
                 msg_type=PointCloud2,
                 qos="best_effort",
@@ -3181,7 +3181,7 @@ def initialize_camera(config: dict[str, Any]):
                 qos="best_effort",
             )
             rtk_status_publisher = minecraft_mod.create_publisher(
-                "robonix/primitive/gnss/rtk_status",
+                "robonix/primitive/minecraft/rtk_status",
                 topic=rtk_status_topic,
                 msg_type=String,
                 qos="reliable",

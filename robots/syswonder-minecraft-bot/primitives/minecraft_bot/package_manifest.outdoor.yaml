@@ -27,9 +27,8 @@ capabilities:
     transport: ros2
   - name: robonix/primitive/lidar/lidar
     transport: ros2
-  - name: robonix/primitive/lidar/lidar_rings
+  - name: robonix/primitive/lidar/lidar3d
     transport: ros2
-    path: capabilities/lidar/lidar_rings.v1.toml
   - name: robonix/primitive/lidar/lidar_low
     transport: ros2
     path: capabilities/lidar/lidar_low.v1.toml
@@ -39,9 +38,9 @@ capabilities:
   - name: robonix/primitive/gnss/rtk_fix
     transport: ros2
     path: capabilities/gnss/rtk_fix.v1.toml
-  - name: robonix/primitive/gnss/rtk_status
+  - name: robonix/primitive/minecraft/rtk_status
     transport: ros2
-    path: capabilities/gnss/rtk_status.v1.toml
+    path: capabilities/minecraft/rtk_status.v1.toml
   - name: robonix/primitive/chassis/move
     transport: [grpc, mcp]
   - name: robonix/primitive/chassis/odom

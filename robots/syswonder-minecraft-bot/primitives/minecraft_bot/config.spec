@@ -88,7 +88,7 @@ config:
   # list of {name: string, height_m: float}, default: [] (single merged scan).
   # Each entry adds one collision-ray ring above the player's feet (max 4).
   # Names must be unique; heights are finite and within [0, 3]. Multi-ring
-  # capabilities (lidar_rings/lidar_low/lidar_high) require the outdoor
+  # capabilities (lidar3d/lidar_low/lidar_high) require the outdoor
   # manifest profile.
   lidar_rings: []
 

@@ -95,10 +95,14 @@ The Mod binds its local command interface to loopback (`127.0.0.1:25576` by defa
 
 When deploying with `package_manifest.outdoor.yaml`, the same `minecraft_mod` provider additionally declares:
 
-- `robonix/primitive/lidar/lidar_rings` (`capabilities/lidar/lidar_rings.v1.toml`, `sensor_msgs/msg/PointCloud2`)
+- `robonix/primitive/lidar/lidar3d` (shared contract, `sensor_msgs/msg/PointCloud2`)
 - `robonix/primitive/lidar/lidar_low` (`capabilities/lidar/lidar_low.v1.toml`, `sensor_msgs/msg/LaserScan`)
 - `robonix/primitive/lidar/lidar_high` (`capabilities/lidar/lidar_high.v1.toml`, `sensor_msgs/msg/LaserScan`)
 - `robonix/primitive/gnss/rtk_fix` (`capabilities/gnss/rtk_fix.v1.toml`, `geometry_msgs/msg/PoseWithCovarianceStamped` in `rtk_frame_id`, default `minecraft_rtk`)
-- `robonix/primitive/gnss/rtk_status` (`capabilities/gnss/rtk_status.v1.toml`, `std_msgs/msg/String` JSON link status)
+- `robonix/primitive/minecraft/rtk_status` (`capabilities/minecraft/rtk_status.v1.toml`, `std_msgs/msg/String` JSON link status)
+
+The merged scan already uses the shared `lidar` contract. The low and high rings have separate IDs so consumers can discover both on the same provider. For local mapping, bind the point cloud to `scan_cloud` instead of `scan_rings`.
+
+The simulator publishes a local ENU pose with covariance and JSON diagnostics such as sky visibility and base station distance. The shared GNSS contracts expect WGS 84 `NavSatFix` and typed `GnssStatus` messages. Existing ROS subscribers can keep using `/minecraft/gnss/rtk_fix` and `/minecraft/gnss/rtk_status`.
 
 When `use_sim_time=true`, `rtk_fix` headers preserve exact integer `simTimeNanos` and fail closed if missing.

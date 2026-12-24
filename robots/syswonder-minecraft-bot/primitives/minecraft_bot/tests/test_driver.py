@@ -253,7 +253,7 @@ class MinecraftModClientTest(unittest.TestCase):
     def test_capabilities_have_unique_ids_and_no_orphans(self) -> None:
         """Prevent duplicate [contract] ids (Atlas overwrite bug), Chronos leaks, and orphaned files."""
         pkg_root = Path(__file__).resolve().parents[1]
-        manifest_paths = set()
+        manifest_paths = {}
         for manifest_name in ("package_manifest.yaml", "package_manifest.outdoor.yaml"):
             manifest = yaml.safe_load((pkg_root / manifest_name).read_text(encoding="utf-8"))
             self.assertEqual(manifest["package"]["version"], "0.2.0", manifest_name)
@@ -265,7 +265,7 @@ class MinecraftModClientTest(unittest.TestCase):
                 rel = capability.get("path")
                 if rel:
                     self.assertTrue((pkg_root / rel).is_file(), f"missing manifest path in {manifest_name}: {rel}")
-                    manifest_paths.add(rel)
+                    self.assertEqual(manifest_paths.setdefault(rel, name), name)
 
         seen_ids: dict[str, str] = {}
         referenced_idls: set[str] = set()
@@ -275,6 +275,7 @@ class MinecraftModClientTest(unittest.TestCase):
             with toml_path.open("rb") as stream:
                 contract = tomllib.load(stream)["contract"]
             cid = contract["id"]
+            self.assertEqual(cid, manifest_paths[rel], rel)
             self.assertNotIn(
                 cid,
                 seen_ids,
@@ -288,6 +289,17 @@ class MinecraftModClientTest(unittest.TestCase):
         for idl_path in sorted((pkg_root / "capabilities" / "lib" / "minecraft" / "srv").glob("*.srv")):
             rel = idl_path.relative_to(pkg_root).as_posix()
             self.assertIn(rel, referenced_idls, f"orphaned .srv file: {rel}")
+
+    def test_outdoor_contracts_use_shared_cloud_and_simulator_status(self) -> None:
+        """The simulator JSON must never shadow the shared GnssStatus contract."""
+        root = Path(__file__).resolve().parents[1]
+        manifest = yaml.safe_load((root / "package_manifest.outdoor.yaml").read_text())
+        entries = {entry["name"]: entry for entry in manifest["capabilities"]}
+        self.assertNotIn("path", entries["robonix/primitive/lidar/lidar3d"])
+        self.assertNotIn("robonix/primitive/gnss/rtk_status", entries)
+        status = entries["robonix/primitive/minecraft/rtk_status"]
+        contract = tomllib.loads((root / status["path"]).read_text())["contract"]
+        self.assertEqual(contract["idl"], "common_interfaces/std_msgs/msg/String.msg")
 
     def test_aggregate_provider_uses_implicit_shared_lifecycle_contract(self) -> None:
         """Keep callbacks on one provider and let the runtime select shared Driver."""
