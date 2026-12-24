@@ -1,0 +1,21 @@
+# STL meshes for the LinkerHand O6 right hand, referenced by
+# urdf/linkerhand_o6_right.urdf. They are not committed to this repository:
+# upload the archive below to Robonix Hub, fill in url and sha256, then run
+#   bash robots/linker-o6-standalone/scripts/fetch_meshes.sh
+#
+# Archive: linker-o6-standalone-meshes-v1.zip
+# Robonix Hub asset metadata (asset_manifest.yaml at the zip root):
+#   kind: robot_mesh
+#   asset_id: linker-o6-standalone-meshes
+#   robot: linker-o6-standalone
+#   version: v1
+#   license: MulanPSL-2.0
+#   description: LinkerHand O6 right-hand STL meshes for robots/linker-o6-standalone
+#
+# url:    download URL of linker-o6-standalone-meshes-v1.zip
+#         (asset_id=linker-o6-standalone-meshes, robot=linker-o6-standalone,
+#         version=v1, license=MulanPSL-2.0)
+# sha256: lowercase hex SHA-256 of that zip, from
+#         `sha256sum linker-o6-standalone-meshes-v1.zip`
+url: ""
+sha256: ""

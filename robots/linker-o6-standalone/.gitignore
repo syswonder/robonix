@@ -1,0 +1,26 @@
+# Local env / secrets
+.env
+.*env
+
+# Robonix codegen + build output
+**/rbnx-build/
+**/__pycache__/
+*.pyc
+
+# Robonix runtime logs
+logs/
+**/logs/
+
+# Editor / OS
+.vscode/
+.idea/
+.DS_Store
+
+# Packages are fetched here by `url:` at build time — never committed.
+rbnx-boot/
+
+# STL meshes are hosted on Robonix Hub — fetch with scripts/fetch_meshes.sh.
+urdf/meshes/
+
+# Local agent guidelines — personal working notes, not part of the deployment.
+CLAUDE.md

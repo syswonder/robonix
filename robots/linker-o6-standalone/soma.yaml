@@ -1,0 +1,93 @@
+# LinkerHand O6 body model — served by the built-in Soma v2 system component.
+# `rbnx boot` auto-injects this file as soma's robot_yaml because it sits next
+# to robonix_manifest.yaml.
+#
+# What soma actually parses (system/soma/src/store.rs::MinimalSomaDoc):
+#   - urdf.path          (resolved relative to this file; must exist)
+#   - robot.id           (required, non-empty)
+#   - robot.footprint    (optional; validated >=3 pts, must enclose origin)
+# Everything else (dimensions, mass_kg, tree, description) is served verbatim
+# via robonix/system/soma/get_yaml and consumed by Pilot as LLM body context.
+# Schema follows the syswonder robot-agilex-piper convention (tree / provided_by
+# / manipulator / sensor{placement} / human_label) that Pilot's soma_context
+# prompt expects.
+
+urdf:
+  # Relative to this file's directory. This deploy ships a standalone O6 hand
+  # URDF under urdf/; the STL meshes it references under urdf/meshes/ are
+  # hosted on Robonix Hub (config/assets.yaml) and fetched with
+  # scripts/fetch_meshes.sh, so soma's mesh lookup works only after that run.
+  path: ./urdf/linkerhand_o6_right.urdf
+  root_link: hand_base_link
+  model_name: linkerhand_o6
+
+robot:
+  id: linkerhand_o6
+  display_name: "LinkerHand O6 five-finger dexterous hand (six axes, standalone, CAN bus)"
+  family: standalone_dexterous_hand
+  root_part: hand
+  # NOTE: dimensions/mass_kg are NOT parsed by soma — served raw as LLM context.
+  # Approximate bounding box of the hand alone (no arm, no mount).
+  dimensions: { length_m: 0.10, width_m: 0.09, height_m: 0.20 }
+  mass_kg: 0.5
+  footprint:
+    base_frame: hand_base_link
+    # The O6 is a bench-mounted hand here — no chassis and nothing drivable.
+    # soma still validates a footprint that encloses the origin, so this is the
+    # hand base's own small static hull (0.09 m square, CCW), NOT a drivable base.
+    points:
+      - [0.045, 0.045]
+      - [0.045, -0.045]
+      - [-0.045, -0.045]
+      - [-0.045, 0.045]
+
+# Semantic body tree (served raw for Pilot). This deployment is the hand ALONE:
+# hand_base_link is the root, and there is no arm, head or camera above it.
+# `provided_by` lists the contracts serving the part and the provider_id (= the
+# primitive deployed in robonix_manifest.yaml's `primitive:` block: o6_hand).
+tree:
+  id: hand
+  part_type: end_effector
+  human_label: "Five-finger dexterous hand (LinkerHand O6, six axes, CAN bus)"
+  link: hand_base_link
+  end_effector:
+    modality: dexterous_hand
+    dof: 6
+    fingers: [thumb, index, middle, ring, pinky]
+    # Six actuators: thumb pitch + thumb yaw (opposition) + one flexion axis per
+    # finger. The distal joints in the URDF are `mimic` — they follow their
+    # proximal joint mechanically and are not separately commandable.
+    joints: [thumb_cmc_pitch, thumb_cmc_yaw, index_mcp_pitch, middle_mcp_pitch, ring_mcp_pitch, pinky_mcp_pitch]
+    # TODO: rated grasp payload (vendor figure not yet confirmed).
+    max_payload_kg: 0.5
+  # Served by the main-repo primitive primitives/hand/linker_o6 (provider_id
+  # o6_hand; direct SocketCAN protocol driver). state is the get_state
+  # rpc — this deploy has no ROS backend, so there is no state_joint topic_out
+  # stream.
+  provided_by:
+    - { contract: robonix/primitive/hand/info,                     provider_id: o6_hand }
+    - { contract: robonix/primitive/hand/move_joint,               provider_id: o6_hand }
+    - { contract: robonix/primitive/hand/get_state,                provider_id: o6_hand }
+    - { contract: robonix/primitive/hand/set_joint_speed_limits,   provider_id: o6_hand }
+    - { contract: robonix/primitive/hand/set_joint_torque_limits,  provider_id: o6_hand }
+  children: []
+
+description:
+  summary: "A standalone LinkerHand O6 five-finger dexterous hand (six axes) on a CAN bus, with no arm, no mobile base and no camera. This deployment provides the hand_gesture skill (a rhythmic finger 'dance') and the hand_pose skill (conservative static hand gestures)."
+  can_do:
+    - "Make the hand 'dance': every finger wiggles open/closed rhythmically for a requested duration, then the hand returns to open (gesture_dance, from the hand_gesture skill). Use this for requests like 'dance' / 'wiggle your fingers' / '跳个舞' / '动动手指'."
+    - "Show a named conservative static hand gesture (open/paper, fist/rock, point/one, peace/scissors/victory/two, three, thumbs_up/like, six/shaka/phone, claw/half_grip, relaxed/rest), hold it briefly, then return to open (show_gesture, from the hand_pose skill). Use this for requests like '比个耶' / '握拳' / '点赞' / 'show peace sign' / 'make a fist'."
+    - "Move any individual hand axis to a precise position, and set per-axis speed and torque ceilings, through the hand primitive's contracts directly."
+    - "Report the current position, motion and faults of the hand (get_state)."
+  cannot_do:
+    - "Reach, lift, or move an object anywhere — there is NO arm in this deployment. The hand is bench-mounted and its base does not move."
+    - "Drive a chassis or navigate — there are no wheels and no mobile base."
+    - "See anything — there is no camera in this deployment, so it cannot detect, locate or identify objects."
+    - "Pick or place objects by coordinate, which would need both an arm and a camera."
+    - "Bend the distal finger joints independently — the O6 has six actuators, and each distal joint follows its proximal one mechanically."
+    - "Perform arbitrary custom poses or pinch/self-contact gestures (such as an OK sign) — hand_pose only provides its nine conservative static gestures (thumb_rotate stays neutral at 0 and fingers stay within 0..0.8)."
+  notes:
+    - "Soma v2 serves only this file and the URDF it references, as raw text. Starting the primitives and skills is driven by robonix_manifest.yaml."
+    - "The single body part is served by one primitive, o6_hand (see the manifest's primitive list and the part's provided_by). It talks to the hand over SocketCAN with no ROS backend, so state is read through the get_state rpc rather than a topic_out stream."
+    - "The dance and static gestures come from two standalone generic skills registered through atlas at runtime: hand_gesture (serving gesture_dance) and hand_pose (serving show_gesture). Both are pure consumers of o6_hand (hand/info + hand/move_joint) and are not declared in this file's body tree. Neither needs a camera, model weights or calibration."
+    - "All hand values are normalized to [0,1] per axis: for position 0 = open and 1 = closed; for speed and torque limits 0 = min and 1 = max."
