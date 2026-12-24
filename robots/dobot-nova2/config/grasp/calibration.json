@@ -1,0 +1,145 @@
+{
+  "format": "nova2-planar-handeye-v1",
+  "id": "d8bf1e65a6434489a771a6e40b8f6340",
+  "session_id": "0c988ce2b47543558da497a813379fd0",
+  "solved_at": 1796027867.2566283,
+  "units": {
+    "pixel": "px",
+    "robot": "mm",
+    "angle": "deg"
+  },
+  "frames": {
+    "user": 0,
+    "tool": 0
+  },
+  "camera": {
+    "backend": "orbbec",
+    "processing": "undistorted_color_same_K_v1",
+    "device": "Orbbec Gemini 336L",
+    "serial": "CPC8763000EG",
+    "K": [
+      [
+        610.23095703125,
+        0.0,
+        640.9644775390625
+      ],
+      [
+        0.0,
+        610.564208984375,
+        365.42230224609375
+      ],
+      [
+        0.0,
+        0.0,
+        1.0
+      ]
+    ],
+    "D": [
+      -0.03185466676950455,
+      0.036069806665182114,
+      -0.0002057910751318559,
+      0.0003433158271946013,
+      -0.012596781365573406,
+      0.0,
+      0.0,
+      0.0
+    ],
+    "width": 1280,
+    "height": 720,
+    "format": "OBFormat.MJPG",
+    "captured_at": 1796027219.1051924
+  },
+  "camera_key": "e6d4e0b7fed362438a82f61c38f66937ed3dbf49feac4a95a3e73f17eee4d120",
+  "image_size": [
+    1280,
+    720
+  ],
+  "pixel_to_xy": [
+    [
+      -0.057040291099089376,
+      -1.028736228711594,
+      -55.062215130116385
+    ],
+    [
+      -1.0297235756335972,
+      0.10434855603379148,
+      916.7212832265352
+    ],
+    [
+      0.00011228803832598118,
+      6.639429529994552e-05,
+      1.0
+    ]
+  ],
+  "z_mm": 132.19518337592734,
+  "orientation_rxryrz_deg": [
+    178.89973118891896,
+    1.1303456729681542,
+    133.15288332438635
+  ],
+  "quaternion_xyzw": [
+    0.3974006437208289,
+    0.91754196606418,
+    0.0048888374470696825,
+    0.012867328773524374
+  ],
+  "orientation_policy": "vertical_down_free_yaw",
+  "verification_orientation": "preserve_current",
+  "vertical_constraint": {
+    "tool_axis": [
+      0,
+      0,
+      1
+    ],
+    "user_direction": [
+      0,
+      0,
+      -1
+    ],
+    "tolerance_deg": 2.0,
+    "yaw_unrestricted": true
+  },
+  "valid_pixel_polygon": [
+    [
+      1248.358154296875,
+      142.76119995117188
+    ],
+    [
+      1194.6268310546875,
+      276.4925231933594
+    ],
+    [
+      702.6865844726562,
+      395.8955078125
+    ],
+    [
+      529.55224609375,
+      337.3880615234375
+    ],
+    [
+      478.2089538574219,
+      106.94029998779297
+    ]
+  ],
+  "samples": 8,
+  "inliers": 5,
+  "fit_errors_mm": [
+    11.946734700227381,
+    0.4641631777241604,
+    0.6228525851522982,
+    15.231854682126736,
+    15.495085339819678,
+    0.13025562100390942,
+    0.38240934165526413,
+    0.09347051543249209
+  ],
+  "rmse_mm": 8.772163855845141,
+  "max_error_mm": 15.495085339819678,
+  "accepted": true,
+  "limits": {
+    "z_tolerance_mm": 6.0,
+    "orientation_tolerance_deg": 2.0,
+    "max_fit_error_mm": 20.0
+  },
+  "scope": "same image mode and feature plane; vertical-down gripper, free yaw, centered grip axis assumed; training residuals are not independent validation"
+}

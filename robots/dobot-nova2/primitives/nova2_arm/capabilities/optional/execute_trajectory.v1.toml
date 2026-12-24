@@ -1,0 +1,12 @@
+[contract]
+id = "robonix/primitive/arm/execute_trajectory"
+version = "1"
+kind = "primitive"
+idl = "arm/srv/ExecuteTrajectory.srv"
+description = "Submit a timed joint trajectory and return a run ID for completion checks."
+
+[mode]
+type = "rpc"
+
+[semantics]
+user_invocable = false

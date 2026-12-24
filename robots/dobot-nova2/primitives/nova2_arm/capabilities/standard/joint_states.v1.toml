@@ -1,0 +1,9 @@
+[contract]
+id = "robonix/primitive/arm/joint_states"
+version = "1"
+kind = "primitive"
+idl = "common_interfaces/sensor_msgs/msg/JointState.msg"
+description = "Measured arm joint states with acquisition time."
+cross_namespace = true
+[mode]
+type = "topic_out"
