@@ -39,10 +39,16 @@
 manifestVersion: 1
 
 package:
-  name: robonix.primitive.intel.realsense_d435i.camera
+  name: robonix.primitive.intel.realsense.camera
   version: 0.1.0
-  description: Intel RealSense D435i driver wrapper — declares RGB + depth + extrinsics contracts.
-  tags: [primitive, camera, intel, realsense_d435i, rgbd]
+  description: >-
+    Intel RealSense RGB-D camera driver wrapper declaring standard RGB, depth,
+    and extrinsics contracts. Supports Intel RealSense D400-series cameras
+    (D405, D415, D435, D435i, D455, D435if) via ROS 2 realsense2_camera or
+    direct librealsense2 (D1) mode; configure via mode, serial_no, camera_name,
+    and stream profiles in config.spec. Verified on Intel RealSense D435i
+    (ROS 2 Humble on Jetson AGX Orin and direct D1 mode on x86_64).
+  tags: [primitive, camera, intel, realsense, rgbd]
   maintainers: [wheatfox <wheatfox17@icloud.com>]
   license: Apache-2.0
 

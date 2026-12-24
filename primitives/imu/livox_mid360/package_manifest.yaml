@@ -28,10 +28,15 @@
 manifestVersion: 1
 
 package:
-  name: robonix.primitive.livox.mid360.imu
+  name: robonix.primitive.livox.imu
   version: 0.1.0
-  description: Livox MID-360 IMU atlas wrapper — depends on mid360_lidar_rbnx.
-  tags: [primitive, imu, livox, mid360]
+  description: >-
+    Livox SDK2 embedded IMU atlas wrapper declaring standard IMU contracts from
+    the topic published by robonix.primitive.livox.lidar. Theoretically supports
+    Livox lidars with integrated IMU (MID-360, HAP); configure imu_topic and
+    wait timeouts in config.spec. Verified on Livox MID-360 (Jetson AGX Orin,
+    ROS 2 Humble).
+  tags: [primitive, imu, livox]
   maintainers: [wheatfox <wheatfox17@icloud.com>]
   license: MulanPSL-2.0
 

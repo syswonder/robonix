@@ -82,7 +82,7 @@ primitive:
   # Intel RealSense D435i disabled after the front RGB-D sensor was replaced by
   # an Orbbec Gemini 330-series camera.
   # - name: realsense_camera
-  #   url: https://github.com/syswonder/primitive-intel-realsense_d435i-camera-rbnx
+  #   url: https://github.com/syswonder/primitives/camera/realsense
   #   branch: main
   #   config:
   #     depth_profile: 640x480x30

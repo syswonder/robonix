@@ -38,10 +38,15 @@
 manifestVersion: 1
 
 package:
-  name: robonix.primitive.livox.mid360.lidar
+  name: robonix.primitive.livox.lidar
   version: 0.1.0
-  description: Livox MID-360 lidar driver wrapper.
-  tags: [primitive, lidar, livox, mid360, pointcloud]
+  description: >-
+    Livox SDK2 lidar driver wrapper built on livox_ros_driver2, declaring
+    standard lidar point-cloud contracts. Theoretically supports Livox SDK2
+    lidars (MID-360, HAP) by supplying the corresponding user_config_path,
+    xfer_format, and publish_freq in config.spec. Verified on Livox MID-360
+    (Jetson AGX Orin, ROS 2 Humble, Livox-SDK2 v1.2.5).
+  tags: [primitive, lidar, livox, pointcloud]
   maintainers: [wheatfox <wheatfox17@icloud.com>]
   license: MulanPSL-2.0
 

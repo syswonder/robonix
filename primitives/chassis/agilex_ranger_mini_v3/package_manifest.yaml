@@ -32,10 +32,15 @@
 manifestVersion: 1
 
 package:
-  name: robonix.primitive.agilex.ranger_mini_v3.chassis
+  name: robonix.primitive.agilex.ranger.chassis
   version: 0.1.0
-  description: AgileX Ranger Mini chassis driver wrapper.
-  tags: [primitive, chassis, agilex, ranger_mini_v3, ros2]
+  description: >-
+    AgileX Ranger series mobile chassis driver wrapper built on ranger_ros2 and
+    ugv_sdk, declaring standard chassis odometry and velocity command contracts.
+    Theoretically supports Ranger Mini V2, Ranger Mini V3, and Ranger 2.0 via
+    the robot_model, port_name, and odom_topic_name options in config.spec.
+    Verified on AgileX Ranger Mini V3 (CAN-FD on Jetson AGX Orin, ROS 2 Humble).
+  tags: [primitive, chassis, agilex, ranger, ros2]
   maintainers: [wheatfox <wheatfox17@icloud.com>]
   license: Apache-2.0
 
