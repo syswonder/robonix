@@ -1,0 +1,127 @@
+manifestVersion: 1
+name: mujoco-go2-deploy
+catalog:
+  name: robonix.robot.unitree.go2_mujoco
+  version: 0.2.0
+  description: Web/native MuJoCo Go2 simulation with exploration and Scene semantic navigation.
+  license: Apache-2.0 AND MIT AND BSD-3-Clause AND MulanPSL-2.0
+  tags:
+  - robot
+  - deploy
+  - simulation
+  - mujoco
+  - go2
+  - mapping
+  - navigation
+  - exploration
+  maintainers:
+  - Chen Yanting <ytchen25@stu.pku.edu.cn>
+env:
+  ROS_DOMAIN_ID: '0'
+  RMW_IMPLEMENTATION: rmw_fastrtps_cpp
+  ROBONIX_PILOT_VLM_IDLE_TIMEOUT_SECS: '90'
+  ROBONIX_SIM_CONTAINER: mujoco_go2_sim
+  MAPPING_MAPS_DIR: ${HOME}/.robonix/maps/mujoco-go2
+  SCENE_DATA_DIR: ${HOME}/.robonix/scene/mujoco-go2
+  SCENE_OBJECT_MEMORY_DB: /data/robonix/scene_memory/objects.db
+system:
+  atlas:
+    listen: 0.0.0.0:50051
+  executor:
+    listen: 127.0.0.1:50061
+  pilot:
+    listen: 127.0.0.1:50071
+    vlm:
+      upstream: ${VLM_BASE_URL}
+      api_key: ${VLM_API_KEY}
+      model: ${VLM_MODEL}
+      api_format: openai
+  liaison:
+    listen: 0.0.0.0:50081
+  soma:
+    listen: 127.0.0.1:50091
+    robot_yaml: soma.yaml
+  scene:
+    camera_frame: front_camera_optical_frame
+primitive:
+- name: go2_chassis
+  path: ./primitives/chassis
+  config:
+    odom_topic: /odom
+    command_topic: /cmd_vel
+- name: mid360_lidar
+  path: ./primitives/lidar
+  config:
+    scan_topic: /scan
+    cloud_topic: /mid360/points
+    sentinel_timeout_s: 90
+- name: mid360_imu
+  path: ./primitives/imu
+  config:
+    topic: /mid360/imu
+    sentinel_timeout_s: 90
+- name: front_camera
+  path: ./primitives/front_camera
+  config:
+    rgb_topic: /front/rgb
+    depth_topic: /front/depth
+    info_topic: /front/camera_info
+    extrinsics_topic: /front/extrinsics
+    sentinel_timeout_s: 90
+service:
+- name: mapping
+  config:
+    use_sim_time: true
+    occupancy_sources:
+    - lidar
+    - depth
+    rtabmap_inputs:
+    - lidar
+    - rgbd
+    - odom
+    params_file: config/rtabmap_params.yaml
+    sensor_providers:
+      lidar2d: mid360_lidar
+      lidar3d: mid360_lidar
+      rgb: front_camera
+      depth: front_camera
+      odom: go2_chassis
+  path: ${ROBONIX_SOURCE_PATH}/services/mapping
+- name: nav2
+  config:
+    params_file: config/nav2_params.yaml
+    use_sim_time: true
+    action_wait_s: 120
+    guard_terminal_xy_m: 0.1
+    guard_no_progress_s: 8.0
+    guard_terminal_timeout_s: 30.0
+    dynamic_speed:
+      max_linear_speed_mps: 0.25
+      default_percentage: 80
+      step_percentage: 20
+      min_percentage: 20
+    provider_ids:
+      map: mapping
+      odom: go2_chassis
+      scan: mid360_lidar
+  path: ${ROBONIX_SOURCE_PATH}/services/navigation
+skill:
+- name: named_action
+  path: ./skills/named_action
+  config:
+    bridge_url: http://127.0.0.1:8766
+    poll_interval_s: 0.05
+    release_timeout_s: 10.0
+- name: explore
+  path: ${ROBONIX_SOURCE_PATH}/skills/explore
+  config:
+    robot_radius_m: 0.4031128874149275
+    approach_distance_m: 0.8
+    failed_goal_radius_m: 0.6
+    failed_goal_ttl_s: 60
+- name: floor_transition
+  path: ./skills/floor_transition
+  config:
+    profile_file: /scene_profile/multifloor.yaml
+    startup_floor: 1
+    bridge_url: http://127.0.0.1:8766

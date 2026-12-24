@@ -1,0 +1,9 @@
+image: occupancy.pgm
+resolution: 0.05000000074505806
+origin:
+- -2.576575517654419
+- -2.944129467010498
+- 0.0
+negate: 0
+occupied_thresh: 0.65
+free_thresh: 0.25
