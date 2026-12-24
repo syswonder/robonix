@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: MulanPSL-2.0
+[contract]
+id = "robonix/primitive/imu/inertial"
+version = "1"
+kind = "primitive"
+idl = "common_interfaces/sensor_msgs/msg/Imu.msg"
+description = "Fresh paired acceleration and gyro, SI units; orientation unavailable; host receive time"
+
+[mode]
+type = "topic_out"
