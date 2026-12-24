@@ -1,0 +1,8 @@
+[contract]
+id = "robonix/service/perception/grasp_pose/plan_place"
+version = "2"
+kind = "service"
+idl = "grasp_recipe/srv/PlanPlace.srv"
+cross_namespace = true
+[mode]
+type = "rpc"
