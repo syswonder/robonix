@@ -3,7 +3,17 @@
 """Unit tests for the TG-9801 register driver against a fake transport."""
 import unittest
 
-from jaka_gripper.gripper import REG, SIG_INPUT, Tg9801Gripper, crc16_modbus
+from jaka_gripper.gripper import (
+    EXTIO_AI,
+    EXTIO_AO,
+    EXTIO_CLOSE_POS,
+    EXTIO_OPEN_POS,
+    REG,
+    SIG_INPUT,
+    Tg9801ExtIoGripper,
+    Tg9801Gripper,
+    crc16_modbus,
+)
 
 
 class FakeTransport:
@@ -90,6 +100,97 @@ class TestReads(unittest.TestCase):
         g = Tg9801Gripper(t)
         self.assertEqual(g.read_factory_number(), "ABC")
         self.assertTrue(all(r[1] == SIG_INPUT for r in t.reads))
+
+
+class FakeExtIoTransport:
+    def __init__(self, running=True, readings=None, write_code=0):
+        self.running = running
+        self.readings = dict(readings or {})
+        self.write_code = write_code
+        self.reads = []
+        self.writes = []
+        self.running_calls = 0
+
+    def extio_is_running(self):
+        self.running_calls += 1
+        return self.running
+
+    def extio_read_ai(self, channel, submodule_id=1):
+        self.reads.append((channel, submodule_id))
+        return self.readings.get(channel)
+
+    def extio_write_ao(self, channel, value, submodule_id=1):
+        self.writes.append((channel, value, submodule_id))
+        return self.write_code
+
+
+class TestExtIoGripper(unittest.TestCase):
+    def test_configure_accepts_running_slave(self):
+        t = FakeExtIoTransport(running=True)
+        g = Tg9801ExtIoGripper(t, submodule_id=7)
+        g.configure()
+        self.assertEqual(t.running_calls, 1)
+
+    def test_configure_rejects_stopped_slave(self):
+        t = FakeExtIoTransport(running=False)
+        g = Tg9801ExtIoGripper(t)
+        with self.assertRaisesRegex(RuntimeError, "not running"):
+            g.configure()
+
+    def test_reads_map_to_extio_channels_and_submodule(self):
+        t = FakeExtIoTransport(readings={
+            EXTIO_AI["position"]: 420,
+            EXTIO_AI["state"]: 2,
+            EXTIO_AI["current"]: 310,
+        })
+        g = Tg9801ExtIoGripper(t, submodule_id=54052)
+        self.assertEqual(g.read_position(), 420)
+        self.assertEqual(g.read_state(), 2)
+        self.assertEqual(g.read_current(), 310)
+        self.assertEqual(t.reads, [
+            (EXTIO_AI["position"], 54052),
+            (EXTIO_AI["state"], 54052),
+            (EXTIO_AI["current"], 54052),
+        ])
+
+    def test_failed_read_is_none(self):
+        g = Tg9801ExtIoGripper(FakeExtIoTransport())
+        self.assertIsNone(g.read_position())
+
+    def test_read_travel_is_fixed_endpoints(self):
+        g = Tg9801ExtIoGripper(FakeExtIoTransport())
+        self.assertEqual(g.read_travel(), (EXTIO_CLOSE_POS, EXTIO_OPEN_POS))
+        self.assertEqual(g.read_travel(), (1000, 0))
+
+    def test_grip_writes_speed_then_action_one(self):
+        t = FakeExtIoTransport()
+        g = Tg9801ExtIoGripper(t, submodule_id=3)
+        self.assertEqual(g.grip(1100), 0)
+        self.assertEqual(t.writes, [
+            (EXTIO_AO["adaptive_speed"], 1100.0, 3),
+            (EXTIO_AO["action"], 1.0, 3),
+        ])
+
+    def test_release_writes_speed_then_action_zero(self):
+        t = FakeExtIoTransport()
+        g = Tg9801ExtIoGripper(t, submodule_id=3)
+        self.assertEqual(g.release(900), 0)
+        self.assertEqual(t.writes, [
+            (EXTIO_AO["adaptive_speed"], 900.0, 3),
+            (EXTIO_AO["action"], 0.0, 3),
+        ])
+
+    def test_grip_stops_on_speed_write_error(self):
+        t = FakeExtIoTransport(write_code=5)
+        g = Tg9801ExtIoGripper(t)
+        self.assertEqual(g.grip(1000), 5)
+        self.assertEqual(len(t.writes), 1)
+
+    def test_release_stops_on_speed_write_error(self):
+        t = FakeExtIoTransport(write_code=5)
+        g = Tg9801ExtIoGripper(t)
+        self.assertEqual(g.release(1000), 5)
+        self.assertEqual(len(t.writes), 1)
 
 
 if __name__ == "__main__":

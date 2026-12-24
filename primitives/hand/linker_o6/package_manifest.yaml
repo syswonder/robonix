@@ -1,0 +1,38 @@
+manifestVersion: 1
+
+package:
+  name: robonix.primitive.linkerbot.linker_hand_o6.hand
+  version: 0.2.0
+  description: >-
+    LinkerHand O6 (and BeingBeyond D1 compatible) six-axis dexterous-hand
+    primitive: axis-level positions, per-axis speed/torque limits and fresh
+    state feedback over CAN, USB RS485 or the JAKA controller RS485 channel.
+  tags:
+    - primitive
+    - robonix
+    - linkerbot
+    - linkerhand
+    - o6
+    - hand
+    - dexterous
+  maintainers:
+    - Felix <xi.lifeng@qq.com>
+  license: MulanPSL-2.0
+
+build: bash scripts/build.sh
+
+start: bash scripts/start.sh
+
+capabilities:
+  - name: robonix/primitive/hand/info
+    transport: grpc
+  - name: robonix/primitive/hand/move_joint
+    transport: grpc
+  - name: robonix/primitive/hand/set_joint_speed_limits
+    transport: grpc
+  - name: robonix/primitive/hand/set_joint_torque_limits
+    transport: grpc
+  - name: robonix/primitive/hand/get_state
+    transport: grpc
+
+depends: []

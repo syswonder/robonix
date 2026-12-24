@@ -1,0 +1,13 @@
+# Power off and disable the axis group.
+#
+# ⚠ This is not an emergency stop. After disabling, the brake engages, but gravity
+#   loads may still cause sagging or pose drift; the protocol also has no abort
+#   command of any kind. A true emergency stop must be an independent hardwired
+#   circuit and must not rely on this contract.
+string target_host
+int32 target_port
+---
+bool transport_ok
+int32 transport_error
+int32 plc_status
+int32 plc_err

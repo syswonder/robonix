@@ -83,7 +83,7 @@ async def navigate(goal: dict | None = None) -> Any:
     return {"accepted": True, "run_id": run_id, "detail": "started"}
 
 
-@app.tool()
+@app.tool(structured_output=False)
 async def status(run_id: str = "") -> Any:
     trace("status", run_id)
     settings = config()
