@@ -24,9 +24,13 @@ if ! command -v uv >/dev/null 2>&1; then
 fi
 [[ -d "$VENV" ]] || uv venv "$VENV"
 
-if [[ ! -f "$BUILD/.deps-installed" ]]; then
+ROBONIX_API="$(rbnx path robonix-api)"
+
+if [[ ! -f "$BUILD/.deps-installed" ]] || ! "$VENV/bin/python" -c \
+    "import robonix_api._grpc_server, can, pymodbus, serial, yaml" >/dev/null 2>&1; then
     echo "[linker_o6/build] uv pip install deps → $VENV"
     uv pip install --python "$VENV/bin/python" \
+        "$ROBONIX_API" \
         "grpcio==1.80.0" \
         "grpcio-tools==1.76.0" \
         "protobuf==6.33.6" \
@@ -42,12 +46,12 @@ RBNX_CODEGEN_PYTHON="$PKG/$VENV/bin/python" \
     PATH="$PKG/$VENV/bin:$PATH" \
     rbnx codegen -p "$PKG"
 
-ROBONIX_API="$(rbnx path robonix-api)"
 PYTHONPATH="$PKG/$BUILD/codegen/proto_gen:$ROBONIX_API:$PKG:${PYTHONPATH:-}" \
     "$VENV/bin/python" - <<'PY'
 import can
 import pymodbus
 import robonix_api
+import robonix_api._grpc_server
 import robonix_contracts_pb2_grpc
 import hand_pb2
 import jaka_pb2
