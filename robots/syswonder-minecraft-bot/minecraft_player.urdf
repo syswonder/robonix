@@ -1,0 +1,24 @@
+<?xml version="1.0"?>
+<!-- SPDX-License-Identifier: MulanPSL-2.0 -->
+<robot name="minecraft_player">
+  <link name="minecraft_view_base">
+    <visual>
+      <origin xyz="0 0 -0.72" rpy="0 0 0"/>
+      <geometry>
+        <box size="0.6 0.6 1.8"/>
+      </geometry>
+      <material name="minecraft_player_blue">
+        <color rgba="0.20 0.45 0.80 1.0"/>
+      </material>
+    </visual>
+    <collision>
+      <origin xyz="0 0 -0.72" rpy="0 0 0"/>
+      <geometry>
+        <box size="0.6 0.6 1.8"/>
+      </geometry>
+    </collision>
+  </link>
+
+  <!-- The primitive publishes minecraft_view_base -> minecraft_camera_optical_frame
+       dynamically because the Minecraft first-person camera follows pitch. -->
+</robot>
