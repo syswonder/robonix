@@ -1,0 +1,26 @@
+const fs=require('fs'),vm=require('vm'),assert=require('assert');
+const elements={},vars={},classes=new Set();
+const get=id=>elements[id]??={disabled:false,hidden:false,checked:false,value:'',textContent:'',classList:{contains:x=>x==='on'},getBoundingClientRect:()=>id==='chrome'?{bottom:70}:{width:320,height:240}};
+const ctx={console,URLSearchParams,document:{getElementById:get,body:{classList:{toggle:(x,on)=>on?classes.add(x):classes.delete(x)},style:{setProperty:(x,y)=>vars[x]=y}}},window:{innerWidth:1400},MI:{generation:3},center:[0,0],pxPerM:10,userMoved:false,cv:{width:1000,height:600,style:{}},p2w:(x,y)=>[x,y],pt:e=>[e.x,e.y],fit:()=>{},draw:()=>{},paneOpen:()=>false,renderCheckpointRestore:()=>{},closeDock:()=>{},poll:async()=>{},setStatus:()=>{},askConfirm:async()=>true};
+ctx.Image=class{async decode(){}};
+ctx.fetch=async()=>({ok:true,json:async()=>({width:90,height:80,resolution:1,origin:[-2,-3,0],preview:'prepared'})});
+let commands=[];ctx.mappingPost=async(url,body)=>{commands.push({url,body});return {ok:true,temporary:true,preparation_id:'token'};};
+vm.createContext(ctx);vm.runInContext(fs.readFileSync(require('path').join(__dirname,'../src/mapping_rbnx/webui_static/app.js'),'utf8').split('// End of main-canvas local rebuild controls.')[0],ctx);
+const state=vm.runInContext('LOCAL_REBUILD',ctx);
+state.active=true;state.meta={origin:[0,0,0],width:100,height:100,resolution:1};state.generation=3;state.serial=1;state.source='source';
+ctx.syncLocalRebuild();assert.equal(ctx.cv.style.cursor,'crosshair');
+ctx.localCursor(true);assert.equal(ctx.cv.style.cursor,'grabbing');ctx.drag=[1,1];ctx.syncLocalRebuild();assert.equal(ctx.cv.style.cursor,'grabbing');ctx.drag=null;ctx.syncLocalRebuild();assert.equal(ctx.cv.style.cursor,'crosshair');
+ctx.layoutLocalRebuild();assert.equal(vars['--local-map-top'],'80px');assert.equal(vars['--local-map-right'],'340px');assert.equal(vars['--local-map-bottom'],'0px');
+ctx.window.innerWidth=800;ctx.layoutLocalRebuild();assert.equal(vars['--local-map-right'],'0px');assert.equal(vars['--local-map-bottom'],'260px');
+ctx.fitLocalRebuild();assert.deepStrictEqual(Array.from(ctx.center),[50,50]);
+ctx.localCanvasDown({button:0,x:2,y:2});ctx.localCanvasDown({button:0,x:4,y:2});ctx.localCanvasDown({button:0,x:2,y:4});ctx.finishLocalPolygon();
+assert(state.closed);assert.equal(commands.length,0);
+(async()=>{
+ await ctx.prepareLocalRebuild();assert.equal(commands.length,1);assert.equal(state.preparation,'token');assert(state.previewReady);assert.equal(state.meta.origin[0],-2);assert.equal(state.image.src,'/api/mapping/local_update/preview?preparation_id=token&image=1');
+ assert.equal(ctx.cv.style.cursor,'grab');assert.equal(ctx.localCanvasDown({button:0,x:10,y:10}),false);assert(get('local-preview-label').textContent.includes('cleared'));
+ const previous=state.image;ctx.fetch=async()=>({ok:false,json:async()=>({detail:'expired'})});await ctx.loadPreparedLocalPreview();assert(!state.previewReady);assert.strictEqual(state.image,previous);assert(!get('local-preview').hidden);get('local-ready').checked=true;await ctx.startLocalRebuild();assert.equal(commands.length,1);assert(get('local-start').disabled);
+ ctx.fetch=async()=>({ok:true,json:async()=>({width:90,height:80,resolution:1,origin:[-2,-3,0],preview:'prepared'})});await ctx.loadPreparedLocalPreview();assert(state.previewReady);
+ get('local-ready').checked=false;await ctx.startLocalRebuild();assert.equal(commands.length,1);
+ get('local-ready').checked=true;await ctx.startLocalRebuild();assert.equal(commands.length,2);assert.equal(commands[1].url,'/api/mapping/start');assert.strictEqual(commands[1].body.position_confirmed,true);assert(!state.active);
+ console.log('PASS: reserved desktop/mobile viewport, cursor states, actual prepared preview/origin, retry/failure gating, explicit start, no intermediate Save');
+})().catch(e=>{console.error(e);process.exitCode=1});

@@ -1,0 +1,11 @@
+rbnx-build/
+rbnx-boot/
+.cache/
+.build/
+.run/
+.runtime/
+urdf/dae/
+log/
+logs/
+.env
+!scripts/env.sh

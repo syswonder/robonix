@@ -6,6 +6,8 @@ The service takes the latest RGB images before and after a capability through an
 
 ## Deployment configuration
 
+All configuration fields, types, defaults, and secret flags are formally defined in [`config.spec`](config.spec).
+
 Add the service entry and verification rule to your deployment manifest. Merge these entries into the existing `service` list and `system.executor` mapping; do not create duplicate YAML keys or replace other providers.
 
 With `ROBONIX_LLM_CATALOG` set, omit the endpoint fields to resolve a catalog target, or set only `vlm.model` to a catalog id. `vlm.mode` selects the wire protocol: `vlm` accepts any chat-shaped protocol (`openai-responses`, `openai-chat`, `anthropic-messages`, `gemini-generate-content`), preferring Responses for the same provider/model/endpoint and then ranking by latency/price; `jev` requires `protocol: openrouter-decisions`. A complete explicit `vlm` block (`base_url`, `api_key`, `model`) takes precedence over the catalog and speaks `openai-chat` in `vlm` mode. The package hook uses the [catalog launcher](../../../pylib/robonix-api/robonix_api/llm/README.md#deployment) to restrict inherited environment variables.

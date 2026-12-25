@@ -105,7 +105,6 @@ primitives/hand/linker_o6/    @Ciliphen
 /robots/deep-robotics-lynx-s10/                          @AuYang261
 /robots/deep-robotics-lynx-s10/primitives/lidar/         @chenzk6
 /robots/dobot-nova2/                                     @Chenyantt
-/robots/hantewin-benben/                                 @Futaba19-c
 /robots/inspire-rh56-standalone/                         @HustWolfzzb
 /robots/jaka-lumi-tg9801/                                @Ciliphen
 /robots/linker-o6-standalone/                            @Ciliphen
@@ -120,4 +119,5 @@ primitives/hand/linker_o6/    @Ciliphen
 /robots/unitree-r1/                                      @LittleRookie1115
 /robots/wheeltec-r550-nav/                               @sherry-part
 /robots/wowrobo-roboarm/                                 @gaoyz1235
+
 /robots/lbbbd-ltg1000-b6/                                @shadosider

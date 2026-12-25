@@ -1,0 +1,15 @@
+# robonix/service/navigation_outdoor/get_speed_limit — read the configured and
+# current outdoor navigation speed limits without changing them.
+---
+bool ok
+string detail
+# Current session speed limit on flat ground, in metres per second (m/s).
+float64 flat_speed_mps
+# Current session speed limit on stairs, in metres per second (m/s).
+float64 stairs_speed_mps
+# Deployment hard ceiling shared across terrains, in metres per second (m/s).
+float64 max_linear_speed_mps
+# Lower bound for session speed limits, in metres per second (m/s).
+float64 min_linear_speed_mps
+# Step increment used by adjust_speed, in metres per second (m/s).
+float64 step_mps

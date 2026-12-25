@@ -6,6 +6,7 @@ package:
   description: Portable WIT serial IMU primitive with optional magnetic and barometric telemetry.
   license: MulanPSL-2.0
   tags: [primitive, imu, wit, serial]
+  maintainers: [Xiangrui Cheng <151179549+sherry-part@users.noreply.github.com>]
 build: bash scripts/build.sh
 start: bash scripts/start.sh
 capabilities:

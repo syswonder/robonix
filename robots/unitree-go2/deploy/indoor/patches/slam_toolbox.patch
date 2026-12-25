@@ -1,0 +1,64 @@
+--- a/lib/karto_sdk/src/Mapper.cpp
++++ b/lib/karto_sdk/src/Mapper.cpp
+@@ -16,6 +16,8 @@
+  */
+
+
++#include <algorithm>
++#include <cstdlib>
+ #include <karto_sdk/Types.h>
+ #include <math.h>
+ #include <assert.h>
+@@ -2814,10 +2816,29 @@
+     // correct scan (if not first scan)
+     if (m_pUseScanMatching->GetValue() && pLastScan != NULL) {
+       Pose2 bestPose;
+-      m_pSequentialScanMatcher->MatchScan(pScan,
+-        m_pMapperSensorManager->GetRunningScans(pScan->GetSensorName()),
+-        bestPose,
+-        cov);
++      // Go2 continuation: a sparse scan may see only part of the nearest
++      // stored scan. Use local references for this match only. Never add
++      // historical neighbours to the running buffer or modify graph edges.
++      const char * flag = std::getenv("GO2_RESUME_LOCAL_SCANS");
++      if (flag && std::string(flag) == "1") {
++        LocalizedRangeScanVector refs{pLastScan};
++        const double radius = getParamLinkScanMaximumDistance();
++        const auto vertices = m_pGraph->FindNearByVertices(
++          pScan->GetSensorName(), pScan->GetOdometricPose(), radius * radius);
++        const size_t limit = static_cast<size_t>(std::max(1, getParamScanBufferSize()));
++        for (auto * vertex : vertices) {
++          if (refs.size() >= limit) {break;}
++          auto * ref = vertex ? vertex->GetObject() : nullptr;
++          if (ref && ref != pLastScan && ref->GetNumberOfRangeReadings()) {
++            refs.push_back(ref);
++          }
++        }
++        m_pSequentialScanMatcher->MatchScan(pScan, refs, bestPose, cov);
++      } else {
++        m_pSequentialScanMatcher->MatchScan(pScan,
++          m_pMapperSensorManager->GetRunningScans(pScan->GetSensorName()),
++          bestPose, cov);
++      }
+       pScan->SetSensorPose(bestPose);
+     }
+
+--- a/src/slam_toolbox_common.cpp
++++ b/src/slam_toolbox_common.cpp
+@@ -535,8 +535,14 @@
+     return false;
+   }
+
+-  // check moved enough, within 10% for correction error
++  // A pivot changes the scan even when the base stays at the same position.
+   const double dist2 = last_pose.SquaredDistance(pose);
+-  if (dist2 < 0.8 * min_dist2 || scan_ctr < 5) {
++  const double heading_change = std::abs(karto::math::NormalizeAngle(
++    pose.GetHeading() - last_pose.GetHeading()));
++  // The Karto public getter returns degrees; Pose2 headings are radians.
++  const double min_heading = karto::math::DegreesToRadians(
++    smapper_->getMapper()->getParamMinimumTravelHeading());
++  const bool turned_enough = heading_change > KT_TOLERANCE && heading_change >= min_heading;
++  if (scan_ctr < 5 || (dist2 < 0.8 * min_dist2 && !turned_enough)) {
+     return false;
+   }

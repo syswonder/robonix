@@ -12,8 +12,7 @@ tool_feedback_max_age_s 默认 2 秒。夹爪按设备能力和 profile 校验�
 
 ```yaml
 - name: pick
-  url: https://github.com/syswonder/skill-pick-rbnx
-  branch: main
+  path: ${ROBONIX_SOURCE_PATH}/skills/pick
   # config: 参见 config.example.yaml
 ```
 

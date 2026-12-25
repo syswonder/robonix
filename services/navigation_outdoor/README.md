@@ -4,6 +4,24 @@
 
 This service executes an ordered outdoor reference route supplied by Scene or another client. It uses Nav2 and live sensor data to plan locally, avoid obstacles and send guarded velocity commands to an external chassis. Outdoor Mapping provides the reference route, Outdoor Localization supplies pose and readiness, and Scene binds the loaded map and presents task progress.
 
+## Deployment configuration
+
+Add outdoor navigation to your robot deployment manifest (`robonix_manifest.yaml`):
+
+```yaml
+service:
+  - name: navigation_outdoor
+    path: ${ROBONIX_SOURCE_PATH}/services/navigation_outdoor
+    config:
+      params_file: config/nav2_outdoor_params.yaml
+      provider_ids:
+        localization: localization_outdoor
+        mapping: mapping_outdoor
+        chassis: chassis
+```
+
+All accepted fields, types, defaults, and constraints are defined in [`config.spec`](config.spec).
+
 ## Build and deploy
 
 Use Ubuntu 22.04 with ROS 2 Humble, a Robonix runtime whose central catalog includes the outdoor navigation contracts, and the Nav2 planner, controller, Regulated Pure Pursuit controller, velocity smoother and lifecycle manager packages. The lidar projection uses `pointcloud_to_laserscan`. Install the Robonix API, NumPy, PyYAML, Pillow and the package's `robonix` Python extra in a ROS-compatible environment.

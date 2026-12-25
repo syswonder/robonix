@@ -1,0 +1,62 @@
+# mapping_rbnx — deployment target: arm64 Jetson + native (host ROS2).
+#
+# Same package, code, capabilities, and config schema as the default
+# package_manifest.yaml (see it for the full algo / sensors / map_id /
+# map_mode docs). The ONLY difference is the build/start target:
+#   build → no docker; verifies host ROS2 Humble + ros-humble-rtabmap-ros.
+#   start → start_native.sh (atlas_bridge + rtabmap as host processes).
+#
+# Use this on a Jetson whose host already runs ROS2 (no docker, or no
+# nvidia-container-runtime). Select it from a deploy manifest entry:
+#   service:
+#     - name: mapping
+#       path: ${ROBONIX_SOURCE_PATH}/services/mapping
+#       manifest: package_manifest.jetson-native.yaml
+#       config: { sensor_providers: {lidar3d: roof_lidar, odom: chassis} }
+manifestVersion: 1
+
+package:
+  name: com.robonix.service.mapping
+  version: 0.4.0
+  vendor: robonix
+  description: SLAM mapping service (Jetson + native host-ROS2 target).
+  license: MulanPSL-2.0
+
+build: RBNX_BUILD_TARGET=jetson-native bash scripts/build.sh
+start: ROBONIX_MAPPING_FORCE=native bash scripts/start.sh
+
+stop: ROBONIX_MAPPING_FORCE=native bash scripts/stop.sh
+
+panels:
+  - name: map
+    title: Mapping
+    type: http
+    port: 8091
+    host_config: webui_host
+    port_config: webui_port
+    host_env: MAPPING_WEBUI_HOST
+
+capabilities:
+  - name: robonix/service/map/occupancy_grid
+    transport: ros2
+  - name: robonix/service/map/pointcloud
+    transport: ros2
+  - name: robonix/service/map/pose
+    transport: ros2
+  - name: robonix/service/map/odom
+    transport: ros2
+  - name: robonix/service/map/lifecycle
+    transport: ros2
+  - name: robonix/service/map/save_map
+    transport: [mcp, grpc]
+  - name: robonix/service/map/list_maps
+    transport: [mcp, grpc]
+  - name: robonix/service/map/get_pose_candidates
+    transport: [mcp, grpc]
+    path: capabilities/get_pose_candidates.v1.toml
+  - name: robonix/service/map/load_map
+    transport: [mcp, grpc]
+  - name: robonix/service/map/pose_estimate
+    transport: [mcp, grpc]
+  - name: robonix/service/map/switch_mode
+    transport: [mcp, grpc]
