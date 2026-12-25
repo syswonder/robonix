@@ -14,11 +14,14 @@ system:
     database: ${HOME}/.robonix/data/keystone.db
     bootstrap_credentials_file: ${HOME}/.robonix/data/keystone-bootstrap-admin.txt
 
+  sentinel:
+    listen: 127.0.0.1:50062
+    rules: ${HOME}/.robonix/data/sentinel-rules.json
+    rules_seed: sentinel-rules.v1.json
+
   executor:
     listen: 127.0.0.1:50061
-    sentinel_listen: 127.0.0.1:50062
-    sentinel_rules: ${HOME}/.robonix/data/sentinel-rules.json
-    sentinel_rules_seed: sentinel-rules.v1.json
+    sentinel_provider_id: sentinel
     log: info
     require_keystone: true
 

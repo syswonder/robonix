@@ -14,6 +14,7 @@ VLM_ADDR="${RBNX_TEST_VLM_ADDR:-127.0.0.1:52091}"
 TEST_PYTHON="${RBNX_TEST_PYTHON:-python3}"
 ATLAS_BIN="${ROBONIX_ATLAS_BIN:-$ROOT/target/debug/robonix-atlas}"
 KEYSTONE_BIN="${ROBONIX_KEYSTONE_BIN:-$ROOT/target/debug/robonix-keystone}"
+SENTINEL_BIN="${ROBONIX_SENTINEL_BIN:-$ROOT/target/debug/robonix-sentinel}"
 EXECUTOR_BIN="${ROBONIX_EXECUTOR_BIN:-$ROOT/target/debug/robonix-executor}"
 PILOT_BIN="${ROBONIX_PILOT_BIN:-$ROOT/target/debug/robonix-pilot}"
 LIAISON_BIN="${ROBONIX_LIAISON_BIN:-$ROOT/target/debug/robonix-liaison}"
@@ -22,6 +23,7 @@ CODEGEN_BIN="${ROBONIX_CODEGEN_BIN:-$ROOT/target/debug/robonix-codegen}"
 WORK="$(mktemp -d /tmp/robonix-sentinel-keystone.XXXXXX)"
 ATLAS_LOG="$WORK/atlas.log"
 KEYSTONE_LOG="$WORK/keystone.log"
+SENTINEL_LOG="$WORK/sentinel.log"
 EXECUTOR_LOG="$WORK/executor.log"
 PILOT_LOG="$WORK/pilot.log"
 LIAISON_LOG="$WORK/liaison.log"
@@ -33,16 +35,18 @@ ADMIN_TOKEN_FILE="$WORK/admin-token.txt"
 cleanup() {
   local rc=$1
   trap - EXIT INT TERM
-  for pid in "${LIAISON_PID:-}" "${PILOT_PID:-}" "${VLM_PID:-}" "${EXECUTOR_PID:-}" "${KEYSTONE_PID:-}" "${ATLAS_PID:-}"; do
+  local pids=("${LIAISON_PID:-}" "${PILOT_PID:-}" "${VLM_PID:-}" "${EXECUTOR_PID:-}"
+              "${SENTINEL_PID:-}" "${KEYSTONE_PID:-}" "${ATLAS_PID:-}")
+  for pid in "${pids[@]}"; do
     if [[ -n "$pid" ]]; then kill "$pid" 2>/dev/null || true; fi
   done
-  for pid in "${LIAISON_PID:-}" "${PILOT_PID:-}" "${VLM_PID:-}" "${EXECUTOR_PID:-}" "${KEYSTONE_PID:-}" "${ATLAS_PID:-}"; do
+  for pid in "${pids[@]}"; do
     if [[ -n "$pid" ]]; then wait "$pid" 2>/dev/null || true; fi
   done
   rm -f "$BOOTSTRAP_FILE"
   if [[ $rc -ne 0 ]]; then
     echo "FAIL: component logs follow" >&2
-    for log in "$ATLAS_LOG" "$KEYSTONE_LOG" "$EXECUTOR_LOG" "$PILOT_LOG" "$LIAISON_LOG" "$VLM_LOG"; do
+    for log in "$ATLAS_LOG" "$KEYSTONE_LOG" "$SENTINEL_LOG" "$EXECUTOR_LOG" "$PILOT_LOG" "$LIAISON_LOG" "$VLM_LOG"; do
       echo "--- $log ---" >&2
       tail -80 "$log" >&2 || true
     done
@@ -58,7 +62,7 @@ if ! command -v "$TEST_PYTHON" >/dev/null 2>&1; then
   echo "Python executable not found: $TEST_PYTHON" >&2
   exit 2
 fi
-for binary in "$ATLAS_BIN" "$KEYSTONE_BIN" "$EXECUTOR_BIN" "$PILOT_BIN" "$LIAISON_BIN" "$RBNX_BIN" "$CODEGEN_BIN"; do
+for binary in "$ATLAS_BIN" "$KEYSTONE_BIN" "$SENTINEL_BIN" "$EXECUTOR_BIN" "$PILOT_BIN" "$LIAISON_BIN" "$RBNX_BIN" "$CODEGEN_BIN"; do
   if [[ ! -x "$binary" ]]; then
     echo "missing executable: $binary" >&2
     echo "build with: cargo build --workspace" >&2
@@ -102,13 +106,24 @@ export SCRIBE_STDOUT_LEVEL=warn
 export SCRIBE_FILE_LEVEL=debug
 export ROBONIX_SESSION_DIR="$WORK/sessions"
 
+for key in ROBONIX_SENTINEL_RULES ROBONIX_SENTINEL_RULES_SEED; do
+  if env -u ROBONIX_CONFIG_PATH -u ROBONIX_SENTINEL_PROVIDER_ID \
+      -u ROBONIX_SENTINEL_RULES -u ROBONIX_SENTINEL_RULES_SEED \
+      "$key=$WORK/rules.json" timeout 5 "$EXECUTOR_BIN" --atlas "$ATLAS_ADDR" \
+      >"$EXECUTOR_LOG" 2>&1 || ! grep -q "$key.*--sentinel-provider-id" "$EXECUTOR_LOG"; then
+    echo "Executor did not reject $key without a Sentinel provider" >&2
+    exit 1
+  fi
+done
+echo "PASS standalone Executor rejected rule settings without a Sentinel provider"
+
 PROTO_GEN="$WORK/proto_gen"
 "$CODEGEN_BIN" -I "$ROOT/capabilities/lib" --contracts "$ROOT/capabilities" -o "$PROTO_GEN"
 "$TEST_PYTHON" -m grpc_tools.protoc \
-  -I "$PROTO_GEN" \
+  -I "$PROTO_GEN" -I "$ROOT/system/atlas/proto" \
   --python_out="$PROTO_GEN" \
   --grpc_python_out="$PROTO_GEN" \
-  "$PROTO_GEN"/*.proto
+  "$PROTO_GEN"/*.proto "$ROOT/system/atlas/proto/atlas.proto"
 
 "$ATLAS_BIN" \
   --listen "$ATLAS_ADDR" \
@@ -126,17 +141,21 @@ wait_for_port "$ATLAS_ADDR" "$ATLAS_PID"
 KEYSTONE_PID=$!
 wait_for_port "$KEYSTONE_ADDR" "$KEYSTONE_PID"
 
+"$SENTINEL_BIN" \
+  --atlas "$ATLAS_ADDR" --listen "$SENTINEL_ADDR" --rules "$WORK/sentinel-rules.json" \
+  >"$SENTINEL_LOG" 2>&1 &
+SENTINEL_PID=$!
+wait_for_port "$SENTINEL_ADDR" "$SENTINEL_PID"
+
 "$EXECUTOR_BIN" \
   --atlas "$ATLAS_ADDR" \
   --listen "$EXECUTOR_ADDR" \
-  --sentinel-listen "$SENTINEL_ADDR" \
-  --sentinel-rules "$WORK/sentinel-rules.json" \
+  --sentinel-provider-id sentinel \
   --require-keystone true \
   --id executor \
   >"$EXECUTOR_LOG" 2>&1 &
 EXECUTOR_PID=$!
 wait_for_port "$EXECUTOR_ADDR" "$EXECUTOR_PID"
-wait_for_port "$SENTINEL_ADDR" "$EXECUTOR_PID"
 
 cat >"$WORK/vlm.py" <<'PY'
 import json
@@ -236,12 +255,14 @@ PYTHONPATH="$PROTO_GEN${PYTHONPATH:+:$PYTHONPATH}" "$TEST_PYTHON" - \
 import json
 import os
 import pathlib
+import queue
 import secrets
 import sys
 
 import grpc
 import executor_pb2
 import keystone_pb2
+import lifecycle_pb2
 import liaison_pb2
 import pilot_pb2
 import robonix_contracts_pb2_grpc as contracts
@@ -471,6 +492,19 @@ def plan(plan_id, session_token):
     )
 
 
+with grpc.insecure_channel(sentinel_endpoint) as channel:
+    checks = contracts.RobonixSystemSentinelCheckCallStub(channel)
+    before = sentinel_pb2.CheckCallInput(
+        execution_id="local-check",
+        timing=sentinel_pb2.CheckCallInput.BEFORE,
+        plan_id="local-plan",
+        call=plan("local-plan", "").nodes[0].call,
+    )
+    decision, = checks.CheckCall(iter([before]), timeout=5)
+    assert decision.effect == sentinel_pb2.CheckCallDecision.ALLOW, decision
+print("PASS local CheckCall accepted a request without credentials")
+
+
 def run_plan(execute, plan_id, session_token):
     return list(execute.Execute(plan(plan_id, session_token), timeout=10))
 
@@ -651,6 +685,25 @@ with grpc.insecure_channel(executor_endpoint) as channel:
     execute = contracts.RobonixSystemExecutorExecuteStub(channel)
     execute_stream = contracts.RobonixSystemExecutorExecuteStreamStub(channel)
 
+    with grpc.insecure_channel(sentinel_endpoint) as service:
+        driver = contracts.RobonixLifecycleDriverStub(service)
+        checks = contracts.RobonixSystemSentinelCheckCallStub(service)
+        delayed = queue.Queue()
+        stream = checks.CheckCall(iter(delayed.get, None), timeout=5)
+        # Complete another RPC on this connection while the first stream waits for BEFORE.
+        before.execution_id = "active-check"
+        next(checks.CheckCall(iter([before]), timeout=5))
+        request = lifecycle_pb2.Driver_Request
+        assert driver.Driver(request(command=request.CMD_DEACTIVATE), timeout=5).ok
+        before.execution_id = "delayed-check"
+        delayed.put(before)
+        delayed.put(None)
+        expect_rpc_error(grpc.StatusCode.UNAVAILABLE, lambda: next(stream),
+                         "Sentinel decided a delayed BEFORE after deactivation")
+        failed = terminal_state(run_plan(execute, "inactive-sentinel", token), 3)
+        assert "Sentinel is inactive" in failed.leaf_result.error, failed
+        assert driver.Driver(request(command=request.CMD_ACTIVATE), timeout=5).ok
+    print("PASS deactivating Sentinel blocks dispatch while Executor remains active")
     admin_events = run_plan(execute, "role-policy-admin", token)
     admin_terminal = terminal_state(admin_events, 2)
     assert admin_terminal.leaf_result.success, admin_terminal.leaf_result
@@ -674,6 +727,9 @@ with grpc.insecure_channel(executor_endpoint) as channel:
 
 print("PASS Sentinel allowed the administrator and denied the normal user on both execution paths")
 PY
+
+PYTHONPATH="$PROTO_GEN${PYTHONPATH:+:$PYTHONPATH}" "$TEST_PYTHON" \
+  "$ROOT/scripts/test_sentinel_check_call.py" "$ATLAS_ADDR" "$EXECUTOR_BIN"
 
 for database_file in "$WORK/keystone.db" "$WORK/keystone.db-wal" "$WORK/keystone.db-shm"; do
   if [[ -e "$database_file" && "$(stat -c '%a' "$database_file")" != "600" ]]; then
@@ -735,5 +791,40 @@ if [[ -e "$SESSION_FILE" ]]; then
   exit 1
 fi
 echo "PASS rbnx logged in through Keystone and revoked the saved session"
+
+PYTHONPATH="$PROTO_GEN${PYTHONPATH:+:$PYTHONPATH}" "$TEST_PYTHON" - "$ATLAS_ADDR" "$SENTINEL_ADDR" <<'PY'
+import sys
+import grpc
+import atlas_pb2
+import atlas_pb2_grpc
+import lifecycle_pb2
+import pilot_pb2
+import robonix_contracts_pb2_grpc as contracts
+import sentinel_pb2
+
+with grpc.insecure_channel(sys.argv[1]) as registry, grpc.insecure_channel(sys.argv[2]) as service:
+    atlas = atlas_pb2_grpc.AtlasStub(registry)
+    driver = contracts.RobonixLifecycleDriverStub(service)
+    checks = contracts.RobonixSystemSentinelCheckCallStub(service)
+    before = sentinel_pb2.CheckCallInput(
+        execution_id="before", plan_id="plan", timing=sentinel_pb2.CheckCallInput.BEFORE,
+        call=pilot_pb2.CapabilityCall(call_id="test", provider_id="executor",
+                                     contract_id="robonix/system/executor/builtin/list_dir", args_json="{}"),
+    )
+    next(checks.CheckCall(iter([before]), timeout=5))
+    # Force lifecycle publication to fail while the existing connection remains open.
+    assert atlas.Unregister(atlas_pb2.UnregisterRequest(id="sentinel"), timeout=5).was_present
+    request = lifecycle_pb2.Driver_Request
+    for command in (request.CMD_DEACTIVATE, request.CMD_ACTIVATE):
+        assert not driver.Driver(request(command=command), timeout=5).ok
+        before.execution_id = f"failed-{command}"
+        try:
+            next(checks.CheckCall(iter([before]), timeout=5))
+        except grpc.RpcError as error:
+            assert error.code() == grpc.StatusCode.UNAVAILABLE, error
+        else:
+            raise AssertionError("Sentinel accepted a check after failed lifecycle publication")
+print("PASS failed deactivation and activation keep Sentinel inactive")
+PY
 
 echo "PASS Keystone, Liaison, Pilot, Sentinel, and Executor are connected"

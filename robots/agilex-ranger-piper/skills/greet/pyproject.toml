@@ -6,6 +6,7 @@ requires-python = ">=3.10"
 dependencies = [
     "ultralytics",
     "fastmcp",
+    "mcp>=1.0,<2",
     "requests",
     "numpy",
 ]

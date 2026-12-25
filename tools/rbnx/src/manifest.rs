@@ -151,7 +151,7 @@ pub fn ensure_one_source_per_clone<'a>(
 /// Single source of truth for which `system:` keys are shipped binaries
 /// rather than packages under `<robonix_source>/system/<key>/`.
 pub const SYSTEM_BUILTINS: &[&str] = &[
-    "atlas", "chronos", "executor", "keystone", "pilot", "liaison", "soma", "vitals",
+    "atlas", "chronos", "sentinel", "executor", "keystone", "pilot", "liaison", "soma", "vitals",
 ];
 
 pub fn is_builtin_system(name: &str) -> bool {

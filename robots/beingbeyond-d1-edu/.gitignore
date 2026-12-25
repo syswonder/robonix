@@ -1,0 +1,6 @@
+.env
+.venv/
+rbnx-build/
+rbnx-boot/
+# URDF meshes are fetched from Robonix Hub by urdf/scripts/fetch-assets.sh.
+urdf/meshes/
