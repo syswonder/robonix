@@ -1,0 +1,10 @@
+rbnx-build/
+__pycache__/
+*.pyc
+.venv/
+logs/
+
+# TBox SDK binaries are not committed (see NOTICE). Obtain the vendor SDK from
+# Hantewin (the BenBen chassis controller vendor) and place libtbox_sdk_cpp.so
+# and include/ under chassis_driver/tbox_sdk/lib/ before running.
+chassis_driver/tbox_sdk/lib/

@@ -1,0 +1,17 @@
+# NOTICE
+
+## TBox SDK binaries
+
+`chassis_driver/tbox_sdk/lib/libtbox_sdk_cpp.so` (and the `include/` headers)
+are unmodified vendor binaries/headers from the Hantewin TBox chassis
+controller SDK, used to drive the BenBen chassis (velocity control and the
+ROS1-to-ROS2 odometry bridge). They are not committed; see `.gitignore`.
+
+- **Source:** Hantewin, the BenBen chassis controller vendor. There is no
+  public download URL; obtain the SDK from the vendor.
+- **License:** the SDK ships without a license header, so its terms are
+  unspecified. Confirm the redistribution terms with Hantewin before use.
+- **Installation:** place `libtbox_sdk_cpp.so` (and optionally `include/*.h`)
+  under `chassis_driver/tbox_sdk/lib/`. At runtime `tbox_sdk/bindings.py`
+  loads `lib/libtbox_sdk_cpp.so` relative to the `tbox_sdk` package via
+  ctypes; the driver's `init()` fails if the library is missing.
