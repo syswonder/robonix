@@ -1,0 +1,206 @@
+# iPlanner Navigation System - Configuration File
+topics:
+  local_frame: "base"
+  goal: "/goal"
+  cloud: "/cloud_positive"
+  odom: "/lio/robo/odom"
+  goal_status: "/goal_status"
+  final_goal_arrived: "/final_goal_arrived"
+  path: "/ip_path"
+  fear_path: "/ip_path_fear"
+  planner_status: "/ip_planner_status"
+  planner_ready: "/ip_planner_ready"
+  inflat_cloud: "/inflat_cloud"
+  map: "/map"
+  global_path: "/global_path"
+  plan_num: "plan_num"
+  ob_map: "/ob_map"
+  skip_flag: "/goal_skip_flag"
+  action_flag: "/inspection_action_flag"
+  motor_voltage: "/motor_voltage"
+  timer: "/ip_timer"
+  cmd_vel: "/cmd_vel"
+  nav_enabled: "/nav_enabled"
+
+goals:
+  tolerance: 0.3
+  penultimate_x_tolerance: 0.1
+  penultimate_y_tolerance: 0.03
+  penultimate_yaw_tolerance_deg: 8.0
+  penultimate_hold_duration: 0.4
+  frame_id: "map"
+  planner_ready_wait: 10.0
+  skip_delay: 0.5
+
+auto_charge:
+  enabled: true
+  low_voltage_threshold: 35.0
+  approach_name: "charging_approach"
+  approach_goal: [1.321,0.010,0.371,-0.010,0.008,-0.033,0.999]
+  approach_stay_time: 0.0
+  align_trigger_distance: 0.2
+  align_x_tolerance: 0.08
+  align_y_tolerance: 0.02
+  align_yaw_tolerance_deg: 8.0
+  align_hold_duration: 0.4
+  align_forward_speed: 0.10
+  align_lateral_speed: 0.23
+  align_lateral_negative_speed: 0.25
+  align_yaw_speed: 0.38
+  dock_name: "charging_dock"
+  dock_goal: [0.13,0.010,0.370,-0.017,0.007,-0.016,1.000]
+  dock_stay_time: 0.0
+
+speech:
+  enabled: true
+  cache_enabled: true
+  cache_dir: "speech_cache"
+  preload_on_start: true
+  preload_only_play_goals: true
+  model: "sambert-zhishu-v1"
+  format: "wav"
+  sample_rate: 16000
+  timeout: 60.0
+  volume: 100
+  api_key: ""
+  api_key_env: "DASHSCOPE_API_KEY"
+  player: "aplay"
+
+global_planning:
+  enabled: false
+  lookahead_distance: 1.5
+  replan_period: 1.0
+  replan_deviation_distance: 0.8
+  occupied_threshold: 65
+  treat_unknown_as_obstacle: false
+  robot_inscribed_radius: 0.45
+  obstacle_inflation_radius: 0.3
+  cost_scaling_factor: 8.0
+
+obstacle_detection:
+  check_radius: 0.4
+  min_obstacle_points: 5
+  blocked_threshold: 3
+  check_distance: 1
+
+grid_obstacle_extraction:
+  robot_height: 0.6
+  obstacle_height_min: -0.40
+  obstacle_height_max: 0.80
+  sparse_obstacle_height_min: 0.05
+  height_threshold: 0.15
+  grid_resolution: 0.1
+  grid_range: 5.0
+  near_obstacle_radius: 0.1
+  obstacle_memory_enabled: true
+  obstacle_memory_retention: 0.6
+  obstacle_memory_resolution: 0.1
+  final_goal_ignore_low_obstacle_enabled: false
+  final_goal_ignore_low_obstacle_height: 2
+  final_goal_ignore_low_obstacle_distance: 1.5
+
+fear_reaction:
+  buffer_size: 1
+  fear_threshold: 0.5
+  lookahead_distance: 1.5
+  forward_speed: 0.2
+  reverse_speed: 0.25
+  lateral_speed: 0.3
+  turn_speed: 0.55
+  obstacle_height_min: -0.4
+  obstacle_height_max: 1.2
+  forward_check_x: 0.85
+  forward_check_y: 0.45
+  reverse_check_x: 0.75
+  reverse_check_y: 0.55
+  lateral_check_x: 0.65
+  lateral_check_y: 0.75
+  turn_check_x: 0.55
+  turn_check_y: 0.75
+  clearance: 0.08
+
+planning:
+  trajectory_mode: "linear"
+  trajectory_step: 0.1
+  trajectory_smoothing_iterations: 2
+  prefer_gap_strategy: false
+  use_local_search_fallback: true
+  direct_path_check: true
+  direct_path_width: 0.65
+  robot_radius: 0.5
+  robot_length: 0.80
+  robot_width: 0.6
+  safety_margin: 0.1
+  self_filter_margin: 0.08
+  local_grid_resolution: 0.10
+  local_search_extent: 4.0
+  goal_reach_tolerance: 0.20
+  hybrid_motion_step: 0.20
+  heading_bins: 24
+  allow_reverse: false
+  allow_in_place_turn: true
+  in_place_turn_angle: 0.26
+  local_search_max_expansions: 12000
+  footprint_check_stride: 1
+  turn_lock_cycle_budget: 6
+  turn_switch_score_margin: 0.08
+  side_clearance_weight: 0.8
+  local_radius: 2.0
+  safe_radius: 0.4
+  safe_dis_gap: 0.8
+  search_re_dis: 0.5
+
+  g_w_d: 1.2
+  g_w_a_base: 1.25
+  e_w_d: 0.8
+  e_w_a_base: 1.2
+
+  mid_goal_offset: 0.6
+
+  inflation_voxel_size: 0.02
+  inflation_range: 0.1
+
+  safe_radius_mid: 0.4
+  safe_radius_half: 0.3
+
+path_following:
+  max_vel: 0.5
+  lookahead: 0.35
+  max_yaw: 1
+  smooth: 0.35
+  orient_radius: 1.0
+  yaw_k: 1.0
+  vel_scale_normal: 0.7
+  min_effective_x_speed: 0.10
+  min_effective_yaw_speed: 0.0
+  min_effective_yaw_error_deg: 4.0
+  min_effective_speed_disable_distance: 0.03
+  stop_position_tolerance: 0.03
+  stop_position_release_tolerance: 0.04
+  final_goal_align_lateral_speed: 0.23
+  final_goal_align_lateral_negative_speed: 0.25
+  final_goal_align_yaw_speed: 0.20
+  final_goal_align_y_tolerance: 0.01
+  in_place_turn_angle_threshold: 2.6
+  in_place_turn_release_threshold: 2.2
+  in_place_turn_min_distance: 0.35
+  in_place_turn_check_x: 0.55
+  in_place_turn_check_y: 0.75
+  goal_switch_pause: 0.01
+  final_goal_arrive_dist_thresh: 0.02
+  final_goal_arrive_yaw_thresh_deg: 3.0
+  final_goal_arrive_hold_duration: 2.0
+  final_goal_arrive_release_dist_thresh: 0.08
+  final_goal_arrive_release_yaw_thresh_deg: 8.0
+  ar_track_hold_duration: 3.0
+  final_goal_stuck_detect_distance: 0.05
+  final_goal_stuck_recovery_enabled: false
+  final_goal_stuck_velocity_threshold: 0.10
+  final_goal_stuck_duration: 1
+  final_goal_stuck_lateral_pulse_speed: 0.16
+  final_goal_stuck_lateral_pulse_duration: 1
+  final_goal_stuck_cooldown: 0.6
+
+logging:
+  log_dir: "logs"
+  retain_days: 0.1

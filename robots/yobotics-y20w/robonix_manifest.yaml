@@ -1,0 +1,168 @@
+manifestVersion: 1
+
+catalog:
+  name: robonix.robot.yobotics.y20w
+  version: 0.1.0
+  description: Robonix robot deployment with Livox LiDAR, RealSense camera, chassis control, navigation, speech and scene understanding.
+  license: Apache-2.0 AND MIT
+  tags:
+    - robot
+    - deploy
+    - robonix
+    - lidar
+    - camera
+    - chassis
+    - navigation
+    - speech
+  maintainers:
+    - chen xin <chenxin10112022@126.com>
+    - Hourse-xing <53069275+Hourse-xing@users.noreply.github.com>
+
+name: robonix-yobotics-y20w
+
+env:
+  LOG: "INFO"
+
+  # Deployment root.
+  # Point this to the directory containing this manifest.
+  ROBONIX_DEPLOY_DIR: "${ROBONIX_DEPLOY_DIR}"
+
+  # VLM configuration.
+  # Keep API keys outside the repository.
+  VLM_BASE_URL: "https://dashscope.aliyuncs.com/compatible-mode/v1"
+  VLM_API_KEY: "${VLM_API_KEY}"
+  VLM_MODEL: "qwen3-vl-plus"
+
+  # Robot navigation configuration.
+  ROBONIX_GOALS_PATH: "${ROBONIX_DEPLOY_DIR}/config/navigation/goals.yaml"
+  ROBONIX_NAV_CONFIG_PATH: "${ROBONIX_DEPLOY_DIR}/config/navigation/config.yaml"
+
+
+system:
+  atlas:
+    listen: 127.0.0.1:50051
+    log: info
+
+  executor:
+    listen: 127.0.0.1:50061
+    log: info
+
+  soma:
+    listen: 127.0.0.1:50091
+    robot_yaml: ./soma.yaml
+    log: info
+
+  pilot:
+    listen: 127.0.0.1:50071
+    log: info
+    vlm:
+      upstream: "${VLM_BASE_URL}"
+      api_key: "${VLM_API_KEY}"
+      model: "${VLM_MODEL}"
+      api_format: openai
+
+  liaison:
+    listen: 127.0.0.1:50081
+    log: info
+
+
+primitive:
+  # ROS 2 robot stack.
+  # Provides Livox/LIO/navigation runtime used by this deployment.
+  - name: ros2_robot_stack
+    path: ./primitives/ros2_robot_stack
+    config:
+      livox_setup: "${Y20W_LIVOX_SETUP}"
+      lio_setup: "${Y20W_LIO_SETUP}"
+      nav_setup: "${Y20W_NAV_SETUP}"
+      start_livox: true
+      start_lio: true
+      start_navigation: false
+      lio_mode: relocation
+      start_rviz: false
+
+  # Livox MID-360 LiDAR interface.
+  - name: mid360_lidar
+    path: ./primitives/mid360_lidar
+    config:
+      pointcloud_topic: /cloud_positive
+      qos: sensor_data
+
+  # Robot chassis interface.
+  # Converts Robonix chassis commands to the robot's LCM NAV_CONTROL messages.
+  - name: chassis_lcm
+    path: ./primitives/chassis_lcm
+    config:
+      dry_run: true
+
+  # Local microphone and speaker interface.
+  - name: audio_driver
+    path: ../../primitives/audio/alsa
+    config:
+      mic_device: "plughw:CARD=Device,DEV=0"
+      speaker_device: "plughw:CARD=Device_1,DEV=0"
+
+  # Intel RealSense RGB-D camera.
+  - name: realsense_camera
+    path: ../../primitives/camera/realsense
+    config:
+      camera_name: camera_435i
+      rgb_profile: 640x480x30
+      depth_profile: 848x480x30
+      align_depth: true
+      enable_imu: true
+      enable_sync: true
+      sentinel_timeout_s: 30.0
+
+
+service:
+  # Route-based navigation service.
+  - name: route_navigation
+    path: ./services/route_navigation
+    config:
+      goals_path: "${ROBONIX_GOALS_PATH}"
+      config_path: "${ROBONIX_NAV_CONFIG_PATH}"
+      nav_setup: "${Y20W_NAV_SETUP}"
+      enabled: false
+
+  # Speech recognition, wake word and speech service.
+  - name: speech
+    path: ../../services/speech
+    config:
+      speech_backend: tencent
+      default_speaker_provider_id: audio_driver
+      wake_words:
+        - "\u7f57\u4f2f\u7279"
+      wake_word_threshold: 0.20
+      wake_word_boost: 3.5
+      wake_word_num_threads: 2
+
+  # Camera grayscale display service.
+  - name: grayscale_service
+    path: ./services/grayscale_service
+    config:
+      camera_provider_id: realsense_camera
+      window_name: Robonix Grayscale
+
+  # Vision-language-model based scene understanding.
+  - name: scene_understanding
+    path: ./services/scene_understanding
+    config:
+      camera_provider_id: realsense_camera
+      upstream: "${VLM_BASE_URL}"
+      model: "${VLM_MODEL}"
+      timeout_sec: 45
+      jpeg_quality: 85
+
+
+skill:
+  # Start, inspect or cancel the full route in goals.yaml.
+  - name: navigate_to_endpoint
+    path: ./skills/navigate_to_endpoint
+    config:
+      enabled: false
+
+  # Robot chassis motion and posture control.
+  - name: chassis_control
+    path: ./skills/chassis_control
+    config: {}

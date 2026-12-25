@@ -1,0 +1,8 @@
+[contract]
+id = "robonix/skill/navigate_to_endpoint/navigate_route"
+version = "1"
+kind = "skill"
+idl = "navigate_to_endpoint/srv/NavigateRoute.srv"
+description = "Start a route through all configured waypoints, query its status or cancel it."
+[mode]
+type = "rpc"

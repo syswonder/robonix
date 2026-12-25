@@ -1,0 +1,8 @@
+[contract]
+id = "robonix/service/vision/describe_scene"
+version = "1"
+kind = "service"
+idl = "scene_understanding/srv/DescribeScene.srv"
+
+[mode]
+type = "rpc"

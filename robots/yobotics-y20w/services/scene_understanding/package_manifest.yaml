@@ -1,0 +1,26 @@
+manifestVersion: 1
+
+package:
+  name: robonix.service.scene_understanding
+  version: 0.1.0
+  description: Captures the latest front RGB image and describes the scene using Qwen VL.
+  tags:
+    - service
+    - camera
+    - vision
+    - scene
+    - qwen
+  license: MIT
+  maintainers:
+    - chenx1118
+    - Hourse-xing
+
+build: bash scripts/build.sh
+start: bash scripts/start.sh
+
+capabilities:
+  - name: robonix/service/vision/describe_scene
+    transport: mcp
+    path: capabilities/describe_scene.v1.toml
+
+depends: []

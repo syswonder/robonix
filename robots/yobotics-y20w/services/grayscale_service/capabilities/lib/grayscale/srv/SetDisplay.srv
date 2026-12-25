@@ -1,0 +1,6 @@
+bool enable
+---
+bool success
+bool enabled
+string detail
+string input_topic

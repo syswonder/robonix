@@ -1,0 +1,21 @@
+manifestVersion: 1
+
+package:
+  name: robonix.service.demo.grayscale
+  version: 0.1.0
+  description: Converts RGB camera images to grayscale and controls real-time display through an MCP tool.
+  tags: [service, camera, image, grayscale, demo]
+  maintainers:
+    - chenx1118
+    - Hourse-xing
+  license: MIT
+
+build: bash scripts/build.sh
+start: bash scripts/start.sh
+
+capabilities:
+  - name: robonix/service/grayscale/display
+    transport: mcp
+    path: capabilities/display.v1.toml
+
+depends: []

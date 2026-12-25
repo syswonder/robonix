@@ -1,0 +1,17 @@
+<?xml version="1.0"?>
+<robot name="robonix_livox">
+
+  <!-- Chassis reference frame -->
+  <link name="base_link"/>
+
+  <!-- MID-360 point cloud frame -->
+  <link name="livox_frame"/>
+
+  <!-- Replace the placeholder transform with a measured mount pose before navigation. -->
+  <joint name="base_to_livox" type="fixed">
+    <parent link="base_link"/>
+    <child link="livox_frame"/>
+    <origin xyz="0 0 0" rpy="0 0 0"/>
+  </joint>
+
+</robot>
