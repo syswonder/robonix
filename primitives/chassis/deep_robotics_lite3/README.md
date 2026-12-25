@@ -57,9 +57,4 @@ The package retains Apache-2.0 for the imported provider. New files carrying Mul
 
 ## Pilot posture control
 
-Use `lite3_quadruped.quadruped_posture` with `posture_name` set to `stand` or
-`sit` only. Call once and inspect the result. Do not retry a failed or
-unconfirmed toggle. On hardware the MCP handler waits up to 15 seconds after
-dispatch for fresh stationary feedback matching the target for 0.5 seconds.
-A simulation response indicates bridge acceptance. The gRPC endpoint retains
-its dispatch response. No movement or mode-switching tool is exposed to Pilot.
+Use `lite3_quadruped.quadruped_posture` with `posture_name` set to `stand` or `sit` only. Call once and inspect the result. Do not retry a failed or unconfirmed toggle. On hardware the MCP handler waits up to 15 seconds after dispatch for fresh stationary feedback matching the target for 0.5 seconds. A simulation response indicates bridge acceptance. The gRPC endpoint retains its dispatch response. No movement or mode-switching tool is exposed to Pilot.
