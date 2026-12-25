@@ -1,0 +1,4 @@
+-r primitives/roboarm_arm/requirements.txt
+-r primitives/orbbec_camera_roboarm/requirements.txt
+-r skills/roboarm_grasp/requirements.txt
+-r tools/requirements.txt

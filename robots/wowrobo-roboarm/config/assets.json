@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "assets": [
+    {
+      "id": "wowrobo-blocks-yolo",
+      "kind": "ai_weights",
+      "version": "v1",
+      "filename": "wowrobo-blocks-yolo-v1.pt",
+      "bytes": 118309425,
+      "sha256": "7df76b5a8ad1a3002da32896228ef86f2079b9d241f4c47ecf1e8542f99310d2",
+      "url": "",
+      "publication_status": "approved",
+      "source": "https://github.com/syswonder/robot-wowrobo-roboarm/tree/6d566584506d4b733568d5f2f381d0a7e162761d/skills/roboarm_grasp/assets/models/yolo",
+      "license": "AGPL-3.0 (as declared by the checkpoint metadata)",
+      "target": "skills/roboarm_grasp/assets/models/yolo/blocks/best.pt",
+      "source_url": "https://media.githubusercontent.com/media/syswonder/robot-wowrobo-roboarm/6d566584506d4b733568d5f2f381d0a7e162761d/skills/roboarm_grasp/assets/models/yolo/%E7%A7%AF%E6%9C%A8%E6%96%B9%E5%9D%97/best.pt"
+    },
+    {
+      "id": "mobile-sam-vit-t",
+      "kind": "ai_weights",
+      "version": "v1",
+      "filename": "mobile-sam-vit-t-v1.pt",
+      "bytes": 40728226,
+      "sha256": "6dbb90523a35330fedd7f1d3dfc66f995213d81b29a5ca8108dbcdd4e37d6c2f",
+      "url": "",
+      "publication_status": "approved",
+      "source": "https://github.com/ChaoningZhang/MobileSAM/tree/f706ad9c4eb7f219c00d9050e46328518ffb65d2",
+      "license": "Apache-2.0",
+      "target": "skills/roboarm_grasp/assets/models/mobile_sam/mobile_sam.pt",
+      "source_url": "https://raw.githubusercontent.com/ChaoningZhang/MobileSAM/f706ad9c4eb7f219c00d9050e46328518ffb65d2/weights/mobile_sam.pt"
+    }
+  ]
+}

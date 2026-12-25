@@ -1,0 +1,26 @@
+manifestVersion: 1
+build: bash scripts/build.sh
+start: bash scripts/start.sh
+package:
+  name: robonix.primitive.wowrobo.roboarm.arm
+  version: 0.1.0
+  description: LeRobot Koch 5-DOF arm primitive for Robonix via SOMA.
+  tags:
+  - primitive
+  - robonix
+  - arm
+  - lerobo
+  maintainers:
+  - Yuzheng Gao <2300013159@stu.pku.edu.cn>
+  license: Apache-2.0
+capabilities:
+- name: robonix/primitive/arm/driver
+  path: capabilities/driver.v1.toml
+  transport: grpc
+- name: robonix/primitive/arm/joint_states
+  transport: ros2
+- name: robonix/primitive/arm/end_pose
+  transport: ros2
+- name: robonix/primitive/arm/joint_command
+  transport: ros2
+depends: []

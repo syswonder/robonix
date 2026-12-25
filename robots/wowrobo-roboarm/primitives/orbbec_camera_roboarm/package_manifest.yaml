@@ -1,0 +1,31 @@
+manifestVersion: 1
+build: bash scripts/build.sh
+start: bash scripts/start.sh
+package:
+  name: robonix.primitive.wowrobo.roboarm.orbbec_camera
+  version: 0.1.0
+  description: Orbbec RGB-D camera primitive for Robonix via SOMA.
+  tags:
+  - primitive
+  - robonix
+  - camera
+  - orbbec
+  maintainers:
+  - Yuzheng Gao <2300013159@stu.pku.edu.cn>
+  license: Apache-2.0
+capabilities:
+- name: robonix/primitive/camera/driver
+  transport: grpc
+- name: robonix/primitive/camera/rgb
+  transport: ros2
+- name: robonix/primitive/camera/depth
+  transport: ros2
+- name: robonix/primitive/camera/intrinsics
+  transport: ros2
+- name: robonix/primitive/camera/extrinsics
+  transport: ros2
+- name: robonix/primitive/camera/snapshot
+  transport: grpc
+- name: robonix/primitive/camera/depth_snapshot
+  transport: grpc
+depends: []

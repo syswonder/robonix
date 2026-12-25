@@ -1,0 +1,5 @@
+
+std_msgs/String[] categories
+---
+bool success
+std_msgs/String message
