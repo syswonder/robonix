@@ -13,6 +13,10 @@
 set -euo pipefail
 
 DEPLOY_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+REPO_ROOT="$(cd "$DEPLOY_DIR/../.." && pwd -P)"
+# The primitive is referenced through ${ROBONIX_SOURCE_PATH}; default it to this
+# repo root (the registered rbnx source path may point at another checkout).
+export ROBONIX_SOURCE_PATH="${ROBONIX_SOURCE_PATH:-$REPO_ROOT}"
 
 # The build-time .venv handles two things:
 #   1. The codegen interpreter. protobuf is pinned to 6.33.6 at build time; generating
@@ -66,7 +70,4 @@ fi
 cd "$DEPLOY_DIR"
 mkdir -p rbnx-boot/logs
 
-# --no-update-check: skip the pre-boot git fetch for url: packages (the only primitive
-# primitive-hdu-cass-plc is referenced by url:), so the site does not get stuck pulling;
-# run `rbnx update` explicitly to refresh remote content.
-rbnx boot -v --no-update-check -f "$MANIFEST"
+rbnx boot -v -f "$MANIFEST"

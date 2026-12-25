@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Deployment build entry: first prepare a venv inside the deployment (grpcio / grpcio-tools
 # needed by codegen, and mcp / fastmcp / pyyaml needed by robonix_api at import time), then
-# build the packages declared in the manifest (url: cloned into rbnx-boot/cache/, or local path:).
+# build the packages declared in the manifest.
 #
 # Why a separate venv
 # -------------------
@@ -20,6 +20,10 @@
 set -euo pipefail
 
 DEPLOY_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+REPO_ROOT="$(cd "$DEPLOY_DIR/../.." && pwd -P)"
+# The primitive is referenced through ${ROBONIX_SOURCE_PATH}; default it to this
+# repo root (the registered rbnx source path may point at another checkout).
+export ROBONIX_SOURCE_PATH="${ROBONIX_SOURCE_PATH:-$REPO_ROOT}"
 VENV="$DEPLOY_DIR/.venv"
 
 if ! command -v rbnx >/dev/null 2>&1; then
@@ -52,9 +56,8 @@ export PATH="$VENV/bin:$PATH"
 
 # Local first: if a gitignored <repo>/robonix_manifest.local.yaml exists
 # (e.g. temporarily pointing a package at a neighboring checkout), use it; otherwise use
-# the committed manifest.
-# This repo currently has no local manifest -- the only primitive uses url: to point at
-# syswonder/primitive-hdu-cass-plc, which is cloned into rbnx-boot/cache/ on first build.
+# the committed manifest. The manifest's primitive uses a local path:
+# ${ROBONIX_SOURCE_PATH}/primitives/plc/hdu_cass_plc.
 MANIFEST="$DEPLOY_DIR/robonix_manifest.local.yaml"
 [[ -f "$MANIFEST" ]] || MANIFEST="$DEPLOY_DIR/robonix_manifest.yaml"
 if [[ ! -f "$MANIFEST" ]]; then
@@ -62,5 +65,4 @@ if [[ ! -f "$MANIFEST" ]]; then
   exit 1
 fi
 
-# --no-update-check: skip the update check for url: packages (run `rbnx update` explicitly to refresh remote content).
-rbnx build --no-update-check -f "$MANIFEST"
+rbnx build -f "$MANIFEST"

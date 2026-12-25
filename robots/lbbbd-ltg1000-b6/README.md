@@ -102,32 +102,6 @@ bash scripts/build.sh
 bash scripts/start.sh
 ```
 
-`build.sh` is the standard entry. It prepares the deployment venv, points `RBNX_CODEGEN_PYTHON` and `PATH` at it, and builds every package declared in the manifest (`--no-update-check` skips the pre-build update check — on the first build the primitive is cloned into `rbnx-boot/cache/` if it is not there yet). The primitive's `scripts/build.sh` runs:
-
-```bash
-rbnx codegen -p "$PKG" --mcp
-```
-
-and then an AST syntax-only check over `hdu_cass_plc/` (including `plc_sdk`). `--mcp` is mandatory: handler parameter/return annotations use the generated `hdu_cass_plc_mcp` module, so a build without it fails at import time rather than on the first MCP call.
-
-To rebuild only the primitive (after the first build it sits in the cached checkout in `rbnx-boot/cache/`):
-
-```bash
-rbnx build -p rbnx-boot/cache/<primitive checkout>
-```
-
-Run a build once before the first boot — `rbnx boot`'s inline build fallback does not set `RBNX_CODEGEN_PYTHON` the same way.
-
-Bare entry — export the three VLM variables, then put `.venv/bin` first on `PATH`:
-
-```bash
-export VLM_BASE_URL=... VLM_API_KEY=... VLM_MODEL=...
-export PATH="$PWD/.venv/bin:$PATH"
-rbnx boot -f ./robonix_manifest.yaml
-```
-
-`.venv/bin` matters at runtime too, not just at build time: when loading the primitive, `robonix-api` imports `mcp` / `fastmcp`, which are installed in the venv. `scripts/start.sh` sets PATH; a bare `rbnx boot` does not. Both `start.sh` and `build.sh` prefer a local `robonix_manifest.local.yaml` (if present) and otherwise use `robonix_manifest.yaml`.
-
 After boot:
 
 ```bash
@@ -189,7 +163,7 @@ This deployment has no task-level skills: the five tools above are the entire in
 There is no `stop`, no speed field, and no pushed joint-state stream — none of them exist in the protocol. The emergency stop must be a separate hard circuit. This primitive has no `motion_enabled` master switch: after INIT succeeds, all contracts are available. What actually protects the machine is the validation before each command sends a frame:
 
 - Workspace box — `move` rejects MCS targets outside the Cartesian box in `workcell.yaml` (`workspace`) with `transport_error=12`, `plc_status=-1`, `elapsed_s=0`, and writes the offending axes into `limit_detail`. ACS targets pass through as-is and are judged by the PLC's own joint limits: this layer does not do kinematics and does not keep a second copy of DH parameters that could drift from the real machine. A 3-component MCS target only checks the three axes the caller actually specified.
-- Zero target — an all-zero target is rejected by default (`reject_zero_target`); an empty request built by an agent is naturally all-zero, and letting it through would send the arm back to zero. Use `home` to return to zero.
+- Zero target — an all-zero target is rejected by default (`reject_zero_target`); an empty request built by an agent is naturally all-zero, and letting it through would send the arm back to zero. This is not homing: `home` sends the PLC's native HOME command, whose target pose and motion sequence are determined by the PLC and are not an all-zero joint pose. To explicitly command all-zero joint angles, set `reject_zero_target: false` (restart required) and send an ACS `move`; the arm will move straight to zero.
 - Allowlist — a target not in `tcp.allowed_hosts` is rejected before the SYN is sent (`transport_error=6`). Exact match only, no CIDR; `[]` / `null` means unrestricted and must be written explicitly.
 - Parameter checks — a bad `coord_system`, a wrong `position` length, NaN, and `supports_mcs: false` all return `transport_error=7` without sending a frame.
 - Readiness — `powered` / `homed` are inferred; judge by `valid` + `plc_status`, not by `powered` alone.

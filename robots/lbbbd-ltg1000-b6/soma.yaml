@@ -59,7 +59,7 @@ robot:
           capabilities:
             - { path: robonix/primitive/hdu_cass_plc/get_state, description: "Read measured position: ACS joint angles (deg) or MCS pose (x,y,z mm + rx,ry,rz deg, base frame). Polled — there is no pushed joint-state stream." }
             - { path: robonix/primitive/hdu_cass_plc/move, description: "Move to an ACS or MCS target; blocks until the axis group arrives. MCS targets outside the configured workspace box are rejected before any frame is sent." }
-            - { path: robonix/primitive/hdu_cass_plc/home, description: "Home to the PLC's built-in HOME pose (ACS [90,-90,0,0,90,0] deg). This really moves the arm." }
+            - { path: robonix/primitive/hdu_cass_plc/home, description: "Run the PLC's native HOME command. The HOME pose and motion sequence are determined by the PLC; it may move the arm through several joints and is not the same as commanding all-zero joint angles." }
       components:
         # TCP is the tool point (flange + offset), not the flange face. get_state(MCS)
         # reports the same point, so comparing it with the placeholder URDF's FK only makes
@@ -99,5 +99,5 @@ description:
     - "recover from a dirty disconnect on its own: the PLC is single-session and needs a power cycle after a bare close"
   notes:
     - "urdf/ltg1000_b_6.urdf is a placeholder, not a measured model. Do not use it for collision, TF or planning decisions."
-    - "A full zero target is rejected by the primitive by default; use home instead."
+    - "A full zero target is rejected by the primitive by default. This is not homing: home runs the PLC's native HOME sequence to a PLC-defined pose. To explicitly command all-zero joint angles, set reject_zero_target: false and send an ACS move."
     - "MCS motion needs the PLC to implement IK; reading MCS needs FK. If FK is missing, get_state returns plc_status=2 and the manifest should set supports_mcs: false."

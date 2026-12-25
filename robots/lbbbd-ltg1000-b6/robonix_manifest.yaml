@@ -54,7 +54,6 @@ system:
 primitive:
   - name: hdu_cass_plc
     path: ${ROBONIX_SOURCE_PATH}/primitives/plc/hdu_cass_plc
-    branch: main
     # Transport: get_state / move / home are exposed over gRPC + MCP; power_on / power_off are MCP-only.
     # The build must use `rbnx codegen --mcp` (already included in the package's scripts/build.sh);
     # otherwise hdu_cass_plc_mcp does not exist and the process fails at import time.
