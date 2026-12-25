@@ -6,7 +6,8 @@ import numpy as np
 
 
 def candidates(grid, position, target, previous, radius, now, allow_unknown=True,
-               required=False, limit=4):
+               required=False, limit=4, route=None, target_index=None, progress_index=None,
+               guidance=None):
     """Return (goal, temporary) pairs; NavFn must still validate every path."""
     if grid is None or grid.header.frame_id != 'map':
         return []
@@ -72,11 +73,62 @@ def candidates(grid, position, target, previous, radius, now, allow_unknown=True
     rows, cols = np.nonzero(reached)
     lx, ly = (cols+.5)*res, (rows+.5)*res
     x, y = ox+co*lx-si*ly, oy+si*lx+co*ly
+    route_points = guidance.points if guidance is not None else route
+    if route_points is not None and target_index is not None and not inside:
+        # The lookahead target can be outside the rolling window. Advance along
+        # the ordered route to its furthest safe station still in the window.
+        route_options = []
+        progress = (0 if progress_index is None
+                    else max(0, min(int(progress_index), int(target_index))))
+        for j in range(int(target_index), progress, -1):
+            point = route_points[j]
+            point_x, point_y = local(point)
+            if not (radius <= point_x <= m.width*res-radius
+                    and radius <= point_y <= m.height*res-radius):
+                continue
+            col, row = math.floor(point_x/res), math.floor(point_y/res)
+            if not (0 <= row < m.height and 0 <= col < m.width
+                    and safe[row, col] and reached[row, col]):
+                continue
+            candidate = {'x': float(point['x']), 'y': float(point['y'])}
+            if all(math.hypot(candidate['x']-v['x'], candidate['y']-v['y'])
+                   >= max(radius, 2*res) for v, _ in route_options):
+                route_options.append((candidate, True))
+                if len(route_options) >= limit:
+                    break
+        if route_options:
+            return route_options
+    distance_sq = (x-target['x'])**2+(y-target['y'])**2
+    if guidance is not None and target_index is not None:
+        # Route progress replaces the old local target-prev direction. It is
+        # unaffected by a hook or long backtrack at the end of the route.
+        target_progress = guidance.station_progress(target_index)
+        current_progress = guidance.station_progress(
+            progress_index if progress_index is not None else getattr(guidance, 'index', 0))
+        if inside and not target_safe:
+            bypass = max(2.0, 3.0 * radius)
+            spatial = distance_sq <= bypass*bypass
+        else:
+            spatial = np.ones(distance_sq.shape, dtype=bool)
+        order = np.flatnonzero(spatial)
+        order = order[np.argsort(distance_sq[order], kind='stable')]
+        for i in order:
+            p = {'x':float(x[i]), 'y':float(y[i])}
+            progress = guidance.point_progress(p, hint_m=target_progress)['progress_m']
+            route_ok = (progress > current_progress + 1e-6
+                        and progress <= target_progress + 1e-6)
+            if not route_ok:
+                continue
+            if all(math.hypot(p['x']-v['x'], p['y']-v['y']) >= max(radius, 2*res)
+                   for v, _ in result):
+                result.append((p, not inside))
+                if len(result) >= limit:
+                    break
+        return result
     dx, dy = target['x']-previous['x'], target['y']-previous['y']
     norm = math.hypot(dx, dy)
     if norm < 1e-6:
         return result
-    distance_sq = (x-target['x'])**2+(y-target['y'])**2
     forward = (x-position['x'])*dx+(y-position['y'])*dy > 0
     along_target = (x-target['x'])*dx+(y-target['y'])*dy
     if inside and not target_safe:
@@ -121,8 +173,13 @@ def path_within_window(poses, grid):
     return True
 
 
-def stops_before_guide(poses, previous, target, tolerance, overshoot_m=None):
-    """Reject paths that cross the next guide's end-plane before returning."""
+def stops_before_guide(poses, previous, target, tolerance, overshoot_m=None,
+                       guidance=None, target_index=None, start_index=None):
+    """Reject a path that advances beyond the target along the ordered route."""
+    if guidance is not None and target_index is not None:
+        target_progress = guidance.station_progress(target_index)
+        allowed = tolerance if overshoot_m is None else max(tolerance, overshoot_m)
+        return guidance.path_progress(poses, start_index) <= target_progress + allowed + 1e-6
     dx, dy = target['x']-previous['x'], target['y']-previous['y']
     length = math.hypot(dx, dy)
     limit = tolerance * length

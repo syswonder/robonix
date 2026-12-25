@@ -94,7 +94,7 @@ def test_failed_ordinary_bend_tries_nearby_goals_not_the_next_leg():
 
 def test_path_crossing_boundary_then_returning_is_rejected():
     g = RouteGuidance([p(0),p(4),p(4,4)],p(0),p(4,4),checkpoints=[p(4)])
-    path,calls = run(g,p(0),grid(),path_points=[(0,0),(5,0),(4,0)])
+    path,calls = run(g,p(0),grid(),path_points=[(0,0),(4,1),(4,0)])
     assert path is None and calls == [(4.,0.)]
 
 
@@ -287,3 +287,28 @@ def test_dynamic_goal_does_not_pass_stairs_on_obstacle_detour():
     g = RouteGuidance([p(0), p(7), p(12)], p(0), p(12), checkpoints=[p(7)], lookahead_max_m=6.)
     path, _ = run(g, p(0), grid(), path_points=[(0,0), (7.5,0), (6,0)])
     assert path is None
+
+def test_outside_window_target_uses_route_station_ahead_not_reverse_tip():
+    # The last 0.28 m of the route hooks back; it must not define the forward direction.
+    points = [p(0), p(0, 12), p(.6, 12.4), p(.4, 12.2)]
+    g = RouteGuidance(points, points[0], points[-1], lookahead_max_m=100, cut_tolerance_m=100)
+    assert g.points[g.window(p(0), sparse=True)[0]] == points[-1]
+    path, calls = run(g, p(0), grid())
+    assert path is not None and len(calls) == 1
+    assert calls[0][0] == 0. and 8.5 < calls[0][1] < 9.5
+
+
+def test_tiny_reverse_tip_at_target_does_not_reject_straight_approach():
+    points = [p(0), p(0, 9), p(.6, 9.4), p(.4, 9.2)]
+    g = RouteGuidance(points, points[0], points[-1], lookahead_max_m=100, cut_tolerance_m=100)
+    path, calls = run(g, p(0, 1), grid())
+    assert path is not None and calls == [(.4, 9.2)]
+
+
+def test_long_reverse_final_segment_does_not_reject_straight_approach():
+    # The last 2 m of the route goes backwards; route progress, not a local
+    # direction vector, must decide whether the straight path is before the goal.
+    points = [p(0), p(.5, 10), p(.5, 8)]
+    g = RouteGuidance(points, points[0], points[-1], lookahead_max_m=100, cut_tolerance_m=100)
+    path, calls = run(g, p(0), grid())
+    assert path is not None and calls == [(.5, 8)]

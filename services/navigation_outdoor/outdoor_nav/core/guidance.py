@@ -273,6 +273,9 @@ class RouteGuidance:
         self.route_revision = None
         self.matched_station = None
         corners = [points[i] for i in sorted(keep)]
+        self.corner_offsets = [0.]
+        for a, b in zip(corners, corners[1:]):
+            self.corner_offsets.append(self.corner_offsets[-1] + distance(a, b))
         self.segmented = segmented
         self.points = SampledPolyline(corners, 4.0 if segmented else .5)
         self.bends = set(self.points.indices[1:])
@@ -354,6 +357,54 @@ class RouteGuidance:
 
     def target(self, index):
         return self.adjusted.get(index, self.points[index])
+
+    def station_progress(self, index):
+        """Arc length from the route start to a sampled station index."""
+        if not self.points.corners:
+            return 0.
+        k = bisect_left(self.points.indices, index)
+        if k < len(self.points.indices) and self.points.indices[k] == index:
+            return self.corner_offsets[k]
+        if k == 0:
+            return 0.
+        if k >= len(self.points.corners):
+            return self.corner_offsets[-1]
+        a, b = self.points.indices[k-1:k+1]
+        fraction = (index - a) / (b - a)
+        return self.corner_offsets[k-1] + fraction * distance(
+            self.points.corners[k-1], self.points.corners[k])
+
+    def point_progress(self, point, hint_m=None):
+        """Project a map point onto the ordered route and return its arc progress.
+
+        Near parallel or crossing legs can project to more than one segment; a
+        previous-path hint keeps a path monotonic instead of jumping legs.
+        """
+        candidates = []
+        for i, (a, b) in enumerate(zip(self.points.corners, self.points.corners[1:])):
+            hit = projection(point, [a, b])
+            candidates.append((hit['distance_m'], self.corner_offsets[i] + hit['offset_m'], i))
+        if not candidates:
+            return {'progress_m': 0., 'distance_m': math.inf, 'segment': 0}
+        minimum = min(item[0] for item in candidates)
+        if hint_m is None:
+            chosen = min(candidates, key=lambda item: (item[0], item[1]))
+        else:
+            near = [item for item in candidates if item[0] <= minimum + 0.3]
+            chosen = min(near, key=lambda item: (abs(item[1] - hint_m), item[0]))
+        return {'progress_m': chosen[1], 'distance_m': minimum, 'segment': chosen[2]}
+
+    def path_progress(self, poses, start_index=None):
+        """Highest ordered route progress reached by map-frame path poses."""
+        hint = self.station_progress(start_index) if start_index is not None else None
+        highest = -math.inf
+        for pose in poses:
+            position = getattr(getattr(pose, 'pose', None), 'position', pose)
+            point = ({'x': position.x, 'y': position.y} if hasattr(position, 'x') else position)
+            hit = self.point_progress(point, hint)
+            highest = max(highest, hit['progress_m'])
+            hint = hit['progress_m']
+        return highest
 
     def lookahead_index(self, position):
         """Measure chord error on the ordered route, independent of avoidance offset."""

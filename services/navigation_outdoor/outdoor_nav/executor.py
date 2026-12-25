@@ -692,20 +692,18 @@ class Executor(Node):
         index = window[0]
         reference = guidance.points[index]
         required = index in guidance.checkpoints or index == len(guidance.points)-1
-        if required:
-            corner = bisect_left(guidance.points.indices, index)
-            previous = guidance.points.corners[max(0, corner-1)]
-        else:
-            previous = guidance.points[max(0, index-1)]
+        previous = guidance.points[max(0, index-1)]
         now_s = self.get_clock().now().nanoseconds / 1e9
         grid = self.global_map
         choices = rolling_candidates(grid, position, reference, previous,
             self.config.get('footprint_radius_m', .6), now_s,
-            allow_unknown=getattr(self, 'planner_allow_unknown', True), required=required)
+            allow_unknown=getattr(self, 'planner_allow_unknown', True), required=required,
+            guidance=guidance, target_index=index, progress_index=guidance.index)
         self.planner_failure = f"No reachable goal inside the costmap for guide {index}"
         boundary = min((i for i in guidance.checkpoints if i > index), default=len(guidance.points)-1)
         for point, temporary in choices:
-            heading = math.atan2(reference['y']-previous['y'], reference['x']-previous['x'])
+            dx, dy = reference['x']-position['x'], reference['y']-position['y']
+            heading = math.atan2(dy, dx) if math.hypot(dx, dy) > 1e-6 else 0.
             path, status = await plan_leg(position, point, heading, temporary)
             usable = path is not None
             allowance = self.config.get('planner_tolerance_m', .2)+.05
@@ -717,11 +715,14 @@ class Executor(Node):
                 usable = (math.hypot(end.x-point['x'], end.y-point['y']) <= allowance
                     and stops_before_guide(leg, previous, reference,
                         guidance.checkpoint_tolerance if index in guidance.checkpoints else .6,
-                        None if required else 2.5))
+                        None if required else 2.5,
+                        guidance=guidance, target_index=index, start_index=guidance.index))
                 if usable and not required and (guidance.points.remaining_length(index)
                         - guidance.points.remaining_length(boundary) <= 2.5):
-                    usable = stops_before_guide(leg, guidance.points[boundary-1],
-                                                guidance.points[boundary], 0.)
+                    usable = stops_before_guide(
+                        leg, guidance.points[max(0, boundary-1)],
+                        guidance.points[boundary], 0.,
+                        guidance=guidance, target_index=boundary, start_index=guidance.index)
                 if not guidance.final_leg or temporary:
                     minimum = .05 if index in guidance.checkpoints else min(
                         self.config.get('controller_goal_tolerance_m', .5),
@@ -955,6 +956,8 @@ class Executor(Node):
                 if follow_result is not None and follow_result.done():
                     ended = follow_result.result().status
                     current_points, follow_result = [], None
+                    self.execution_progress['path'] = []
+                    self.tasks.update(task_id, execution_path=[])
                     # Only the CURRENT action can spend the failure budget. Old
                     # preempted futures are deliberately not polled. Reaching a
                     # temporary horizon is not a controller failure either.
@@ -999,9 +1002,11 @@ class Executor(Node):
                                 pose={k: position.get(k) for k in ("x", "y", "yaw")},
                             )
                         current_points, follow_result = [], None
+                        self.execution_progress['path'] = []
                         self.tasks.update(
                             task_id,
                             state="planning",
+                            execution_path=[],
                             reason="No feasible path available; stopping to wait and replan: " + getattr(self, "planner_failure", "planner returned no path"),
                         )
                         await self.pause(0.5)
