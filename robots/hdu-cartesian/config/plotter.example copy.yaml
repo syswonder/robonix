@@ -1,0 +1,10 @@
+# Drawing geometry: drawable area (origin at the paper's lower-left corner, +X right, +Y up, in mm) and pen-up/pen-down heights (mm).
+# Read by skill-write_text / skill-draw on activation (relative to the deployment repo root or $ROBONIX_WORKSPACE).
+# The hdu_cass_plc primitive's workcell.yaml only recognizes the tcp / workspace sections; pen heights do not go there.
+drawable:
+  x: [0.0, 180.0]
+  y: [0.0, 150.0]
+
+pen:
+  z_up: -46.0
+  z_down: -50.0
