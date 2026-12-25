@@ -23,7 +23,7 @@ cp robots/agilex-piper-pick/deploy/rk3588/config/manipulation/place_locations.ex
   robots/agilex-piper-pick/deploy/rk3588/config/manipulation/place_locations.local.json
 ```
 
-Set the camera serial, USB-CAN serial, VLM endpoint and credentials in a local manifest or the runtime environment. Bring up the CAN interface at 1 Mbps and complete camera and hand-eye calibration before enabling arm motion. Example values are templates only; do not use them as device calibration.
+Set the camera serial and USB-CAN serial in a gitignored local manifest, and set the VLM endpoint and credentials in the local manifest or runtime environment. Bring up the CAN interface at 1 Mbps and complete camera and hand-eye calibration before enabling arm motion. Empty serial fields in the committed manifest are intentional; pin the actual devices locally before boot.
 
 ```bash
 export ROBONIX_SOURCE_PATH="$(pwd -P)"
