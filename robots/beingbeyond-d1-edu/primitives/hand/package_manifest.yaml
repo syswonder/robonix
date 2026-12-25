@@ -1,0 +1,33 @@
+manifestVersion: 1
+
+package:
+  name: robonix.primitive.beingbeyond.d1_edu.hand
+  version: 0.1.0
+  description: D1 EDU dexterous-hand primitive for Jetson, using the standard hand contracts.
+  tags: [primitive, hand, gripper, dexterous, beingbeyond, d1-edu, jetson]
+  maintainers: ["Xhn <xiahaonan@tlaic.ac.cn>"]
+  license: MulanPSL-2.0
+
+build: bash scripts/build.sh
+start: bash scripts/start.sh
+
+# Preserve the upstream hand contract IDs and request/response messages.
+capabilities:
+  - name: robonix/primitive/hand/driver
+    transport: grpc
+  - name: robonix/primitive/hand/info
+    transport: grpc
+  - name: robonix/primitive/hand/move_joint
+    transport: grpc
+  - name: robonix/primitive/hand/set_joint_speed_limits
+    transport: grpc
+  - name: robonix/primitive/hand/set_joint_torque_limits
+    transport: grpc
+  - name: robonix/primitive/beingbeyond/d1_edu/hand/get_state
+    transport: grpc
+    path: capabilities/primitive/hand/get_state.v1.toml
+  - name: robonix/primitive/beingbeyond/d1_edu/hand/get_tactile
+    transport: grpc
+    path: capabilities/primitive/hand/get_tactile.v1.toml
+
+depends: []
