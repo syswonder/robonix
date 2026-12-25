@@ -1,0 +1,21 @@
+manifestVersion: 1
+package:
+  name: robonix.skill.unitree.go2.sport_actions
+  version: 0.3.0
+  description: "Unitree Go2 EDU. Lie down, then stand back up automatically."
+  license: Apache-2.0
+  tags: [skill, unitree, go2, sport, actions]
+  maintainers: [Origamii520 <zxq13204030517@163.com>]
+build: bash build.sh
+start: bash start.sh crouch
+capabilities:
+  - name: robonix/skill/unitree_go2_crouch/execute
+    transport: mcp
+    path: capabilities/crouch_execute.v1.toml
+  - name: robonix/skill/unitree_go2_crouch/status
+    transport: mcp
+    path: capabilities/crouch_status.v1.toml
+  - name: robonix/skill/unitree_go2_crouch/cancel
+    transport: mcp
+    path: capabilities/crouch_cancel.v1.toml
+depends: []
