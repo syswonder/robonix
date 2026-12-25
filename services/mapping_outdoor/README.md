@@ -4,6 +4,24 @@
 
 Record outdoor routes while manually driving the robot, turn the survey into a road network, and plan a reference route for Navigation. Scene provides the recording, merge and map selection interface. The service can also record and export gait annotations for a legged robot.
 
+## Deployment configuration
+
+Add outdoor mapping to your robot deployment manifest (`robonix_manifest.yaml`):
+
+```yaml
+service:
+  - name: mapping_outdoor
+    path: ${ROBONIX_SOURCE_PATH}/services/mapping_outdoor
+    config:
+      reference_point: base_link
+      localization_provider_id: localization_outdoor
+      gnss_provider_id: gnss
+      locomotion_mode: wheeled
+      data_dir: rbnx-build/data
+```
+
+All accepted fields, types, defaults, and constraints are defined in [`config.spec`](config.spec).
+
 ## Build and deploy
 
 Use ROS 2 Humble, colcon and a Robonix runtime with the central `map`, `map_outdoor` and GNSS contracts. The build uses `uv` when available. Otherwise, prepare the ROS-compatible system Python with the required dependencies. `OUTDOOR_MAP_PYTHON` selects the interpreter.

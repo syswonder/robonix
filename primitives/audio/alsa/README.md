@@ -23,8 +23,7 @@ Reference the package from a robot deployment manifest:
 ```yaml
 primitive:
   - name: audio_driver
-    url: https://github.com/syswonder/primitive-audio-driver-rbnx
-    branch: main
+    path: ${ROBONIX_SOURCE_PATH}/primitives/audio/alsa
     config:
       mic_device: null
       speaker_device: null

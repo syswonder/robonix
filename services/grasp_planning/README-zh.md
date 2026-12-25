@@ -12,8 +12,7 @@
 
 ```yaml
 - name: grasp_planning
-  url: https://github.com/syswonder/service-grasp-planning-rbnx
-  branch: main
+  path: ${ROBONIX_SOURCE_PATH}/services/grasp_planning
   # config: 参见 config.example.yaml
 ```
 

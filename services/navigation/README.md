@@ -1,16 +1,15 @@
-# service-navigation-rbnx
+# Navigation Service (`services/navigation`)
 
 Robonix wrapper around a system-installed ROS 2 Nav2 stack. The service discovers map, odometry, and lidar inputs through Atlas and exposes `robonix/service/navigation/*` over gRPC and MCP.
 
-## Deployment config
+## Deployment configuration
 
-Navigation behavior belongs to the robot deployment, not this provider. Each robot must carry a complete Nav2 YAML and reference it with `params_file`:
+Navigation behavior belongs to the robot deployment, not this provider. Each robot must carry a complete Nav2 YAML and reference it with `params_file`. All accepted fields, types, defaults, and bounds are defined in [`config.spec`](config.spec).
 
 ```yaml
 service:
   - name: nav2
-    url: https://github.com/syswonder/service-navigation-rbnx
-    branch: main
+    path: ${ROBONIX_SOURCE_PATH}/services/navigation
     config:
       params_file: config/nav2_params.yaml
       provider_ids:

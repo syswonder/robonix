@@ -25,8 +25,7 @@ Add the package to a robot deployment manifest:
 ```yaml
 primitive:
   - name: audio_client_bridge
-    url: https://github.com/syswonder/primitive-audio-client-bridge-rbnx
-    branch: main
+    path: ${ROBONIX_SOURCE_PATH}/primitives/audio/client_bridge
     config:
       transport: reverse
       listen_host: 0.0.0.0
