@@ -1,0 +1,94 @@
+manifestVersion: 1
+name: beingbeyond-d1-edu
+
+# Directory metadata for syswonder/robonix-package-catalog; `maintainers`
+# entries use the `Name <email>` format.
+catalog:
+  name: robonix.robot.beingbeyond.d1_edu
+  version: 0.1.0
+  description: Robonix deployment for the BeingBeyond D1 EDU head-arm, dexterous hand and stereo camera.
+  license: MulanPSL-2.0
+  tags: [robot, deploy, beingbeyond, d1_edu, jetson, arm, hand, camera]
+  maintainers: ["Xhn <xiahaonan@tlaic.ac.cn>"]
+
+system:
+  atlas:
+    listen: 127.0.0.1:50051
+    log: info
+  soma:
+    robot_yaml: ./soma.yaml
+    log: info
+  # `rbnx chat`: Liaison takes the message, Pilot plans with the model configured
+  # through VLM_BASE_URL / VLM_API_KEY / VLM_MODEL (never written here), and
+  # Executor calls the skills. rbnx boot refuses the whole deployment when the
+  # model variables are missing, so start.sh checks them first.
+  executor:
+    listen: 127.0.0.1:50061
+  pilot:
+    listen: 127.0.0.1:50071
+    vlm:
+      upstream: "${VLM_BASE_URL}"
+      api_key: "${VLM_API_KEY}"
+      model: "${VLM_MODEL}"
+      # Reasoning effort sent to the model with each request (low / medium / high).
+      reasoning_effort: low
+  liaison:
+    listen: 127.0.0.1:50081
+
+primitive:
+  - name: d1_arm
+    path: ./primitives/head_arm
+    config:
+      dev: "${D1_ARM_DEVICE}"
+      baudrate: 1000000
+      urdf_path: "${D1_EDU_URDF}"
+      # 35 deg/s, 35 deg/s^2: streamed paths look visibly jerky at lower
+      # profiles, and higher ones (45-60) feel too fast.
+      default_vel_rad: 0.6108652382
+      default_acc_rad: 0.6108652382
+      # Startup activation and shutdown homing only (20 deg/s, 20 deg/s^2): these
+      # are single point-to-point moves and looked abrupt at the default profile.
+      activate_vel_rad: 0.3490658504
+      activate_acc_rad: 0.3490658504
+      ik_pos_tol: 0.01
+      ik_rot_tol: 0.1
+      wait_timeout_s: 10.0
+      pos_tol_deg: 2.0
+      vel_tol_deg_s: 5.0
+  - name: d1_hand
+    path: ./primitives/hand
+    config:
+      hand_type: right
+      can_iface: "${D1_HAND_CAN}"
+      baudrate: 1000000
+      # The hand's PCAN-USB comes back DOWN after a re-plug (and its driver is
+      # not loaded after a boot); init brings it up instead of the operator.
+      # Non-root: needs the passwordless sudo rules in the hand primitive README.
+      bring_can_up: true
+      can_driver: pcan
+  - name: d1_camera
+    path: ${ROBONIX_SOURCE_PATH}/primitives/camera/v4l2
+    config:
+      device: "${D1_CAMERA_DEVICE}"
+      # The D1 camera is a USB stereo device; eye selects one of its two sensors.
+      stereo: true
+      eye: left
+      width: 640
+      height: 480
+      fps: 30
+      fourcc: MJPG
+      frame_id: camera
+      jpeg_quality: 85
+      startup_timeout: 5.0
+      max_frame_age: 1.0
+
+service: []
+skill:
+  # The skill lives in its own repository; rbnx fetches this branch into
+  # rbnx-boot/cache/ and builds it there (see that repository's README).
+  - name: cube_grasp
+    url: https://github.com/syswonder/skill-cube_grasp-rbnx
+    branch: main
+    config:
+      urdf_path: "${D1_EDU_URDF}"
+      camera_device: "${D1_CAMERA_DEVICE}"
