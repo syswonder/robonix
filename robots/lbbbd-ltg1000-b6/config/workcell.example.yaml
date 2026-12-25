@@ -1,0 +1,82 @@
+# workcell.example.yaml —— workcell configuration template (for site reproduction)
+#
+# ⚠ This is a template and cannot be used directly: the primitive only reads
+#   config/workcell.yaml (specified by workcell_file in the manifest); a missing
+#   workcell.yaml makes INIT fail immediately.
+#   Copy it first, then edit:
+#
+# Usage:
+#   cp config/workcell.example.yaml config/workcell.yaml
+#   then edit tcp (which PLC to connect to, who may connect) and workspace
+#   (where the arm may go) for the site.
+#
+# The primitive reads this only once at INIT, not on every command.
+#
+# The parser accepts only a tiny YAML subset: section names at column 0
+# (tcp: / workspace:), indented `key: value` lines below them, and `#` comments.
+# Unknown sections/keys, missing required keys, wrong types, or inverted ranges
+# all make INIT fail and print the line number — no line is silently ignored.
+#
+# Manual validation (without starting the stack):
+#   python3 -c 'from hdu_cass_plc import settings; print(settings.load("config/workcell.yaml"))'
+
+# ── tcp: default PLC target + allowlist ────────────────────────────────────
+# When a request leaves target_host / target_port empty, the command goes to
+# this host:port.
+tcp:
+  # IP or hostname of the PLC (HDU / CASS control cabinet). **Required**, no
+  # default; the site must change it to the address of this workcell's cabinet.
+  # The template value 192.168.0.104 is only an example.
+  host: 192.168.0.104
+
+  # PLC TCP port, 1..65535, **required** with no default; normally 2000.
+  port: 2000
+
+  # Allowlist: targets that may be driven, exact match, **no CIDR support**
+  # (writing 192.168.0.0/24 is rejected at INIT rather than turning into
+  # "nothing in the subnet can connect" at runtime).
+  # **Required** (a missing line makes INIT fail; it is never treated as
+  # "unrestricted").
+  # The default target (host above) is added automatically, so this lists who
+  # else is allowed; listing only that machine is fine too (duplicates are
+  # deduplicated).
+  #   allowed_hosts: []     → explicitly unrestricted. AA55 has no session
+  #                             isolation, so any device on the subnet that
+  #                             accepts this frame will be driven; there is no
+  #                             reason to write this on site.
+  #   allowed_hosts: null   → same as above, explicitly disabled.
+  allowed_hosts: [192.168.0.104]
+
+# ── workspace: Cartesian limit box (base frame, closed interval) ───────────
+# Only MCS (Cartesian) targets are checked: out-of-range targets are rejected
+# before a frame is sent, the arm does not move, and transport_error=12 is
+# returned with details in limit_detail. ACS (joint angle) targets are not
+# checked here and are passed through to the PLC's joint limits.
+# Closed interval: min <= v <= max, the boundary counts as valid. An omitted
+# axis means that axis is unlimited.
+# enabled: false disables the whole box (logs a warning at startup, move no
+# longer rejects any MCS target) — all axes null is equivalent to disabled.
+# Do not write this on site just to make tests pass.
+workspace:
+  enabled: true
+
+  # Translation, in mm, base frame (origin at the mounting surface, same frame
+  # as get_state(MCS)).
+  # The template's ±1270 is the **reachable envelope of the body**, not the
+  # safe zone of this workcell: narrow it on site according to the actual
+  # positions of fixtures/fences/cables; do not copy it verbatim.
+  x: [-1270.0, 1270.0]
+  y: [-1270.0, 1270.0]
+  # z lower bound -200 = below the work surface means a collision. This is the
+  # only boundary in this system where "hitting it breaks something"; do not
+  # lower it just to make tests pass.
+  z: [-200.0, 1270.0]
+
+  # Orientation, in degrees, Euler XYZ (R = Rz·Ry·Rx). Unlimited by default:
+  # the body's orientation space is already constrained by joint limits, and
+  # stacking another box on top easily rejects valid orientations.
+  # Only fill these in under process constraints such as "the tool must not
+  # point downward".
+  rx: null
+  ry: null
+  rz: null

@@ -1,0 +1,103 @@
+# Body description of the fixed-base LTG1000-B 6-axis arm; the arm is driven by the
+# HDU / CASS control cabinet (CODESYS) over the AA55 TCP protocol.
+#
+# ── About the urdf ──────────────────────────────────────────────────────────
+# This machine **does not have a measured URDF yet**. urdf/ltg1000_b_6.urdf is a placeholder
+# model: its link/joint chain, DH parameters, masses, and joint limits were reconstructed
+# from PLC-side constants and a few probing points, not from vendor CAD or calibration. It is
+# only good enough to let Soma start and show something in RViz, nothing more.
+#
+# Soma requires `urdf.path` to point to a readable file (store.rs reads it unconditionally),
+# so given that the stack must be able to start, this block cannot simply be removed.
+# Until a real URDF arrives:
+#   * Do not trust any link/joint name, origin, mass, or limit of the placeholder model;
+#     do not use it for collision checks, TF queries, or grasp planning;
+#   * The primitive itself does not need a URDF at all -- get_state/move go through
+#     ACS/MCS, and FK/IK are inside the PLC. The runtime motion path does not read this file.
+#   After a real URDF arrives, replace urdf.path, then re-check
+#   components[].urdf_link / urdf_joint against it: Soma does no cross-validation, and a
+#   stale name only shows up later as a missing TF frame.
+#
+# ── About the capability ids ────────────────────────────────────────────────
+# This robot uses a provider-specific namespace, not the standard robonix/primitive/arm/*
+# contract: the control cabinet directly exposes position/move/home/power, with no joint
+# state stream, no velocity command, and no end-effector pose readout independent of
+# get_state. This has two consequences Soma will not hide for you:
+#   * It only discovers the arm's running state from ROS 2's
+#     robonix/primitive/arm/joint_states, which this provider does not supply, so this
+#     body's health/status snapshot contains no joint data;
+#   * Pilot only sees capabilities on the MCP transport. get_state / move / home declare
+#     both gRPC and MCP; power_on / power_off are MCP-only. Calling power_on over gRPC finds
+#     no provider.
+
+urdf:
+  path: ./urdf/ltg1000_b_6.urdf
+  root_link: base_link
+  model_name: ltg1000_b_6
+
+robot:
+  id: ltg1000_b_6
+  display_name: "LTG1000-B 6-axis industrial arm"
+  family: manipulator
+  root_part: arm
+
+  # Force/torque and inertia values are unknown -- the masses in the placeholder URDF are
+  # made up, so mass_kg is omitted here rather than repeating a guess as if it were measured.
+  #
+  # No footprint: this is a fixed-base arm with no moving chassis. Soma's footprint
+  # RPC returns FAILED_PRECONDITION for this body; scene placement must use the mounting
+  # pose transform, not the footprint.
+  components:
+    - id: arm
+      type: manipulator
+      urdf_link: base_link
+      urdf_joint: J1
+      # The axis order is the PLC's axis order, not arranged by mechanical intuition; it is
+      # also the order of position[] and of get_state/move under ACS. Do not reorder.
+      exports:
+        - provider_id: hdu_cass_plc
+          capabilities:
+            - { path: robonix/primitive/hdu_cass_plc/get_state, description: "Read measured position: ACS joint angles (deg) or MCS pose (x,y,z mm + rx,ry,rz deg, base frame). Polled — there is no pushed joint-state stream." }
+            - { path: robonix/primitive/hdu_cass_plc/move, description: "Move to an ACS or MCS target; blocks until the axis group arrives. MCS targets outside the configured workspace box are rejected before any frame is sent." }
+            - { path: robonix/primitive/hdu_cass_plc/home, description: "Run the PLC's native HOME command. The HOME pose and motion sequence are determined by the PLC; it may move the arm through several joints and is not the same as commanding all-zero joint angles." }
+      components:
+        # TCP is the tool point (flange + offset), not the flange face. get_state(MCS)
+        # reports the same point, so comparing it with the placeholder URDF's FK only makes
+        # sense once the real tool chain is determined.
+        - id: tool
+          type: end_effector
+          urdf_link: tool0
+          urdf_joint: tool0_joint
+          exports: []
+
+    # ── Controller ──────────────────────────────────────────────────────────
+    # The CASS/CODESYS control cabinet is a real controller component. Registering it lets
+    # Vitals attribute "PLC unreachable" to the controller instead of a generic provider
+    # failure. Power on/off lives here because they are cabinet-level, not joint-level.
+    - id: plc
+      type: controller
+      exports:
+        - provider_id: hdu_cass_plc
+          capabilities:
+            - { path: robonix/primitive/hdu_cass_plc/power_on, description: "Servo enable (MCP-only). The brake releases here; a vertical axis can sag. ACK waits on the PLC's internal powerDone, up to 20 s." }
+            - { path: robonix/primitive/hdu_cass_plc/power_off, description: "Servo disable (MCP-only). Not an emergency stop: there is no abort in this protocol, and a disabled vertical axis can drop." }
+
+description:
+  summary: "Fixed-base 6-DOF arm behind an HDU/CASS (CODESYS) cabinet; motion is ACS/MCS position commands with FK/IK inside the PLC."
+  can_do:
+    - "read the measured position in ACS (6 joint angles) or MCS (x,y,z + rx,ry,rz)"
+    - "move to an ACS or MCS target and block until arrival"
+    - "home to the PLC's built-in HOME pose"
+    - "enable and disable the servos (MCP only)"
+    - "reject MCS targets outside the deploy-side Cartesian workspace box before sending a frame"
+  cannot_do:
+    - "stop a motion already sent: the protocol has no halt command, so an e-stop must be a separate hard circuit"
+    - "control speed: there is no speed field; speed is a PLC-side constant"
+    - "stream joint states or publish odometry — position is polled through get_state, so Soma has no arm state for this body"
+    - "report a true enable/homed state: powered/homed are this process's inferences, reset on restart or link loss"
+    - "operate as a mobile base, or grasp anything (no gripper on this machine)"
+    - "recover from a dirty disconnect on its own: the PLC is single-session and needs a power cycle after a bare close"
+  notes:
+    - "urdf/ltg1000_b_6.urdf is a placeholder, not a measured model. Do not use it for collision, TF or planning decisions."
+    - "A full zero target is rejected by the primitive by default. This is not homing: home runs the PLC's native HOME sequence to a PLC-defined pose. To explicitly command all-zero joint angles, set reject_zero_target: false and send an ACS move."
+    - "MCS motion needs the PLC to implement IK; reading MCS needs FK. If FK is missing, get_state returns plc_status=2 and the manifest should set supports_mcs: false."
