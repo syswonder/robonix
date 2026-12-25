@@ -10,18 +10,18 @@ Follow the vendor's doc/BuildGuide/BuildGuide.en.md to build its wheel. That rev
 
 ## Build and configure
 
-~~~bash
+```bash
 export ROBONIX_SOURCE_PATH=/path/to/robonix
 rbnx build -p "$ROBONIX_SOURCE_PATH/primitives/arm/elite_ls65"
-~~~
+```
 
 Both manifest variants use scripts/build.sh and scripts/start.sh. The build generates MCP and ROS 2 interfaces and builds the IDL overlay. Include this package in a robot deployment using path: ${ROBONIX_SOURCE_PATH}/primitives/arm/elite_ls65. Configure joint_names, workspace, host and transport according to config.spec. Default motion_enabled is false; physical motion also requires ELITE_ENABLE_MOTION=1. Distinct arm instances need separate names and topic_prefix values.
 
 A complete offline instance configuration is provided in config/sim.yaml:
 
-~~~bash
+```bash
 rbnx start -p "$ROBONIX_SOURCE_PATH/primitives/arm/elite_ls65" --config "$ROBONIX_SOURCE_PATH/primitives/arm/elite_ls65/config/sim.yaml"
-~~~
+```
 
 Start Atlas before starting the instance. Offline simulation exercises the adapter and does not model collisions or a physical safety controller.
 
@@ -35,10 +35,10 @@ Breaking change for legacy pick clients: replace the prefix robonix/primitive/ar
 
 ## Verification
 
-~~~bash
+```bash
 python3 -m compileall -q primitives/arm/elite_ls65/elite_arm
 rbnx validate primitives/arm/elite_ls65
 rbnx build -p primitives/arm/elite_ls65
-~~~
+```
 
 After merging, test feedback, joint limits, workspace rejection, stopping, disconnection and emergency stop on the LS65. This preparation has not built the native SDK, run ROS integration or exercised a physical arm. Record the merged commit, SDK revisions and controller version with the test results.
