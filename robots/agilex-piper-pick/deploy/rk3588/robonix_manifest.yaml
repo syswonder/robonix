@@ -63,7 +63,7 @@ primitive:
     depth_height: 0
     depth_fps: 0
     sentinel_timeout_s: 30.0
-    serial_number: <YOUR_ORBBEC_SERIAL>
+    serial_number: "<YOUR_ORBBEC_SERIAL>"
     pick_intrinsics_path: ${ROBONIX_DEPLOY_DIR}/config/manipulation/calibration.local.json
     pick_max_frame_age_s: 2.0
 - name: piper_ctl
@@ -76,7 +76,7 @@ primitive:
     gripper_exist: true
     gripper_val_mutiple: 2
     sentinel_timeout_s: 30.0
-    can_usb_serial: <YOUR_USB_CAN_SERIAL>
+    can_usb_serial: "<YOUR_USB_CAN_SERIAL>"
     urdf_path: ${ROBONIX_DEPLOY_DIR}/urdf/piper.urdf
     frame_id: arm/base_link
     controlled_frame_id: link6
