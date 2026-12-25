@@ -21,7 +21,7 @@ FLAGS=(--mcp --ros2)
 TBOX_LIB="$PKG/chassis_driver/tbox_sdk/lib/libtbox_sdk_cpp.so"
 if [[ ! -f "$TBOX_LIB" ]]; then
     ASSET_URL="${TBOX_SDK_URL:-https://hub.robonix.cn/download/robot-assets/hantewin-benben/hantewin-benben-tbox-sdk-v1.so}"
-    ASSET_SHA256="${TBOX_SDK_SHA256:-}"
+    ASSET_SHA256="${TBOX_SDK_SHA256:-6da0fa580cd17cd121f460e02f6b1c00aa6ff8582067266cb1dedb627acc817d}"
     CACHE_DIR="${ROBONIX_ASSETS_CACHE:-$HOME/.cache/robonix/assets}"
     mkdir -p "$CACHE_DIR" "$(dirname "$TBOX_LIB")"
     CACHED="$CACHE_DIR/libtbox_sdk_cpp.so"
