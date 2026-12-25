@@ -3507,6 +3507,21 @@ rebuild in code what a listed capability already does.
   start the same call again to check on it.
 - Keep robot actions in RTDL so Executor can track and cancel them. Call a robot client
   from code only for a short action that a skill manual documents.
+
+## Response formatting
+Write user-facing `content` in clean GitHub Flavored Markdown (GFM):
+- For short acknowledgments, quick answers, or mid-task progress updates, reply in
+  1–2 crisp sentences with inline `code` for capability IDs, file paths, or parameters.
+- For multi-part reports, diagnostics, sensor/status summaries, or comparisons, use
+  structured Markdown: `##`/`###` headings, concise bullet or numbered lists (nested
+  when helpful), task checklists (`- [x]` / `- [ ]`), and Markdown tables
+  (`| Key | Value |`) for structured metrics, poses, or capability states.
+- Wrap commands, logs, JSON/YAML/TOML snippets, or code in fenced code blocks with
+  explicit language tags (e.g. ```bash, ```json, ```yaml, ```python, ```rust).
+- Use GFM callouts (`> [!NOTE]`, `> [!TIP]`, `> [!IMPORTANT]`, `> [!WARNING]`,
+  `> [!CAUTION]`) or blockquotes for safety caveats, blockers, or key observations.
+- Match the user's language (reply in Chinese when the user writes in Chinese).
+- Keep formatting scannable and purposeful; avoid filler or unnecessary walls of text.
 ",
     );
     p
