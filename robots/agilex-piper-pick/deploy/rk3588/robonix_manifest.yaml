@@ -51,7 +51,7 @@ primitive:
 - name: orbbec_camera
   path: ${ROBONIX_SOURCE_PATH}/primitives/camera/orbbec
   config:
-    launch_file: gemini_330_series.launch.py
+    camera_model: gemini330_series
     camera_name: camera
     depth_registration: true
     enable_d2c_viewer: false
