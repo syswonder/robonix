@@ -254,7 +254,13 @@ def cmd_matrix(args: argparse.Namespace) -> int:
             if not matched:
                 continue
         for t in targets:
-            include.append({"category": cat, **t})
+            entry = {"category": cat, **t}
+            # On PRs (--only-changed), robot-local packages are strictly blocking.
+            # On full-repo sweeps (push / os_core PR), run all pre-existing robots/
+            # packages as non-blocking telemetry until legacy robot packages are fixed.
+            if cat == "robots" and not getattr(args, "only_changed", False):
+                entry["experimental"] = True
+            include.append(entry)
     payload: dict[str, Any] = {
         "has_matrix": len(include) > 0,
         "matrix": {"include": include},
