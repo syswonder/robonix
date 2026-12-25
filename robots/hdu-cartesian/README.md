@@ -22,15 +22,16 @@ Geometry is millimetres everywhere: paper coordinates, waypoints, workspace limi
 
 ```text
 robot-hdu-cartesian/
-├── robonix_manifest.yaml          # robot deployment manifest (system + primitive + skills)
+├── robonix_manifest.yaml          # robot deployment manifest (system + primitive + skill)
 ├── soma.yaml                      # robot body and capability description
 ├── urdf/xyz_plotter.urdf          # base_link -> x/y/z sliders (description only)
 ├── config/
 │   ├── workcell.example.yaml      # PLC target + Cartesian workspace box template
 │   └── plotter.example.yaml       # drawable area + pen heights template
-├── assets/robot.png               # robot preview image
+├── skills/
+│   └── plot/                      # local plotting skill (text, scene, image, prompt, preview)
+├── assets/robot.jpg               # robot preview image
 ├── docs/
-│   ├── ARCHITECTURE.md
 │   └── PLC_PROTOCOL.md
 ├── .vlmkey.example                # VLM environment template
 ├── LICENSE
@@ -44,7 +45,7 @@ robot-hdu-cartesian/
 ### Prerequisites
 
 - Robonix CLI and runtime (`rbnx setup` completed) and Python 3.10+.
-- Network access for `rbnx` to clone the three package repositories into `rbnx-boot/cache/<repo-name>/` and for each package `scripts/build.sh` to create its own `.venv` and install dependencies.
+- Network access for each package's `scripts/build.sh` to create its own `.venv`, install dependencies, and (for the plot skill) download the pinned font data.
 - The PLC reachable from this host when you are ready to move the machine.
 
 ### Configure the robot
@@ -79,12 +80,12 @@ rbnx boot -f robonix_manifest.yaml
 In another terminal:
 
 ```bash
-rbnx caps -v | grep -E 'primitive/hdu_cass_plc|skill/write_text|skill/draw'
+rbnx caps -v | grep -E 'primitive/hdu_cass_plc|skill/plot'
 rbnx tools
 rbnx chat
 ```
 
-`rbnx build -f robonix_manifest.yaml` clones the three `url:` packages into `rbnx-boot/cache/<repo-name>/` and runs each package's `scripts/build.sh`. Each package owns its `pyproject.toml` and creates a package-local `.venv` during build; there is no shared Python environment in this deployment repo. Re-run the build after changing a package or its capabilities. With a local `robonix_manifest.local.yaml`, use `-f robonix_manifest.local.yaml` with the `build`, `boot`, and `shutdown` commands below.
+`rbnx build -f robonix_manifest.yaml` builds the referenced monorepo packages — the `hdu_cass_plc` primitive from `primitives/plc/hdu_cass_plc` and the local `plot` skill from `./skills/plot` — and runs each package's `scripts/build.sh`. Each package owns its `pyproject.toml` and creates a package-local `.venv` during build; there is no shared Python environment in this deployment repo. Re-run the build after changing a package or its capabilities. With a local `robonix_manifest.local.yaml`, use `-f robonix_manifest.local.yaml` with the `build`, `boot`, and `shutdown` commands below.
 
 Stop the stack with:
 
@@ -92,7 +93,7 @@ Stop the stack with:
 rbnx shutdown -f robonix_manifest.yaml
 ```
 
-Unit tests live in each package repository (see their READMEs); this deployment repository has no Python unit tests of its own.
+Unit tests live with each package (see their READMEs): `skills/plot/tests/` for the local plot skill and `primitives/plc/hdu_cass_plc/tests/` in the monorepo. The plot skill tests need `scripts/build.sh` to have generated the font tables first; run them with pytest inside the package.
 
 Operator endpoints from `robonix_manifest.yaml`:
 
@@ -121,7 +122,7 @@ Verify `z_down` by hand before the first run: too low punctures the paper, too h
 
 Bring-up order:
 
-0. `rbnx caps -v` must list `robonix/primitive/hdu_cass_plc/{get_state,move,home}` and the two skills; `config/workcell.yaml` and `config/plotter.yaml` must exist with the right PLC target, drawable area, and pen heights.
+0. `rbnx caps -v` must list `robonix/primitive/hdu_cass_plc/{get_state,move,home}` and `robonix/skill/plot/*`; `config/workcell.yaml` and `config/plotter.yaml` must exist with the right PLC target, drawable area, and pen heights.
 1. Confirm the PLC is reachable, call `get_state` (check `plc_status`), then `power_on` and `home` via the primitive's MCP tools.
 2. Confirm `get_state` reports `powered` / `homed` after the bring-up steps.
 3. Dry-run a short text or scene and check the point count and bounding box.
@@ -132,7 +133,7 @@ If the link is lost mid-session the primitive marks the target poisoned (`transp
 
 ## Drawing policy
 
-The Pilot/LLM calls `robonix/skill/draw/config` before planning a drawing request. The returned flags (`debug`, `imagegen_ready`, `home_before_draw`, `preview_name`) select one of two paths:
+The Pilot/LLM calls `robonix/skill/plot/config` before planning a drawing request. The returned flags (`debug`, `imagegen_ready`, `home_before_draw`, `preview_name`) select one of two paths:
 
 | Request                                          | Path                                                                 |
 | ------------------------------------------------ | -------------------------------------------------------------------- |
@@ -143,7 +144,7 @@ The skill enforces the same behavior even if the planner omits a step: `scene`/`
 
 ## Robot description
 
-`soma.yaml` and `urdf/xyz_plotter.urdf` are served by Soma. The description contains the body footprint, the three-axis tree, and the complete capability boundary used by Pilot and other consumers. See `docs/ARCHITECTURE.md` for the layering and data flow, and `docs/PLC_PROTOCOL.md` for the wire protocol.
+`soma.yaml` and `urdf/xyz_plotter.urdf` are served by Soma. The description contains the body footprint, the three-axis tree, and the complete capability boundary used by Pilot and other consumers. See `skills/plot/README.md` for the skill's layering and data flow, and `docs/PLC_PROTOCOL.md` for the wire protocol.
 
 The robot cannot move its base, navigate, sense the environment, avoid obstacles, change pens or colours, control pen pressure, or verify drawing quality. Text is limited to ASCII letters/digits and the 3755 GB2312 level-1 hanzi in the vendored single-stroke font; punctuation is not supported.
 

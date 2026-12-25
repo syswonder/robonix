@@ -226,7 +226,7 @@ Preview PNG `tEXt` metadata:
 
 ## Boot ordering
 
-This skill must come **after** the hdu_cass_plc primitive (`primitive-hdu-cass-plc-rbnx`) in the deployment manifest. Activation resolves `robonix/primitive/hdu_cass_plc/{move,home}`; if they are missing it returns `Deferred` and retries on the next MCP call.
+This skill must come **after** the hdu_cass_plc primitive (`primitives/plc/hdu_cass_plc`) in the deployment manifest. Activation resolves `robonix/primitive/hdu_cass_plc/{move,home}`; if they are missing it returns `Deferred` and retries on the next MCP call.
 
 ## Driver-init lifecycle
 
@@ -242,7 +242,6 @@ This skill must come **after** the hdu_cass_plc primitive (`primitive-hdu-cass-p
 plot/
 ├── package_manifest.yaml
 ├── pyproject.toml                       # package-local .venv dependencies
-├── config/plotter.example.yaml          # deployment geometry template
 ├── capabilities/
 │   ├── config.v1.toml
 │   ├── render_preview.v1.toml
@@ -269,7 +268,7 @@ plot/
 │   └── geometry/                        # vendored image + trajectory + text + plotter.yaml reader
 ├── scripts/{build,start}.sh              # build.sh downloads upstream font data
 ├── tests/                               # unit tests; no running stack/PLC needed
-├── CAPABILITY.md / config.spec / LICENSE / THIRD_PARTY_NOTICES.md / .gitignore
+├── CAPABILITY.md / config.spec / LICENSE / .gitignore
 └── licenses/ARPHICPL.TXT                # generated at build time
 ```
 
@@ -277,7 +276,7 @@ The mirrored `capabilities/primitive/hdu_cass_plc/*` files exist only so `rbnx c
 
 ## Config
 
-Deployment config lives in the `plot` skill `config` block of the robot deployment manifest (robot-hdu-cartesian). Full defaults and constraints are in [`config.spec`](config.spec). Copy `config/plotter.example.yaml` to the deployment repository's `config/plotter.yaml` (or a package-local `config/plotter.yaml` for standalone development).
+Deployment config lives in the `plot` skill `config` block of the robot deployment manifest (robot-hdu-cartesian). Full defaults and constraints are in [`config.spec`](config.spec). Geometry lives in the deployment root's `config/plotter.yaml`: from the robot deployment root, copy `config/plotter.example.yaml` to `config/plotter.yaml` (or use a package-local `config/plotter.yaml` for standalone development).
 
 ```yaml
 # Drawable area and pen heights are NOT configured here. They are read
