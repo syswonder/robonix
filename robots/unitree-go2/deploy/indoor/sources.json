@@ -1,0 +1,15 @@
+{
+  "service-pcld2lscan-rbnx": {
+    "repo": "syswonder/service-pcld2lscan-rbnx",
+    "commit": "cbc516518c315ba8590ec3bb1f382cd56371ede5"
+  },
+  "slam_toolbox": {
+    "repo": "SteveMacenski/slam_toolbox",
+    "commit": "8293d21fe5c816d0405e0cc1f3eb46c70659c267"
+  },
+  "robonix-client": {
+    "repo": "syswonder/robonix-client",
+    "commit": "093734ff5f92059bbf548d41f4f02da50032c5a2",
+    "optional": "client"
+  }
+}

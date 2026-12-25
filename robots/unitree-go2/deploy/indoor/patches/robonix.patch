@@ -1,0 +1,40 @@
+--- /dev/null
++++ b/capabilities/service/navigation/navigate/through.v1.toml
+@@ -0,0 +1,9 @@
++[contract]
++id = "robonix/service/navigation/navigate/through"
++version = "1"
++kind = "service"
++idl = "navigation/srv/NavigateThroughPoses.srv"
++description = "One continuous Nav2 route, tracked with the normal navigation status and cancel APIs."
++
++[mode]
++type = "rpc"
+--- /dev/null
++++ b/capabilities/lib/navigation/srv/NavigateThroughPoses.srv
+@@ -0,0 +1,6 @@
++# Ordered map-frame poses including the final destination.
++geometry_msgs/PoseStamped[] poses
++---
++bool accepted
++string run_id
++string detail
+--- a/system/liaison/src/voice.rs
++++ b/system/liaison/src/voice.rs
+@@ -208,11 +208,15 @@
+ /// Run one voice session. Returns the receiver immediately; orchestration
+ /// runs on a spawned task and pushes `VoiceEvent`s as it progresses.
+ pub async fn start_voice_session(
+-    req: StartVoiceSessionRequest,
++    mut req: StartVoiceSessionRequest,
+     atlas: Arc<Mutex<AtlasClient>>,
+     access: Arc<AccessControlConfig>,
+     keystone: Option<(Arc<KeystoneGateway>, User)>,
+ ) -> Result<impl Stream<Item = Result<VoiceEvent, Status>>, Status> {
++    // The offline Go2 profile returns spoken requests as text replies in Client.
++    if std::env::var("GO2_INDOOR_LOCAL_ASR").as_deref() == Ok("1") {
++        req.tts_enabled = false;
++    }
+     let session_id = if req.session_id.is_empty() {
+         Uuid::new_v4().to_string()
+     } else {

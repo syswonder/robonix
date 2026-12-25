@@ -12,8 +12,7 @@
 
 ```yaml
 - name: arm_manipulation
-  url: https://github.com/syswonder/service-arm-manipulation-rbnx
-  branch: main
+  path: ${ROBONIX_SOURCE_PATH}/services/arm_manipulation
   # config: 参见 config.example.yaml
 ```
 

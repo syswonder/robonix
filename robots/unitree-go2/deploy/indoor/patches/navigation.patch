@@ -1,0 +1,540 @@
+--- a/nav2_wrapper/atlas_bridge.py
++++ b/nav2_wrapper/atlas_bridge.py
+@@ -143,7 +143,7 @@
+ _ros_node = None
+ _nav_action_client = None
+ _nav_action_ready = False
+-_NavigateToPose = None
++_NavigateToPose = _NavigateThroughPoses = _through_client = None
+ _PoseStamped = None
+ _GoalStatus = None
+ _SpeedLimit = None
+@@ -173,9 +173,9 @@
+
+
+ def _import_ros2() -> None:
+-    global _NavigateToPose, _PoseStamped, _GoalStatus, _SpeedLimit
++    global _NavigateToPose, _NavigateThroughPoses, _PoseStamped, _GoalStatus, _SpeedLimit
+     from geometry_msgs.msg import PoseStamped as RosPoseStamped  # type: ignore
+-    from nav2_msgs.action import NavigateToPose  # type: ignore
++    from nav2_msgs.action import NavigateToPose, NavigateThroughPoses  # type: ignore
+     from nav2_msgs.msg import SpeedLimit  # type: ignore
+     try:
+         from action_msgs.msg import GoalStatus  # type: ignore
+@@ -184,6 +184,7 @@
+         _GoalStatus = None
+     _PoseStamped = RosPoseStamped
+     _NavigateToPose = NavigateToPose
++    _NavigateThroughPoses = NavigateThroughPoses
+     _SpeedLimit = SpeedLimit
+
+
+@@ -908,17 +909,36 @@
+         log.warning("speed-limit reconnect refresh failed: %s", error)
+
+
++_ros_stop = threading.Event()
++_ros_worker = None
++
++
++def _stop_ros2_thread() -> None:
++    _ros_stop.set()
++    if _ros_worker and _ros_worker.is_alive():
++        _ros_worker.join(timeout=2.0)
++        if _ros_worker.is_alive():
++            log.error("nav executor did not stop within 2 s")
++
++
+ def _start_ros2_thread() -> None:
+     """Spin a rclpy node + ActionClient. Re-entrant: only acts once."""
++    global _ros_worker
++    if _ros_worker and _ros_worker.is_alive():
++        return
++    _ros_stop.clear()
++
+     def _run():
+-        global _ros_node, _nav_action_client, _nav_action_ready
++        global _ros_node, _nav_action_client, _through_client, _nav_action_ready
+         global _speed_publisher, _guard_speed_publisher
+         import rclpy  # type: ignore
+         from rclpy.executors import MultiThreadedExecutor  # type: ignore
+         from rclpy.action import ActionClient  # type: ignore
+         from rclpy.parameter import Parameter  # type: ignore
+
+-        rclpy.init(args=None)
++        # Service.run owns process signals, including SIGTERM on Driver shutdown.
++        from rclpy.signals import SignalHandlerOptions
++        rclpy.init(args=None, signal_handler_options=SignalHandlerOptions.NO)
+         # use_sim_time must match nav2 / the TF tree (see _USE_SIM_TIME) so
+         # node.get_clock() — which timestamps goal poses — is on the same
+         # clock domain as the map->odom transform.
+@@ -934,6 +954,7 @@
+         if settings is None:
+             raise RuntimeError("dynamic speed settings are not initialized")
+         _nav_action_client = ActionClient(node, _NavigateToPose, "navigate_to_pose")
++        _through_client = ActionClient(node, _NavigateThroughPoses, "navigate_through_poses")
+         # Latest local costmap snapshot for failure diagnostics. The rolling
+         # window is robot-centred, so its centre stands in for the pose.
+         from nav_msgs.msg import OccupancyGrid as _OccupancyGrid
+@@ -962,16 +983,27 @@
+         log.info(
+             "rclpy node up; waiting on navigate_to_pose and speed-limit subscriber"
+         )
+-        while rclpy.ok():
+-            executor.spin_once(timeout_sec=0.05)
+-            # Drain goals queued by Navigate gRPC handler.
+-            while True:
+-                try:
+-                    gid, payload = _nav_queue.get_nowait()
+-                except queue.Empty:
+-                    break
+-                _dispatch_goal(node, gid, payload)
+-    threading.Thread(target=_run, daemon=True).start()
++        try:
++            while not _ros_stop.is_set() and rclpy.ok():
++                executor.spin_once(timeout_sec=0.05)
++                while not _ros_stop.is_set():
++                    try:
++                        gid, payload = _nav_queue.get_nowait()
++                    except queue.Empty:
++                        break
++                    _dispatch_goal(node, gid, payload)
++        finally:
++            _nav_action_ready = False
++            executor.shutdown(timeout_sec=1.0)
++            _nav_action_client.destroy()
++            _through_client.destroy()
++            node.destroy_node()
++            _nav_action_client = _through_client = _ros_node = None
++            if rclpy.ok():
++                rclpy.shutdown()
++
++    _ros_worker = threading.Thread(target=_run, name="nav-ros", daemon=True)
++    _ros_worker.start()
+
+
+ def _wait_for_action(timeout_s: float) -> bool:
+@@ -1228,10 +1260,15 @@
+         # Nav2 returns the goal handle; it must not look terminal prematurely.
+         current["state"] = "RUNNING"
+         current["detail"] = "dispatching goal"
+-    pose = _make_pose(node, payload["frame_id"], payload["x"], payload["y"], payload["yaw"])
+-    goal_msg = _NavigateToPose.Goal()
+-    goal_msg.pose = pose
+-    if _nav_action_client is None or not _nav_action_ready:
++    through = "poses" in payload
++    client = _through_client if through else _nav_action_client
++    if through:
++        goal_msg = _NavigateThroughPoses.Goal()
++        goal_msg.poses = [_make_pose(node, "map", *row) for row in payload["poses"]]
++    else:
++        goal_msg = _NavigateToPose.Goal()
++        goal_msg.pose = _make_pose(node, payload["frame_id"], payload["x"], payload["y"], payload["yaw"])
++    if client is None or not _nav_action_ready or (through and not client.server_is_ready()):
+         with _state_lock:
+             _goal_states[gid] = {"state": "FAILED",
+                                  "detail": "nav action server not ready"}
+@@ -1239,10 +1276,15 @@
+         return
+     with _state_lock:
+         _nav_diagnostics.clear()
+-    send_future = _nav_action_client.send_goal_async(
+-        goal_msg, feedback_callback=lambda msg, g=gid: _feedback_cb(msg, g)
+-    )
+-    send_future.add_done_callback(lambda f, g=gid: _goal_response_cb(f, g))
++    try:
++        send_future = client.send_goal_async(
++            goal_msg, feedback_callback=lambda msg, g=gid: _feedback_cb(msg, g)
++        )
++    except Exception as exc:
++        with _state_lock:
++            _goal_states[gid] = {"state": "FAILED", "detail": str(exc)}
++        _restore_speed_after_run(gid)
++        return
+     with _state_lock:
+         previous = _goal_states.get(gid, {})
+         cancel_requested = bool(previous.get("cancel_requested"))
+@@ -1255,6 +1297,7 @@
+             ),
+             "cancel_requested": cancel_requested,
+         }
++    send_future.add_done_callback(lambda f, g=gid: _goal_response_cb(f, g))
+
+
+ # ── lifecycle (Driver CMD_INIT / CMD_SHUTDOWN via robonix_api.Service) ────────
+@@ -1378,7 +1421,9 @@
+ def shutdown():
+     """INACTIVE/ACTIVE → TERMINATED. Tear the nav2 subprocess down so it
+     doesn't outlive the wrapper. Best-effort; never fails shutdown."""
++    _ros_stop.set()
+     _kill_nav2()
++    _stop_ros2_thread()
+     return Ok()
+
+
+@@ -1387,24 +1432,29 @@
+     return 2.0 * math.atan2(z, w)
+
+
+-def _navigate_impl(goal) -> dict:
+-    """Queue a Nav2 goal and return the contract-level response fields."""
++def _enqueue(payload: dict) -> dict:
++    """Both Nav2 actions share the queue, run IDs, speed policy and cancellation."""
+     global _last_run_id
+     if _ros_node is None:
+         return {"accepted": False, "run_id": "", "detail": "ROS2 not initialized"}
+     run_id = str(uuid.uuid4())
+-    frame_id = goal.header.frame_id or "map"
+-    yaw = _quat_to_yaw(goal.pose.orientation.z, goal.pose.orientation.w)
+     with _state_lock:
++        if _goal_states.get(_last_run_id, {}).get("state") in ("PENDING", "RUNNING"):
++            return {"accepted": False, "run_id": "", "detail": "navigation already active"}
+         _last_run_id = run_id
+         _goal_states[run_id] = {"state": "PENDING", "detail": "queued"}
+-    _nav_queue.put((run_id, {
+-        "frame_id": frame_id,
+-        "x": float(goal.pose.position.x),
+-        "y": float(goal.pose.position.y),
+-        "yaw": float(yaw),
+-    }))
++    _nav_queue.put((run_id, payload))
+     return {"accepted": True, "run_id": run_id, "detail": "queued"}
++
++
++def _coordinates(goal):
++    q = goal.pose.orientation
++    return float(goal.pose.position.x), float(goal.pose.position.y), _quat_to_yaw(q.z, q.w)
++
++
++def _navigate_impl(goal) -> dict:
++    x, y, yaw = _coordinates(goal)
++    return _enqueue(dict(frame_id=goal.header.frame_id or "map", x=x, y=y, yaw=yaw))
+
+
+ def _status_impl(run_id: str) -> dict:
+@@ -1612,6 +1662,16 @@
+         return navigation_pb2.Navigate_Response(**out)
+
+
++class _ThroughServicer(contracts_grpc.RobonixServiceNavigationNavigateThroughServicer):
++    def NavigateThroughPoses(self, request, context):
++        poses = [_coordinates(pose) for pose in request.poses]
++        if not poses or any(p.header.frame_id != "map" for p in request.poses) or not all(
++            math.isfinite(value) for pose in poses for value in pose
++        ):
++            context.abort(grpc.StatusCode.INVALID_ARGUMENT, "expected finite map poses")
++        return navigation_pb2.NavigateThroughPoses_Response(**_enqueue({"poses": poses}))
++
++
+ class _StatusServicer(contracts_grpc.RobonixServiceNavigationNavigateStatusServicer):
+     def GetNavigationStatus(self, request, context):
+         out = _status_impl(request.run_id)
+@@ -1726,6 +1786,7 @@
+ # guards on `_ros_node`, so a call before CMD_INIT finishes returns a clean
+ # 'not initialized' rather than crashing.
+ nav.attach_grpc_servicer("robonix/service/navigation/navigate", _NavigateServicer())
++nav.attach_grpc_servicer("robonix/service/navigation/navigate/through", _ThroughServicer())
+ nav.attach_grpc_servicer("robonix/service/navigation/navigate/status", _StatusServicer())
+ nav.attach_grpc_servicer("robonix/service/navigation/navigate/cancel", _CancelServicer())
+ nav.attach_grpc_servicer(
+@@ -1743,7 +1804,10 @@
+     """Blocking. Service.run() registers nav2 with atlas, serves the Driver
+     lifecycle + navigate/status/cancel gRPC/MCP, heartbeats, and dispatches
+     CMD_INIT/CMD_SHUTDOWN to the on_init / on_shutdown callbacks above."""
+-    nav.run()
++    try:
++        nav.run()
++    finally:
++        _stop_ros2_thread()
+     return 0
+
+
+--- a/nav2_wrapper/velocity_guard.py
++++ b/nav2_wrapper/velocity_guard.py
+@@ -14,7 +14,7 @@
+ from action_msgs.msg import GoalStatus, GoalStatusArray
+ from action_msgs.srv import CancelGoal
+ from geometry_msgs.msg import Twist
+-from nav2_msgs.action import NavigateToPose
++from nav2_msgs.action import NavigateToPose, NavigateThroughPoses
+ from nav2_msgs.msg import SpeedLimit
+ from nav_msgs.msg import Odometry, Path as NavPath
+ from sensor_msgs.msg import LaserScan, PointCloud2
+@@ -117,6 +117,13 @@
+             max_linear_speed_mps * default_percentage / 100.0
+         )
+
++        # Only an explicitly supervised, private Go2 channel has one owner
++        # across goals. Ordinary/shared output must be silent when idle.
++        self._go2_idle_zero = (
++            os.getenv("GO2_INDOOR_HOLD_ZERO") == "1"
++            and output_topic == "/go2/staged_nav2/cmd_vel"
++            and not depth_topic
++        )
+         self._pub = self.create_publisher(Twist, output_topic, 10)
+         self.create_subscription(Twist, "/cmd_vel_guard_input", self._on_cmd, 20)
+         self.create_subscription(
+@@ -129,17 +136,22 @@
+             self.create_subscription(
+                 PointCloud2, depth_topic, self._on_depth, qos_profile_sensor_data
+             )
+-        self.create_subscription(
+-            GoalStatusArray, "/navigate_to_pose/_action/status", self._on_status,
+-            qos_profile_action_status_default,
+-        )
+-        self.create_subscription(
+-            NavigateToPose.Impl.FeedbackMessage,
+-            "/navigate_to_pose/_action/feedback",
+-            self._on_feedback,
+-            20,
+-        )
+-        self._cancel = self.create_client(CancelGoal, "/navigate_to_pose/_action/cancel_goal")
++        self._snapshots = {}
++        self._active_source = None
++        self._cancel_clients = {}
++        for name, action in (("navigate_to_pose", NavigateToPose),
++                             ("navigate_through_poses", NavigateThroughPoses)):
++            prefix = f"/{name}/_action/"
++            self.create_subscription(
++                GoalStatusArray, prefix + "status",
++                self._on_status if action is NavigateToPose else self._on_through_status,
++                qos_profile_action_status_default,
++            )
++            self.create_subscription(
++                action.Impl.FeedbackMessage, prefix + "feedback", self._on_feedback, 20,
++            )
++            self._cancel_clients[name] = self.create_client(CancelGoal, prefix + "cancel_goal")
++        self._cancel = self._cancel_clients["navigate_to_pose"]
+         self.create_timer(0.05, self._publish_latched_zero)
+         self.get_logger().info(
+             f"guard active; output={output_topic}; "
+@@ -247,12 +259,29 @@
+         self._last_cmd = (0.0, 0.0)
+         self.guard.clear_if_idle()
+
+-    def _on_status(self, msg: GoalStatusArray) -> None:
+-        with self._lock:
++    def _on_through_status(self, msg: GoalStatusArray) -> None:
++        self._on_status(msg, "navigate_through_poses")
++
++    def _on_status(self, msg: GoalStatusArray, source="navigate_to_pose") -> None:
++        with self._lock:
++            # Each action publishes its own complete snapshot. An empty update
++            # from the other action must not evict an executing goal.
++            if self._active_uuid and self._active_source == source and msg.status_list:
++                stamps = (
++                    s.goal_info.stamp.sec * 1_000_000_000 + s.goal_info.stamp.nanosec
++                    for s in msg.status_list if any(s.goal_info.goal_id.uuid)
++                )
++                newest = max(stamps, default=0)
++                if newest < self._active_stamp:
++                    return
++            self._snapshots[source] = msg.status_list
++            origins = {_uuid_text(s.goal_info.goal_id.uuid): name
++                       for name, items in self._snapshots.items() for s in items}
++            statuses = [s for items in self._snapshots.values() for s in items]
+             self._event(
+                 "status",
+                 values=[{"uuid": _uuid_text(s.goal_info.goal_id.uuid), "status": int(s.status)}
+-                        for s in msg.status_list],
++                        for s in statuses],
+             )
+             live_states = (
+                 GoalStatus.STATUS_ACCEPTED, GoalStatus.STATUS_EXECUTING,
+@@ -263,13 +292,11 @@
+                 GoalStatus.STATUS_ABORTED,
+             )
+             entries = []
+-            for item in msg.status_list:
++            for item in statuses:
+                 stamp = item.goal_info.stamp.sec * 1_000_000_000 + item.goal_info.stamp.nanosec
+                 if stamp > 0 and any(item.goal_info.goal_id.uuid):
+                     entries.append((_uuid_text(item.goal_info.goal_id.uuid), stamp, item))
+             newest_stamp = max((stamp for _, stamp, _ in entries), default=0)
+-            if self._active_uuid and msg.status_list and newest_stamp < self._active_stamp:
+-                return
+             terminal = {
+                 uuid for uuid, stamp, item in entries if item.status in terminal_states
+             }
+@@ -310,10 +337,13 @@
+                 ):
+                     return
+                 else:
+-                    self._retire_goal("missing_status" if msg.status_list else "empty_status")
++                    self._retire_goal("missing_status" if statuses else "empty_status")
+             if len(active) == 1:
+                 uuid, (stamp, item) = next(iter(active.items()))
+                 self._begin_goal(uuid, item.goal_info.goal_id.uuid, stamp)
++                if self._active_uuid == uuid:
++                    self._active_source = origins[uuid]
++                    self._cancel = self._cancel_clients[self._active_source]
+
+     def _on_feedback(self, msg) -> None:
+         with self._lock:
+@@ -531,11 +561,16 @@
+
+     def _publish_latched_zero(self) -> None:
+         with self._lock:
+-            if not self._active_uuid:
+-                return
+-            self._check_depth()
+-            if self.guard.latched_reason:
+-                self._trip(self.guard.latched_reason)
++            if self._active_uuid:
++                self._check_depth()
++                if self.guard.latched_reason:
++                    self._trip(self.guard.latched_reason)
++                    return
++            # The staged Go2 adapter needs fresh zeroes before arm and while
++            # stopped between goals. Never refresh a stalled nonzero command.
++            if (self._go2_idle_zero and not self._fence_closed
++                    and self._last_cmd == (0.0, 0.0)):
++                self._pub.publish(Twist())
+
+
+ def main() -> None:
+--- a/test_rotation_guard.py
++++ b/test_rotation_guard.py
+@@ -51,7 +51,9 @@
+                 ),
+             )),
+             "geometry_msgs.msg": SimpleNamespace(Twist=self._twist),
+-            "nav2_msgs.action": SimpleNamespace(NavigateToPose=SimpleNamespace(
++            "nav2_msgs.action": SimpleNamespace(NavigateThroughPoses=SimpleNamespace(
++                Impl=SimpleNamespace(FeedbackMessage=object),
++            ), NavigateToPose=SimpleNamespace(
+                 Impl=SimpleNamespace(FeedbackMessage=object),
+             )),
+             "nav2_msgs.msg": SimpleNamespace(SpeedLimit=object),
+@@ -96,6 +98,32 @@
+         self.addCleanup(lambda: node._trace.close() if node._trace else None)
+         return node
+
++    def test_through_action_owns_cancel_until_its_terminal_status(self):
++        node = self._node()
++        node._cancel_clients = {"navigate_to_pose": Mock(), "navigate_through_poses": Mock()}
++        raw = [1] * 16
++        node._on_status(self._status_message((raw, 2)), "navigate_through_poses")
++        node._on_status(self._status_message())
++        self.assertTrue(node._active_uuid)
++        self.assertIs(node._cancel, node._cancel_clients["navigate_through_poses"])
++        node._on_status(self._status_message((raw, 5)), "navigate_through_poses")
++        self.assertFalse(node._active_uuid)
++        self._goal(node, 2)
++        node._on_status(self._status_message(), "navigate_through_poses")
++        self.assertTrue(node._active_uuid)
++        self.assertIs(node._cancel, node._cancel_clients["navigate_to_pose"])
++
++    def test_empty_owner_snapshot_is_not_masked_by_an_old_other_result(self):
++        node = self._node()
++        node._on_status(self._status_message(([1] * 16, 4)))
++        node._on_through_status(self._status_message(([3] * 16, 2)))
++        self.assertTrue(node._active_uuid)
++        node._on_through_status(self._status_message(([2] * 16, 2)))
++        node._on_status(self._status_message(([1] * 16, 4)))
++        self.assertEqual(node._active_uuid_raw, [3] * 16)
++        node._on_through_status(self._status_message())
++        self.assertFalse(node._active_uuid)
++
+     def _goal(self, node, number=1):
+         raw_uuid = [number] * 16
+         self._status(node, (raw_uuid, self.status.STATUS_EXECUTING))
+@@ -188,6 +216,53 @@
+                     self.assertIsNone(node._trace)
+                     node._pub.publish.assert_not_called()
+                     node._cancel.call_async.assert_not_called()
++
++    def test_go2_staged_zero_only_on_explicit_dedicated_path_without_depth(self):
++        topic = "/go2/staged_nav2/cmd_vel"
++        for enabled, output, depth, expected in (
++            ("1", topic, "", True),
++            ("0", topic, "", False),
++            ("1", "/test/shared", "", False),
++            ("1", topic, "/test/depth", False),
++        ):
++            with self.subTest(enabled=enabled, output=output, depth=depth):
++                node = self._node(
++                    GO2_INDOOR_HOLD_ZERO=enabled,
++                    ROBONIX_VELOCITY_OUTPUT_TOPIC=output,
++                    ROBONIX_GUARD_DEPTH_TOPIC=depth,
++                )
++                node._publish_latched_zero()
++                if expected:
++                    self._assert_zero(node)
++                else:
++                    node._pub.publish.assert_not_called()
++
++    def test_go2_staged_zero_does_not_renew_nonzero_motion(self):
++        node = self._node(
++            GO2_INDOOR_HOLD_ZERO="1",
++            ROBONIX_VELOCITY_OUTPUT_TOPIC="/go2/staged_nav2/cmd_vel",
++            ROBONIX_GUARD_DEPTH_TOPIC="",
++        )
++        uuid = self._goal(node)
++        self._command(node)
++        self.assertGreater(node._last_cmd[0], 0)
++        node._pub.publish.reset_mock()
++        node._publish_latched_zero()
++        node._pub.publish.assert_not_called()
++        self._status(node, (uuid, self.status.STATUS_SUCCEEDED))
++        node._pub.publish.reset_mock()
++        node._publish_latched_zero()
++        self._assert_zero(node)
++
++    def test_go2_staged_zero_respects_closed_fence(self):
++        node = self._node(
++            GO2_INDOOR_HOLD_ZERO="1",
++            ROBONIX_VELOCITY_OUTPUT_TOPIC="/go2/staged_nav2/cmd_vel",
++            ROBONIX_GUARD_DEPTH_TOPIC="",
++        )
++        node._fence_closed = True
++        node._publish_latched_zero()
++        node._pub.publish.assert_not_called()
+
+     def test_idle_guard_does_not_overwrite_another_driver(self):
+         for after_goal in (False, True):
+--- a/test_runtime_integration.py
++++ b/test_runtime_integration.py
+@@ -156,6 +156,42 @@
+         self.assertEqual(await self._call_tool("status", {"run_id": run_id}), {
+             "known": True, "state": "CANCELED", "detail": "canceled before dispatch",
+         })
++
++    async def test_through_shares_one_queue_and_can_be_canceled_before_dispatch(self):
++        b = self.bridge
++        b._ros_node = object()
++        request = b.navigation_pb2.NavigateThroughPoses_Request()
++        for x in (1.0, 3.25, 2.0):
++            pose = request.poses.add()
++            pose.header.frame_id = "map"
++            pose.pose.position.x = x
++            pose.pose.orientation.w = 1.0
++        reply = b._ThroughServicer().NavigateThroughPoses(request, None)
++        self.assertTrue(reply.accepted)
++        self.assertFalse(b._navigate_impl(request.poses[-1])["accepted"])
++        gid, payload = b._nav_queue.get_nowait()
++        self.assertEqual(gid, reply.run_id)
++        self.assertEqual([x for x, _, _ in payload["poses"]], [1.0, 3.25, 2.0])
++        self.assertTrue(b._cancel_impl(gid)["accepted"])
++        with patch.object(b, "_through_client") as client:
++            b._dispatch_goal(None, gid, payload)
++            client.send_goal_async.assert_not_called()
++        self.assertEqual(b._goal_states[gid]["state"], "CANCELED")
++        self.assertTrue(b._navigate_impl(request.poses[-1])["accepted"])
++
++    async def test_through_dispatch_failure_allows_the_next_request(self):
++        b = self.bridge
++        b._ros_node = object()
++        gid = b._enqueue({"poses": [(1.0, 0, 0), (2.0, 0, 0)]})["run_id"]
++        with patch.multiple(
++            b, _NavigateThroughPoses=Mock(), _nav_action_ready=True, _make_pose=Mock(),
++            _through_client=Mock(), _restore_speed_after_run=Mock()
++        ):
++            b._through_client.send_goal_async.side_effect = RuntimeError("offline")
++            b._dispatch_goal(None, *b._nav_queue.get_nowait())
++            self.assertEqual(b._goal_states[gid]["state"], "FAILED")
++            b._restore_speed_after_run.assert_called_once_with(gid)
++            self.assertTrue(b._enqueue({"poses": [(1.0, 0, 0)]})["accepted"])
+
+     async def test_running_cancel_still_reaches_the_action_handle(self):
+         goal_handle = Mock()

@@ -1,0 +1,22 @@
+--- a/scripts/build.sh
++++ b/scripts/build.sh
+@@ -15,7 +15,8 @@
+ set -u
+ ROS2_IDL="$PKG/rbnx-build/codegen/ros2_idl"
+ echo "[robot_description/build] colcon build (Robonix ROS 2 interfaces)"
+-(cd "$ROS2_IDL" && colcon build)
++source "$ROBONIX_SOURCE_PATH/robots/unitree-go2/scripts/build_robonix_ros2_overlay.sh"
++robonix_build_ros2_overlay "$ROS2_IDL" --packages-select lifecycle
+-
++
+ case "$MODE" in
+     native)
+@@ -23,7 +24,7 @@
+         source "/opt/ros/${ROS_DISTRO:-humble}/setup.bash"
+         set -u
+         ros2 pkg prefix robot_state_publisher >/dev/null
+-        ros2 pkg prefix rmw_zenoh_cpp >/dev/null
++        ros2 pkg prefix "${RMW_IMPLEMENTATION:-rmw_zenoh_cpp}" >/dev/null
+         ;;
+     docker)
+         docker build --network=host -t robonix/primitive-robot-description:humble -f docker/Dockerfile .

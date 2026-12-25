@@ -5,5 +5,5 @@
 # bump the version (e.g. v2) to update.
 # After approval, fill in the public download URL and SHA-256 below, then run
 # `bash scripts/fetch_meshes.sh` to fetch and unpack them into urdf/meshes/.
-url: ""
-sha256: ""
+url: "https://hub.robonix.cn/download/robot-assets/robot_mesh/jaka-mini-o6-meshes/v1/jaka-mini-o6-meshes-v1.zip"
+sha256: "34767dbae93045ff8480f89265f4515b64af6a2c56cde9f03d309c8118143f53"

@@ -1,0 +1,23 @@
+Go2 indoor mapping and multi-goal navigation · 室内建图与多点导航
+
+  ./go2 test                              离线自检，无需 ROS 或机器狗
+  ./go2 versions                          显示 Go2 当前提交与依赖的固定版本
+  ./go2 doctor [--client]                 检查本机依赖和已构建组件
+  ./go2 setup [--sources DIR] [--client]  固定版本编译，可选 Client 与本地语音
+  ./go2 client                            在本机打开 Client 服务，浏览器访问 7860
+  ./go2 demo                              隔离仿真，从零建图、保存、重定位和三点导航
+  ./go2 demo --full                       另测自动检查点、回退、异位续建和区域重扫
+  ./go2 demo --client                     用 Client 测单点、逐站、连续途经和取消
+  ./go2 demo --interactive                在浏览器中自己用文字或语音导航，仿真专用
+  ./go2 inspect                           只读查看本机接收的步态、状态标记和样本数
+  ./go2 calibrate                         只读核对数据来源和时间，需指定专网网卡
+  ./go2 mapping                           手柄建图，网页查看检查点与局部更新
+  ./go2 continue MAP                      从已保存地图续建
+  ./go2 navigation MAP [--client] [--supervised]  加载地图与 Nav2，默认禁用运动
+  ./go2 status                            查看本机地图、定位状态与位姿
+  ./go2 mark MAP NAME [X Y YAW]           记录当前位置或地图坐标，单位为米和弧度
+  ./go2 list MAP                          列出已保存的目标点
+  ./go2 plan MAP A B C [--through] [--execute]  逐站或连续途经，默认只规划
+
+操作指南见 deploy/indoor/README.md。启动不会自动行走。
+网页 http://127.0.0.1:8091    运行中输入 stop 回车或按 Ctrl+C 结束路线。

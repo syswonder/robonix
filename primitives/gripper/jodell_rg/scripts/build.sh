@@ -7,7 +7,7 @@ FLAGS=(--ros2)
 # proto_gen for the gRPC contracts; ros2_idl for gripper/msg/GripperState,
 # which no stock ROS 2 package provides.
 rbnx codegen -p "$PKG" "${FLAGS[@]}"
-source "${RBNX_ROS_SETUP:-/opt/ros/humble/setup.bash}"
+source "${RBNX_ROS_SETUP:-/opt/ros/${ROS_DISTRO:-humble}/setup.bash}"
 set -u
 cd "$PKG/rbnx-build/codegen/ros2_idl"
 HOME="${HOME:-/tmp}" colcon build --packages-select gripper

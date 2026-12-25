@@ -1,0 +1,10 @@
+# Read the configured and current outdoor navigation speed limits.
+[contract]
+id          = "robonix/service/navigation_outdoor/get_speed_limit"
+version     = "1"
+kind        = "service"
+idl         = "outdoor_execution/srv/GetOutdoorSpeedLimit.srv"
+description = "Read the flat and stairs outdoor navigation speed limits."
+
+[mode]
+type = "rpc"

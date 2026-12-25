@@ -1,0 +1,14 @@
+--- a/pcld2lscan_rbnx/atlas_bridge.py
++++ b/pcld2lscan_rbnx/atlas_bridge.py
+@@ -268,9 +268,9 @@
+             _kill_converter()
+             return Err("lidar_deskewing exited before publishing a scan")
+         try:
+-            # Use ros2 topic list to check
++            # Direct discovery avoids leaving a ros2-daemon behind in our process group.
+             result = subprocess.run(
+-                ["ros2", "topic", "list"],
++                ["ros2", "topic", "list", "--no-daemon", "--spin-time", "0.5"],
+                 capture_output=True, text=True, timeout=5.0,
+             )
+             if scan_topic in result.stdout.splitlines():
