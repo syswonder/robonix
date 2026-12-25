@@ -44,6 +44,22 @@ With `SPEECH_BACKEND=tencent`, the build installs cloud client, audio adaptation
 
 The TTS contract returns 16 kHz mono `pcm_s16le` bytes in both local and Tencent modes so existing audio speaker primitives can play the response directly.
 
+## Deployment configuration
+
+Add the speech service to your robot deployment manifest (`robonix_manifest.yaml`):
+
+```yaml
+service:
+  - name: speech
+    path: ${ROBONIX_SOURCE_PATH}/services/speech
+    config:
+      speech_backend: local
+      default_speaker_provider_id: audio_driver
+      wake_words: ["hey robonix"]
+```
+
+All accepted fields, backend groups (`x-group`), types, defaults, and bounds are defined in [`config.spec`](config.spec).
+
 ## Local streaming ASR
 
 The build downloads the bilingual int8 Paraformer model into `rbnx-build/models/sherpa-onnx-streaming-paraformer-bilingual-zh-en`. Streaming inference defaults to CPU without loading torch. `SHERPA_ASR_DIR` selects a different model directory; `SHERPA_ASR_ENCODER`, `SHERPA_ASR_DECODER` and `SHERPA_ASR_TOKENS` override individual files. `SHERPA_ASR_THREADS` defaults to 2.

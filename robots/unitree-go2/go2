@@ -1,0 +1,99 @@
+#!/usr/bin/env bash
+# Indoor Go2 profile. Printing help never sources ROS or opens a connection.
+set -eo pipefail
+umask 077
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+dir="$root/deploy/indoor"
+export PYTHONDONTWRITEBYTECODE=1
+usage() {
+    case "${LC_ALL:-${LC_MESSAGES:-${LANG:-}}}" in
+        zh*) cat "$dir/help_zh.txt"; return ;;
+    esac
+    cat <<'HELP'
+Go2 indoor mapping and multi-goal navigation
+
+  ./go2 test                              Run offline checks without ROS or a robot
+  ./go2 versions                          Show this checkout and source revisions
+  ./go2 doctor [--client]                 Check dependencies and build outputs
+  ./go2 setup [--sources DIR] [--client]  Build the profile and optionally Client with voice
+  ./go2 client                            Start Client on local port 7860
+  ./go2 demo                              Simulate mapping, localization and three goals
+  ./go2 demo --full                       Test checkpoints, continuation and local updates
+  ./go2 demo --client                     Test single, sequential and through goals and cancel
+  ./go2 demo --interactive                Use text or voice in the simulated room
+  ./go2 inspect                           Read gait and state markers
+  ./go2 calibrate                         Inspect timestamps on the selected robot interface
+  ./go2 mapping                           Map with the remote and inspect checkpoints
+  ./go2 continue MAP                      Extend a saved map
+  ./go2 navigation MAP [--client] [--supervised]  Load Nav2 with motion disabled by default
+  ./go2 status                            Show the active map and pose
+  ./go2 mark MAP NAME [X Y YAW]           Save a pose in metres and radians
+  ./go2 list MAP                          List saved places
+  ./go2 plan MAP A B C [--through] [--execute]  Preview by default or execute under supervision
+
+See deploy/indoor/README.md. Startup does not initiate walking.
+Open http://127.0.0.1:8091. Type stop and press Enter or use Ctrl+C to end a route.
+HELP
+}
+cmd="${1:-help}"
+if (( $# )); then shift; fi
+case "$cmd" in
+    help|-h|--help) usage ;;
+    test) cd "$root"; exec /usr/bin/python3 -m unittest discover -s tests -p 'test_indoor_*.py' "$@" ;;
+    versions)
+        printf 'Robonix checkout  '
+        git -C "$root" rev-parse HEAD
+        /usr/bin/python3 - "$dir/sources.json" <<'PYVERSIONS'
+import json
+import sys
+from pathlib import Path
+print("External indoor source pins (run setup after changing the checkout)")
+for entry in json.loads(Path(sys.argv[1]).read_text()).values():
+    print(entry["repo"].ljust(44), entry["commit"])
+PYVERSIONS
+        ;;
+    doctor) exec bash "$dir/doctor.sh" "$@" ;;
+    setup)
+        if [[ "${1:-}" == '-h' || "${1:-}" == '--help' ]]; then usage; exit 0; fi
+        exec bash "$dir/setup.sh" "$@" ;;
+    client) exec bash "$dir/client.sh" "$@" ;;
+    mark|list|status) exec /usr/bin/python3 "$dir/route.py" "$cmd" "$@" ;;
+    plan|mapping|continue|navigation|calibrate|inspect|demo)
+        if [[ "${1:-}" == '--help' || "${1:-}" == '-h' ]]; then usage; exit 0; fi
+        home_dir="${GO2_INDOOR_HOME:-$HOME/.local/share/robonix/go2-indoor}"
+        if [[ ! -x "$home_dir/bin/rbnx" || ! -f "$home_dir/ready" ]]; then
+            echo "Run ./go2 setup first. See ./go2 doctor for dependencies." >&2
+            exit 2
+        fi
+        if [[ "$cmd" == demo && " $* " == *" --interactive "* && " $* " != *" --client "* ]]; then
+            set -- "$@" --client
+        fi
+        for opt in "$@"; do
+            if [[ "$opt" == "--client" && ! -x "$home_dir/bin/robonix-liaison" ]]; then
+                echo "Run ./go2 setup --client first." >&2
+                exit 2
+            fi
+        done
+        case "$cmd" in
+            demo)
+                for flag in "$@"; do
+                    case "$flag" in
+                        --full|--client|--interactive) ;;
+                        *) usage >&2; exit 2 ;;
+                    esac
+                done
+                exec bash "$dir/demo.sh" "$@"
+                ;;
+            calibrate|inspect)
+                if (( $# )); then usage >&2; exit 2; fi
+                exec bash "$dir/$cmd.sh"
+                ;;
+            plan)
+                source "$dir/runtime.sh"
+                go2_indoor_link
+                exec "$RBNX_RUNTIME_PYTHON" "$dir/route.py" plan "$@"
+                ;;
+            *) exec bash "$dir/run.sh" "$cmd" "$@" ;;
+        esac ;;
+    *) usage >&2; exit 2 ;;
+esac

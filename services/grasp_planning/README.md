@@ -12,8 +12,13 @@ Keep instance names, calibration, device addresses and credentials in the robot 
 service:
   - name: grasp_planning
     path: ${ROBONIX_SOURCE_PATH}/services/grasp_planning
-    # Supply the config fields from config.example.yaml.
+    config:
+      workcell_path: config/workcell.yaml
+      profiles_path: config/grasp_profiles.yaml
+      default_profile_id: tabletop
 ```
+
+All configuration fields, types, defaults, and constraints are formally specified in [`config.spec`](config.spec).
 
 Install Robonix, uv and Python 3.11, then run from this directory.
 

@@ -12,8 +12,15 @@ Keep instance names, calibration, device addresses and credentials in the robot 
 service:
   - name: arm_manipulation
     path: ${ROBONIX_SOURCE_PATH}/services/arm_manipulation
-    # Supply the config fields from config.example.yaml.
+    config:
+      arm_provider_id: arm
+      workcell_path: config/workcell.yaml
+      arm_protocol: standard
+      arm_state_max_age_s: 2.0
+      motion_state_path: rbnx-build/motion/requests.json
 ```
+
+All configuration fields, types, defaults, and constraints are formally specified in [`config.spec`](config.spec).
 
 Install Robonix, uv and Python 3.11, then run from this directory.
 

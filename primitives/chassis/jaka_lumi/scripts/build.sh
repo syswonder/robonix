@@ -5,7 +5,7 @@
 set -euo pipefail
 
 PKG="${RBNX_PACKAGE_ROOT:-$(cd "$(dirname "$0")/.." && pwd)}"
-ROS_SETUP="${RBNX_ROS_SETUP:-/opt/ros/humble/setup.bash}"
+ROS_SETUP="${RBNX_ROS_SETUP:-/opt/ros/${ROS_DISTRO:-humble}/setup.bash}"
 VENV="$PKG/.venv"
 
 # System-site-packages so rclpy / nav_msgs / tf2_msgs resolve from the host

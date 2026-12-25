@@ -1,0 +1,9 @@
+[contract]
+id = "robonix/service/go2w_visual_action/cancel"
+version = "1"
+kind = "service"
+idl = "go2w_visual_action/srv/Cancel.srv"
+description = "Cancel the run_id returned by run_step. Request a chassis stop for any active motion and record its confirmation."
+
+[mode]
+type = "rpc"

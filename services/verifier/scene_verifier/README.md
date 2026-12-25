@@ -23,7 +23,7 @@ system:
 
 service:
   - name: scene_verifier
-    path: ../../services/verifier/scene_verifier
+    path: ${ROBONIX_SOURCE_PATH}/services/verifier/scene_verifier
     config:
       distance_tolerance_m: 0.5
       yaw_tolerance_rad: 0.35
@@ -33,6 +33,8 @@ service:
 Starting the provider alone does not enable verification. Executor invokes it only when a successful capability call matches a verification rule.
 
 ### Service configuration
+
+All configuration fields, types, defaults, and bounds are formally defined in [`config.spec`](config.spec).
 
 | Field                   | Default | Constraint                            |
 | ----------------------- | ------: | ------------------------------------- |

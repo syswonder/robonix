@@ -13,8 +13,8 @@ meshes:
   robot: beingbeyond-d1
   version: v1
   local_sha256: 0df74fce170ab428e073238960e346cbef457d11b42344e948adb51d91109a5e
-  url: ""
-  sha256: ""
+  url: "https://hub.robonix.cn/download/robot-assets/robot_mesh/beingbeyond-d1-meshes/v1/beingbeyond-d1-meshes-v1.zip"
+  sha256: "0df74fce170ab428e073238960e346cbef457d11b42344e948adb51d91109a5e"
 
 yolo_weights:
   file: beingbeyond-d1-yolo-weights-v1.zip
@@ -23,5 +23,5 @@ yolo_weights:
   robot: beingbeyond-d1
   version: v1
   local_sha256: 65012e6f455cb5a5f1137ea396126143571ee2a6f1d1bcca36c2f02296ba11e6
-  url: ""
-  sha256: ""
+  url: "https://hub.robonix.cn/download/robot-assets/ai_weights/beingbeyond-d1-yolo-weights/v1/beingbeyond-d1-yolo-weights-v1.zip"
+  sha256: "65012e6f455cb5a5f1137ea396126143571ee2a6f1d1bcca36c2f02296ba11e6"

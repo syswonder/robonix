@@ -1,0 +1,14 @@
+# robonix/service/navigation_outdoor/adjust_speed — adjust the session speed
+# limit for one terrain ("flat" or "stairs") by one step or reset to default.
+# Target terrain: "flat" or "stairs".
+string terrain
+# Adjustment direction: "faster", "slower", or "normal".
+string direction
+---
+bool ok
+string detail
+float64 flat_speed_mps
+float64 stairs_speed_mps
+float64 max_linear_speed_mps
+float64 min_linear_speed_mps
+float64 step_mps

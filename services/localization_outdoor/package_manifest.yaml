@@ -10,6 +10,7 @@ package:
   - localization
   - gnss
   - imu
+  maintainers: [Stone749990226 <102448861+Stone749990226@users.noreply.github.com>]
 build: bash scripts/build.sh
 start: bash scripts/start.sh
 stop: bash scripts/stop.sh

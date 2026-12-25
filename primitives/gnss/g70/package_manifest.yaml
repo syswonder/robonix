@@ -6,6 +6,7 @@ package:
   description: Portable G70 GNSS hardware primitive with optional NTRIP corrections.
   license: MulanPSL-2.0
   tags: [primitive, gnss, gps, rtk, g70]
+  maintainers: [Xiangrui Cheng <151179549+sherry-part@users.noreply.github.com>]
 build: bash scripts/build.sh
 start: bash scripts/start.sh
 capabilities:

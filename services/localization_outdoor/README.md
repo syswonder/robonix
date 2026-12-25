@@ -27,6 +27,27 @@ Use `provider_ids.gnss` and `provider_ids.imu` for Atlas discovery, or `topic_re
 - **ESKF.** Uses a 15-state filter with inertial propagation, horizontal GNSS position/velocity updates and magnetic heading observations. Use the IMU primitive's inertial device profile. Default initialization requires 5 seconds of stationary IMU data and 2 seconds of usable RTK. During RTK loss, it can continue publishing an inertial estimate with growing uncertainty. Readiness is reported separately, and recovery is exposed through `fusion.recovery_id`. Navigation uses that signal to replan and requires RTK to confirm arrival. GNSS altitude and floor localization are outside the estimator's scope.
 - **RTK baseline.** `estimator_mode: rtk` reports the direct antenna position without lever-arm compensation or extrapolation between fixes. Consult [the configuration schema](config.spec) before selecting an estimator for a deployment.
 
+## Deployment configuration
+
+Add outdoor localization to your robot deployment manifest (`robonix_manifest.yaml`):
+
+```yaml
+service:
+  - name: localization_outdoor
+    path: ${ROBONIX_SOURCE_PATH}/services/localization_outdoor
+    config:
+      origin:
+        lat: 30.2616
+        lon: 120.1214
+        alt: 20.0
+      require_map_reference: false
+      provider_ids:
+        gnss: gnss
+        imu: imu
+```
+
+All accepted fields, types, defaults, and constraints are defined in [`config.spec`](config.spec).
+
 ## Deploy and bind a map
 
 Measure `antenna_xy_m` from `base_link` to the antenna, calibrate `imu.base_from_imu_rotation` and the north correction, and configure a fixed WGS84 `origin` for the site. The [deployment example](config/deployment.example.yaml) contains sample values. Set the calibration and feedback confirmations from the actual installation.
