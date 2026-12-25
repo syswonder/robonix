@@ -71,25 +71,25 @@ async function load() {
   try {
     const response = await fetch(api('meta'), {cache: 'no-store'});
     const next = await response.json();
-    if (!response.ok) throw Error(next.detail || '无法载入地图');
+    if (!response.ok) throw Error(next.detail || 'Could not load map');
     const img = new Image();
     await new Promise((resolve,reject) => {
-      img.onload=resolve; img.onerror=()=>reject(Error('地图图像载入失败'));
+      img.onload=resolve; img.onerror=()=>reject(Error('Could not load map image'));
       img.src=api('map.png')+'&revision='+encodeURIComponent(next.version)+'&t='+Date.now();
     });
     meta=next;
-    $('save').textContent=meta.auto_apply?'保存并应用栅格':'保存编辑版本（导出使用）';
+    $('save').textContent=meta.auto_apply?'Save and apply grid':'Save for export';
     $('usage').textContent=meta.auto_apply?
-      '此图载入 slam_toolbox 后，编辑栅格用于导航和下一次初始定位。持续定位使用原位姿图；保存不会启动机器人或重新定位。':
-      '此后端暂未接入自动应用。可编辑并导出栅格供其他工具使用；原图和建图数据保留。';
+      'When slam_toolbox loads this map, navigation and the next initial localization use the edited grid. Tracking uses the original pose graph. Saving does not start the robot or trigger relocalization.':
+      'This backend does not apply edits automatically. You can export the edited grid for other tools. The original map and mapping data stay intact.';
     for (const key of ['wall','free','unknown']) {
       const v=meta.palette[key]; $('legend-'+key).style.background=`rgb(${v},${v},${v})`;
     }
     cv.width=meta.width; cv.height=meta.height;
     ctx.drawImage(img,0,0); undo=[]; redo=[]; dirty=false;
-    $('mapname').textContent=`${meta.map_id} · ${Number(meta.resolution).toFixed(2)} m / 像素`;
-    $('version').textContent='当前版本：'+meta.version;
-    fit(); exports(); status('选择工具开始编辑；原图和位姿图保持不变');
+    $('mapname').textContent=`${meta.map_id} · ${Number(meta.resolution).toFixed(2)} m/pixel`;
+    $('version').textContent='Version: '+meta.version;
+    fit(); exports(); status('Choose a tool to edit a copy of the grid. The original grid and pose graph stay intact.');
   } finally { busy=false; }
 }
 $('tools').onclick=e=>{
@@ -108,7 +108,7 @@ vp.onpointerdown=e=>{
     if (p.x<0 || p.y<0 || p.x>=cv.width || p.y>=cv.height) return;
     pushUndo(); drag={start:p,last:p,base:snapshot()};
     if (!['line','rect'].includes(tool)) dot(p);
-    status('有未保存修改');
+    status('Unsaved changes');
   }
   vp.setPointerCapture(e.pointerId); e.preventDefault();
 };
@@ -121,7 +121,7 @@ vp.onpointermove=e=>{
   else {
     if (['line','rect'].includes(tool)) { ctx.putImageData(drag.base,0,0); shape(drag.start,p); }
     else stroke(drag.last,p);
-    drag.last=p; status('有未保存修改');
+    drag.last=p; status('Unsaved changes');
   }
 };
 vp.onpointerup=e=>{
@@ -137,16 +137,16 @@ vp.addEventListener('wheel',e=>{
 },{passive:false});
 $('fit').onclick=fit;
 $('undo').onclick=()=>{
-  if (!busy&&!drag&&undo.length) { redo.push(snapshot());ctx.putImageData(undo.pop(),0,0);dirty=true;status('已撤销；保存后应用'); }
+  if (!busy&&!drag&&undo.length) { redo.push(snapshot());ctx.putImageData(undo.pop(),0,0);dirty=true;status('Undone. Save to keep this change.'); }
 };
 $('redo').onclick=()=>{
-  if (!busy&&!drag&&redo.length) { undo.push(snapshot());ctx.putImageData(redo.pop(),0,0);dirty=true;status('已重做；保存后应用'); }
+  if (!busy&&!drag&&redo.length) { undo.push(snapshot());ctx.putImageData(redo.pop(),0,0);dirty=true;status('Redone. Save to keep this change.'); }
 };
 $('revert').onclick=()=>{ if (!busy&&!drag) load().catch(e=>status(e.message)); };
 async function post(name,body) {
   const response=await fetch(api(name),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
   const value=await response.json();
-  if (!response.ok || !value.ok) throw Error(value.detail || '保存失败');
+  if (!response.ok || !value.ok) throw Error(value.detail || 'Save failed');
   return value;
 }
 $('save').onclick=async()=>{
@@ -155,8 +155,8 @@ $('save').onclick=async()=>{
   try {
     const value=await post('save',{png:cv.toDataURL('image/png'),version:meta.version,base_sha256:meta.base_sha256});
     meta.version=value.version;dirty=false;exports();
-    $('version').textContent='当前版本：'+value.version;
-    status(`已保存${meta.auto_apply?"并应用":"，可导出"} · 修改 ${value.changed_cells} 个栅格 · 原图与位姿图保留`);
+    $('version').textContent='Version: '+value.version;
+    status(`${meta.auto_apply?"Saved and applied":"Saved for export"} · Cells changed: ${value.changed_cells} · Original grid and pose graph preserved`);
   } catch(e) { status(e.message); }
   finally { busy=false; $('save').disabled=false; }
 };
@@ -165,7 +165,7 @@ $('restore').onclick=async()=>{
   busy=true;
   try {
     await post('restore',{version:meta.version,base_sha256:meta.base_sha256});
-    await load(); status('已恢复原始栅格；历史编辑版本保留');
+    await load(); status('Original grid restored. Previous edits are still available.');
   } catch(e) { status(e.message); }
   finally { busy=false; }
 };
@@ -177,4 +177,4 @@ document.addEventListener('keyup',e=>{ if(e.code==='Space') space=false; });
 window.addEventListener('blur',()=>{space=false;drag=null;});
 window.addEventListener('beforeunload',e=>{ if(dirty){e.preventDefault();e.returnValue='';} });
 window.addEventListener('resize',fit);
-load().catch(e=>status('载入失败：'+e.message));
+load().catch(e=>status('Load failed: '+e.message));

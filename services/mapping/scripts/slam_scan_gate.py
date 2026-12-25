@@ -153,7 +153,7 @@ class ScanGate(Node):
                     return False
                 self.pending.pop(0)
                 self.missing_tf_count += 1
-                self.telemetry.reject("扫描时间戳对应的 TF 不可用（等待超过 0.5 秒）")
+                self.telemetry.reject("TF unavailable at the scan timestamp after 0.5 s")
                 self.set_parameters([Parameter("dropped_missing_tf_scans",value=self.missing_tf_count)])
                 continue
             q = transform.transform.rotation

@@ -54,9 +54,10 @@ class MappingHealthTests(unittest.TestCase):
         self.assertEqual(self.health()['level'], 'ok')
 
     def test_missing_tf_is_distinct_from_missing_raw_scan(self):
-        self.gate.update(last_forwarded_at=0., last_rejection='扫描时间戳对应的 TF 不可用', dropped_missing_tf_scans=55)
+        self.gate.update(last_forwarded_at=0., last_rejection='TF unavailable at the scan timestamp after 0.5 s', dropped_missing_tf_scans=55)
         h = self.health()
         self.assertEqual(h['code'], 'scans_blocked')
+        self.assertEqual(h['cause'], 'tf')
         self.assertIn('55', h['detail'])
         self.gate['last_input_at'] = 0.
         self.assertEqual(self.health()['code'], 'scan_missing')
@@ -100,7 +101,7 @@ class MappingHealthTests(unittest.TestCase):
         self.assertEqual(t.snapshot()['last_rejection'], 'tilted')
 
     def test_log_records_transition_once_and_recovery_without_commands(self):
-        warnings = dict(level='warning', code='scans_blocked', title='扫描被过滤', detail='height', cause='height')
+        warnings = dict(level='warning', code='scans_blocked', title='Scans blocked', detail='height', cause='height')
         recovered = dict(level='ok', code='healthy', title='')
         with patch.object(webui, '_mapping_notice_signature', None), patch.object(webui, '_mapping_health', side_effect=[warnings, warnings, recovered]), patch.object(webui, '_log_add') as log, patch.object(webui.map_ops, 'relocalize_impl') as control:
             for _ in range(3):webui._record_mapping_health()

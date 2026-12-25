@@ -909,7 +909,7 @@ def _record_mapping_health():
     previous = _mapping_notice_signature
     _mapping_notice_signature = signature
     if health["level"] in {"warning", "error"}:
-        _log_add("protection", health["title"] + "：" + health.get("detail", ""))
+        _log_add("protection", health["title"] + ": " + health.get("detail", ""))
     elif previous and previous[0] in {"warning", "error"}:
         if health["code"] == "healthy":
             _log_add("protection", "Mapping warning cleared; scan input has recovered.")

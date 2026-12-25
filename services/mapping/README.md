@@ -1,6 +1,6 @@
 # Robonix Map Service
 
-[中文说明](README.zh-CN.md)
+[Simplified Chinese](README_zh.md)
 
 Build maps and localize a robot with **RTAB-Map** or **slam_toolbox**. The service discovers sensors through Atlas and exposes stable `robonix/service/map/*` capabilities to Navigation, Scene and other clients.
 

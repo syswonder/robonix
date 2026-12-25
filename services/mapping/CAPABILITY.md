@@ -4,7 +4,7 @@ description: SLAM mapping — turns robot sensor streams into a live 2D occupanc
 
 # mapping_rbnx — capability surface
 
-For deployment and operator workflows, start with the [English README](README.md) or [中文 README](README.zh-CN.md). [config.spec](config.spec) defines deployment fields.
+For deployment and operator workflows, start with the [English README](README.md) or [Simplified Chinese README](README_zh.md). [config.spec](config.spec) defines deployment fields.
 
 SLAM mapping service. Turns wheeled/legged-robot sensor streams into a live 2D occupancy grid, a 3D point cloud, and a SLAM-corrected pose, all under a fixed, algorithm-agnostic contract surface. Persists named maps so a robot can re-localize against a previously-built map across restarts.
 
