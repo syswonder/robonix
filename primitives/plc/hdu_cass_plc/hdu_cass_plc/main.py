@@ -351,7 +351,8 @@ def _move_fields(request) -> dict:
         if _cfg.get("reject_zero_target", True) and all(v == 0.0 for v in given):
             raise ValueError(
                 "all-zero target rejected: this usually means \"fields not filled\" rather than \"return to zero position\". "
-                "To really move to all zeros, use home, or turn off reject_zero_target in config"
+                "home is not a substitute: it runs the PLC's native HOME sequence to a PLC-defined pose. "
+                "To explicitly move to all-zero joint angles, turn off reject_zero_target in config"
             )
 
         # Only judge components the caller actually specified: a 3D target does not hit orientation limits with the padded zeros.

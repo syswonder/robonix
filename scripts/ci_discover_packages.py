@@ -30,7 +30,7 @@ import yaml
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 ALL_CATEGORIES = ("primitives", "services", "skills", "robots")
-BUILD_CATEGORIES = ("primitives", "services", "skills")
+BUILD_CATEGORIES = ("primitives", "services", "skills", "robots")
 IGNORE_DIR_PARTS = {".git", "target", "node_modules", "rbnx-build", ".venv", "__pycache__"}
 
 # Tier-1 (PR blocking) & Tier-2 (experimental/non-blocking) OS x Arch x ROS 2 x RMW targets.
@@ -75,6 +75,11 @@ CLOSED_VENDOR_SDK_MARKERS = (
     "jkrc.so",
     "libjakaAPI.so",
     "beingbeyond_d1_sdk is not importable",
+    "BeingBeyond D1 EDU SDK needs an aarch64 host",
+    "UNITREE_ROS2_SETUP must point to",
+    "UNITREE_SDK2_DIR is not an official SDK2 checkout",
+    "No official unitree_sdk2 checkout at:",
+    "set SLAMWARE_ROS2_SDK to the vendor ROS 2 SDK",
 )
 
 SMOKE_ENV_CFG_MARKERS = (
@@ -205,6 +210,14 @@ def should_run_l2_smoke(pkg_dir: Path, category: str, manifest_doc: dict[str, An
         k in name for k in ("sim", "mock", "virtual", "health")
     ):
         return True
+    if category == "robots":
+        if "services" in rel_parts or "skills" in rel_parts:
+            return True
+        if any(k in rel_parts for k in ("webots", "mujoco", "sim")):
+            return True
+        # Robot-local primitives talk to physical hardware unless marked sim/health above.
+        if "primitives" in rel_parts:
+            return False
     if len(rel_parts) >= 2 and rel_parts[1] in HARDWARE_PRIMITIVE_KINDS:
         return False
     return True
@@ -212,13 +225,34 @@ def should_run_l2_smoke(pkg_dir: Path, category: str, manifest_doc: dict[str, An
 
 def cmd_matrix(args: argparse.Namespace) -> int:
     selected = [c.strip() for c in args.categories.split(",") if c.strip() in BUILD_CATEGORIES]
+    changed: list[str] = []
+    if getattr(args, "changed_files", None) and Path(args.changed_files).exists():
+        changed = [
+            l.strip()
+            for l in Path(args.changed_files).read_text(encoding="utf-8").splitlines()
+            if l.strip()
+        ]
     targets = list(PACKAGE_TARGETS_TIER1)
     if args.include_experimental:
         targets.extend(PACKAGE_TARGETS_TIER2)
     include: list[dict[str, Any]] = []
     for cat in selected:
-        if not find_package_manifests(cat):
+        manifests = find_package_manifests(cat)
+        if not manifests:
             continue
+        if getattr(args, "only_changed", False):
+            pkg_dirs = sorted({m.parent for m in manifests})
+            matched = [
+                d
+                for d in pkg_dirs
+                if any(
+                    f == d.relative_to(REPO_ROOT).as_posix()
+                    or f.startswith(d.relative_to(REPO_ROOT).as_posix() + "/")
+                    for f in changed
+                )
+            ]
+            if not matched:
+                continue
         for t in targets:
             include.append({"category": cat, **t})
     payload: dict[str, Any] = {
@@ -520,7 +554,7 @@ def cmd_test_category(args: argparse.Namespace) -> int:
     selected_dirs: list[Path] = []
     for d in sorted(pkg_dirs.keys()):
         rel_dir = d.relative_to(REPO_ROOT).as_posix()
-        if args.only_changed and changed:
+        if args.only_changed:
             if not any(f == rel_dir or f.startswith(rel_dir + "/") for f in changed):
                 continue
         selected_dirs.append(d)
@@ -736,6 +770,8 @@ def main() -> int:
     p_mat = sub.add_parser("matrix")
     p_mat.add_argument("--categories", required=True)
     p_mat.add_argument("--include-experimental", action="store_true")
+    p_mat.add_argument("--only-changed", action="store_true")
+    p_mat.add_argument("--changed-files", default=None)
 
     p_val = sub.add_parser("validate-all")
     p_val.add_argument("--rbnx", required=True)

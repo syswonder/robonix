@@ -1,0 +1,94 @@
+manifestVersion: 1
+name: robot-ltg1000-b6
+
+catalog:
+  name: robonix.robot.lbbbd.ltg1000_b6
+  version: 0.1.0
+  description: Robonix deployment for the 6-axis industrial arm (LTG1000-B-6).
+  license: Apache-2.0
+  tags:
+    - robot
+    - deploy
+    - hdu
+    - ltg1000_b6
+    - arm
+    - 6-axis
+    - plc
+  maintainers:
+    - MuoTT <muott0927@gmail.com>
+    - shadosider <1439107161@qq.com>
+    - dongfeng114 <475602519@qq.com>
+
+# ── Stack-wide shared environment ──────────────────────────────────────────
+# This machine has no ROS 2 graph: upper layers call primitives over gRPC, and
+# the primitive connects directly to the PLC over TCP inside the process.
+# ROS_DOMAIN_ID / RMW_IMPLEMENTATION are not set -- an unset env is safer than a wrong one.
+env:
+  LOG: "INFO"
+
+# ── System components ──────────────────────────────────────────────────────
+system:
+  atlas:
+    listen: 127.0.0.1:50051
+    log: info
+  soma:
+    listen: 127.0.0.1:50091
+    robot_yaml: soma.yaml
+  vitals:
+    listen: 127.0.0.1:50093
+    log: info
+  executor:
+    listen: 127.0.0.1:50061
+    log: info
+  pilot:
+    listen: 127.0.0.1:50071
+    log: info
+    vlm:
+      upstream: ${VLM_BASE_URL}
+      api_key: ${VLM_API_KEY}
+      model: ${VLM_MODEL}
+      api_format: openai
+  liaison:  { listen: 0.0.0.0:50081, log: info }
+
+
+primitive:
+  - name: hdu_cass_plc
+    path: ${ROBONIX_SOURCE_PATH}/primitives/plc/hdu_cass_plc
+    # Transport: get_state / move / home are exposed over gRPC + MCP; power_on / power_off are MCP-only.
+    # The build must use `rbnx codegen --mcp` (already included in the package's scripts/build.sh);
+    # otherwise hdu_cass_plc_mcp does not exist and the process fails at import time.
+    config:
+      # ── Semantics ─────────────────────────────────────────────────────
+      # Order = the PLC's axis order; do not reorder based on mechanical intuition.
+      dof: 6
+      # Whether the PLC can actually read back MCS (requires forward kinematics FK).
+      # If unsure, keep true for now; a failure on the real machine returns
+      # plc_status=2 explicitly, then change it to false.
+      supports_mcs: true
+      # Reject all-zero targets: an empty request built by the agent is naturally
+      # all-zero, and letting it through would send the arm rushing back to zero.
+      reject_zero_target: true
+      # On stack shutdown (Ctrl-C / rbnx shutdown), send POWER_OFF to connected targets
+      # before closing the session.
+      # Not an emergency stop and does not abort motion in flight; the vertical axis may sag
+      # when disabled. Setting false leaves the servos untouched on stack stop
+      # (write this only if the site requires "stopping the stack does not change the enable state").
+      shutdown_power_off: true
+      # Workcell configuration (relative to the deployment repo root): the `tcp` section
+      # is the PLC's default IP / port, and `workspace` is the Cartesian workspace.
+      # The PLC only checks "joint reachability", not "whether it will hit the workcell";
+      # the box is defined by this layer that knows the site layout, and out-of-range
+      # targets are rejected before sending a frame (transport_error=12).
+      # Only MCS targets are checked: this layer does no kinematic conversion; ACS targets
+      # are sent as-is and judged by the PLC's joint limits.
+      # An unreadable / unparsable file makes startup fail; it never degrades to
+      # "no limits, empty address".
+      # **Restart the stack after editing**: read once at INIT, not on every command.
+      workcell_file: "${ROBONIX_SOURCE_PATH}/robots/lbbbd-ltg1000-b6/config/workcell.yaml"
+
+      move_speed_mm_s: 200.0
+      move_speed_deg_s: 90.0
+      home_timeout_s: 120.0
+      # Matches the firmware's ARM1_tsWaitMov = 120000 cycles.
+      unknown_move_timeout_s: 120.0
+

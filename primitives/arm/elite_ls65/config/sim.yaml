@@ -1,0 +1,11 @@
+transport: sim
+host: ""
+joint_names: [shoulder_pan_joint, shoulder_lift_joint, elbow_joint, wrist_1_joint, wrist_2_joint, wrist_3_joint]
+workspace:
+  min: [-1.0, -1.0, 0.0]
+  max: [1.0, 1.0, 1.5]
+motion_enabled: false
+pick_trial: false
+sim:
+  initial_joints: [0.0, -1.57, 1.57, -1.57, -1.57, 0.0]
+  tcp_pose: [0.4, 0.0, 0.5, 0.0, 3.14159, 0.0]
