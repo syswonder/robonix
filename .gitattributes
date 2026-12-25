@@ -15,7 +15,6 @@ testing/** linguist-detectable=false
 **/benchmark/** linguist-detectable=false
 
 # Examples, fixtures, generated outputs, and local build artifacts.
-examples/** linguist-detectable=false
 **/fixtures/** linguist-detectable=false
 **/generated/** linguist-detectable=false
 **/proto_gen/** linguist-detectable=false

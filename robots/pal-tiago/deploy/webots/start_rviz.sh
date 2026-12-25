@@ -13,7 +13,7 @@
 # This wrapper:
 #   - Resolves its sibling sim/start_rviz.sh from the script's own dir
 #     (cwd-independent — works whether you call it from the repo root,
-#     from examples/webots/, or via an absolute path),
+#     from robots/pal-tiago/deploy/webots/, or via an absolute path),
 #   - Detaches via `nohup … &` + `disown` so the rviz process survives
 #     the launching shell,
 #   - Pipes stdout/stderr to /tmp/rviz2.log so this terminal stays clean.

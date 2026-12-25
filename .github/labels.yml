@@ -82,7 +82,7 @@
   description: "robots/ robot deployments"
 - name: "comp:simulator"
   color: "5319e7"
-  description: "Simulator backends, deploy/{mujoco,webots,simulation}/, and examples/webots/"
+  description: "Simulator backends and robots/*/deploy/{mujoco,webots,simulation}/"
 
 # --- Component: tools & libraries ---
 - name: "comp:rbnx"

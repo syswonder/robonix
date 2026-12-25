@@ -9,7 +9,7 @@
 #   Stage 2B Distro Packages  — auto-discovered OS x Arch x ROS 2 x RMW (Zenoh) matrix for
 #                               primitives/, services/, skills/, and robot-local packages under robots/:
 #                               L0 validate/syntax -> L1 build/pytest -> L2 Atlas smoke
-#   Stage 2C Sim & Harness    — lightweight testing/ & examples/webots/ unit tests (GPU Webots E2E is manual)
+#   Stage 2C Sim & Harness    — lightweight testing/ & robots/pal-tiago/deploy/webots/ unit tests (GPU Webots E2E is manual)
 #   Stage 3  CI / Summary     — single stable gate for branch protection
 name: CI
 
@@ -79,7 +79,7 @@ jobs:
               - 'robots/**'
             testing:
               - 'testing/**'
-              - 'examples/webots/**'
+              - 'robots/pal-tiago/deploy/webots/**'
 
       - name: Compute active matrix scopes
         id: scope
@@ -550,8 +550,8 @@ jobs:
             pytest "websockets>=14,<17" "PyYAML>=6,<7" \
             "numpy>=1.26,<2" "scipy>=1.11" httpx Pillow starlette uvicorn \
             ./pylib/robonix-api
-          "$VENV/bin/python" examples/webots/primitives/tiago_lidar/tests/test_scan_normalize.py
-          "$VENV/bin/python" examples/webots/sim/tests/test_streaming.py
+          "$VENV/bin/python" robots/pal-tiago/deploy/webots/primitives/tiago_lidar/tests/test_scan_normalize.py
+          "$VENV/bin/python" robots/pal-tiago/deploy/webots/sim/tests/test_streaming.py
           PYTHONPATH=system/scene "$VENV/bin/python" -m unittest discover -s testing -p "test_*.py"
 
   # ──────────────────────────────────────────────────────────────────────────

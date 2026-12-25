@@ -19,12 +19,11 @@ from google.protobuf.empty_pb2 import Empty
 
 
 def _repo_root() -> Path:
-    return Path(__file__).resolve().parents[3]
+    return Path(__file__).resolve().parents[5]
 
 
 def _add_paths(repo: Path) -> None:
     sys.path.insert(0, str(repo / "pylib" / "robonix-api"))
-    sys.path.insert(0, str(repo / "examples" / "webots" / "primitives" / "audio_client_bridge" / "rbnx-build" / "codegen" / "proto_gen"))
     sys.path.insert(0, str(repo / "services" / "voiceprint" / "rbnx-build" / "codegen" / "proto_gen"))
 
 

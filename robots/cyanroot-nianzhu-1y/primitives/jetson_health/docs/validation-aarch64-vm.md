@@ -28,7 +28,7 @@ primitive:
       sysfs_root: <pkg>/tests/fixtures/orin_nano_super   # or: /
 ```
 
-A minimal `soma.yaml` and a one-link URDF sat next to the manifest (same shape as the Robonix `examples/test_ci` fixture).
+A minimal `soma.yaml` and a one-link URDF sat next to the manifest (same shape as the Robonix `testing/fixtures/test_ci` fixture).
 
 ## Results
 

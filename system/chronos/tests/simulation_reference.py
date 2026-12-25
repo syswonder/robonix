@@ -70,7 +70,7 @@ def run():
     manifest = artifacts / "robonix_manifest.yaml"
     manifest.write_text(json.dumps({"manifestVersion": 1, "name": "simulation-reference-test",
                                    "system": {"chronos": reference_config}}))
-    robot_yaml = root / "examples/test_ci/soma.yaml"
+    robot_yaml = root / "testing/fixtures/test_ci/soma.yaml"
     children, logs, channels, streams = [], [], [], []
     node = None
     cache, lock = {}, threading.Lock()

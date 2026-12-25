@@ -29,7 +29,7 @@ primitive:
 
 The collector retains raw Linux channel identity, units, signed values, and quality for diagnostics. The existing `SensorReading` wire contract uses negative values as unavailable sentinels, so the driver omits a configured field when Linux reports a negative value rather than changing its meaning.
 
-Run `python3 -m linux_health.collector` from this directory to inspect channel names before configuring `readings`. The [Piper Vitals example](../../../examples/piper_vitals) uses a mock health primitive and does not start this driver.
+Run `python3 -m linux_health.collector` from this directory to inspect channel names before configuring `readings`. The [Piper Vitals example](../../../robots/agilex-piper-pick/deploy/vitals-demo) uses a mock health primitive and does not start this driver.
 
 ## Build and test
 

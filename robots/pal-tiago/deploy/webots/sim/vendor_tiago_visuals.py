@@ -12,10 +12,10 @@ import xml.etree.ElementTree as ET
 from pathlib import Path, PurePosixPath
 
 
-REPOSITORY_ROOT = Path(__file__).resolve().parents[3]
+REPOSITORY_ROOT = Path(__file__).resolve().parents[5]
 MODEL_ROOT = (
     REPOSITORY_ROOT
-    / "examples/webots/sim/ros_ws/src/eaios_webots/resource"
+    / "robots/pal-tiago/deploy/webots/sim/ros_ws/src/eaios_webots/resource"
 )
 WEBOTS_TAGS = {"webots", "ros2_control"}
 

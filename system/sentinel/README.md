@@ -4,7 +4,7 @@
 
 Rules can match a contract wildcard, exact Keystone users or roles, local-time windows, typed call arguments, and typed robot context. The highest-priority matching rule wins. Calls are allowed when no rule applies, while a candidate rule with unavailable or wrongly typed trusted data fails closed.
 
-See [the Webots demo](../../examples/webots/SENTINEL_DEMO.md) for policy setup.
+See [the Webots demo](../../robots/pal-tiago/deploy/webots/SENTINEL_DEMO.md) for policy setup.
 
 `list_rules` and `replace_rules` require a Keystone administrator (`ROBONIX_KEYSTONE_PROVIDER_ID`, default `keystone`). Sentinel validates and saves replacements before applying them.
 

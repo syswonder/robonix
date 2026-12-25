@@ -11,7 +11,7 @@ import grpc
 
 
 def _repo_root() -> Path:
-    return Path(__file__).resolve().parents[3]
+    return Path(__file__).resolve().parents[5]
 
 
 def _add_paths(repo: Path) -> None:

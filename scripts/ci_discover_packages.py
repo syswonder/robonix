@@ -80,6 +80,7 @@ CLOSED_VENDOR_SDK_MARKERS = (
     "UNITREE_SDK2_DIR is not an official SDK2 checkout",
     "No official unitree_sdk2 checkout at:",
     "set SLAMWARE_ROS2_SDK to the vendor ROS 2 SDK",
+    "[webots-aibox] missing",
 )
 
 SMOKE_ENV_CFG_MARKERS = (

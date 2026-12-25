@@ -169,7 +169,7 @@ async fn gripper_state_streams_across_atlas_reader_process_and_soma_grpc() {
 
     let fixture_yaml = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
-        .join("examples/test_ci/soma.yaml");
+        .join("testing/fixtures/test_ci/soma.yaml");
     let body = Arc::new(SomaBody::load(&fixture_yaml).expect("load fixture body"));
     let service = Arc::new(SomaService::new(body));
 

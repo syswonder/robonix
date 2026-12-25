@@ -204,7 +204,7 @@ mod tests {
     #[test]
     fn checked_in_webots_seed_is_nonempty_and_valid() {
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../examples/webots/sentinel-rules.v1.json");
+            .join("../../robots/pal-tiago/deploy/webots/sentinel-rules.v1.json");
         let (_, policy) = read_rules(&path).unwrap();
         assert!(!policy.list_rules().is_empty());
     }
