@@ -4,6 +4,8 @@ package:
   version: 0.1.0
   description: Reference-route Nav2 execution and obstacle avoidance with external localization.
   license: MIT
+  tags: [service, navigation, nav2, outdoor]
+  maintainers: [Stone749990226 <102448861+Stone749990226@users.noreply.github.com>]
 capability_id: outdoor_execution
 build: bash scripts/build.sh
 start: bash scripts/start.sh

@@ -4,6 +4,8 @@ package:
   version: 0.1.0
   description: Guarded ROS 2 velocity, semantic gait and measured status for Lynx S10.
   license: MIT
+  tags: [primitive, ros2]
+  maintainers: [Stone749990226 <102448861+Stone749990226@users.noreply.github.com>]
 build: bash scripts/build.sh
 start: bash scripts/start.sh
 capabilities:

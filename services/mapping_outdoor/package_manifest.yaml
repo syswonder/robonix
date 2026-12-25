@@ -10,6 +10,7 @@ package:
   - mapping
   - gnss
   - outdoor
+  maintainers: [Xiangrui Cheng <151179549+sherry-part@users.noreply.github.com>]
 build: bash scripts/build.sh
 start: bash scripts/start.sh
 capabilities:

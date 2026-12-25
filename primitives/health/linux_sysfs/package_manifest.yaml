@@ -6,6 +6,7 @@ package:
   description: Read-only Linux compute-node health telemetry from sysfs.
   tags: [primitive, health, linux, sysfs, hwmon]
   license: MulanPSL-2.0
+  maintainers: [Xu Jinyang <72930776+AuYang261@users.noreply.github.com>]
 
 build: bash scripts/build.sh
 start: bash scripts/start.sh
