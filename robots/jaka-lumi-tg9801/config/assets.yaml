@@ -13,5 +13,5 @@ robot: jaka-lumi-tg9801
 version: v1
 license: Apache-2.0
 local_sha256: 534bc15eeabe24bab01035c081c310ff35c244e8abb42cafb73ff32d35323f24
-url: ""
-sha256: ""
+url: "https://hub.robonix.cn/download/robot-assets/robot_mesh/jaka-lumi-tg9801-meshes/v1/jaka-lumi-tg9801-meshes-v1.zip"
+sha256: "534bc15eeabe24bab01035c081c310ff35c244e8abb42cafb73ff32d35323f24"

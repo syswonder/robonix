@@ -17,5 +17,5 @@
 #         version=v1, license=MulanPSL-2.0)
 # sha256: lowercase hex SHA-256 of that zip, from
 #         `sha256sum linker-o6-standalone-meshes-v1.zip`
-url: ""
-sha256: ""
+url: "https://hub.robonix.cn/download/robot-assets/robot_mesh/linker-o6-standalone-meshes/v1/linker-o6-standalone-meshes-v1.zip"
+sha256: "e5431b49f80b1af6a2f310a128ff3a8308560b75123f1c87759473a292bfe3b9"
