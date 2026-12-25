@@ -11,7 +11,7 @@
 # The provider id (`--id`, ROBONIX_PILOT_PROVIDER_ID, default `pilot`) cannot
 # be set from this block. Environment only:
 #   ROBONIX_PILOT_MAX_TOOL_ROUNDS        default 64. RTDL rounds per turn.
-#   ROBONIX_PILOT_VLM_IDLE_TIMEOUT_SECS  default 30, clamped to 5..300. How
+#   ROBONIX_PILOT_VLM_IDLE_TIMEOUT_SECS  default 60, clamped to 5..300. How
 #                                        long a streaming model response may
 #                                        stay silent.
 #   ROBONIX_PILOT_SOUL                   path to a personality file read into

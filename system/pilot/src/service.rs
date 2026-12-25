@@ -20,6 +20,10 @@ use crate::pb::pilot::{
     BatchResult, PilotEvent, Plan, RtdlNodeState, SessionStatusEvent, Task, TaskStateEvent,
 };
 use crate::planner::{self, ExecutorConn, HistoryBudget, SessionForest};
+use crate::runtime_state::{
+    PilotRuntimeMeta, RuntimeCatalog, SessionRuntimeOverrides, SessionTelemetryState,
+    TurnRuntimeContext, compute_context_snapshot, encode_pilot_meta,
+};
 use crate::tasks::TaskTable;
 use crate::transcript::Transcript;
 use crate::vlm::{Message, VlmClient};
@@ -27,6 +31,7 @@ use anyhow::Context;
 use robonix_atlas::client::AtlasClient;
 use robonix_atlas::client::channel::ChannelContract;
 use robonix_atlas::pb::Transport;
+use robonix_pilot::config::VlmConfig;
 use robonix_scribe::{debug, error, info};
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
@@ -182,8 +187,9 @@ pub struct PilotServiceImpl {
     provider_id: String,
     /// Whether SubmitTask must authenticate through Keystone.
     require_keystone: bool,
-    vlm: VlmClient,
-    history_budget: HistoryBudget,
+    catalog: Arc<RuntimeCatalog>,
+    session_overrides: Arc<Mutex<HashMap<String, SessionRuntimeOverrides>>>,
+    session_telemetry: Arc<Mutex<HashMap<String, Arc<Mutex<SessionTelemetryState>>>>>,
     histories: Histories,
     /// The tasks of each session (see `tasks`). They survive a transport turn
     /// that pauses for user input.
@@ -208,6 +214,7 @@ pub struct PilotServiceImpl {
 }
 
 impl PilotServiceImpl {
+    #[allow(dead_code)]
     pub fn new(
         atlas: AtlasClient,
         provider_id: String,
@@ -215,12 +222,35 @@ impl PilotServiceImpl {
         vlm: VlmClient,
         history_budget: HistoryBudget,
     ) -> Self {
+        let catalog = Arc::new(RuntimeCatalog::from_client(vlm, history_budget));
+        Self::from_catalog(atlas, provider_id, require_keystone, catalog)
+    }
+
+    pub fn new_with_config(
+        atlas: AtlasClient,
+        provider_id: String,
+        require_keystone: bool,
+        default_vlm_cfg: VlmConfig,
+        vlm: VlmClient,
+        history_budget: HistoryBudget,
+    ) -> Self {
+        let catalog = Arc::new(RuntimeCatalog::new(default_vlm_cfg, vlm, history_budget));
+        Self::from_catalog(atlas, provider_id, require_keystone, catalog)
+    }
+
+    fn from_catalog(
+        atlas: AtlasClient,
+        provider_id: String,
+        require_keystone: bool,
+        catalog: Arc<RuntimeCatalog>,
+    ) -> Self {
         Self {
             atlas,
             provider_id,
             require_keystone,
-            vlm,
-            history_budget,
+            catalog,
+            session_overrides: Arc::new(Mutex::new(HashMap::new())),
+            session_telemetry: Arc::new(Mutex::new(HashMap::new())),
             histories: Arc::new(Mutex::new(HashMap::new())),
             task_states: Arc::new(Mutex::new(HashMap::new())),
             forests: Arc::new(Mutex::new(HashMap::new())),
@@ -230,6 +260,24 @@ impl PilotServiceImpl {
             seen_task_ids: Arc::new(Mutex::new(HashMap::new())),
             plan_seq: Arc::new(AtomicU64::new(0)),
         }
+    }
+
+    async fn get_or_create_telemetry(&self, session_id: &str) -> Arc<Mutex<SessionTelemetryState>> {
+        let mut map = self.session_telemetry.lock().await;
+        map.entry(session_id.to_string())
+            .or_insert_with(|| Arc::new(Mutex::new(SessionTelemetryState::default())))
+            .clone()
+    }
+
+    async fn apply_session_overrides(
+        &self,
+        session_id: &str,
+        incoming: SessionRuntimeOverrides,
+    ) -> SessionRuntimeOverrides {
+        let mut map = self.session_overrides.lock().await;
+        let entry = map.entry(session_id.to_string()).or_default();
+        entry.merge_from(incoming);
+        entry.clone()
     }
 
     async fn authenticate_task(&self, task: &mut Task) -> Result<Option<String>, Status> {
@@ -385,6 +433,91 @@ fn task_is_abort_turn(task: &Task) -> bool {
         .unwrap_or(false)
 }
 
+/// Extract an optional per-turn `reasoning_effort` override from `Task.context_json`.
+///
+/// Returns `None` when the caller wants Pilot's configured default (`auto`/`default`/absent),
+/// or `Some(Some(value))` for an explicit effort level (`none`, `minimal`, `low`, `medium`, `high`, `max`).
+pub(crate) fn task_pilot_control(task: &Task) -> Option<String> {
+    task_context(task)
+        .and_then(|v| {
+            v.get("pilot_control")
+                .and_then(|x| x.as_str())
+                .map(str::trim)
+                .map(str::to_ascii_lowercase)
+        })
+        .filter(|s| !s.is_empty())
+}
+
+pub(crate) fn task_wants_telemetry(task: &Task) -> bool {
+    task_context(task)
+        .and_then(|v| v.get("pilot_telemetry").and_then(|x| x.as_bool()))
+        .unwrap_or(false)
+}
+
+#[cfg(test)]
+pub(crate) fn task_reasoning_effort(task: &Task) -> Option<Option<String>> {
+    let ctx = task_context(task)?;
+    if let Some(raw) = ctx.get("reasoning_effort").and_then(|x| x.as_str()) {
+        let normalized = raw.trim().to_ascii_lowercase();
+        return match normalized.as_str() {
+            "" | "auto" | "default" => None,
+            "off" | "none" => Some(Some("none".to_string())),
+            "minimal" | "low" | "medium" | "high" | "max" => Some(Some(normalized)),
+            _ => None,
+        };
+    }
+    if ctx.get("thinking").and_then(|x| x.as_bool()) == Some(false) {
+        return Some(Some("none".to_string()));
+    }
+    None
+}
+
+pub(crate) fn task_runtime_overrides(task: &Task) -> SessionRuntimeOverrides {
+    let Some(ctx) = task_context(task) else {
+        return SessionRuntimeOverrides::default();
+    };
+    let model_id = ctx
+        .get("model_id")
+        .and_then(|x| x.as_str())
+        .map(str::trim)
+        .map(str::to_string);
+    let reasoning_effort = if let Some(raw) = ctx.get("reasoning_effort").and_then(|x| x.as_str()) {
+        let normalized = raw.trim().to_ascii_lowercase();
+        match normalized.as_str() {
+            "" | "auto" | "default" => Some(None),
+            "off" | "none" => Some(Some("none".to_string())),
+            "minimal" | "low" | "medium" | "high" | "max" => Some(Some(normalized)),
+            _ => None,
+        }
+    } else if ctx.get("thinking").and_then(|x| x.as_bool()) == Some(false) {
+        Some(Some("none".to_string()))
+    } else {
+        None
+    };
+    let temperature = match ctx.get("temperature") {
+        Some(serde_json::Value::Null) => Some(None),
+        Some(val) => val
+            .as_f64()
+            .filter(|v| v.is_finite() && (0.0..=2.0).contains(v))
+            .map(|v| Some(v as f32)),
+        None => None,
+    };
+    let max_tokens = match ctx.get("max_tokens") {
+        Some(serde_json::Value::Null) => Some(None),
+        Some(val) => val
+            .as_u64()
+            .filter(|&v| (256..=131_072).contains(&v))
+            .map(|v| Some(v as u32)),
+        None => None,
+    };
+    SessionRuntimeOverrides {
+        model_id,
+        reasoning_effort,
+        temperature,
+        max_tokens,
+    }
+}
+
 fn task_is_steer(task: &Task) -> bool {
     task_context(task).is_some_and(|v| {
         v.get("steer").and_then(|x| x.as_bool()).unwrap_or(false)
@@ -503,6 +636,164 @@ impl RobonixSystemPilot for PilotServiceImpl {
             return Ok(Response::new(ReceiverStream::new(rx)));
         }
 
+        if let Some(control) = task_pilot_control(&task) {
+            let id = task.session_id.clone();
+            let incoming_overrides = task_runtime_overrides(&task);
+            let overrides = self.apply_session_overrides(&id, incoming_overrides).await;
+            let (vlm, history_budget, active_model) = self
+                .catalog
+                .resolve_for_session(&overrides)
+                .await
+                .map_err(|e| Status::invalid_argument(format!("{e:#}")))?;
+            let available_models = self.catalog.list_models();
+            let telemetry_arc = self.get_or_create_telemetry(&id).await;
+            let (history_arc, task_state_arc, transcript_arc, _) =
+                self.get_or_create_session(&id).await;
+
+            match control.as_str() {
+                "inspect" | "set_config" => {
+                    let history = history_arc.lock().await;
+                    let tasks = task_state_arc.lock().await;
+                    let mut st = telemetry_arc.lock().await;
+                    let sections = st.last_sections.clone();
+                    let snap = compute_context_snapshot(
+                        &history,
+                        &tasks,
+                        &history_budget,
+                        &sections,
+                        &st,
+                        "idle",
+                    );
+                    st.context = snap.clone();
+                    let meta = PilotRuntimeMeta {
+                        kind: "pilot_runtime".to_string(),
+                        model: active_model,
+                        available_models,
+                        context: snap,
+                        telemetry: st.metrics.clone(),
+                    };
+                    drop(st);
+                    drop(tasks);
+                    drop(history);
+                    let (tx, rx) = tokio::sync::mpsc::channel::<Result<PilotEvent, Status>>(2);
+                    let _ = tx
+                        .send(Ok(pack(
+                            &id,
+                            PilotStreamBody::Status(SessionStatusEvent {
+                                session_id: id.clone(),
+                                state: SessionState::Completed as u32,
+                                message: encode_pilot_meta(&meta),
+                            }),
+                        )))
+                        .await;
+                    return Ok(Response::new(ReceiverStream::new(rx)));
+                }
+                "compact" => {
+                    let (tx, rx) = tokio::sync::mpsc::channel::<Result<PilotEvent, Status>>(16);
+                    tokio::spawn(async move {
+                        let mut history = history_arc.lock().await;
+                        let tasks = task_state_arc.lock().await;
+                        let mut transcript = transcript_arc.lock().await;
+                        let sections = telemetry_arc.lock().await.last_sections.clone();
+                        let non_history = sections
+                            .system_prompt
+                            .saturating_add(sections.capabilities)
+                            .saturating_add(sections.robot_state)
+                            .saturating_add(sections.task_board);
+                        let rt = TurnRuntimeContext {
+                            active_model: active_model.clone(),
+                            available_models: available_models.clone(),
+                            telemetry: Arc::clone(&telemetry_arc),
+                            emit_telemetry: true,
+                        };
+                        match planner::compact_history_with_telemetry(
+                            &mut history,
+                            &vlm,
+                            &history_budget,
+                            non_history,
+                            0,
+                            &mut transcript,
+                            &tasks,
+                            true,
+                            "manual",
+                            &sections,
+                            Some(&rt),
+                            &id,
+                            Some(&tx),
+                        )
+                        .await
+                        {
+                            Ok(true) => {
+                                let _ = tx
+                                    .send(Ok(pack(
+                                        &id,
+                                        PilotStreamBody::Status(SessionStatusEvent {
+                                            session_id: id.clone(),
+                                            state: SessionState::Completed as u32,
+                                            message: String::new(),
+                                        }),
+                                    )))
+                                    .await;
+                            }
+                            Ok(false) => {
+                                let mut st = telemetry_arc.lock().await;
+                                let snap = compute_context_snapshot(
+                                    &history,
+                                    &tasks,
+                                    &history_budget,
+                                    &sections,
+                                    &st,
+                                    "idle",
+                                );
+                                st.context = snap.clone();
+                                let meta = PilotRuntimeMeta {
+                                    kind: "pilot_runtime".to_string(),
+                                    model: active_model,
+                                    available_models,
+                                    context: snap,
+                                    telemetry: st.metrics.clone(),
+                                };
+                                drop(st);
+                                let _ = tx
+                                    .send(Ok(pack(
+                                        &id,
+                                        PilotStreamBody::Status(SessionStatusEvent {
+                                            session_id: id.clone(),
+                                            state: SessionState::Active as u32,
+                                            message: encode_pilot_meta(&meta),
+                                        }),
+                                    )))
+                                    .await;
+                                let _ = tx
+                                    .send(Ok(pack(
+                                        &id,
+                                        PilotStreamBody::Status(SessionStatusEvent {
+                                            session_id: id.clone(),
+                                            state: SessionState::Completed as u32,
+                                            message: "Conversation history is already compact; nothing to compact.".to_string(),
+                                        }),
+                                    )))
+                                    .await;
+                            }
+                            Err(e) => {
+                                let _ = tx
+                                    .send(Err(Status::internal(format!(
+                                        "Manual context compaction failed: {e:#}"
+                                    ))))
+                                    .await;
+                            }
+                        }
+                    });
+                    return Ok(Response::new(ReceiverStream::new(rx)));
+                }
+                other => {
+                    return Err(Status::invalid_argument(format!(
+                        "unsupported pilot_control action '{other}'"
+                    )));
+                }
+            }
+        }
+
         // Decide — under a single `steers` lock — whether this task is a mid-task
         // steer for an already-live turn or the start of a new turn. Doing the
         // check and the registration atomically prevents a check-then-insert race
@@ -584,9 +875,22 @@ impl RobonixSystemPilot for PilotServiceImpl {
         });
         let atlas = self.atlas.clone();
         let provider_id = self.provider_id.clone();
-        let vlm = self.vlm.clone();
-        let history_budget = self.history_budget.clone();
         let session_id = task.session_id.clone();
+        let incoming_overrides = task_runtime_overrides(&task);
+        let overrides = self
+            .apply_session_overrides(&session_id, incoming_overrides)
+            .await;
+        let (vlm, history_budget, active_model) =
+            match self.catalog.resolve_for_session(&overrides).await {
+                Ok(resolved) => resolved,
+                Err(e) => {
+                    self.steers.lock().await.remove(&session_id);
+                    return Err(Status::invalid_argument(format!("{e:#}")));
+                }
+            };
+        let available_models = self.catalog.list_models();
+        let telemetry_arc = self.get_or_create_telemetry(&session_id).await;
+        let emit_telemetry = task_wants_telemetry(&task);
         let term_signals = Arc::clone(&self.term_signals);
         let steers = Arc::clone(&self.steers);
 
@@ -631,7 +935,13 @@ impl RobonixSystemPilot for PilotServiceImpl {
             let mut tasks = task_state_arc.lock().await;
             let mut transcript = transcript_arc.lock().await;
             let mut forest = forest_arc.lock().await;
-            let result = planner::run_turn(
+            let runtime_ctx = TurnRuntimeContext {
+                active_model,
+                available_models,
+                telemetry: telemetry_arc,
+                emit_telemetry,
+            };
+            let result = planner::run_turn_with_runtime(
                 &task,
                 &mut history,
                 &mut tasks,
@@ -646,6 +956,7 @@ impl RobonixSystemPilot for PilotServiceImpl {
                 plan_seq,
                 &history_budget,
                 &mut transcript,
+                Some(runtime_ctx),
             )
             .await;
             // Every exit, including errors and interrupts, archives the turn.
@@ -668,20 +979,41 @@ impl RobonixSystemPilot for PilotServiceImpl {
     }
 }
 
+#[allow(dead_code)]
 pub(crate) fn model_open_status(error: &anyhow::Error, retries: usize) -> Status {
+    model_open_status_for_model(error, retries, "")
+}
+
+pub(crate) fn model_open_status_for_model(
+    error: &anyhow::Error,
+    retries: usize,
+    model_name: &str,
+) -> Status {
     use tonic::Code;
     let status = turn_error_to_status(error);
     let advice = match status.code() {
         Code::Unauthenticated | Code::PermissionDenied => {
-            "Check the model credentials and permissions."
+            "Check API credentials and permissions, or switch to another configured model."
         }
-        Code::InvalidArgument => "Check the model name and request settings.",
-        Code::ResourceExhausted => "Wait for the rate limit to reset before trying again.",
-        _ => "Check the connection and model service before trying again.",
+        Code::InvalidArgument => {
+            "Check the selected model name and request settings, or switch models in the composer."
+        }
+        Code::ResourceExhausted => {
+            "Wait briefly for the rate limit to reset or switch to another model in the composer."
+        }
+        _ => "Check the connection and model service, or switch models in the composer.",
+    };
+    let model_tag = if model_name.trim().is_empty() {
+        String::new()
+    } else {
+        format!(" [model={}]", model_name.trim())
     };
     Status::new(
         status.code(),
-        format!("{} ({retries} retries). {advice}", status.message()),
+        format!(
+            "{}{model_tag} ({retries} retries). {advice}",
+            status.message()
+        ),
     )
 }
 
@@ -721,6 +1053,12 @@ fn turn_error_to_status(error: &anyhow::Error) -> Status {
         }
     }
     let detail = format!("{error:#}").to_ascii_lowercase();
+    if detail.contains("context length exceeded") || detail.contains("maximum context length") {
+        return Status::resource_exhausted("VLM context window exceeded");
+    }
+    if detail.contains("output length limit") || detail.contains("output limit") {
+        return Status::unavailable("VLM output limit reached");
+    }
     if detail.contains("truncated json response") || detail.contains("vlm stream chunk error") {
         return Status::unavailable("VLM response incomplete");
     }
@@ -839,7 +1177,7 @@ mod tests {
     use super::{
         EVT_FINAL_TEXT, EVT_STATUS, MODULE_HEALTH_OK, MODULE_HEALTH_SCHEMA_VERSION,
         MODULE_HEALTH_TTL_MS, expected_turn_id, pilot_health_report, strict_expected_turn,
-        subscribe_turn_events, task_is_abort_turn, task_is_steer,
+        subscribe_turn_events, task_is_abort_turn, task_is_steer, task_reasoning_effort,
     };
     use crate::pb::pilot::{PilotEvent, Task};
     use tokio_stream::StreamExt;
@@ -1060,5 +1398,47 @@ mod tests {
         let preserved = super::turn_error_to_status(&wrapped_status);
         assert_eq!(preserved.code(), tonic::Code::Unavailable);
         assert!(preserved.message().contains("Atlas offline"));
+    }
+    #[test]
+    fn task_reasoning_effort_reads_dynamic_overrides() {
+        assert_eq!(task_reasoning_effort(&task("")), None);
+        assert_eq!(
+            task_reasoning_effort(&task(r#"{"reasoning_effort":"auto"}"#)),
+            None
+        );
+        assert_eq!(
+            task_reasoning_effort(&task(r#"{"reasoning_effort":"off"}"#)),
+            Some(Some("none".into()))
+        );
+        assert_eq!(
+            task_reasoning_effort(&task(r#"{"reasoning_effort":"low"}"#)),
+            Some(Some("low".into()))
+        );
+        assert_eq!(
+            task_reasoning_effort(&task(r#"{"reasoning_effort":"HIGH"}"#)),
+            Some(Some("high".into()))
+        );
+        assert_eq!(
+            task_reasoning_effort(&task(r#"{"thinking":false}"#)),
+            Some(Some("none".into()))
+        );
+        assert_eq!(
+            task_reasoning_effort(&task(r#"{"reasoning_effort":"bogus"}"#)),
+            None
+        );
+    }
+
+    #[test]
+    fn pilot_control_and_runtime_overrides_are_parsed() {
+        let ctrl = task(
+            r#"{"pilot_control":"inspect","pilot_telemetry":true,"model_id":"deepseek-v4-pro","reasoning_effort":"low","temperature":0.3,"max_tokens":4096}"#,
+        );
+        assert_eq!(super::task_pilot_control(&ctrl).as_deref(), Some("inspect"));
+        assert!(super::task_wants_telemetry(&ctrl));
+        let ov = super::task_runtime_overrides(&ctrl);
+        assert_eq!(ov.model_id.as_deref(), Some("deepseek-v4-pro"));
+        assert_eq!(ov.reasoning_effort, Some(Some("low".to_string())));
+        assert_eq!(ov.temperature, Some(Some(0.3)));
+        assert_eq!(ov.max_tokens, Some(Some(4096)));
     }
 }

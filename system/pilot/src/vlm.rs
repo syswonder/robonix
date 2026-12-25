@@ -60,6 +60,42 @@ impl ConnectionRetries<'_> {
 /// Compatibility fallback is only safe when a client-error response names an
 /// optional field that Pilot added. Unrelated 4xx responses must retain their
 /// original diagnosis instead of being retried with a misleading warning.
+/// Typed error returned when an upstream model rejects a request because
+/// the prompt exceeds its context window. Pilot catches this and runs
+/// emergency compaction before retrying instead of aborting the turn.
+#[derive(Debug, Clone)]
+pub struct ContextLengthExceededError {
+    pub detail: String,
+}
+
+impl std::fmt::Display for ContextLengthExceededError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "VLM context length exceeded: {}", self.detail)
+    }
+}
+
+impl std::error::Error for ContextLengthExceededError {}
+
+pub(crate) fn is_context_length_error(status: reqwest::StatusCode, body: &str) -> bool {
+    if !matches!(status.as_u16(), 400 | 413 | 422) {
+        return false;
+    }
+    let lower = body.to_ascii_lowercase();
+    [
+        "context_length_exceeded",
+        "maximum context length",
+        "context window",
+        "too many tokens",
+        "prompt is too long",
+        "input is too long",
+        "exceeds the maximum",
+        "token limit",
+        "reduce the length of the messages",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+}
+
 fn rejects_optional_request_fields(status: reqwest::StatusCode, body: &str) -> bool {
     if status != reqwest::StatusCode::BAD_REQUEST
         && status != reqwest::StatusCode::UNPROCESSABLE_ENTITY
@@ -77,6 +113,9 @@ fn rejects_optional_request_fields(status: reqwest::StatusCode, body: &str) -> b
         "promptcacheoptions",
         "response_format",
         "json_schema",
+        "reasoning_effort",
+        "temperature",
+        "max_tokens",
     ]
     .iter()
     .any(|field| body.contains(field))
@@ -139,7 +178,7 @@ fn http_client() -> reqwest::Client {
     reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(10))
         .http2_keep_alive_interval(Duration::from_secs(5))
-        .http2_keep_alive_timeout(Duration::from_secs(10))
+        .http2_keep_alive_timeout(Duration::from_secs(20))
         .build()
         .expect("build the VLM HTTP client")
 }
@@ -304,6 +343,8 @@ pub enum VlmStreamItem {
     Finish,
     /// The connection ended without a finish marker, so the reply may be partial.
     CutOff,
+    /// The upstream terminated with `finish_reason == "length"` (output token budget exhausted).
+    LengthTruncated,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -415,6 +456,10 @@ pub struct VlmClient {
     model: String,
     /// Optional reasoning effort forwarded to the configured model API.
     reasoning_effort: Option<String>,
+    /// Optional sampling temperature override.
+    temperature: Option<f32>,
+    /// Optional completion token cap override.
+    max_tokens: Option<u32>,
     configured_context_window_tokens: Option<usize>,
     /// One routing key for the lifetime of this Pilot process. A per-task key
     /// would defeat reuse between independent tasks with the same standing
@@ -644,6 +689,8 @@ impl VlmClient {
             api_key: cfg.api_key.clone(),
             model: cfg.model.clone(),
             reasoning_effort: cfg.reasoning_effort.clone(),
+            temperature: None,
+            max_tokens: None,
             configured_context_window_tokens: cfg.context_window_tokens,
             prompt_cache_key: Uuid::new_v4().simple().to_string(),
             metrics_dir: robonix_llm_metrics::directory_from_env(),
@@ -655,6 +702,53 @@ impl VlmClient {
     /// until a restart or provider cache expiry.
     pub fn prompt_cache_key(&self) -> &str {
         &self.prompt_cache_key
+    }
+
+    /// Return the configured model identifier sent to the upstream API.
+    pub fn model(&self) -> &str {
+        &self.model
+    }
+
+    /// Return the configured reasoning effort, if any.
+    pub fn reasoning_effort(&self) -> Option<&str> {
+        self.reasoning_effort.as_deref()
+    }
+
+    /// Return the configured temperature override, if any.
+    pub fn temperature(&self) -> Option<f32> {
+        self.temperature
+    }
+
+    /// Return the configured max_tokens override, if any.
+    pub fn max_tokens(&self) -> Option<u32> {
+        self.max_tokens
+    }
+
+    /// Clone this client with an overridden per-turn reasoning effort.
+    pub fn with_reasoning_effort(&self, reasoning_effort: Option<String>) -> Self {
+        let mut next = self.clone();
+        next.reasoning_effort = reasoning_effort.filter(|s| !s.trim().is_empty());
+        next
+    }
+
+    /// Clone this client with optional runtime overrides.
+    pub fn with_overrides(
+        &self,
+        reasoning_effort: Option<Option<String>>,
+        temperature: Option<Option<f32>>,
+        max_tokens: Option<Option<u32>>,
+    ) -> Self {
+        let mut next = self.clone();
+        if let Some(effort) = reasoning_effort {
+            next.reasoning_effort = effort.filter(|s| !s.trim().is_empty());
+        }
+        if let Some(temp) = temperature {
+            next.temperature = temp.filter(|v| v.is_finite() && (0.0..=2.0).contains(v));
+        }
+        if let Some(limit) = max_tokens {
+            next.max_tokens = limit.filter(|&v| (256..=131_072).contains(&v));
+        }
+        next
     }
 
     /// Resolve the usable context-window limit at process start.
@@ -788,6 +882,14 @@ impl VlmClient {
                     Value::String(effort.clone()),
                 );
             }
+            if let Some(temp) = self.temperature
+                && let Some(num) = serde_json::Number::from_f64(f64::from(temp))
+            {
+                body.insert("temperature".to_string(), Value::Number(num));
+            }
+            if let Some(limit) = self.max_tokens {
+                body.insert("max_tokens".to_string(), Value::Number(limit.into()));
+            }
             body.insert(
                 "prompt_cache_options".to_string(),
                 // 1h is accepted by both OpenAI and Aliyun DashScope; the
@@ -866,9 +968,10 @@ impl VlmClient {
                 .get(reqwest::header::RETRY_AFTER)
                 .and_then(|value| value.to_str().ok())
                 .map(str::to_string);
-            // Only compatibility errors need a response body. A stalled
+            // Only client/context errors need a response body. A stalled
             // error page must not delay rate limiting or authentication errors.
-            let text = if matches!(status.as_u16(), 400 | 422) && compatibility_fallbacks < 2 {
+            let text = if matches!(status.as_u16(), 400 | 413 | 422) && compatibility_fallbacks < 3
+            {
                 tokio::time::timeout(
                     open_timeout.unwrap_or(Duration::from_secs(30)),
                     response.text(),
@@ -880,6 +983,10 @@ impl VlmClient {
             } else {
                 String::new()
             };
+            if is_context_length_error(status, &text) {
+                let snippet: String = text.trim().chars().take(240).collect();
+                return Err(ContextLengthExceededError { detail: snippet }.into());
+            }
             // MiniMax may reject the schema without naming response_format.
             let format_refused = text
                 .to_ascii_lowercase()
@@ -906,6 +1013,9 @@ impl VlmClient {
                         ("prompt_cache_key", "prompt_cache_key"),
                         ("prompt_cache_options", "prompt_cache_options"),
                         ("prompt_cache_options", "promptcacheoptions"),
+                        ("reasoning_effort", "reasoning_effort"),
+                        ("temperature", "temperature"),
+                        ("max_tokens", "max_tokens"),
                     ] {
                         if lowered.contains(named) && body.remove(field).is_some() {
                             dropped.push(field);
@@ -1073,10 +1183,12 @@ impl VlmClient {
                     return;
                 }
             }
-            let end = if complete {
-                VlmStreamItem::Finish
-            } else {
+            let end = if !complete {
                 VlmStreamItem::CutOff
+            } else if finish == "length" {
+                VlmStreamItem::LengthTruncated
+            } else {
+                VlmStreamItem::Finish
             };
             let _ = tx.send(Ok(end)).await;
         });
@@ -1333,12 +1445,14 @@ mod tests {
     }
 
     use super::{
-        AccumulatedToolCall, MAX_CONNECTION_RETRIES, ReplyShape, ResponseFormat, VlmStreamItem,
-        VlmUsage, context_window_from_metadata, context_window_match_from_model_list,
-        downgrade_response_format, open_retry_delay, parse_usage, process_stream_line,
-        rejects_optional_request_fields, response_format_for,
+        AccumulatedToolCall, MAX_CONNECTION_RETRIES, ReplyShape, ResponseFormat, VlmClient,
+        VlmStreamItem, VlmUsage, context_window_from_metadata,
+        context_window_match_from_model_list, downgrade_response_format, is_context_length_error,
+        open_retry_delay, parse_usage, process_stream_line, rejects_optional_request_fields,
+        response_format_for,
     };
     use robonix_llm_metrics::Call;
+    use robonix_pilot::config::VlmConfig;
     use serde_json::json;
     use std::collections::BTreeMap;
     use std::time::Duration;
@@ -1667,6 +1781,8 @@ mod tests {
             api_key: "local-test".into(),
             model: "local-test".into(),
             reasoning_effort: effort.map(str::to_owned),
+            temperature: None,
+            max_tokens: None,
             configured_context_window_tokens: None,
             prompt_cache_key: "local-test".into(),
             metrics_dir: None,
@@ -1786,6 +1902,8 @@ mod tests {
             api_key: "local-test".into(),
             model: "local-test".into(),
             reasoning_effort: None,
+            temperature: None,
+            max_tokens: None,
             configured_context_window_tokens: None,
             prompt_cache_key: "local-test".into(),
             metrics_dir: Some(metrics_dir.to_path_buf()),
@@ -1978,5 +2096,39 @@ mod tests {
         assert_eq!(record["status"], "timeout");
         assert_eq!(record["attempts"], 4);
         drop(silent);
+    }
+    #[test]
+    fn with_reasoning_effort_overrides_per_turn_setting() {
+        let client = VlmClient::new(&VlmConfig {
+            upstream: "http://127.0.0.1:1".into(),
+            api_key: String::new(),
+            model: "deepseek-flash".into(),
+            reasoning_effort: Some("high".into()),
+            catalog_id: None,
+            context_window_tokens: None,
+            api_format: "openai".into(),
+        });
+        assert_eq!(client.reasoning_effort(), Some("high"));
+        let off = client.with_reasoning_effort(Some("none".into()));
+        assert_eq!(off.reasoning_effort(), Some("none"));
+        assert_eq!(client.reasoning_effort(), Some("high"));
+        let cleared = client.with_reasoning_effort(None);
+        assert_eq!(cleared.reasoning_effort(), None);
+        assert!(rejects_optional_request_fields(
+            reqwest::StatusCode::BAD_REQUEST,
+            "unknown field reasoning_effort"
+        ));
+        assert!(rejects_optional_request_fields(
+            reqwest::StatusCode::BAD_REQUEST,
+            "temperature is not supported for this model",
+        ));
+        assert!(is_context_length_error(
+            reqwest::StatusCode::BAD_REQUEST,
+            "This model's maximum context length is 131072 tokens",
+        ));
+        assert!(!is_context_length_error(
+            reqwest::StatusCode::UNAUTHORIZED,
+            "invalid api key",
+        ));
     }
 }

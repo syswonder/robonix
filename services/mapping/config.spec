@@ -320,7 +320,7 @@ properties:
     type: number
     x-group: slam_toolbox
     default: 30
-    exclusiveMinimum: 0
+    minimum: 0
     description: Newly known area in square metres between automatic graph checkpoints.
 
   checkpoint_min_interval_s:

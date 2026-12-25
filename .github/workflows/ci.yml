@@ -7,7 +7,8 @@
 #                               & Debian 12 (x86_64)
 #   Stage 2A Manifests/Robots — rbnx validate + YAML/schema/binding checks across all packages & robots/
 #   Stage 2B Distro Packages  — auto-discovered OS x Arch x ROS 2 x RMW (Zenoh) matrix for
-#                               primitives/, services/, skills/: L0 validate/syntax -> L1 build/pytest -> L2 Atlas smoke
+#                               primitives/, services/, skills/, and robot-local packages under robots/:
+#                               L0 validate/syntax -> L1 build/pytest -> L2 Atlas smoke
 #   Stage 2C Sim & Harness    — lightweight testing/ & examples/webots/ unit tests (GPU Webots E2E is manual)
 #   Stage 3  CI / Summary     — single stable gate for branch protection
 name: CI
@@ -84,10 +85,13 @@ jobs:
         id: scope
         run: |
           exp_flag=""
+          changed_file="$RUNNER_TEMP/gate_changed_files.txt"
+          : > "$changed_file"
+          changed_flags=""
           if [ "${{ github.event_name }}" != "pull_request" ] || [ "${{ steps.changes.outputs.os_core }}" = "true" ]; then
             run_os_core=true
             run_sim_harness=true
-            cats="primitives,services,skills"
+            cats="primitives,services,skills,robots"
             only_changed=false
             [ "${{ github.event_name }}" != "pull_request" ] && exp_flag="--include-experimental"
           else
@@ -97,9 +101,12 @@ jobs:
             [ "${{ steps.changes.outputs.primitives }}" = "true" ] && cats="${cats:+$cats,}primitives"
             [ "${{ steps.changes.outputs.services }}" = "true" ] && cats="${cats:+$cats,}services"
             [ "${{ steps.changes.outputs.skills }}" = "true" ] && cats="${cats:+$cats,}skills"
+            [ "${{ steps.changes.outputs.robots }}" = "true" ] && cats="${cats:+$cats,}robots"
             only_changed=true
+            git diff --name-only "${{ github.event.pull_request.base.sha }}...${{ github.event.pull_request.head.sha }}" > "$changed_file" || true
+            changed_flags="--only-changed --changed-files $changed_file"
           fi
-          info=$(python3 scripts/ci_discover_packages.py matrix --categories "$cats" $exp_flag)
+          info=$(python3 scripts/ci_discover_packages.py matrix --categories "$cats" $exp_flag $changed_flags)
           echo "Scope: os_core=$run_os_core sim_harness=$run_sim_harness cats=[$cats] only_changed=$only_changed exp=[$exp_flag]"
           echo "$info"
           {
@@ -425,6 +432,16 @@ jobs:
           )
           if [ "${{ matrix.category }}" = "primitives" ]; then
             ros_deps+=("ros-${distro}-librealsense2")
+          elif [ "${{ matrix.category }}" = "robots" ]; then
+            ros_deps+=(
+              "ros-${distro}-librealsense2"
+              "ros-${distro}-moveit-ros-planning-interface"
+              "ros-${distro}-moveit-planners-ompl"
+              "ros-${distro}-moveit-kinematics"
+              "ros-${distro}-moveit-simple-controller-manager"
+              "ros-${distro}-joint-state-publisher"
+              "ros-${distro}-robot-state-publisher"
+            )
           elif [ "${{ matrix.category }}" = "services" ]; then
             ros_deps+=(
               "ros-${distro}-nav2-planner"

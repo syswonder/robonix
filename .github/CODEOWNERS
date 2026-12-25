@@ -38,10 +38,8 @@
 /primitives/arm/aubo_arcs/                               @HeartLinked
 /primitives/arm/beingbeyond_d1/                          @Ciliphen
 /primitives/arm/elite_ls65/                              @gaoyz1235
-/primitives/arm/jaka_mini/
-primitives/gripper/tg9801/    @Ciliphen
-/primitives/arm/jaka_mini/
-primitives/hand/linker_o6/    @Ciliphen
+/primitives/arm/jaka_mini/                               @Ciliphen
+/primitives/gripper/tg9801/                              @Ciliphen
 /primitives/arm/qmzs_arm7aix/                            @cloud666666666
 /primitives/audio/alsa/                                  @enkerewpo
 /primitives/audio/client_bridge/                         @enkerewpo
@@ -52,7 +50,7 @@ primitives/hand/linker_o6/    @Ciliphen
 /primitives/camera/v4l2/                                 @HKQX
 /primitives/chassis/agilex_ranger_mini_v3/               @enkerewpo
 /primitives/chassis/deep_robotics_lite3/                 @Bunnycxk
-/primitives/chassis/deep_robotics_lynx_s10/ros2/         @AuYang261
+/primitives/chassis/deep_robotics_lynx_s10/ros2/         @AuYang261 @Stone749990226
 /primitives/chassis/deep_robotics_lynx_s10/udp/          @1mujue
 /primitives/chassis/jaka_lumi/                           @Ciliphen
 /primitives/chassis/wheeltec_r550/                       @sherry-part
@@ -71,6 +69,7 @@ primitives/hand/linker_o6/    @Ciliphen
 
 # --- Services (monorepo migration) ---
 /services/arm_manipulation/                              @Chenyantt
+/services/client_gateway/                                @laojiahuo2003 @enkerewpo
 /services/grasp_planning/                                @Chenyantt
 /services/localization_outdoor/                          @AuYang261
 /services/mapping/                                       @Bunnycxk
@@ -120,3 +119,4 @@ primitives/hand/linker_o6/    @Ciliphen
 /robots/wheeltec-r550-nav/                               @sherry-part
 /robots/wowrobo-roboarm/                                 @gaoyz1235
 /robots/hdu-cartesian/                                   @shadosider
+/robots/lbbbd-ltg1000-b6/                                @shadosider
