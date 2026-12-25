@@ -10,11 +10,10 @@ calibration and credentials must be supplied on the robot and are not committed.
 ## Main repository dependencies
 
 The manifest points at packages in the Robonix source tree using
-`${ROBONIX_SOURCE_PATH}`. The Piper arm and Orbbec camera packages are tracked
-by the shared primitive migration work; their target paths are listed now so
-the deployment does not retain private copies. Merge those primitive PRs before
-building this profile. The audio, client bridge, robot description and speech
-paths point to packages already in the main repository.
+`${ROBONIX_SOURCE_PATH}`. The shared Piper arm and Orbbec camera primitives are
+resolved from `primitives/arm/agilex_piper` and `primitives/camera/orbbec`; this
+deployment PR does not duplicate their source. The audio, client bridge, robot
+description and speech paths point to packages already in the main repository.
 
 The generic `object_detect_for_arm`, `grasp_planning`, `arm_manipulation` and
 `pick` packages remain Git dependencies until their shared package PRs land.
