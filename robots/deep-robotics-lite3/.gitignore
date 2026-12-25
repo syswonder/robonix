@@ -1,0 +1,11 @@
+rbnx-build/
+rbnx-boot/
+.env
+.cache/
+logs/
+/maps
+.vscode/
+.idea/
+*.swp
+__pycache__/
+.pytest_cache/
