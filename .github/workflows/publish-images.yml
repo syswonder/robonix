@@ -170,10 +170,14 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Prepare Scene assets (viewer + DualMap source)
+      - name: Prepare Scene assets (weights + full-models + DualMap source)
         if: steps.filter.outputs.run == 'true'
         working-directory: system/scene
         run: |
+          mkdir -p docker/_weights docker/_build/full-models
+          curl -fsSL -o docker/_weights/yolov8l-world.pt https://github.com/ultralytics/assets/releases/download/v8.1.0/yolov8l-world.pt
+          curl -fsSL -o docker/_weights/mobile_sam.pt https://github.com/ChaoningZhang/MobileSAM/raw/master/weights/mobile_sam.pt
+          curl -fsSL -o docker/_weights/open_clip_pytorch_model.bin https://huggingface.co/laion/CLIP-ViT-B-32-laion2B-s34B-b79K/resolve/main/open_clip_pytorch_model.bin
           python3 scripts/prepare_dualmap.py --root docker/_build/dualmap
 
       - name: Compute tags
