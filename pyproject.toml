@@ -15,7 +15,7 @@
 #     hard-coding `../../pylib/...` relative paths everywhere.
 #
 # Adding a new Python package:
-#   1. Drop it under system/, examples/packages/, or wherever fits.
+#   1. Drop it under system/, services/, primitives/, skills/, or robots/.
 #   2. Make sure it has its own pyproject.toml.
 #   3. Either it matches an existing glob below, or add it to `members`.
 #   4. Reference shared libs in that package's pyproject:

@@ -532,7 +532,7 @@ mod tests {
     fn fixture_body() -> Arc<SomaBody> {
         let yaml_path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../..")
-            .join("examples/test_ci/soma.yaml");
+            .join("testing/fixtures/test_ci/soma.yaml");
         Arc::new(SomaBody::load(&yaml_path).expect("load fixture body"))
     }
 

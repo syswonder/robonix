@@ -224,7 +224,7 @@ mod tests {
     fn loads_test_ci_manifest_targets() {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../..")
-            .join("examples/test_ci");
+            .join("testing/fixtures/test_ci");
         let deployment = Deployment::load(&root).expect("load deployment");
         assert!(
             deployment

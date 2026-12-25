@@ -2,7 +2,7 @@
 """Wait until /map carries enough known cells to plan across.
 
 A Webots boot starts a fresh live SLAM session by design — see the comment at
-the top of examples/webots/robonix_manifest.yaml. RTAB-Map therefore opens an
+the top of robots/pal-tiago/deploy/webots/robonix_manifest.yaml. RTAB-Map therefore opens an
 empty database and fills it from the sensor stream as the simulation runs, and
 for the first stretch after boot the occupancy grid is published but entirely
 unknown.

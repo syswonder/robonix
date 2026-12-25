@@ -546,7 +546,7 @@ mod tests {
     fn webots_body() -> SomaBody {
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../..")
-            .join("examples/webots/soma.yaml");
+            .join("robots/pal-tiago/deploy/webots/soma.yaml");
         SomaBody::load(&path).expect("load Webots body")
     }
 

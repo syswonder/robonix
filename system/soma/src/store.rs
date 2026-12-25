@@ -382,7 +382,7 @@ mod tests {
     fn fixture_yaml() -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../..")
-            .join("examples/test_ci/soma.yaml")
+            .join("testing/fixtures/test_ci/soma.yaml")
     }
 
     #[test]

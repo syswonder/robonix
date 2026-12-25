@@ -224,7 +224,7 @@ mod tests {
 
     #[test]
     fn resolves_cli_robot_yaml() {
-        let yaml = repo_root().join("examples/test_ci/soma.yaml");
+        let yaml = repo_root().join("testing/fixtures/test_ci/soma.yaml");
         let args = Args {
             atlas: None,
             listen: None,
@@ -237,10 +237,10 @@ mod tests {
         };
         let cfg = SomaConfig::resolve(args).expect("resolve config");
         assert_eq!(cfg.robot_yaml, yaml);
-        assert_eq!(cfg.manifest_dir(), repo_root().join("examples/test_ci"));
+        assert_eq!(cfg.manifest_dir(), repo_root().join("testing/fixtures/test_ci"));
         assert_eq!(
             cfg.deployment_manifest(),
-            repo_root().join("examples/test_ci/robonix_manifest.yaml")
+            repo_root().join("testing/fixtures/test_ci/robonix_manifest.yaml")
         );
         assert_eq!(cfg.atlas_endpoint, DEFAULT_ATLAS_ENDPOINT);
         assert_eq!(cfg.listen, DEFAULT_LISTEN);
@@ -249,8 +249,8 @@ mod tests {
 
     #[test]
     fn accepts_explicit_deployment_manifest() {
-        let yaml = repo_root().join("examples/test_ci/soma.yaml");
-        let selected = repo_root().join("examples/test_ci/robonix_manifest.profile.yaml");
+        let yaml = repo_root().join("testing/fixtures/test_ci/soma.yaml");
+        let selected = repo_root().join("testing/fixtures/test_ci/robonix_manifest.profile.yaml");
         let args = Args {
             atlas: None,
             listen: None,
@@ -329,7 +329,7 @@ mod tests {
 
     #[test]
     fn reads_runtime_reader_command_from_manifest_config() {
-        let yaml = repo_root().join("examples/test_ci/soma.yaml");
+        let yaml = repo_root().join("testing/fixtures/test_ci/soma.yaml");
         let args = Args {
             atlas: None,
             listen: None,

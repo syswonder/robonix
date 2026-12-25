@@ -175,7 +175,7 @@ pub async fn execute_build(
     // Deploy-manifest mode: if `path` (or cwd, when -p is omitted)
     // contains a `robonix_manifest.yaml`, build every primitive /
     // service / skill entry it lists. This lets the user run
-    //   `cd examples/webots && rbnx build`
+    //   `cd robots/pal-tiago/deploy/webots && rbnx build`
     // and get all packages built in one shot rather than chasing
     // each package directory by hand. The corresponding lookup for
     // `package_manifest.yaml` (single-package mode) stays as the
@@ -774,7 +774,7 @@ pub async fn execute_start(
     // `Driver(cmd=0) received` line until the buffer fills or the
     // process exits — so a 60-second boot full of "what is happening"
     // looks like the package wedged at "ready - awaiting Driver".
-    // See `examples/webots/rbnx-boot/logs/primitive_tiago_camera.log`
+    // See `robots/pal-tiago/deploy/webots/rbnx-boot/logs/primitive_tiago_camera.log`
     // for the diagnostic this turned up. Override with PYTHONUNBUFFERED=
     // (empty) in the manifest if a package really wants buffered output.
     env.entry("PYTHONUNBUFFERED".to_string())

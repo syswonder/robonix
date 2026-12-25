@@ -503,7 +503,7 @@ fn select_codegen_python(cli: Option<PathBuf>) -> Result<Option<PythonSelection>
 }
 
 // The managed toolchain's versions: the ones the Webots containers import
-// (examples/webots/scripts/run_python_codegen.sh), since stubs from a newer
+// (robots/pal-tiago/deploy/webots/scripts/run_python_codegen.sh), since stubs from a newer
 // protobuf major do not load in an older runtime.
 const MANAGED_PROTOBUF: &str = "6.33.6";
 const MANAGED_GRPC_TOOLS: &str = "1.76.0";

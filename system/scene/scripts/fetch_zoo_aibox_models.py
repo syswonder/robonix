@@ -154,7 +154,7 @@ def cmd_verify(args: argparse.Namespace) -> None:
         print(f"[verify] {model}: {rknn_path}")
     # The PC simulator can only run models built in the same process
     # (load_rknn is board-only, see the `Scene NPU models` section in
-    # examples/webots-aibox/README.md) - the numeric check happens on the
+    # robots/pal-tiago/deploy/webots-aibox/README.md) - the numeric check happens on the
     # board against the torch references.
     print(f"[verify] artifacts in {out_dir}; numeric check: the 'board' stage "
           f"(cosine vs <work>/models/zoo/*_torch.npz)")

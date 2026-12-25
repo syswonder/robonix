@@ -4,14 +4,16 @@ The simulation **environment** for the webots example. Brings up **Webots (GUI) 
 
 ## Run
 
-Start the sim **first**, then `rbnx boot` from `examples/webots/`:
+The launcher requires Rust and `uvx`. It builds the Chronos Python clock wheel for the host architecture and installs it in the simulator image for Soma's reader and the primitive drivers.
+
+Start the sim **first**, then `rbnx boot` from `robots/pal-tiago/deploy/webots/`:
 
 ```bash
 # Terminal 1 — sim (GUI; Ctrl-C to stop):
-bash examples/webots/sim/start.sh
+bash robots/pal-tiago/deploy/webots/sim/start.sh
 
 # Terminal 2 — robonix:
-bash examples/webots/boot.sh
+bash robots/pal-tiago/deploy/webots/boot.sh
 ```
 
 ## Robot selection
@@ -19,19 +21,19 @@ bash examples/webots/boot.sh
 TIAGo Lite remains the default:
 
 ```bash
-bash examples/webots/sim/start.sh --tiago-variant lite
+bash robots/pal-tiago/deploy/webots/sim/start.sh --tiago-variant lite
 ```
 
 Select the complete single-arm Webots TIAGo with its default parallel gripper:
 
 ```bash
-bash examples/webots/sim/start.sh --tiago-variant full
+bash robots/pal-tiago/deploy/webots/sim/start.sh --tiago-variant full
 ```
 
 The launcher enables the official Webots R2025a asset download automatically for `full`. The first download is about 661 MB; the persistent cache makes subsequent starts skip it. Set `ROBONIX_WEBOTS_DOWNLOAD_ALL_ASSETS=0` only to opt out explicitly. In the Robonix terminal use the same selection so Soma and Vitals expose the matching body:
 
 ```bash
-bash examples/webots/boot.sh --tiago-variant full
+bash robots/pal-tiago/deploy/webots/boot.sh --tiago-variant full
 ```
 
 You can also export `ROBONIX_TIAGO_VARIANT=lite|full`. An explicit `--robot` still overrides the variant's adapter URDF for advanced testing.
@@ -39,18 +41,18 @@ You can also export `ROBONIX_TIAGO_VARIANT=lite|full`. An explicit `--robot` sti
 World selection:
 
 ```bash
-bash examples/webots/sim/start.sh --world office.wbt
-bash examples/webots/sim/start.sh --world apartment.wbt
-bash examples/webots/sim/start.sh --world complete_apartment.wbt
-bash examples/webots/sim/start.sh --world break_room.wbt
-bash examples/webots/sim/start.sh --world kitchen.wbt
+bash robots/pal-tiago/deploy/webots/sim/start.sh --world office.wbt
+bash robots/pal-tiago/deploy/webots/sim/start.sh --world apartment.wbt
+bash robots/pal-tiago/deploy/webots/sim/start.sh --world complete_apartment.wbt
+bash robots/pal-tiago/deploy/webots/sim/start.sh --world break_room.wbt
+bash robots/pal-tiago/deploy/webots/sim/start.sh --world kitchen.wbt
 ```
 
 Or:
 
 ```bash
 export ROBONIX_WEBOTS_WORLD=kitchen.wbt
-bash examples/webots/sim/start.sh
+bash robots/pal-tiago/deploy/webots/sim/start.sh
 ```
 
 `office.wbt` is the default. On its first start, the simulator downloads the small, versioned office seed from the [Robonix Assets](https://github.com/syswonder/robonix-assets/releases/tag/webots-office-seed-v3) Release through `https://ghfast.top/`, verifies its SHA-256 checksum, and stores it in the persistent `webots_cache` Docker volume. Later starts reuse that cache. Set `ROBONIX_WEBOTS_SEED_MIRROR` to another prefix, or to an empty value for direct GitHub access; `ROBONIX_WEBOTS_SEED_URL` overrides the complete source URL.
@@ -59,7 +61,7 @@ For the other built-in worlds, download Cyberbotics' official offline asset bund
 
 ```bash
 ROBONIX_WEBOTS_DOWNLOAD_ALL_ASSETS=1 \
-  bash examples/webots/sim/start.sh --world apartment.wbt
+  bash robots/pal-tiago/deploy/webots/sim/start.sh --world apartment.wbt
 ```
 
 This downloads `assets-R2025a.zip` from the Webots GitHub release through `https://ghfast.top/` by default and extracts it into the persistent `webots_cache` Docker volume. Later starts reuse the cache and skip the download. Override `ROBONIX_WEBOTS_ASSETS_MIRROR` or `ROBONIX_WEBOTS_ASSETS_URL` only if your network needs a different mirror/source.
@@ -102,12 +104,12 @@ Some deployments don't have a usable host X server: a headless server, a multi-u
 The fix is to (a) start an NVIDIA-backed Xorg **inside** the container — isolated from any host user's display — and (b) use Webots' built-in WebSocket streaming so the 3D view shows up in a remote browser.
 
 ```bash
-ROBONIX_SIM_STREAM=1 bash examples/webots/sim/start.sh
+ROBONIX_SIM_STREAM=1 bash robots/pal-tiago/deploy/webots/sim/start.sh
 ```
 
 `start.sh` then merges `compose.stream.yaml` and prints the access URLs (tailscale + LAN). rviz2 still launches as usual — it forwards the **host** `$DISPLAY`, so users running the script from inside an xrdp / NoMachine session keep seeing rviz in their session; only the GPU-heavy webots 3D view goes to the browser stream.
 
-Open `http://<server>:8080/` in a browser and hit Connect — the WS URL is pre-filled with the page's hostname so a third machine doesn't end up dialling its own `localhost`. The viewer uses the optimized W3D endpoint on port `1235`: it keeps the interactive WebGL scene and live robot transforms, but removes high-rate robot-window camera messages that the standard viewer does not consume. Viewer JavaScript, textures, meshes, and world assets are proxied and cached by the server, avoiding repeated cross-network downloads.
+Open `http://<server>:8080/` in a browser and hit Connect — the WS URL is pre-filled with the page's hostname so a third machine doesn't end up dialling its own `localhost`. The viewer uses the optimized W3D endpoint on port `1235`: it keeps the interactive WebGL scene and live robot transforms, but removes high-rate robot-window camera messages that the standard viewer does not consume. This endpoint forces W3D broadcast mode and does not forward viewer controls such as pause, reset, or simulation timeouts. Connecting or reconnecting a viewer therefore cannot pause the simulator and interrupt ROS sensor samples. The raw Webots port `1234` does not have this protection; use the public `1235` endpoint for browser viewing. Viewer JavaScript, textures, meshes, and world assets are proxied and cached by the server, avoiding repeated cross-network downloads.
 
 For a remote machine, forward both endpoints over SSH:
 
@@ -126,7 +128,7 @@ Run the lightweight custom-port and helper-readiness smoke test with:
 
 ```bash
 python3 -m pip install "websockets>=14,<17"
-python3 examples/webots/sim/tests/test_streaming.py
+python3 robots/pal-tiago/deploy/webots/sim/tests/test_streaming.py
 ```
 
 Backend selection (env on the sim container):
@@ -153,3 +155,5 @@ The renderer must contain `NVIDIA`, and `nvidia-smi` should list Xorg and Webots
 ## Why is the container kept alive after Webots launches?
 
 Robonix drivers (e.g. `tiago_chassis`, `tiago_camera`, `tiago_lidar`, `tiago_nav2`) run in **this** container via `docker exec` so they share the same DDS graph as Webots. The entrypoint ends with `wait` (instead of the previous `exec python3 -m tiago_bridge.node`) so Compose treats the container as live for as long as the Webots launch is alive.
+
+`bash start.sh --detach` returns after live sensor and optional browser-stream readiness checks and RViz setup. The default follows simulator logs in the foreground. Use `bash stop.sh` to stop the simulator in either mode.

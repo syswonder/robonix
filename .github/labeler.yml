@@ -55,7 +55,7 @@
 "comp:robots":
   - changed-files: [{ any-glob-to-any-file: "robots/**" }]
 "comp:simulator":
-  - changed-files: [{ any-glob-to-any-file: ["robots/**/deploy/mujoco/**", "robots/**/deploy/webots/**", "robots/**/deploy/simulation/**", "examples/webots/**"] }]
+  - changed-files: [{ any-glob-to-any-file: ["robots/**/deploy/mujoco/**", "robots/**/deploy/webots/**", "robots/**/deploy/simulation/**"] }]
 
 # --- Tools & libraries ---
 "comp:rbnx":

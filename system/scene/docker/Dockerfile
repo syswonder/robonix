@@ -185,7 +185,7 @@ RUN --mount=type=cache,target=/root/.cache/pip,sharing=locked \
 # Keep this runtime in the major line the deployment's stubs are generated in.
 # Scene imports stubs produced by the same host codegen as the Webots packages,
 # and those are pinned to protobuf 6.33.6 by
-# examples/webots/scripts/run_python_codegen.sh; a runtime in a different major
+# robots/pal-tiago/deploy/webots/scripts/run_python_codegen.sh; a runtime in a different major
 # rejects them at import ("gencode 7.35.1 runtime 6.33.6"). The floor is here
 # because the base ROS image ships something older still.
 RUN without-proxy pip install --upgrade "protobuf==6.33.6"

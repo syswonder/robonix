@@ -1,29 +1,21 @@
-# robot-pal_robotics-tiago_webots
+# Webots Tiago example
 
-`robonix.robot.pal_robotics.tiago_webots` — Robonix deployment for the **Webots TIAGo Lite** simulated robot. It runs the whole system end to end with no robot hardware: differential-drive base, head RGB-D camera, planar lidar, and audio, plus mapping, navigation, and exploration.
+End-to-end demo: Webots Tiago sim + per-device robonix driver packages
 
-<img src="assets/robot.jpg" alt="Webots TIAGo Lite in the kitchen world" width="640">
-
-Bring up the simulator, boot Robonix against it, and drive the robot from `rbnx chat` with requests like `go to room 101`, `what can you see?`, or `explore the office`. This is the deployment the [Robonix quickstart](https://book.robonix.ai/getting-started/quickstart) walks through, and the fastest way to see the system work before putting it on a physical body.
-
-## Requirements
-
-The simulator and several services run from the Robonix source tree, so a `robonix` checkout is required alongside this repository. Point `ROBONIX_SOURCE_PATH` at it:
-
-```bash
-export ROBONIX_SOURCE_PATH=/path/to/robonix
-```
+- Nav2 service + agent loop. Goal: bring it up and control the robot from `rbnx chat`.
 
 ## Layout
 
 ```
-robot-pal_robotics-tiago_webots/
+robots/pal-tiago/deploy/webots/
 ├── sim/                       NOT a robonix package. Plain docker
 │   ├── start.sh               compose stack (Webots + eaios_webots).
 │   └── ...                    Bring up FIRST, before anything else.
 ├── boot.sh                    Variant-aware wrapper around rbnx boot.
+├── scripts/client_gateway/   Webots-only Gateway container adapter.
 ├── soma.yaml                  TIAGo Lite body description (default).
 ├── soma.full.yaml             Full single-arm TIAGo body description.
+├── sentinel-rules.v1.json     Initial policy for the Sentinel demo.
 ├── primitives/                One device = one package.
 │   ├── tiago_chassis/         /amcl_pose + /cmd_vel  → chassis/{state, move}
 │   ├── tiago_camera/          /head_front_camera/*   → camera/{snapshot, depth_snapshot}
@@ -35,6 +27,8 @@ robot-pal_robotics-tiago_webots/
 └── robonix_manifest.yaml      Top-level deploy manifest.
 ```
 
+Webots selects its Gateway container adapter through `package_manifest.webots.yaml`. The generic service package has no Webots dependency.
+
 Drivers run **inside** the sim container via `docker exec` so they share the simulator's DDS graph. They are NOT host-side processes; the host only needs `rbnx`, Docker, and an X11 display.
 
 ## Bring-up
@@ -43,13 +37,19 @@ Two terminals only:
 
 ```bash
 # T1 — sim (Ctrl-C stops):
-bash examples/webots/sim/start.sh
+bash robots/pal-tiago/deploy/webots/sim/start.sh
 
 # T2 — robonix stack (whatever robonix_manifest.yaml declares):
-bash examples/webots/boot.sh
+bash robots/pal-tiago/deploy/webots/boot.sh
 ```
 
-`rbnx boot` from `examples/webots/` remains equivalent to the default Lite command. The wrapper is required when selecting the full variant because it keeps Soma and simulated health on the same robot description.
+`rbnx boot` from `robots/pal-tiago/deploy/webots/` remains equivalent to the default Lite command. The wrapper is required when selecting the full variant because it keeps Soma and simulated health on the same robot description.
+
+The default deployment accepts tasks without login. To try Keystone login and Sentinel rules, use the [Sentinel demo](SENTINEL_DEMO.md).
+
+## Navigation recovery
+
+`config/nav2_params.yaml` and `config/navigate_to_pose.xml` configure Nav2 for this deployment. Recovery preserves a 2 m square centered on the robot when clearing costmaps, so remembered nearby obstacles remain blocked after they leave the head camera's view. Replanning, retries, spin, wait, and backup use the Nav2 Humble defaults.
 
 ## TIAGo variants
 
@@ -57,20 +57,20 @@ The default `lite` variant is the existing TIAGo base and body without an arm:
 
 ```bash
 # Terminal 1
-bash examples/webots/sim/start.sh --tiago-variant lite
+bash robots/pal-tiago/deploy/webots/sim/start.sh --tiago-variant lite
 
 # Terminal 2
-bash examples/webots/boot.sh --tiago-variant lite
+bash robots/pal-tiago/deploy/webots/boot.sh --tiago-variant lite
 ```
 
 The `full` variant uses Cyberbotics Webots R2025a `Tiago`: the same mobile base and sensors plus its seven-axis front arm and default parallel gripper:
 
 ```bash
 # Terminal 1 (keep this running)
-bash examples/webots/sim/start.sh --tiago-variant full
+bash robots/pal-tiago/deploy/webots/sim/start.sh --tiago-variant full
 
 # Terminal 2
-bash examples/webots/boot.sh --tiago-variant full
+bash robots/pal-tiago/deploy/webots/boot.sh --tiago-variant full
 ```
 
 The launcher automatically downloads the official Webots R2025a asset bundle (about 661 MB) on the first full start; the Docker volume caches it for later starts. Set `ROBONIX_WEBOTS_DOWNLOAD_ALL_ASSETS=0` only when the cache is already populated by another method. Both terminals must use the same variant. The full profile registers arm and gripper joint interfaces and reports their nominal health, but it does not yet deploy a Robonix arm/gripper primitive, so agent plans cannot command manipulation tasks yet.
@@ -80,11 +80,11 @@ W3D streaming clients resolve mesh and HDR URLs in the browser as well as in Web
 The sim launcher supports multiple built-in worlds:
 
 ```bash
-bash examples/webots/sim/start.sh --world office.wbt
-bash examples/webots/sim/start.sh --world apartment.wbt
-bash examples/webots/sim/start.sh --world complete_apartment.wbt
-bash examples/webots/sim/start.sh --world break_room.wbt
-bash examples/webots/sim/start.sh --world kitchen.wbt
+bash robots/pal-tiago/deploy/webots/sim/start.sh --world office.wbt
+bash robots/pal-tiago/deploy/webots/sim/start.sh --world apartment.wbt
+bash robots/pal-tiago/deploy/webots/sim/start.sh --world complete_apartment.wbt
+bash robots/pal-tiago/deploy/webots/sim/start.sh --world break_room.wbt
+bash robots/pal-tiago/deploy/webots/sim/start.sh --world kitchen.wbt
 ```
 
 You can also pre-export `ROBONIX_WEBOTS_WORLD=<world>.wbt`.
@@ -93,7 +93,7 @@ You can also pre-export `ROBONIX_WEBOTS_WORLD=<world>.wbt`.
 
 ```bash
 ROBONIX_WEBOTS_DOWNLOAD_ALL_ASSETS=1 \
-  bash examples/webots/sim/start.sh --world apartment.wbt
+  bash robots/pal-tiago/deploy/webots/sim/start.sh --world apartment.wbt
 ```
 
 This downloads Cyberbotics' `assets-R2025a.zip` release asset through the same mirror and stores it in the persistent Webots cache volume. Later runs reuse the cache.
@@ -137,7 +137,7 @@ Expected power values are approximately `82%` and `24.8 V`; both wheels are onli
 To tear everything down: Ctrl-C the `rbnx boot` terminal, OR from any other shell:
 
 ```bash
-cd examples/webots && rbnx shutdown    # SIGTERM each component's PGID
+cd robots/pal-tiago/deploy/webots && rbnx shutdown    # SIGTERM each component's PGID
 bash sim/stop.sh                       # then stop the Webots container
 ```
 
@@ -160,14 +160,14 @@ The deploy manifest references these via `${VLM_*}`.
 1. Reads `robonix_manifest.yaml`, brings up the `system:` block (including Vitals) and the implicitly required Soma process using their installed binaries. Listen addresses, log levels, and VLM settings come from the manifest.
 2. For each `primitive:` / `service:` entry, in declaration order:
    - Spawns the package via `rbnx start -p <path>` (which runs that package's `scripts/start.sh` — for tiago drivers that's a `docker exec` into the sim container that runs the Python driver).
-   - Polls atlas until the package registers its first capability.
-   - If the new provider declared a `*/driver` gRPC capability, also calls `LifecycleDriver.Driver(CMD_INIT, config_json)` to initialize it. Providers without a `*/driver` capability are deployed as soon as they register (no init dance) — tiago drivers fall in this bucket.
+   - Polls atlas until the package registers and declares its lifecycle Driver. Every provider must expose exactly one Driver; a missing or ambiguous one fails startup.
+   - Calls `Driver(CMD_INIT, config_json)`, then `CMD_ACTIVATE` for primitives and services. Skills stop at `INACTIVE`; Executor activates them on their first call.
 3. Sits on Ctrl-C / SIGTERM, then tears down all children.
 
 ## How the LLM picks tools
 
-After `rbnx boot` is up, pilot's system prompt lists each provider's `CAPABILITY.md` path; the LLM uses the executor's `read_file` builtin to lazy-load the docs it needs (e.g. `read_file("/path/to/tiago_chassis/CAPABILITY.md")`).
+After `rbnx boot` is up, Pilot's prompt lists each provider that registered a `CAPABILITY.md`, by provider id and one-line description; the LLM reads a manual on demand with the `read_capability_doc` builtin, passing the provider id. Atlas serves the content, so no file path is involved.
 
-Tools are exposed to the LLM as `<area>_<leaf>` to avoid leaf-name collisions (camera and lidar both have a `snapshot` leaf — the LLM sees `camera_snapshot` and `lidar_snapshot`). The MCP server inside each driver still registers tools by leaf name.
+Capabilities are exposed to the LLM as `<provider_id>.<area>_<leaf>` (camera and lidar both have a `snapshot` leaf — the LLM sees `tiago_camera.camera_snapshot` and `tiago_lidar.lidar_snapshot`). The MCP server inside each driver still registers tools by leaf name.
 
-The pilot's persistence prompt instructs the LLM to keep iterating tools-then-reason until the task is *verifiably* done — taking a fresh `camera/snapshot` after every physical action to confirm progress.
+Pilot replans after each tree's results arrive. The model reports progress in `task_update`: `in_progress` while steps remain, `done` once its `success_criterion` holds.

@@ -24,7 +24,7 @@ import numpy as np
 
 OCC_THRESH = 50  # ≥ this counts as obstacle (matches nav2 convention)
 
-# The chassis; nav2's `robot_radius` in examples/webots/config/nav2_params.yaml.
+# The chassis; nav2's `robot_radius` in robots/pal-tiago/deploy/webots/config/nav2_params.yaml.
 ROBOT_RADIUS_M = 0.22
 # Clearance a goal needs. nav2 inflates on top of its own radius, so asking
 # for more here would count that margin twice.

@@ -518,7 +518,7 @@ mod tests {
     #[test]
     fn checked_in_webots_seed_is_nonempty_and_valid() {
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../examples/webots/sentinel-rules.v1.json");
+            .join("../../robots/pal-tiago/deploy/webots/sentinel-rules.v1.json");
         let raw = std::fs::read_to_string(&path).expect("Webots Sentinel seed");
         let rules = serde_json::from_str::<Vec<Rule>>(&raw).expect("parse Webots Sentinel seed");
 

@@ -157,7 +157,7 @@ Start the Webots simulator in one terminal:
 
 ```bash
 export DISPLAY=:0
-bash examples/webots/sim/start.sh
+bash robots/pal-tiago/deploy/webots/sim/start.sh
 ```
 
 Boot Robonix in a second terminal with a supported VLM endpoint. Explicit `VLM_*` configuration speaks the OpenAI Chat Completions dialect; a deployment model catalog can also select Responses, Anthropic Messages or Gemini:
@@ -168,7 +168,7 @@ export VLM_BASE_URL=https://api.openai.com/v1
 export VLM_API_KEY=sk-...
 export VLM_MODEL=your-model-name
 
-cd examples/webots
+cd robots/pal-tiago/deploy/webots
 rbnx build
 rbnx boot
 ```

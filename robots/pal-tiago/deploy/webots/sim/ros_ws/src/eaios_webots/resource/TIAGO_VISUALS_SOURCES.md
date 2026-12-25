@@ -14,7 +14,7 @@ Source revisions:
 
 Both models were expanded with Xacro 2.1.1. Lite uses `arm_type:=no-arm ft_sensor:=no-ft-sensor end_effector:=no-end-effector`. Full uses `arm_type:=tiago-arm ft_sensor:=schunk-ft end_effector:=pal-gripper`. Both use `base_type:=pmb2`, `is_public_sim:=true`, and `use_sim_time:=false`.
 
-`examples/webots/sim/vendor_tiago_visuals.py` validates every asset reference, copies it beside the Soma URDF, merges the Webots device and control nodes, rewrites each resource to a URDF-local relative URL, and records file hashes in `tiago_visuals.manifest.json`.
+`robots/pal-tiago/deploy/webots/sim/vendor_tiago_visuals.py` validates every asset reference, copies it beside the Soma URDF, merges the Webots device and control nodes, rewrites each resource to a URDF-local relative URL, and records file hashes in `tiago_visuals.manifest.json`.
 
 The generated layout and URDF reference format are:
 
@@ -36,7 +36,7 @@ DAE resources use `resource/meshes/dae/` and `meshes/dae/` in the same way. Any 
 To prepare a fresh checkout, clone the official repositories above, check out the exact revisions, and expand the Lite and Full Xacro descriptions in a ROS 2 Humble workspace where those packages are discoverable. Then run:
 
 ```bash
-python3 examples/webots/sim/vendor_tiago_visuals.py \
+python3 robots/pal-tiago/deploy/webots/sim/vendor_tiago_visuals.py \
   --lite-urdf /path/to/tiago-lite.urdf \
   --full-urdf /path/to/tiago-full.urdf \
   --tiago-description /path/to/tiago_robot/tiago_description \

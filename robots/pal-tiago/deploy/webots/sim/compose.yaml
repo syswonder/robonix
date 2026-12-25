@@ -66,7 +66,21 @@ services:
       WEBOTS_HEADLESS_MODE: "${WEBOTS_HEADLESS_MODE:-host}"
       ROBONIX_SIM_XDISPLAY: "${ROBONIX_SIM_XDISPLAY:-:48}"
       WEBOTS_WARMUP_SEC: "${WEBOTS_WARMUP_SEC:-25}"
-      RMW_IMPLEMENTATION: "${RMW_IMPLEMENTATION:-rmw_zenoh_cpp}"
+      # This simulator owns rmw_zenohd; all Webots-side ROS nodes must use it.
+      RMW_IMPLEMENTATION: "rmw_zenoh_cpp"
+      # Split-deploy: pin every rmw_zenoh_cpp session's advertised listen
+      # address via bridge/entrypoint.sh (loopback-only locators are
+      # unreachable for remote peers). Empty = image default behavior.
+      ROBONIX_ZENOH_LISTEN: "${ROBONIX_ZENOH_LISTEN:-}"
+      ROBONIX_ZENOH_MODE: "${ROBONIX_ZENOH_MODE:-}"
+      # Fixed path written by bridge/entrypoint.sh BEFORE any ROS process
+      # starts; docker exec'd drivers inherit it at container level.
+      ZENOH_SESSION_CONFIG_URI: /tmp/robonix_session_config.json5
+      # Package sources and generated stubs are bind-mounted from the host.
+      # Do not leave root-owned __pycache__ directories there when drivers run
+      # through docker exec; those files otherwise make the next clean build
+      # fail with EACCES.
+      PYTHONDONTWRITEBYTECODE: "1"
       # The office seed is fetched once from robonix-assets through the default
       # GitHub mirror and retained in the named cache volume. Set the mirror to
       # an empty value to opt into direct GitHub access.
@@ -112,7 +126,11 @@ services:
       # walk up sys.path to find it inside the container.
       - ../primitives:/robonix_pkgs/primitives:rw
       - ../services:/robonix_pkgs/services:rw
-      - ${ROBONIX_PYLIB_PATH:-../../../pylib}:/robonix_pkgs/pylib:ro
+      - ../../../../../services/client_gateway:/robonix_pkgs/client_gateway:rw
+      # Soma runs on the host but its ROS 2 runtime reader runs in this
+      # container, where rclpy and the simulator topic graph live.
+      - ../rbnx-boot/logs/soma-runtime:/robonix_runtime/soma:rw
+      - ../../../../../pylib:/robonix_pkgs/pylib:ro
 
 volumes:
   webots_cache:

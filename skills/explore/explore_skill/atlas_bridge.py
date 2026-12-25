@@ -31,7 +31,7 @@ REQUIRED_INPUTS = {
     # (contract_id, transport) — transport must be a concrete enum, not
     # "unspecified", so atlas can return a usable endpoint string. The
     # nav contracts are mode=rpc and simple_nav exposes them as MCP tools
-    # (see examples/webots/services/simple_nav/package_manifest.yaml header).
+    # (see robots/pal-tiago/deploy/webots/services/simple_nav/package_manifest.yaml header).
     "map_topic":     ("robonix/service/map/occupancy_grid", "ros2"),
     "nav_navigate":  ("robonix/service/navigation/navigate", "mcp"),
     "nav_status":    ("robonix/service/navigation/navigate/status", "mcp"),

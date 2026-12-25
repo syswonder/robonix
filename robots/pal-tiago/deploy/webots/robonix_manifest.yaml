@@ -15,6 +15,10 @@ name: robonix-webots-example-deploy
 # Load later switches mapping to localization mode and binds scene objects +
 # room annotations to the selected saved map. Do not set SCENE_MAP_ID here: a
 # static default would make a first run look like a loaded map.
+# Webots already owns robot_state_publisher and publishes /robot_description,
+# /tf, and /tf_static. Do not add robot-description-rbnx to this simulator
+# manifest; the generic primitive is for deployments without another URDF/TF
+# publisher.
 
 # boot in sequence: system -> soma+scene -> execution -> interaction
 system:
@@ -24,53 +28,60 @@ system:
     log: info
   soma:
     # Empty when boot is invoked directly, so rbnx falls back to ./soma.yaml.
-    # examples/webots/boot.sh sets this to soma.full.yaml for the full model.
+    # robots/pal-tiago/deploy/webots/boot.sh sets this to soma.full.yaml for the full model.
     robot_yaml: ${ROBONIX_SOMA_ROBOT_YAML}
+    # Webots keeps ROS 2 inside the simulator container. Soma still owns and
+    # exposes the state; only its private topic reader runs beside ROS 2.
+    runtime_reader_command:
+      - docker
+      - exec
+      - -i
+      - robonix_tiago_sim
+      - bash
+      - -lc
+      - source /opt/ros/humble/setup.bash && exec python3 -u /robonix_runtime/soma/soma_runtime_ros.py /robonix_runtime/soma/soma_runtime_sources.json
+  # wall time for Pilot (robonix/system/chronos/get_wall_time)
+  chronos: {}
   # soma+scene layer
-  scene:
-    log: info
-    camera_frame: head_front_camera_rgb_optical_frame
+  scene: {}
   # execution layer
   executor:
-    listen: 127.0.0.1:50061
-    log: info
+    # robonix-client polls Executor for authoritative active RTDL plans.
+    # Bind externally on trusted LAN/Tailscale deployments.
+    listen: 0.0.0.0:50061
+    # verifier.
+    verification:
+      overlap: true
+      rules:
+        - target_contract_id: robonix/service/navigation/navigate
+          target_provider_id: nav2
+          verifier_provider_id: scene_verifier
+          verifier_args:
+            scene_provider_id: scene
+            check_yaw: true
   # interaction layer
   pilot:
     listen: 127.0.0.1:50071
-    log: debug
     vlm:
       upstream: ${VLM_BASE_URL}
       api_key: ${VLM_API_KEY}
       model: ${VLM_MODEL}
-      api_format: openai
   # health monitoring layer
   vitals:
     listen: 127.0.0.1:50093
     log: info
   liaison:
     listen: 0.0.0.0:50081
-    log: info
-    # Disabled until the operator enables it from robonix-client. The client
-    # then supplies its persisted input/output provider selection; no client
-    # address is stored in this deployment.
-    handsfree_enabled: false
 
 # after booted all the system components, start the devices (primitives)
 # the robonix boot "device tree"
 primitive:
   - name: tiago_chassis
     path: ./primitives/tiago_chassis
-    config:
-      # example place holders
-      can_port: /dev/can0
-      odom_frame: odom
-      base_frame: base_link
+    config: {}
   - name: tiago_camera
     path: ./primitives/tiago_camera
     config:
-      # example place holders
-      serial_no: 1234567890
-      fps: 30
       width: 640
       height: 480
       # Webots Tiago head camera calibration for the intrinsics contract.
@@ -80,7 +91,6 @@ primitive:
       fy: 554.0
       cx: 320.0
       cy: 240.0
-      frame_id: head_front_camera_rgb_optical_frame
       # First-RGB-frame wait at INIT. Webots under a CPU-starved boot (all
       # drivers initialising at once) can take well over a minute to deliver
       # the first frame — lidar alone routinely needs ~70s — so the default
@@ -92,6 +102,7 @@ primitive:
       # example place holders
       update_rate: 10
       frame_id: lidar
+      sentinel_timeout_s: 150
   # Deterministic simulated hardware telemetry consumed by Soma and Vitals.
   # Keep scenario=normal for the current demo; the field is reserved as the
   # stable entry point for future fault-injection profiles.
@@ -115,12 +126,20 @@ primitive:
   # this manifest nor Liaison stores a client IP.
   - name: audio_client_bridge
     path: ${ROBONIX_SOURCE_PATH}/primitives/audio/client_bridge
-    config:
-      transport: reverse
-      listen_port: 60002
+    config: {}
 
 # after booted all the primitives, start the services
 service:
+  - name: client_gateway
+    path: ${ROBONIX_SOURCE_PATH}/services/client_gateway
+    manifest: package_manifest.webots.yaml
+    config:
+      controllers:
+        tiago_chassis: { linear_x_max_mps: 0.25, linear_y_max_mps: 0, angular_z_max_rad_s: 0.5 }
+      move_limits:
+        tiago_chassis: { forward_m: 0.1, rotate_deg: 15 }
+      fixed_links:
+        - { owner_id: console, name: web, title: Console,   kind: http, upstream_url: http://127.0.0.1:4880/ }
   # ── Memory services (two parallel backends) ──────────────────────────
   # Memgraph (Scribe Mem) — structured CKG memory (BM25 + Embedding).
   # Contracts: robonix/service/memory/{remember,hybrid_search,promote}
@@ -130,28 +149,27 @@ service:
     config:
       backend: memgraph
 
-    config:
-      backend: sqlite
-
   # speech — ASR + TTS. Provides robonix/service/speech/asr_stream + tts that
   # liaison's voice loop connects to. The selected audio provider is supplied
   # by the client for F2, voice steer, and hands-free turns.
-  # disable_whisper => FunASR-only (Paraformer) streaming ASR path.
+  # disable_whisper => sherpa-onnx streaming ASR without one-shot Whisper.
   - name: speech
     path: ${ROBONIX_SOURCE_PATH}/services/speech
     config:
+      # Empty/unset SPEECH_BACKEND preserves the local backend. Set it to
+      # tencent before build+boot for the lightweight cloud path.
+      speech_backend: ${SPEECH_BACKEND}
       disable_whisper: true
-      funasr_device: cuda
       tts_voice: zh-CN-XiaoxiaoNeural
-      # CI and headless Webots have no connected reverse-audio client. Keep
-      # the bridge available, but send default speech to the local provider.
       default_speaker_provider_id: audio_driver
+      tencent_asr_appid: ${TENCENT_ASR_APPID}
+      tencent_tts_voice_type: 502003
 
-  # voiceprint — ECAPA-TDNN speaker identification. Provides
+  # voiceprint — CAM++ speaker identification. Provides
   # robonix/service/voiceprint/{identify,enroll,list}: liaison's voice gate
   # stamps each Task with the identified user_id, and `rbnx chat`'s user
-  # modal enrolls/lists speakers. Config is env-driven (port 50092,
-  # threshold 0.25, device auto) so the manifest block stays empty.
+  # modal enrolls/lists speakers. Default threshold is 0.55; deployment
+  # configuration can override it.
   - name: voiceprint
     path: ${ROBONIX_SOURCE_PATH}/services/voiceprint
     config: {}
@@ -162,16 +180,17 @@ service:
     path: ${ROBONIX_SOURCE_PATH}/services/mapping
     config:
       use_sim_time: true
-      # Fuse planar lidar and registered depth into the 2-D occupancy grid.
-      occupancy_sources: [lidar, depth]
-      # RTAB-Map also consumes RGB-D and the chassis odometry for SLAM.
-      rtabmap_inputs: [lidar, rgbd, odom]
-      params_file: config/rtabmap_params.yaml
+      # 2-D lidar scan matching; RTAB-Map's walls drift over a long session.
+      algo: slam_toolbox
       sensor_providers:
         lidar2d: tiago_lidar
-        rgb: tiago_camera
-        depth: tiago_camera
         odom: tiago_chassis
+  - name: scene_verifier
+    path: ${ROBONIX_SOURCE_PATH}/services/verifier/scene_verifier
+    config:
+      distance_tolerance_m: 0.5
+      yaw_tolerance_rad: 0.35
+      observation_timeout_s: 5.0
 
   # nav2_wrapper_rbnx IS the navigation service for this deploy.
   #
@@ -179,14 +198,15 @@ service:
   # (mapping/occupancy_grid), /odom (chassis/odom), /scan (lidar/lidar) —
   # and drives /cmd_vel via Nav2's navigate_to_pose action. Runs in the
   # `robonix-nav2` docker image (built by `rbnx build`, so the host needs
-  # no ROS2). The complete simulator configuration is deployment-owned under
-  # config/. Listed after
+  # no ROS2). The complete simulator Nav2 configuration is deployment-owned
+  # under config/. Listed after
   # mapping (its /map provider); on_init returns Deferred until mapping is
   # up, so order is a convenience, not a hard requirement.
   - name: nav2
     path: ${ROBONIX_SOURCE_PATH}/services/navigation
     config:
       params_file: config/nav2_params.yaml
+      bt_xml_file: config/navigate_to_pose.xml
       use_sim_time: true
       action_wait_s: 240.0
       # Keep startup behavior at the controller's existing 0.26 m/s ceiling;
@@ -204,13 +224,13 @@ service:
         map: mapping
         odom: tiago_chassis
         scan: tiago_lidar
+        # Head depth camera: obstacles above the lidar's plane, such as
+        # table tops (__ROBONIX_DEPTH_CLOUD_TOPIC__ in config/nav2_params.yaml).
+        depth: tiago_camera
 
 # after booted all the services, register the skills (but don't activate them now)
 skill:
   # explore_rbnx — autonomous frontier exploration.
   - name: explore
     path: ${ROBONIX_SOURCE_PATH}/skills/explore
-    config:
-      # example place holders
-      explore_mode: frontier
-      timeout_s: 600
+    config: {}

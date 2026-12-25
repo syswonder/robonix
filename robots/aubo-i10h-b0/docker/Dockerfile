@@ -4,7 +4,7 @@
 # Build from the repository root:
 #   docker build -t robonix-aubo:20260922 -f docker/Dockerfile .
 # The base image is the Robonix Webots example image (built by
-# examples/webots/sim/start.sh in syswonder/robonix). The SDK wheel is AUBO's
+# robots/pal-tiago/deploy/webots/sim/start.sh in syswonder/robonix). The SDK wheel is AUBO's
 # distribution and is not committed: put it in vendor/ first.
 # Robonix binaries are not baked in; the Robonix tree is mounted at
 # /opt/robonix and its target/release is on PATH.

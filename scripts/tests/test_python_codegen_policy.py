@@ -13,8 +13,8 @@ VENV_BACKED_BUILDS = (
     "services/voiceprint/scripts/build.sh",
     "services/speech/scripts/build.sh",
     "services/memory/scripts/build.sh",
-    "examples/webots/primitives/audio_driver/scripts/build.sh",
-    "examples/webots/primitives/audio_client_bridge/scripts/build.sh",
+    "primitives/audio/alsa/scripts/build.sh",
+    "primitives/audio/client_bridge/scripts/build.sh",
     "services/verifier/vlm_verifier/scripts/build.sh",
     "services/verifier/scene_verifier/scripts/build.sh",
 )
@@ -26,7 +26,7 @@ DIRECT_CODEGEN = re.compile(
 EXEMPT_DIRECT_CODEGEN = {
     "system/scene/scripts/build.sh":
         "RBNX_CODEGEN_POLICY_EXEMPT: Scene's host codegen stages IDL/ROS artifacts.",
-    "examples/piper_vitals/primitives/piper_health/scripts/build.sh":
+    "robots/agilex-piper-pick/deploy/vitals-demo/primitives/piper_health/scripts/build.sh":
         "RBNX_CODEGEN_POLICY_EXEMPT: generates and runs against the same host "
         "interpreter (start.sh execs `python3 -m piper_health.driver`), so the "
         "gencode and the runtime are one install and cannot disagree.",
@@ -53,7 +53,7 @@ class PythonCodegenPolicyTests(unittest.TestCase):
 
     def test_codegen_selects_the_runtime_python_both_ways(self):
         scripts = VENV_BACKED_BUILDS + (
-            "examples/webots/scripts/run_python_codegen.sh",
+            "robots/pal-tiago/deploy/webots/scripts/run_python_codegen.sh",
         )
         for relative in scripts:
             with self.subTest(script=relative):
@@ -84,7 +84,7 @@ class PythonCodegenPolicyTests(unittest.TestCase):
                 discovered[str(script.relative_to(REPO_ROOT))] = calls
 
         managed = set(VENV_BACKED_BUILDS) | {
-            "examples/webots/scripts/run_python_codegen.sh",
+            "robots/pal-tiago/deploy/webots/scripts/run_python_codegen.sh",
         }
         self.assertEqual(set(discovered), managed | set(EXEMPT_DIRECT_CODEGEN))
 
@@ -96,8 +96,8 @@ class PythonCodegenPolicyTests(unittest.TestCase):
 
     def test_audio_packages_pin_the_codegen_runtime_tuple(self):
         for relative in (
-            "examples/webots/primitives/audio_driver/scripts/build.sh",
-            "examples/webots/primitives/audio_client_bridge/scripts/build.sh",
+            "primitives/audio/alsa/scripts/build.sh",
+            "primitives/audio/client_bridge/scripts/build.sh",
         ):
             with self.subTest(script=relative):
                 text = (REPO_ROOT / relative).read_text(encoding="utf-8")
