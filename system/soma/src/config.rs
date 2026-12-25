@@ -237,7 +237,10 @@ mod tests {
         };
         let cfg = SomaConfig::resolve(args).expect("resolve config");
         assert_eq!(cfg.robot_yaml, yaml);
-        assert_eq!(cfg.manifest_dir(), repo_root().join("testing/fixtures/test_ci"));
+        assert_eq!(
+            cfg.manifest_dir(),
+            repo_root().join("testing/fixtures/test_ci")
+        );
         assert_eq!(
             cfg.deployment_manifest(),
             repo_root().join("testing/fixtures/test_ci/robonix_manifest.yaml")
