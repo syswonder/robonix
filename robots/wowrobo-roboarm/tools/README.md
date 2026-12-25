@@ -6,7 +6,7 @@ Edit tools/config.yaml to set arm_port and the tool-specific offsets. Grasp sett
 
 Run these commands from this directory:
 
-~~~bash
+```bash
 python3 orb_camera.py
 python3 calibrate_offset.py
 python3 control_by_pos.py
@@ -14,7 +14,7 @@ python3 calibrate_handeye_2d.py --mode calibrate
 python3 calibrate_handeye_2d.py --mode test
 python3 detect_yolo.py
 python3 classify_and_grasp.py --once
-~~~
+```
 
 During offset calibration, place the arm at its zero position and copy the five measured angles to the deployment arm_offset. For hand-eye calibration, select an image point, move the gripper to the corresponding point on the table and press Space to record. Collect at least four pairs, preferably ten across the working area, then press Esc to fit the homography. The matrix is saved under skills/roboarm_grasp/assets/hand_eye/. Test it before grasping.
 

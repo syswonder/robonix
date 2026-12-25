@@ -19,7 +19,7 @@ The local camera adapter retains the source deployment's RGB, depth, intrinsics,
 
 From the monorepo root, with ROS and the selected Python environment available:
 
-~~~bash
+```bash
 export ROBONIX_SOURCE_PATH="$(pwd -P)"
 cd robots/wowrobo-roboarm
 python3 -m pip install /path/to/official/pyorbbecsdk-2.0.13.whl
@@ -27,7 +27,7 @@ python3 -m pip install -r requirements.txt -e "$(rbnx path robonix-api)"
 python3 scripts/fetch_models.py
 rbnx build -f "$PWD/robonix_manifest.yaml"
 rbnx boot -f "$PWD/robonix_manifest.yaml"
-~~~
+```
 
 Replace the example wheel path with the downloaded wheel's actual filename. Before fetching, fill the approved Hub URLs in config/assets.json. The installer caches files under ROBONIX_ASSETS_CACHE or ~/.cache/robonix/assets, checks size and SHA-256 on every use, and installs them under the ignored skill model directory. For offline installation, pass --source-dir /path/to/downloaded-assets; filenames must match config/assets.json.
 
@@ -37,11 +37,11 @@ The grasp settings and Chinese instruction labels live in skills/roboarm_grasp/c
 
 ## Verification
 
-~~~bash
+```bash
 python3 -m unittest discover -s tests -v
 python3 -m unittest discover -s primitives/orbbec_camera_roboarm/tests -v
 rbnx caps -v
-~~~
+```
 
 After merging, build from the merged commit on the target Linux host. Check roboarm_arm, orbbec_camera_roboarm and roboarm_grasp in Atlas, measured joint feedback, RGB/depth timestamps and calibration. Test limit rejection, disconnection, stopping and one supervised grasp before normal operation. Hardware, ROS graph and motion tests have not been run as part of this Windows preparation.
 
