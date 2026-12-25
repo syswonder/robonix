@@ -16,17 +16,20 @@
 ARG BASE_IMAGE=robonix-scene
 FROM ${BASE_IMAGE}
 ARG PROXY=
+ARG HTTP_PROXY_HOST=
+ARG HTTPS_PROXY_HOST=
+ARG NO_PROXY_HOST=
 ARG GITHUB_PREFIX=
 ARG HF_ENDPOINT=https://huggingface.co
 
 COPY _build/dualmap/ /opt/dualmap/
 COPY dualmap-inference.patch /scene/docker/dualmap-inference.patch
 COPY requirements/scene-perception-dualmap.txt /tmp/scene-perception-dualmap.txt
-RUN set -e; export https_proxy=$PROXY http_proxy=$PROXY; \
+RUN set -e; export https_proxy="${PROXY:-$HTTPS_PROXY_HOST}" http_proxy="${PROXY:-$HTTP_PROXY_HOST}" no_proxy="${NO_PROXY_HOST}"; \
     pip install -q --no-cache-dir -r /tmp/scene-perception-dualmap.txt "numpy==1.26.4" \
  && python3 -c "import sys; sys.path.insert(0, '/opt/dualmap'); import utils.object_detector, utils.local_map_manager; print('dualmap import ok')"
 
-RUN set -e; export https_proxy=$PROXY http_proxy=$PROXY; mkdir -p /opt/models/dualmap; \
+RUN set -e; export https_proxy="${PROXY:-$HTTPS_PROXY_HOST}" http_proxy="${PROXY:-$HTTP_PROXY_HOST}" no_proxy="${NO_PROXY_HOST}"; mkdir -p /opt/models/dualmap; \
     curl -fsSL -o /opt/models/dualmap/FastSAM-s.pt \
         ${GITHUB_PREFIX}https://github.com/ultralytics/assets/releases/download/v8.3.0/FastSAM-s.pt \
  && curl -fsSL -o /opt/models/dualmap/mobileclip_s2_datacompdr.bin \

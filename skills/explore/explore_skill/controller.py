@@ -154,6 +154,8 @@ class ExploreController:
                  nav_navigate_endpoint: str,
                  nav_status_endpoint: str,
                  nav_cancel_endpoint: str,
+                 nav_get_speed_limit_endpoint: Optional[str] = None,
+                 nav_set_speed_limit_endpoint: Optional[str] = None,
                  scene_objects_endpoint: Optional[str] = None,
                  strategy: Optional[str] = None,
                  robot_radius_m: Optional[float] = None,
@@ -183,6 +185,8 @@ class ExploreController:
             "navigate": nav_navigate_endpoint,
             "status":   nav_status_endpoint,
             "cancel":   nav_cancel_endpoint,
+            "get_speed_limit": nav_get_speed_limit_endpoint,
+            "set_speed_limit": nav_set_speed_limit_endpoint,
         }
         # Optional: Scene sees what the lidar cannot. None means this
         # deployment has no Scene, and exploration proceeds without the
