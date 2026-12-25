@@ -78,6 +78,8 @@ CLOSED_VENDOR_SDK_MARKERS = (
     "BeingBeyond D1 EDU SDK needs an aarch64 host",
     "UNITREE_ROS2_SETUP must point to",
     "UNITREE_SDK2_DIR is not an official SDK2 checkout",
+    "No official unitree_sdk2 checkout at:",
+    "set SLAMWARE_ROS2_SDK to the vendor ROS 2 SDK",
 )
 
 SMOKE_ENV_CFG_MARKERS = (
@@ -238,7 +240,7 @@ def cmd_matrix(args: argparse.Namespace) -> int:
         manifests = find_package_manifests(cat)
         if not manifests:
             continue
-        if getattr(args, "only_changed", False) and changed:
+        if getattr(args, "only_changed", False):
             pkg_dirs = sorted({m.parent for m in manifests})
             matched = [
                 d
@@ -552,7 +554,7 @@ def cmd_test_category(args: argparse.Namespace) -> int:
     selected_dirs: list[Path] = []
     for d in sorted(pkg_dirs.keys()):
         rel_dir = d.relative_to(REPO_ROOT).as_posix()
-        if args.only_changed and changed:
+        if args.only_changed:
             if not any(f == rel_dir or f.startswith(rel_dir + "/") for f in changed):
                 continue
         selected_dirs.append(d)
