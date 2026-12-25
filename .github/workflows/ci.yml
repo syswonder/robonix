@@ -392,15 +392,76 @@ jobs:
           key: uv-${{ matrix.os }}-${{ matrix.arch }}-${{ hashFiles('uv.lock') }}
           restore-keys: |
             uv-${{ matrix.os }}-${{ matrix.arch }}-
-      - name: Prepare ROS 2 ${{ matrix.ros_distro }} (${{ matrix.rmw }}) & uv runtime venv
+      - name: Cache Livox-SDK2 C++ library
+        if: matrix.category == 'primitives'
+        uses: actions/cache@v4
+        with:
+          path: /opt/livox-sdk2
+          key: livox-sdk2-v1-${{ matrix.os }}-${{ matrix.arch }}
+      - name: Prepare ROS 2 ${{ matrix.ros_distro }} (${{ matrix.rmw }}), vendor SDK deps & uv runtime venv
         shell: bash
         run: |
           set -euo pipefail
-          rmw_apt="ros-${{ matrix.ros_distro }}-$(echo '${{ matrix.rmw }}' | tr '_' '-')"
+          export DEBIAN_FRONTEND=noninteractive
+          distro="${{ matrix.ros_distro }}"
+          rmw_apt="ros-${distro}-$(echo '${{ matrix.rmw }}' | tr '_' '-')"
           apt-get update -qq
           apt-get install -y -qq --no-install-recommends \
-            "$rmw_apt" python3-venv python3-yaml \
-            python3-colcon-common-extensions git curl unzip ca-certificates libasio-dev
+            "$rmw_apt" build-essential cmake pkg-config git curl unzip ca-certificates \
+            libasio-dev libapr1-dev libaprutil1-dev libeigen3-dev libpcl-dev \
+            python3-venv python3-yaml python3-numpy python3-pil \
+            python3-colcon-common-extensions
+
+          # Install open-source ROS 2 vendor SDK & navigation dependencies available in this distro
+          ros_deps=(
+            "ros-${distro}-diagnostic-updater"
+            "ros-${distro}-image-transport"
+            "ros-${distro}-cv-bridge"
+            "ros-${distro}-xacro"
+            "ros-${distro}-tf2-ros"
+            "ros-${distro}-tf2-geometry-msgs"
+            "ros-${distro}-pcl-conversions"
+            "ros-${distro}-pcl-ros"
+          )
+          if [ "${{ matrix.category }}" = "primitives" ]; then
+            ros_deps+=("ros-${distro}-librealsense2")
+          elif [ "${{ matrix.category }}" = "services" ]; then
+            ros_deps+=(
+              "ros-${distro}-nav2-planner"
+              "ros-${distro}-nav2-controller"
+              "ros-${distro}-nav2-regulated-pure-pursuit-controller"
+              "ros-${distro}-nav2-velocity-smoother"
+              "ros-${distro}-nav2-lifecycle-manager"
+              "ros-${distro}-pointcloud-to-laserscan"
+            )
+          fi
+          avail_deps=()
+          for pkg in "${ros_deps[@]}"; do
+            if apt-cache show "$pkg" >/dev/null 2>&1; then
+              avail_deps+=("$pkg")
+            else
+              echo "INFO: optional apt package unavailable on ${distro}: $pkg"
+            fi
+          done
+          if [ "${#avail_deps[@]}" -gt 0 ]; then
+            apt-get install -y -qq --no-install-recommends "${avail_deps[@]}"
+          fi
+
+          # Build & install open-source Livox-SDK2 C++ library (cached under /opt/livox-sdk2)
+          if [ "${{ matrix.category }}" = "primitives" ]; then
+            if [ ! -f /opt/livox-sdk2/lib/liblivox_lidar_sdk_shared.so ]; then
+              git clone --depth 1 https://github.com/Livox-SDK/Livox-SDK2.git /tmp/Livox-SDK2
+              cmake -S /tmp/Livox-SDK2 -B /tmp/Livox-SDK2/build \
+                -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/opt/livox-sdk2
+              cmake --build /tmp/Livox-SDK2/build -j"$(nproc)"
+              cmake --install /tmp/Livox-SDK2/build
+              rm -rf /tmp/Livox-SDK2
+            fi
+            cp -a /opt/livox-sdk2/include/* /usr/local/include/
+            cp -a /opt/livox-sdk2/lib/* /usr/local/lib/
+            ldconfig
+          fi
+
           curl -LsSf https://astral.sh/uv/install.sh | env UV_INSTALL_DIR=/usr/local/bin sh
           PKG_VENV="$RUNNER_TEMP/ci-pkg-venv"
           uv venv "$PKG_VENV" --system-site-packages --python /usr/bin/python3

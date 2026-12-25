@@ -69,7 +69,7 @@ COLCON_ROOT="$BUILD/codegen/ros2_idl"
 log "colcon build: $COLCON_ROOT"
 (
     cd "$COLCON_ROOT"
-    colcon build
+    colcon build --packages-up-to arm
 )
 
 ROBONIX_API="$("$RBNX_BIN" path robonix-api)"

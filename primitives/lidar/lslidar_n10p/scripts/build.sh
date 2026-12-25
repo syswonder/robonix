@@ -9,6 +9,6 @@ set +u
 source /opt/ros/humble/setup.bash
 set -u
 
-( cd "$PKG/rbnx-build/codegen/ros2_idl" && colcon build )
+( cd "$PKG/rbnx-build/codegen/ros2_idl" && colcon build --packages-up-to lidar )
 
 echo "[n10p_lslidar] build done"

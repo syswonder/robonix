@@ -55,7 +55,7 @@ rbnx codegen -p "$PKG" "${FLAGS[@]}"
 
 ROS2_IDL="$PKG/rbnx-build/codegen/ros2_idl"
 echo "[ranger_chassis/build] colcon build (Robonix ROS 2 interfaces)"
-(cd "$ROS2_IDL" && colcon build)
+(cd "$ROS2_IDL" && colcon build --packages-up-to chassis)
 
 touch "$PKG/rbnx-build/.rbnx-built"
 echo "[ranger_chassis/build] done."

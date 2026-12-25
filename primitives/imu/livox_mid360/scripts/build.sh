@@ -23,7 +23,7 @@ ROS_DISTRO="${ROS_DISTRO:-humble}"
 set +u; source "/opt/ros/${ROS_DISTRO}/setup.bash"; set -u
 ROS2_IDL="$PKG/rbnx-build/codegen/ros2_idl"
 echo "[mid360_imu/build] colcon build (Robonix ROS 2 interfaces)"
-(cd "$ROS2_IDL" && colcon build)
+(cd "$ROS2_IDL" && colcon build --packages-up-to imu)
 
 touch "$PKG/rbnx-build/.rbnx-built"
 echo "[mid360_imu/build] done."

@@ -67,16 +67,14 @@ PACKAGE_TARGETS_TIER2 = (
     },
 )
 
-VENDOR_SDK_MARKERS = (
-    "libjaka",
-    "jaka_sdk",
-    "aubo_sdk",
-    "hikrobot",
-    "MvCameraControl",
-    "librealsense",
-    "liborbbec",
-    "livox_sdk",
-    "pointcloud_to_laserscan",
+# Only truly closed-source / non-redistributable vendor binaries may skip build in public CI.
+# All open-source vendor C++/ROS 2 SDKs (realsense-ros, ranger_ros2, ugv_sdk, Livox-SDK2,
+# livox_ros_driver2, Nav2, etc.) MUST compile from source in CI.
+CLOSED_VENDOR_SDK_MARKERS = (
+    "JAKA SDK binaries missing",
+    "jkrc.so",
+    "libjakaAPI.so",
+    "beingbeyond_d1_sdk is not importable",
 )
 
 SMOKE_ENV_CFG_MARKERS = (
@@ -544,7 +542,7 @@ def cmd_test_category(args: argparse.Namespace) -> int:
     env.setdefault("PIP_INDEX_URL", "https://pypi.org/simple")
     env["DEBIAN_FRONTEND"] = "noninteractive"
     env["GIT_TERMINAL_PROMPT"] = "0"
-    for py_var in ("RBNX_CODEGEN_PYTHON", "LOCALIZATION_PYTHON", "G70_PYTHON", "WIT_PYTHON", "OUTDOOR_MAP_PYTHON", "ROS_PYTHON"):
+    for py_var in ("RBNX_CODEGEN_PYTHON", "LOCALIZATION_PYTHON", "G70_PYTHON", "WIT_PYTHON", "OUTDOOR_MAP_PYTHON", "OUTDOOR_SERVICE_PYTHON", "ROS_PYTHON"):
         env.setdefault(py_var, sys.executable)
     ci_sp = glob.glob(str(Path(sys.executable).resolve().parent.parent / "lib" / "python*" / "site-packages"))
     if ci_sp:
@@ -642,21 +640,22 @@ def cmd_test_category(args: argparse.Namespace) -> int:
                 else:
                     print(f"==> [{category}] building {rel_dir} ...", flush=True)
                     rc, out = run_cmd(
-                        [rbnx, "build", "--path", str(d)], cwd=REPO_ROOT, env=env, timeout=120
+                        [rbnx, "build", "--path", str(d)], cwd=REPO_ROOT, env=env, timeout=900
                     )
                     if rc == 0:
                         build_status = "PASS"
-                    elif any(m in out for m in ("needs docker on PATH", "docker: command not found", "Cannot connect to the Docker daemon")):
+                    elif any(m in out for m in ("docker not found on PATH", "needs docker on PATH", "docker: command not found", "Cannot connect to the Docker daemon")):
                         build_status = "SKIP (docker-wrapped)"
                         docker_wrapped = True
-                        print(f"SKIP build {rel_dir} (requires docker daemon)")
-                    elif any(marker in out for marker in VENDOR_SDK_MARKERS):
-                        build_status = "SKIP (vendor SDK)"
-                        print(f"SKIP build {rel_dir} (proprietary vendor SDK)")
+                        print(f"SKIP build {rel_dir} (requires docker daemon)", flush=True)
+                    elif any(marker in out for marker in CLOSED_VENDOR_SDK_MARKERS):
+                        build_status = "SKIP (closed vendor SDK)"
+                        print(f"SKIP build {rel_dir} (closed-source vendor SDK)", flush=True)
                     else:
-                        tail = " | ".join(line.strip() for line in out.strip().splitlines()[-3:])
-                        print(f"INFO build {rel_dir} rc={rc}: {tail}")
-                        build_status = f"WARN (rc={rc})"
+                        tail = " | ".join(line.strip() for line in out.strip().splitlines()[-6:])
+                        print(f"FAIL build {rel_dir} rc={rc}:\n{out[-3000:]}", flush=True)
+                        build_status = f"FAIL (rc={rc})"
+                        hard_failures.append(f"{rel_dir}: rbnx build failed (rc={rc}: {tail[:160]})")
 
             test_status = "N/A"
             test_files = _discover_pkg_tests(d)
@@ -708,6 +707,7 @@ def cmd_test_category(args: argparse.Namespace) -> int:
             ok = (
                 manifest_ok
                 and py_status != "FAIL"
+                and not build_status.startswith("FAIL")
                 and not test_status.startswith("FAIL")
                 and not smoke_status.startswith("FAIL")
             )

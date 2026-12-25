@@ -42,7 +42,7 @@ rbnx codegen -p "$PKG" "${FLAGS[@]}"
 
 ROS2_IDL="$PKG/rbnx-build/codegen/ros2_idl"
 echo "[realsense_camera/build] colcon build (Robonix ROS 2 interfaces)"
-(cd "$ROS2_IDL" && colcon build)
+(cd "$ROS2_IDL" && colcon build --packages-up-to camera)
 
 touch "$PKG/rbnx-build/.rbnx-built"
 echo "[realsense_camera/build] done."

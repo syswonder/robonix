@@ -26,7 +26,7 @@ rbnx codegen -p "$PKG" --mcp --ros2 --python "$VENV/bin/python"
 
 (
     cd "$PKG/rbnx-build/codegen/ros2_idl"
-    colcon build
+    colcon build --packages-up-to chassis
 )
 
 echo "[lumi_chassis] build done"

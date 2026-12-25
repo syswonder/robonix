@@ -22,6 +22,6 @@ source "$ROS_SETUP"
 set -u
 rbnx codegen -p "$PKG" --mcp --ros2 --python "$VENV/bin/python"
 cd "$PKG/rbnx-build/codegen/ros2_idl"
-colcon build
+colcon build --packages-up-to gripper
 
 echo "[jaka_gripper] build done"
