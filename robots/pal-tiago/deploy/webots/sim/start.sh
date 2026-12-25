@@ -64,7 +64,6 @@ source "$REPO_ROOT/scripts/docker_base_image.sh"
 # shellcheck disable=SC1091
 source "$SCRIPT_DIR/nvidia_host.sh"
 export ROBONIX_SIM_ROS_BASE_IMAGE="${ROBONIX_SIM_ROS_BASE_IMAGE:-robonix-osrf-ros:humble-desktop-full}"
-robonix_ensure_local_base_image "$ROBONIX_SIM_ROS_BASE_IMAGE" "osrf/ros:humble-desktop-full"
 cd "$SCRIPT_DIR"
 
 # Webots world / robot launch args.
@@ -249,8 +248,17 @@ allow_x11_for_docker
 bash "$SCRIPT_DIR/build_chronos_wheel.sh"
 
 # Bring sim up detached so we can layer rviz on top before tailing logs.
+# Try pulling the prebuilt Webots TIAGo sim image first so first-time users
+# skip pulling osrf/ros:humble-desktop-full and a 15-minute docker build.
 DC=(docker compose --project-name "$ROBONIX_SIM_PROJECT" "${CF[@]}")
-"${DC[@]}" up --build -d
+SIM_LOCAL_IMG="${ROBONIX_SIM_PROJECT}-sim:latest"
+if robonix_ensure_prebuilt_image "$SIM_LOCAL_IMG" "robonix-webots-sim"; then
+  echo "[sim/start] using prebuilt simulator image $SIM_LOCAL_IMG (set RBNX_BUILD_FROM_SOURCE=1 to rebuild)"
+  "${DC[@]}" up --no-build -d
+else
+  robonix_ensure_local_base_image "$ROBONIX_SIM_ROS_BASE_IMAGE" "osrf/ros:humble-desktop-full"
+  "${DC[@]}" up --build -d
+fi
 
 # Wait for actual sensor messages. `ros2 topic list` is not a readiness
 # signal: the ROS daemon can retain graph entries from an earlier deployment

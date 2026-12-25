@@ -85,7 +85,7 @@ services:
       # GitHub mirror and retained in the named cache volume. Set the mirror to
       # an empty value to opt into direct GitHub access.
       ROBONIX_WEBOTS_SEED_URL: "${ROBONIX_WEBOTS_SEED_URL:-}"
-      ROBONIX_WEBOTS_SEED_MIRROR: "${ROBONIX_WEBOTS_SEED_MIRROR-https://ghfast.top/}"
+      ROBONIX_WEBOTS_SEED_MIRROR: "${ROBONIX_WEBOTS_SEED_MIRROR-https://gh-proxy.com/}"
       # Optional full offline Webots asset library. Default is off. Set
       # ROBONIX_WEBOTS_DOWNLOAD_ALL_ASSETS=1
       # before sim/start.sh to download Cyberbotics' assets-R2025a.zip into the
@@ -93,7 +93,7 @@ services:
       ROBONIX_WEBOTS_DOWNLOAD_ALL_ASSETS: "${ROBONIX_WEBOTS_DOWNLOAD_ALL_ASSETS:-0}"
       ROBONIX_WEBOTS_ASSETS_VERSION: "${ROBONIX_WEBOTS_ASSETS_VERSION:-R2025a}"
       ROBONIX_WEBOTS_ASSETS_URL: "${ROBONIX_WEBOTS_ASSETS_URL:-}"
-      ROBONIX_WEBOTS_ASSETS_MIRROR: "${ROBONIX_WEBOTS_ASSETS_MIRROR:-https://ghfast.top/}"
+      ROBONIX_WEBOTS_ASSETS_MIRROR: "${ROBONIX_WEBOTS_ASSETS_MIRROR:-https://gh-proxy.com/}"
       # Match docker/run.sh so Webots can use host GL stack when GPU is wired in.
       # compose.gpu.yaml's device_ids request scopes the container to the GPU
       # selected by start.sh; do not independently widen visibility here.

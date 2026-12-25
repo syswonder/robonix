@@ -148,7 +148,7 @@ WEIGHTS_DIR="$PKG/docker/_weights"
 MODEL_CACHE_DIR="${ROBONIX_MODEL_CACHE_DIR:-$WEIGHTS_DIR}"
 mkdir -p "$WEIGHTS_DIR" "$MODEL_CACHE_DIR"
 
-GH_MIRROR="${RBNX_GH_MIRROR-https://ghfast.top/}"
+GH_MIRROR="${RBNX_GH_MIRROR-https://gh-proxy.com/}"
 HF_MIRROR="${RBNX_HF_MIRROR-${HF_ENDPOINT:-https://hf-mirror.com}}"
 DOWNLOAD_CONNECT_TIMEOUT="${RBNX_MODEL_DOWNLOAD_CONNECT_TIMEOUT:-20}"
 DOWNLOAD_MAX_TIME="${RBNX_MODEL_DOWNLOAD_MAX_TIME:-600}"
@@ -478,22 +478,30 @@ case "$USE_PROXY" in
         ;;
 esac
 
-echo "[build] docker build -f $SCENE_DOCKERFILE -t $IMG docker/  (target=$TARGET)"
-docker build "${DOCKER_BUILD_FLAGS[@]}" -f "$SCENE_DOCKERFILE" -t "$IMG" docker/
+if robonix_ensure_prebuilt_image "$IMG" "robonix-scene"; then
+    echo "[build] using prebuilt $IMG (skipping docker build)"
+else
+    echo "[build] docker build -f $SCENE_DOCKERFILE -t $IMG docker/  (target=$TARGET)"
+    docker build "${DOCKER_BUILD_FLAGS[@]}" -f "$SCENE_DOCKERFILE" -t "$IMG" docker/
+fi
 
 TRT_IMG="$IMG"
 if [[ "$TARGET" == "x86-docker" && "${SCENE_PERCEPTION_BACKEND:-}" != "concept_graphs" ]]; then
-    echo "[build] DualMap layer -> robonix-scene-dualmap"
-    rm -rf docker/_build/dualmap
-    python3 scripts/prepare_dualmap.py --root docker/_build/dualmap
-    if [[ -n "${SCENE_DUALMAP_EXPORT_CLIP:-}" ]]; then
-        copy_cached_weight "$SCENE_DUALMAP_EXPORT_CLIP" docker/_build/dualmap/.scene-replica-clip.bin
-        chmod a+r docker/_build/dualmap/.scene-replica-clip.bin
+    if robonix_ensure_prebuilt_image "robonix-scene-dualmap" "robonix-scene-dualmap"; then
+        echo "[build] using prebuilt robonix-scene-dualmap (skipping docker build)"
+    else
+        echo "[build] DualMap layer -> robonix-scene-dualmap"
+        rm -rf docker/_build/dualmap
+        python3 scripts/prepare_dualmap.py --root docker/_build/dualmap
+        if [[ -n "${SCENE_DUALMAP_EXPORT_CLIP:-}" ]]; then
+            copy_cached_weight "$SCENE_DUALMAP_EXPORT_CLIP" docker/_build/dualmap/.scene-replica-clip.bin
+            chmod a+r docker/_build/dualmap/.scene-replica-clip.bin
+        fi
+        docker build "${DOCKER_BUILD_FLAGS[@]}" -f docker/Dockerfile.dualmap \
+            --build-arg BASE_IMAGE="$IMG" \
+            --build-arg HF_ENDPOINT="$HF_MIRROR" \
+            -t robonix-scene-dualmap docker/
     fi
-    docker build "${DOCKER_BUILD_FLAGS[@]}" -f docker/Dockerfile.dualmap \
-        --build-arg BASE_IMAGE="$IMG" \
-        --build-arg HF_ENDPOINT="$HF_MIRROR" \
-        -t robonix-scene-dualmap docker/
     TRT_IMG=robonix-scene-dualmap
 fi
 

@@ -22,6 +22,7 @@ mod codegen;
 mod config;
 mod deploy;
 mod docs;
+mod doctor;
 mod info;
 mod init;
 mod inspect;
@@ -31,6 +32,7 @@ mod llm_usage;
 mod logs;
 mod package_new;
 mod path;
+mod pull_images;
 mod run_package;
 mod setup;
 mod shutdown;
@@ -354,6 +356,33 @@ pub enum Commands {
         /// Path key to resolve (see above).
         key: String,
     },
+    /// Diagnose host toolchain, Docker, JetPack/GPU, mirrors, and LLM config
+    Doctor {
+        /// Output machine-readable JSON report
+        #[arg(long)]
+        json: bool,
+        /// Probe external GitHub, GHCR mirror, Rustup, and PyPI endpoints
+        #[arg(long)]
+        online: bool,
+    },
+    /// Pull prebuilt Robonix Docker images via China/GHCR mirrors
+    PullImages {
+        /// Override remote image tag (default: dev-<arch>, or dev-jetpack-arm64 for Jetson mapping)
+        #[arg(long)]
+        tag: Option<String>,
+        /// Comma-separated subset to pull (e.g. mapping,nav2,explore,scene,scene-dualmap,webots-sim)
+        #[arg(long)]
+        only: Option<String>,
+        /// Comma-separated GHCR registry/mirror list (default: ghcr.m.daocloud.io,ghcr.nju.edu.cn,ghcr.io)
+        #[arg(long)]
+        mirrors: Option<String>,
+        /// Registry namespace/organization (default: syswonder)
+        #[arg(long)]
+        namespace: Option<String>,
+        /// Re-pull images even if already present locally
+        #[arg(long)]
+        force: bool,
+    },
     /// Print the version and the git commit this binary was built from
     Version {
         /// Print one JSON object, with the source tree `rbnx path root` resolves.
@@ -604,6 +633,14 @@ pub async fn execute(command: Commands, config: Config) -> Result<()> {
         Commands::Docs { out_dir } => docs::execute(config, out_dir).await,
         Commands::Setup { path } => setup::execute(config, path).await,
         Commands::Path { key } => path::execute(config, key).await,
+        Commands::Doctor { json, online } => doctor::execute(&config, json, online),
+        Commands::PullImages {
+            tag,
+            only,
+            mirrors,
+            namespace,
+            force,
+        } => pull_images::execute(tag, only, mirrors, namespace, force),
         Commands::Version { json } => version::execute(&config, json),
         Commands::Caps {
             server,
