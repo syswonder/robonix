@@ -51,10 +51,10 @@ def test_default_origin_is_top_aligned_and_inside_the_paper():
 def test_hanzi_are_supported_by_the_vendored_table():
     from plot.geometry import hanzi_data
 
-    if "你" not in hanzi_data.GLYPHS:
+    if "你" not in hanzi_data.GLYPHS:  # i18n-ok: hanzi fixture
         pytest.skip("vendored hanzi table does not contain the test character")
 
-    points = _layout("你好", font_size_mm=10.0, origin_y=100.0)
+    points = _layout("你好", font_size_mm=10.0, origin_y=100.0)  # i18n-ok: hanzi fixture
     assert points
     assert _zs(points) == {-46.0, -50.0}
 
