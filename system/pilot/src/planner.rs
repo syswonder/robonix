@@ -268,9 +268,19 @@ fn vlm_idle_timeout() -> Duration {
 fn configured_vlm_idle_timeout(value: Option<&str>) -> Duration {
     let seconds = value
         .and_then(|value| value.parse::<u64>().ok())
-        .unwrap_or(30)
+        .unwrap_or(60)
         .clamp(5, 300);
     Duration::from_secs(seconds)
+}
+
+/// Step down reasoning effort when a thinking model exhausts its output token budget.
+fn stepped_down_reasoning_effort(current: Option<&str>) -> Option<&'static str> {
+    match current.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+        None | Some("") | Some("max") | Some("high") | Some("medium") => Some("low"),
+        Some("low") | Some("minimal") => Some("none"),
+        Some("none") | Some("off") => None,
+        Some(_) => Some("none"),
+    }
 }
 
 /// Internal room for the next response and small tokenizer/framing errors.
@@ -311,7 +321,7 @@ impl HistoryBudget {
 
     /// Tokens history may use once this round's non-history context and the
     /// reserve are set aside; `None` when the context window is unknown.
-    fn room(&self, non_history_tokens: usize) -> Option<usize> {
+    pub(crate) fn room(&self, non_history_tokens: usize) -> Option<usize> {
         self.context_window_tokens.map(|limit| {
             limit
                 .saturating_sub(non_history_tokens.saturating_add(CONTEXT_RESERVE_TOKENS))
@@ -1226,7 +1236,8 @@ fn drain_steers(
 /// fails, the older messages are still dropped behind a note saying so; a
 /// failed summary never leaves history as large as it was, which is what used
 /// to make compaction repeat every round.
-async fn compact_history(
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn compact_history_with_telemetry(
     history: &mut Vec<Message>,
     vlm: &VlmClient,
     budget: &HistoryBudget,
@@ -1234,23 +1245,100 @@ async fn compact_history(
     cache_epoch: u64,
     transcript: &mut Transcript,
     tasks: &TaskTable,
+    force: bool,
+    trigger: &str,
+    sections: &crate::runtime_state::PromptSectionTokens,
+    runtime: Option<&crate::runtime_state::TurnRuntimeContext>,
+    session_id: &str,
+    tx: Option<&mpsc::Sender<Result<PilotEvent, tonic::Status>>>,
 ) -> Result<bool> {
-    let Some(room) = budget.room(non_history_tokens) else {
-        return Ok(false);
+    let room = match budget.room(non_history_tokens) {
+        Some(room) => room,
+        None if force => {
+            let current: usize = history.iter().map(history::tokens).sum();
+            (current / 2).max(MIN_HISTORY_ROOM)
+        }
+        None => return Ok(false),
     };
-    if !budget.must_compact(history, non_history_tokens) {
+    if !force && !budget.must_compact(history, non_history_tokens) {
         return Ok(false);
     }
     let before_messages = history.len();
     let before_tokens: usize = history.iter().map(history::tokens).sum();
-    let summary_cap = (room * SUMMARY_SHARE_PCT / 100).min(SUMMARY_MAX_TOKENS);
+    let effective_room = if force {
+        // Manual / overflow compaction shrinks history noticeably even if under room.
+        room.min((before_tokens * 40 / 100).max(512))
+    } else {
+        room
+    };
+    let summary_cap = (effective_room * SUMMARY_SHARE_PCT / 100).min(SUMMARY_MAX_TOKENS);
     let plan = history::plan_compaction(
         history,
-        room * TAIL_SHARE_PCT / 100,
-        room * MESSAGE_SHARE_PCT / 100,
-        room * PIN_SHARE_PCT / 100,
+        effective_room * TAIL_SHARE_PCT / 100,
+        effective_room * MESSAGE_SHARE_PCT / 100,
+        effective_room * PIN_SHARE_PCT / 100,
         &tasks.open_message_ids(),
     );
+    if force && plan.evicted.is_empty() && before_messages <= 2 {
+        return Ok(false);
+    }
+
+    if let Some(tx) = tx {
+        let window_label = budget
+            .context_window_tokens
+            .map(|w| {
+                let total = before_tokens.saturating_add(non_history_tokens);
+                let pct = ((total as f64 / w.max(1) as f64) * 100.0).round() as usize;
+                format!(
+                    " ({} / {}, {pct}%)",
+                    crate::runtime_state::format_tokens_short(total),
+                    crate::runtime_state::format_tokens_short(w)
+                )
+            })
+            .unwrap_or_default();
+        let _ = tx
+            .send(Ok(service::pack(
+                session_id,
+                PilotStreamBody::Status(SessionStatusEvent {
+                    session_id: session_id.to_string(),
+                    state: SessionState::Active as u32,
+                    message: format!("Compacting conversation context{window_label}..."),
+                }),
+            )))
+            .await;
+        if let Some(rt) = runtime
+            && rt.emit_telemetry
+        {
+            let mut st = rt.telemetry.lock().await;
+            let snap = crate::runtime_state::compute_context_snapshot(
+                history,
+                tasks,
+                budget,
+                sections,
+                &st,
+                "compacting",
+            );
+            st.context = snap.clone();
+            let meta = crate::runtime_state::PilotRuntimeMeta {
+                kind: "pilot_runtime".to_string(),
+                model: rt.active_model.clone(),
+                available_models: rt.available_models.clone(),
+                context: snap,
+                telemetry: st.metrics.clone(),
+            };
+            drop(st);
+            let _ = tx
+                .send(Ok(service::pack(
+                    session_id,
+                    PilotStreamBody::Status(SessionStatusEvent {
+                        session_id: session_id.to_string(),
+                        state: SessionState::Active as u32,
+                        message: crate::runtime_state::encode_pilot_meta(&meta),
+                    }),
+                )))
+                .await;
+        }
+    }
 
     let previous = plan
         .evicted
@@ -1271,9 +1359,12 @@ async fn compact_history(
     let completion = if plan.evicted.is_empty() {
         None
     } else {
-        collect_vlm_text(vlm, &request)
-            .await
-            .filter(|completion| !completion.text.trim().is_empty())
+        collect_vlm_text(
+            &vlm.with_reasoning_effort(Some("none".to_string())),
+            &request,
+        )
+        .await
+        .filter(|completion| !completion.text.trim().is_empty())
     };
     let summarized = completion.is_some();
     let note = match &completion {
@@ -1321,7 +1412,107 @@ async fn compact_history(
             "summary_output_tokens": completion.as_ref().and_then(|c| c.usage.as_ref()).map(|u| u.completion_tokens),
         })
     );
+
+    let saved_tokens = before_tokens.saturating_sub(after_tokens);
+    let saved_pct = if before_tokens > 0 {
+        crate::runtime_state::round1((saved_tokens as f64 / before_tokens as f64) * 100.0)
+    } else {
+        0.0
+    };
+    let record = crate::runtime_state::CompactionRecord {
+        before_tokens,
+        after_tokens,
+        saved_tokens,
+        saved_pct,
+        before_messages,
+        after_messages: history.len(),
+        evicted_messages: evicted,
+        pinned_messages: pinned,
+        summarized,
+        trigger: trigger.to_string(),
+    };
+
+    if let Some(rt) = runtime {
+        let mut st = rt.telemetry.lock().await;
+        st.compaction_count = st.compaction_count.saturating_add(1);
+        st.last_compaction = Some(record.clone());
+        let snap = crate::runtime_state::compute_context_snapshot(
+            history,
+            tasks,
+            budget,
+            sections,
+            &st,
+            "completed",
+        );
+        st.context = snap.clone();
+        let meta = crate::runtime_state::PilotRuntimeMeta {
+            kind: "pilot_runtime".to_string(),
+            model: rt.active_model.clone(),
+            available_models: rt.available_models.clone(),
+            context: snap,
+            telemetry: st.metrics.clone(),
+        };
+        drop(st);
+        if let Some(tx) = tx {
+            let _ = tx
+                .send(Ok(service::pack(
+                    session_id,
+                    PilotStreamBody::Status(SessionStatusEvent {
+                        session_id: session_id.to_string(),
+                        state: SessionState::Active as u32,
+                        message: format!(
+                            "Context compacted: {} -> {} tokens (saved {:.0}%, {} msgs folded)",
+                            crate::runtime_state::format_tokens_short(before_tokens),
+                            crate::runtime_state::format_tokens_short(after_tokens),
+                            saved_pct,
+                            evicted,
+                        ),
+                    }),
+                )))
+                .await;
+            if rt.emit_telemetry {
+                let _ = tx
+                    .send(Ok(service::pack(
+                        session_id,
+                        PilotStreamBody::Status(SessionStatusEvent {
+                            session_id: session_id.to_string(),
+                            state: SessionState::Active as u32,
+                            message: crate::runtime_state::encode_pilot_meta(&meta),
+                        }),
+                    )))
+                    .await;
+            }
+        }
+    }
     Ok(true)
+}
+
+#[allow(dead_code)]
+async fn compact_history(
+    history: &mut Vec<Message>,
+    vlm: &VlmClient,
+    budget: &HistoryBudget,
+    non_history_tokens: usize,
+    cache_epoch: u64,
+    transcript: &mut Transcript,
+    tasks: &TaskTable,
+) -> Result<bool> {
+    compact_history_with_telemetry(
+        history,
+        vlm,
+        budget,
+        non_history_tokens,
+        cache_epoch,
+        transcript,
+        tasks,
+        false,
+        "auto",
+        &crate::runtime_state::PromptSectionTokens::default(),
+        None,
+        "",
+        None,
+    )
+    .await
 }
 
 struct VlmTextCompletion {
@@ -1358,7 +1549,8 @@ async fn collect_vlm_text(vlm: &VlmClient, messages: &[Message]) -> Option<VlmTe
             VlmStreamItem::ReasoningDelta(_)
             | VlmStreamItem::ToolCall(_)
             | VlmStreamItem::Finish
-            | VlmStreamItem::CutOff => {}
+            | VlmStreamItem::CutOff
+            | VlmStreamItem::LengthTruncated => {}
         }
     }
     Some(VlmTextCompletion { text, usage })
@@ -1505,7 +1697,45 @@ async fn publish_stream(
 }
 
 #[allow(clippy::too_many_arguments)]
+#[allow(dead_code)]
 pub async fn run_turn(
+    task: &Task,
+    history: &mut Vec<Message>,
+    tasks: &mut TaskTable,
+    forest: &mut SessionForest,
+    vlm: &VlmClient,
+    executor: &mut ExecutorConn,
+    atlas: &mut AtlasClient,
+    consumer_id: &str,
+    tx: &mpsc::Sender<Result<PilotEvent, tonic::Status>>,
+    term_signal: watch::Receiver<bool>,
+    steer_rx: mpsc::Receiver<Task>,
+    plan_seq: Arc<AtomicU64>,
+    history_budget: &HistoryBudget,
+    transcript: &mut Transcript,
+) -> Result<()> {
+    run_turn_with_runtime(
+        task,
+        history,
+        tasks,
+        forest,
+        vlm,
+        executor,
+        atlas,
+        consumer_id,
+        tx,
+        term_signal,
+        steer_rx,
+        plan_seq,
+        history_budget,
+        transcript,
+        None,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn run_turn_with_runtime(
     task: &Task,
     history: &mut Vec<Message>,
     tasks: &mut TaskTable,
@@ -1520,6 +1750,7 @@ pub async fn run_turn(
     plan_seq: Arc<AtomicU64>,
     history_budget: &HistoryBudget,
     transcript: &mut Transcript,
+    mut runtime: Option<crate::runtime_state::TurnRuntimeContext>,
 ) -> Result<()> {
     let session_id = task.session_id.clone();
 
@@ -1652,6 +1883,8 @@ pub async fn run_turn(
     // replan without limit; this bounds every path by the same cap.
     let mut requests = 0usize;
     let mut output_retries = 0usize;
+    let mut overflow_compactions = 0usize;
+    let mut turn_vlm = vlm.clone();
     let report = |message| {
         let _ = tx.try_send(Ok(service::pack(
             &session_id,
@@ -1795,30 +2028,45 @@ pub async fn run_turn(
         // Budget as if every snapshot were shown in full: after a compaction
         // they all are.
         let full_catalog = render_full_catalog(&capability_entries(&display_caps));
-        let compaction_non_history_tokens = [
-            standing_prompt.as_str(),
-            protocol_prompt,
-            full_catalog.as_str(),
-            soma_body.as_str(),
-            capability_docs.as_str(),
-            forest_block.as_str(),
-            executor_active_block.as_str(),
-            embodiment_block.as_str(),
-            environment_block.as_str(),
-            tasks.board().as_str(),
-        ]
-        .iter()
-        .map(|content| content.len().div_ceil(4))
-        .sum();
+        let board_for_budget = tasks.board();
+        let section_tokens = crate::runtime_state::PromptSectionTokens {
+            system_prompt: standing_prompt
+                .len()
+                .div_ceil(4)
+                .saturating_add(protocol_prompt.len().div_ceil(4)),
+            capabilities: full_catalog
+                .len()
+                .div_ceil(4)
+                .saturating_add(capability_docs.len().div_ceil(4)),
+            robot_state: soma_body
+                .len()
+                .div_ceil(4)
+                .saturating_add(forest_block.len().div_ceil(4))
+                .saturating_add(executor_active_block.len().div_ceil(4))
+                .saturating_add(embodiment_block.len().div_ceil(4))
+                .saturating_add(environment_block.len().div_ceil(4)),
+            task_board: board_for_budget.len().div_ceil(4),
+        };
+        let compaction_non_history_tokens = section_tokens
+            .system_prompt
+            .saturating_add(section_tokens.capabilities)
+            .saturating_add(section_tokens.robot_state)
+            .saturating_add(section_tokens.task_board);
         if clock_result!(
-            compact_history(
+            compact_history_with_telemetry(
                 history,
-                vlm,
+                &turn_vlm,
                 history_budget,
                 compaction_non_history_tokens,
                 cache_epoch,
                 transcript,
                 tasks,
+                false,
+                "auto",
+                &section_tokens,
+                runtime.as_ref(),
+                &session_id,
+                Some(tx),
             )
             .await
         ) {
@@ -1892,19 +2140,132 @@ pub async fn run_turn(
             session_id.clone(),
             round,
         );
+        if let Some(rt) = runtime.as_mut() {
+            rt.active_model.reasoning_effort = turn_vlm.reasoning_effort().map(str::to_string);
+            let mut st = rt.telemetry.lock().await;
+            st.last_sections = section_tokens.clone();
+            st.metrics.total_requests = st.metrics.total_requests.saturating_add(1);
+            let snap = crate::runtime_state::compute_context_snapshot(
+                history,
+                tasks,
+                history_budget,
+                &section_tokens,
+                &st,
+                "idle",
+            );
+            st.context = snap.clone();
+            let meta = crate::runtime_state::PilotRuntimeMeta {
+                kind: "pilot_runtime".to_string(),
+                model: rt.active_model.clone(),
+                available_models: rt.available_models.clone(),
+                context: snap,
+                telemetry: st.metrics.clone(),
+            };
+            drop(st);
+            if rt.emit_telemetry {
+                let _ = tx
+                    .send(Ok(service::pack(
+                        &session_id,
+                        PilotStreamBody::Status(SessionStatusEvent {
+                            session_id: session_id.clone(),
+                            state: SessionState::Active as u32,
+                            message: crate::runtime_state::encode_pilot_meta(&meta),
+                        }),
+                    )))
+                    .await;
+            }
+        }
+
         let mut streamed_task: Option<(Option<String>, Option<String>)> = None;
-        let mut stream = tokio::select! {
+        let round_started = tokio::time::Instant::now();
+        let opened_result = tokio::select! {
             biased;
             _ = term_signal.changed() => return_interrupted!(&forest.trees),
-            opened = vlm.chat_stream(
+            opened = turn_vlm.chat_stream(
                 &messages,
                 &[],
-                Some(vlm.prompt_cache_key()),
+                Some(turn_vlm.prompt_cache_key()),
                 reply_shape,
                 "plan",
                 Some(vlm_idle_timeout()),
                 &mut retries,
-            ) => opened.map_err(|error| service::model_open_status(&error, retries.used))?,
+            ) => opened,
+        };
+        let mut stream = match opened_result {
+            Ok(stream) => stream,
+            Err(error) => {
+                if error.chain().any(|cause| {
+                    cause
+                        .downcast_ref::<crate::vlm::ContextLengthExceededError>()
+                        .is_some()
+                }) && overflow_compactions < 1
+                    && history.len() > 2
+                    && requests < max_rounds
+                {
+                    overflow_compactions += 1;
+                    report(
+                        "Context window limit reached. Compacting conversation history and retrying..."
+                            .to_string(),
+                    );
+                    if let Some(rt) = runtime.as_ref() {
+                        let mut st = rt.telemetry.lock().await;
+                        st.mark_recovered("Auto-compacted after context overflow", false);
+                    }
+                    let compacted = clock_result!(
+                        compact_history_with_telemetry(
+                            history,
+                            &turn_vlm,
+                            history_budget,
+                            compaction_non_history_tokens,
+                            cache_epoch,
+                            transcript,
+                            tasks,
+                            true,
+                            "overflow_recovery",
+                            &section_tokens,
+                            runtime.as_ref(),
+                            &session_id,
+                            Some(tx),
+                        )
+                        .await
+                    );
+                    if compacted {
+                        cache_epoch = cache_epoch.saturating_add(1);
+                        catalog_view.reset();
+                        last_soma_body.clear();
+                        last_capability_docs.clear();
+                        should_plan = true;
+                        continue 'supervisor;
+                    }
+                }
+                let status =
+                    service::model_open_status_for_model(&error, retries.used, turn_vlm.model());
+                if let Some(rt) = runtime.as_ref() {
+                    let mut st = rt.telemetry.lock().await;
+                    st.mark_error(status.message());
+                    if rt.emit_telemetry {
+                        let meta = crate::runtime_state::PilotRuntimeMeta {
+                            kind: "pilot_runtime".to_string(),
+                            model: rt.active_model.clone(),
+                            available_models: rt.available_models.clone(),
+                            context: st.context.clone(),
+                            telemetry: st.metrics.clone(),
+                        };
+                        drop(st);
+                        let _ = tx
+                            .send(Ok(service::pack(
+                                &session_id,
+                                PilotStreamBody::Status(SessionStatusEvent {
+                                    session_id: session_id.clone(),
+                                    state: SessionState::Active as u32,
+                                    message: crate::runtime_state::encode_pilot_meta(&meta),
+                                }),
+                            )))
+                            .await;
+                    }
+                }
+                return Err(status.into());
+            }
         };
         // Retain the sent context even if generation is later interrupted.
         append_request_context(history, &runtime_context);
@@ -1925,7 +2286,15 @@ pub async fn run_turn(
         let mut idle_timeout = false;
         let mut duplicate_in_flight = false;
         let mut cut_off = false;
+        let mut length_truncated = false;
         let mut reasoning_bytes = 0_usize;
+        let mut reasoning_started: Option<tokio::time::Instant> = None;
+        let mut reasoning_ended: Option<tokio::time::Instant> = None;
+        let mut last_reasoning_report: Option<tokio::time::Instant> = None;
+        let mut first_token_at: Option<tokio::time::Instant> = None;
+        let mut content_started_at: Option<tokio::time::Instant> = None;
+        let mut latest_usage: Option<crate::vlm::VlmUsage> = None;
+        let mut saw_text_delta = false;
         let idle = tokio::time::sleep(vlm_idle_timeout());
         tokio::pin!(idle);
 
@@ -1966,6 +2335,15 @@ pub async fn run_turn(
                     idle.as_mut().reset(tokio::time::Instant::now() + vlm_idle_timeout());
                     match item {
                         Some(Ok(VlmStreamItem::TextDelta(delta))) => {
+                            let now = tokio::time::Instant::now();
+                            first_token_at.get_or_insert(now);
+                            if content_started_at.is_none() {
+                                content_started_at = Some(now);
+                                if reasoning_started.is_some() && reasoning_ended.is_none() {
+                                    reasoning_ended = Some(now);
+                                }
+                            }
+                            saw_text_delta = true;
                             if let Err(error) = parser.push(&delta) { invalid_output = true; stream_error = Some(error); break; }
                             // Submission checks execution feedback and revision;
                             // this loop handles steer and abort after the batch returns.
@@ -2008,13 +2386,36 @@ pub async fn run_turn(
                                 Ok(None) => {},
                             }
                         }
-                        Some(Ok(VlmStreamItem::ReasoningDelta(delta))) => reasoning_bytes += delta.len(),
+                        Some(Ok(VlmStreamItem::ReasoningDelta(delta))) => {
+                            let now = tokio::time::Instant::now();
+                            first_token_at.get_or_insert(now);
+                            reasoning_bytes += delta.len();
+                            if !saw_text_delta {
+                                let started = *reasoning_started.get_or_insert(now);
+                                match last_reasoning_report {
+                                    None => {
+                                        report("Thinking...".to_string());
+                                        last_reasoning_report = Some(now);
+                                    }
+                                    Some(prev) if now.duration_since(prev) >= Duration::from_secs(3) => {
+                                        let secs = now.duration_since(started).as_secs().max(1);
+                                        report(format!("Thinking... ({secs}s)"));
+                                        last_reasoning_report = Some(now);
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
                         Some(Ok(VlmStreamItem::ToolCall(call))) => { invalid_output = true; stream_error = Some(anyhow::anyhow!("tool_calls in RTDL mode: {}", call.function.name)); break; }
-                        Some(Ok(VlmStreamItem::Usage(usage))) => info!(
-                            "[pilot/prompt] {}",
-                            usage_totals.record(round, cache_epoch, &usage)
-                        ),
+                        Some(Ok(VlmStreamItem::Usage(usage))) => {
+                            info!(
+                                "[pilot/prompt] {}",
+                                usage_totals.record(round, cache_epoch, &usage)
+                            );
+                            latest_usage = Some(usage);
+                        }
                         Some(Ok(VlmStreamItem::CutOff)) => cut_off = true,
+                        Some(Ok(VlmStreamItem::LengthTruncated)) => length_truncated = true,
                         Some(Ok(VlmStreamItem::Finish)) => {},
                         Some(Err(error)) => {
                             connection_problem = Some(if parser.text().trim().is_empty() {
@@ -2063,9 +2464,54 @@ pub async fn run_turn(
                 "[pilot/vlm] round={round} model thought for {reasoning_bytes} byte(s) before replying"
             );
         }
+        if let Some(rt) = runtime.as_ref() {
+            let ended_at = tokio::time::Instant::now();
+            let latency_ms = ended_at.duration_since(round_started).as_millis() as u64;
+            let ttft_ms =
+                first_token_at.map(|t| t.duration_since(round_started).as_millis() as u64);
+            let reasoning_ms = reasoning_started.map(|s| {
+                reasoning_ended
+                    .unwrap_or(ended_at)
+                    .duration_since(s)
+                    .as_millis() as u64
+            });
+            let gen_start = first_token_at.unwrap_or(round_started);
+            let gen_secs = ended_at.duration_since(gen_start).as_secs_f64();
+            let mut st = rt.telemetry.lock().await;
+            st.metrics.latency_ms = Some(latency_ms);
+            if let Some(ttft) = ttft_ms {
+                st.metrics.ttft_ms = Some(ttft);
+            }
+            st.metrics.reasoning_ms = reasoning_ms;
+            if let Some(usage) = &latest_usage {
+                st.record_usage(usage, Some(gen_secs));
+            } else if gen_secs > 0.05 {
+                let est_tokens = (parser.text().len() + reasoning_bytes).div_ceil(4);
+                if est_tokens > 0 {
+                    st.metrics.tokens_per_sec =
+                        Some(crate::runtime_state::round1(est_tokens as f64 / gen_secs));
+                }
+            }
+            let snap = crate::runtime_state::compute_context_snapshot(
+                history,
+                tasks,
+                history_budget,
+                &section_tokens,
+                &st,
+                "idle",
+            );
+            st.context = snap;
+            if let Some(usage) = &latest_usage {
+                st.record_usage(usage, Some(gen_secs));
+            }
+        }
         let generated = async {
             if let Some(error) = stream_error {
                 return Err(error);
+            }
+            if length_truncated {
+                invalid_output = true;
+                anyhow::bail!("VLM response hit output length limit");
             }
             if cut_off {
                 connection_problem = Some(if parser.text().trim().is_empty() {
@@ -2102,7 +2548,35 @@ pub async fn run_turn(
             _ => {}
         }
         let (envelope, meta_op) = match generated {
-            Ok(parsed) => parsed,
+            Ok(parsed) => {
+                if let Some(rt) = runtime.as_mut() {
+                    rt.active_model.reasoning_effort =
+                        turn_vlm.reasoning_effort().map(str::to_string);
+                    let mut st = rt.telemetry.lock().await;
+                    st.mark_success();
+                    if rt.emit_telemetry {
+                        let meta = crate::runtime_state::PilotRuntimeMeta {
+                            kind: "pilot_runtime".to_string(),
+                            model: rt.active_model.clone(),
+                            available_models: rt.available_models.clone(),
+                            context: st.context.clone(),
+                            telemetry: st.metrics.clone(),
+                        };
+                        drop(st);
+                        let _ = tx
+                            .send(Ok(service::pack(
+                                &session_id,
+                                PilotStreamBody::Status(SessionStatusEvent {
+                                    session_id: session_id.clone(),
+                                    state: SessionState::Active as u32,
+                                    message: crate::runtime_state::encode_pilot_meta(&meta),
+                                }),
+                            )))
+                            .await;
+                    }
+                }
+                parsed
+            }
             Err(error) => {
                 let cleanup = live.cancel(executor).await;
                 let dispatched = !live.plan.plan_id.is_empty();
@@ -2137,19 +2611,82 @@ pub async fn run_turn(
                             retry = retries.wait(reason, None) => retry,
                         }
                     {
+                        if parser.text().trim().is_empty()
+                            && reasoning_bytes > 0
+                            && let Some(next_effort) =
+                                stepped_down_reasoning_effort(turn_vlm.reasoning_effort())
+                        {
+                            turn_vlm =
+                                turn_vlm.with_reasoning_effort(Some(next_effort.to_string()));
+                            report(format!(
+                                "Stream interrupted during thinking. Stepping down reasoning_effort={next_effort} for retry."
+                            ));
+                        }
+                        if let Some(rt) = runtime.as_ref() {
+                            let mut st = rt.telemetry.lock().await;
+                            st.mark_recovered(reason, true);
+                        }
                         should_plan = true;
                         continue 'supervisor;
                     }
                     let message = format!(
-                        "{reason} after {} retries. Check the model service and try again.",
+                        "{reason} on model '{}' after {} retries. Switch models, lower Thinking level, or check network connectivity.",
+                        turn_vlm.model(),
                         retries.used
                     );
+                    if let Some(rt) = runtime.as_ref() {
+                        let mut st = rt.telemetry.lock().await;
+                        st.mark_error(&message);
+                    }
                     return Err(if idle_timeout {
                         tonic::Status::deadline_exceeded(message)
                     } else {
                         tonic::Status::unavailable(message)
                     }
                     .into());
+                }
+                if length_truncated {
+                    if !dispatched && replan_safe && output_retries < 3 {
+                        output_retries += 1;
+                        if let Some(next_effort) =
+                            stepped_down_reasoning_effort(turn_vlm.reasoning_effort())
+                        {
+                            turn_vlm =
+                                turn_vlm.with_reasoning_effort(Some(next_effort.to_string()));
+                            report(format!(
+                                "The model hit its output limit while thinking. Retrying with reasoning_effort={next_effort} ({output_retries}/3)."
+                            ));
+                        } else {
+                            report(format!(
+                                "The model hit its output limit. Requesting a more concise plan ({output_retries}/3)."
+                            ));
+                        }
+                        if let Some(rt) = runtime.as_ref() {
+                            let mut st = rt.telemetry.lock().await;
+                            st.mark_recovered(
+                                "Output limit reached; retrying with lower effort",
+                                false,
+                            );
+                        }
+                        history.push(Message::user(
+                            "Your previous RTDL reply was cut off by the output length limit.                              Respond concisely with a shorter valid RTDL plan covering the next step.",
+                        ));
+                        warn!(
+                            "[pilot/rtdl] length-truncated retry {output_retries}/3 (reasoning_effort={:?})",
+                            turn_vlm.reasoning_effort()
+                        );
+                        should_plan = true;
+                        continue 'supervisor;
+                    }
+                    let msg = format!(
+                        "Model '{}' hit its output limit before finishing the plan after {output_retries} retries. Lower Thinking level or switch models in the composer.",
+                        turn_vlm.model()
+                    );
+                    if let Some(rt) = runtime.as_ref() {
+                        let mut st = rt.telemetry.lock().await;
+                        st.mark_error(&msg);
+                    }
+                    return Err(tonic::Status::unavailable(msg).into());
                 }
                 let problem = if parser.text().trim().is_empty() {
                     "The model returned an empty reply"
@@ -2160,11 +2697,15 @@ pub async fn run_turn(
                 } else {
                     "The model returned an invalid plan"
                 };
-                if invalid_output && replan_safe && output_retries < 2 {
+                if invalid_output && replan_safe && output_retries < 3 {
                     output_retries += 1;
                     report(format!(
-                        "{problem}. Requesting a correction ({output_retries}/2)."
+                        "{problem}. Requesting a correction ({output_retries}/3)."
                     ));
+                    if let Some(rt) = runtime.as_ref() {
+                        let mut st = rt.telemetry.lock().await;
+                        st.mark_recovered(problem, false);
+                    }
                     if parser.text().trim().is_empty() || !parser.starts_with_json_object() {
                         reply_shape = ReplyShape::RtdlJsonObject;
                     }
@@ -2174,7 +2715,7 @@ pub async fn run_turn(
                          Use the recorded execution results and current state to replan \
                          the remaining work in valid RTDL."
                     )));
-                    warn!("[pilot/rtdl] output correction {output_retries}/2: {error:#}");
+                    warn!("[pilot/rtdl] output correction {output_retries}/3: {error:#}");
                     should_plan = true;
                     continue 'supervisor;
                 }
@@ -3257,7 +3798,7 @@ mod tests {
 
     #[test]
     fn vlm_idle_timeout_is_bounded_and_has_a_responsive_default() {
-        assert_eq!(configured_vlm_idle_timeout(None), Duration::from_secs(30));
+        assert_eq!(configured_vlm_idle_timeout(None), Duration::from_secs(60));
         assert_eq!(
             configured_vlm_idle_timeout(Some("1")),
             Duration::from_secs(5)
@@ -3268,8 +3809,27 @@ mod tests {
         );
         assert_eq!(
             configured_vlm_idle_timeout(Some("bad")),
-            Duration::from_secs(30)
+            Duration::from_secs(60)
         );
+    }
+
+    #[test]
+    fn length_truncation_steps_down_reasoning_effort() {
+        assert_eq!(super::stepped_down_reasoning_effort(None), Some("low"));
+        assert_eq!(
+            super::stepped_down_reasoning_effort(Some("high")),
+            Some("low")
+        );
+        assert_eq!(
+            super::stepped_down_reasoning_effort(Some("medium")),
+            Some("low")
+        );
+        assert_eq!(
+            super::stepped_down_reasoning_effort(Some("low")),
+            Some("none")
+        );
+        assert_eq!(super::stepped_down_reasoning_effort(Some("none")), None);
+        assert_eq!(super::stepped_down_reasoning_effort(Some("off")), None);
     }
 
     #[test]
