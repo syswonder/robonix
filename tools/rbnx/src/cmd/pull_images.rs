@@ -89,12 +89,12 @@ pub fn execute(
     let ns = namespace
         .or_else(|| std::env::var("ROBONIX_IMAGE_NAMESPACE").ok())
         .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| "syswonder".to_string());
+        .unwrap_or_else(|| "robonix-os".to_string());
 
     let mirrors_raw = mirrors
         .or_else(|| std::env::var("ROBONIX_GHCR_MIRRORS").ok())
         .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| "ghcr.m.daocloud.io,ghcr.nju.edu.cn,ghcr.io".to_string());
+        .unwrap_or_else(|| "ghcr.nju.edu.cn,ghcr.m.daocloud.io,ghcr.io".to_string());
     let mirror_list: Vec<String> = mirrors_raw
         .split(',')
         .map(|s| s.trim().trim_end_matches('/').to_string())

@@ -373,10 +373,10 @@ pub enum Commands {
         /// Comma-separated subset to pull (e.g. mapping,nav2,explore,scene,scene-dualmap,webots-sim)
         #[arg(long)]
         only: Option<String>,
-        /// Comma-separated GHCR registry/mirror list (default: ghcr.m.daocloud.io,ghcr.nju.edu.cn,ghcr.io)
+        /// Comma-separated GHCR registry/mirror list (default: ghcr.nju.edu.cn,ghcr.m.daocloud.io,ghcr.io)
         #[arg(long)]
         mirrors: Option<String>,
-        /// Registry namespace/organization (default: syswonder)
+        /// Registry namespace/organization (default: robonix-os)
         #[arg(long)]
         namespace: Option<String>,
         /// Re-pull images even if already present locally

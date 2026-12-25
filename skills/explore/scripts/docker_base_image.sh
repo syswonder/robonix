@@ -17,8 +17,8 @@
 # Controls:
 #   ROBONIX_PREBUILT_IMAGES=auto|1|0   (default: auto; skipped if RBNX_BUILD_CLEAN=1 or RBNX_BUILD_FROM_SOURCE=1)
 #   ROBONIX_IMAGE_TAG=<tag>            (default: dev-<arch>, e.g. dev-amd64 / dev-arm64)
-#   ROBONIX_IMAGE_NAMESPACE=<ns>       (default: syswonder)
-#   ROBONIX_GHCR_MIRRORS=<csv>         (default: ghcr.m.daocloud.io,ghcr.nju.edu.cn,ghcr.io)
+#   ROBONIX_IMAGE_NAMESPACE=<ns>       (default: robonix-os)
+#   ROBONIX_GHCR_MIRRORS=<csv>         (default: ghcr.nju.edu.cn,ghcr.m.daocloud.io,ghcr.io)
 #   ROBONIX_DOCKER_MIRRORS=<csv>       (default: docker.m.daocloud.io,docker.1ms.run,dockerproxy.net)
 
 robonix_arch_name() {
@@ -82,8 +82,8 @@ robonix_ensure_prebuilt_image() {
     local default_tag="dev-$(robonix_arch_name)"
     local tag="${3:-${ROBONIX_IMAGE_TAG:-$default_tag}}"
     local mode="${ROBONIX_PREBUILT_IMAGES:-auto}"
-    local ns="${ROBONIX_IMAGE_NAMESPACE:-syswonder}"
-    local mirrors_raw="${ROBONIX_GHCR_MIRRORS:-ghcr.m.daocloud.io,ghcr.nju.edu.cn,ghcr.io}"
+    local ns="${ROBONIX_IMAGE_NAMESPACE:-robonix-os}"
+    local mirrors_raw="${ROBONIX_GHCR_MIRRORS:-ghcr.nju.edu.cn,ghcr.m.daocloud.io,ghcr.io}"
 
     if [[ "${RBNX_BUILD_CLEAN:-}" == "1" || "${RBNX_BUILD_FROM_SOURCE:-}" == "1" ]]; then
         return 1

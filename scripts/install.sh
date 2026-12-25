@@ -94,7 +94,7 @@ if [[ "$MIRROR_MODE" == "cn" ]]; then
     export UV_DEFAULT_INDEX="${UV_DEFAULT_INDEX:-https://mirrors.tuna.tsinghua.edu.cn/pypi/web/simple}"
     export PIP_INDEX_URL="${PIP_INDEX_URL:-https://mirrors.tuna.tsinghua.edu.cn/pypi/web/simple}"
     export HF_ENDPOINT="${HF_ENDPOINT:-https://hf-mirror.com}"
-    export ROBONIX_GHCR_MIRRORS="${ROBONIX_GHCR_MIRRORS:-ghcr.m.daocloud.io,ghcr.nju.edu.cn,ghcr.io}"
+    export ROBONIX_GHCR_MIRRORS="${ROBONIX_GHCR_MIRRORS:-ghcr.nju.edu.cn,ghcr.m.daocloud.io,ghcr.io}"
     export ROBONIX_DOCKER_MIRRORS="${ROBONIX_DOCKER_MIRRORS:-docker.m.daocloud.io,docker.1ms.run,dockerproxy.net}"
     export ROBONIX_GH_MIRRORS="${ROBONIX_GH_MIRRORS:-https://gh-proxy.com/,https://hk.gh-proxy.com/,https://ghfast.top/}"
 
@@ -130,7 +130,7 @@ export RUSTUP_UPDATE_ROOT="${RUSTUP_UPDATE_ROOT:-https://rsproxy.cn/rustup}"
 export UV_DEFAULT_INDEX="${UV_DEFAULT_INDEX:-https://mirrors.tuna.tsinghua.edu.cn/pypi/web/simple}"
 export PIP_INDEX_URL="${PIP_INDEX_URL:-https://mirrors.tuna.tsinghua.edu.cn/pypi/web/simple}"
 export HF_ENDPOINT="${HF_ENDPOINT:-https://hf-mirror.com}"
-export ROBONIX_GHCR_MIRRORS="${ROBONIX_GHCR_MIRRORS:-ghcr.m.daocloud.io,ghcr.nju.edu.cn,ghcr.io}"
+export ROBONIX_GHCR_MIRRORS="${ROBONIX_GHCR_MIRRORS:-ghcr.nju.edu.cn,ghcr.m.daocloud.io,ghcr.io}"
 export ROBONIX_DOCKER_MIRRORS="${ROBONIX_DOCKER_MIRRORS:-docker.m.daocloud.io,docker.1ms.run,dockerproxy.net}"
 export ROBONIX_GH_MIRRORS="${ROBONIX_GH_MIRRORS:-https://gh-proxy.com/,https://hk.gh-proxy.com/,https://ghfast.top/}"
 EOF
