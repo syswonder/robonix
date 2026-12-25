@@ -141,9 +141,10 @@ primitive:
     config:
       camera_model: gemini2l
       camera_name: head_camera
-      # Two identical RGB-D units: pin the head one by serial so a reboot
-      # cannot silently swap the mapping camera for the torso one.
-      serial_number: ${LUMI_HEAD_CAMERA_SN}   # `lsusb -d 2bc5:` (two identical Gemini 2L units)
+      # Two identical RGB-D units. Kept empty so the Orbbec schema check accepts
+      # this file; pin the head unit's serial in the gitignored
+      # robonix_manifest.local.yaml so a reboot cannot swap the two cameras.
+      serial_number: ""
       depth_registration: true
       # Manual 5.1.5: color 1280x800@30 or 1280x720@60; depth 1280x800@30 or
       # 640x400@60. Mapping runs on 1280x720 + 640x400 to leave CPU for RTAB-Map.
@@ -163,8 +164,9 @@ primitive:
     config:
       camera_model: gemini2l
       camera_name: waist_camera
-      # Pinned by serial for the same reason as the head unit.
-      serial_number: ${LUMI_WAIST_CAMERA_SN}
+      # Empty here for the same schema-check reason; pin the waist unit's
+      # serial in robonix_manifest.local.yaml.
+      serial_number: ""
       depth_registration: true
       color_width: 1280
       color_height: 720

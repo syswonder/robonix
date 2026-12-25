@@ -15,8 +15,8 @@ Robonix deployment for the JAKA Lumi 12-DOF mobile manipulator with a TG-9801 gr
 | `jaka_gripper`      | `primitives/gripper/tg9801`                      | TG-9801 gripper over `transport: extio`, `submodule_id: 1`; serves `robonix/primitive/gripper/*`     |
 | `lumi_chassis`      | `primitives/chassis/jaka_lumi`                   | Base odometry, velocity inlet and vendor motion over TCP JSON `:31001`                               |
 | `lumi_body`         | `robots/jaka-lumi-tg9801/primitives/body_joints` | Lift column, waist yaw and head yaw/pitch over vendor HTTP `:5000`; publishes `l_1..l_4`             |
-| `head_camera`       | `primitives/camera/orbbec`                       | Head-mounted Gemini 2L, `camera_model: gemini2l`, pinned by `serial_number`                          |
-| `waist_camera`      | `primitives/camera/orbbec`                       | Torso-mounted Gemini 2L, `camera_model: gemini2l`, pinned by `serial_number`                         |
+| `head_camera`       | `primitives/camera/orbbec`                       | Head-mounted Gemini 2L, `camera_model: gemini2l`, serial pinned in local manifest                    |
+| `waist_camera`      | `primitives/camera/orbbec`                       | Torso-mounted Gemini 2L, `camera_model: gemini2l`, serial pinned in local manifest                   |
 | `mid360_lidar`      | `primitives/lidar/livox_mid360`                  | Livox MID-360 point cloud and IMU source                                                             |
 | `mid360_imu`        | `primitives/imu/livox_mid360`                    | IMU contract over the MID-360 `/livox/imu` stream                                                    |
 | `mapping`           | `services/mapping`                               | RTAB-Map 3D lidar SLAM with `lumi_chassis` odometry; publishes the occupancy grid                    |
@@ -32,8 +32,8 @@ The arm and gripper are split into two primitives over the same JAKA controller.
 | Arm (JAKA Mini 2)                   | jkrc SDK -> `192.168.10.90` (TCP)                                      |
 | Lift/waist/head (4 ext-axis motors) | HTTP -> `http://192.168.10.90:5000`                                    |
 | Base                                | TCP JSON -> `192.168.10.10:31001` (web UI `http://192.168.10.10:9001`) |
-| Head RGB-D (Orbbec Gemini 2L)       | USB 3.0, serial from `LUMI_HEAD_CAMERA_SN`                             |
-| Torso RGB-D (Orbbec Gemini 2L)      | USB, serial from `LUMI_WAIST_CAMERA_SN`                                |
+| Head RGB-D (Orbbec Gemini 2L)       | USB 3.0, serial pinned in `robonix_manifest.local.yaml`                |
+| Torso RGB-D (Orbbec Gemini 2L)      | USB, serial pinned in `robonix_manifest.local.yaml`                    |
 | Livox MID-360                       | Ethernet, address from `LUMI_MID360_IP`                                |
 
 > When connected over WiFi, the DHCP lease `10.5.5.x` belongs to the AP's own pool. Add a static `192.168.10.x/24` address to that connection, otherwise neither `192.168.10.90` nor `192.168.10.10` is reachable: `nmcli connection modify Lumi10000023 +ipv4.addresses 192.168.10.200/24`
@@ -76,7 +76,7 @@ The script caches the archive under `${ROBONIX_ASSETS_CACHE:-$HOME/.cache/roboni
 
 4. **Meshes**: run `bash robots/jaka-lumi-tg9801/scripts/fetch_meshes.sh`.
 
-5. **Credentials and device addresses**: the committed manifest keeps them as environment placeholders — `${VLM_BASE_URL}`, `${VLM_API_KEY}`, `${VLM_MODEL}`, `${LUMI_HEAD_CAMERA_SN}`, `${LUMI_WAIST_CAMERA_SN}`, `${JAKA_WEB_PASSWORD}`, `${JAKA_SDK_PASSWORD}`, `${LUMI_MID360_IP}`. Export those before `start.sh`, or put literal values in a gitignored `robonix_manifest.local.yaml`. Both camera serial numbers must be pinned: the two Gemini 2L units are identical, so without a serial each provider opens whichever device the driver enumerates first and the second one fails to start. The MID-360 keeps the address it was flashed with, and that differs per batch: Livox's default is `192.168.1.1XX`, XX being the last two digits of the S/N (this unit ...0305 answers on `.105`). Read it off with Livox Viewer 2 or the SDK's `livox_lidar_info_get`; `host_ip` stays empty so the provider resolves the host NIC with `ip route get`.
+5. **Credentials and device addresses**: the committed manifest keeps the VLM, JAKA and MID-360 settings as environment placeholders — `${VLM_BASE_URL}`, `${VLM_API_KEY}`, `${VLM_MODEL}`, `${JAKA_WEB_PASSWORD}`, `${JAKA_SDK_PASSWORD}`, `${LUMI_MID360_IP}`. Export those before `start.sh`, or put literal values in a gitignored `robonix_manifest.local.yaml`. Both camera serials stay `serial_number: ""` in the committed manifest so the Orbbec schema check accepts it; pin them in `robonix_manifest.local.yaml` (not via environment variables). Both serials must be pinned: the two Gemini 2L units are identical, so without a serial each provider opens whichever device the driver enumerates first and the second one fails to start. The MID-360 keeps the address it was flashed with, and that differs per batch: Livox's default is `192.168.1.1XX`, XX being the last two digits of the S/N (this unit ...0305 answers on `.105`). Read it off with Livox Viewer 2 or the SDK's `livox_lidar_info_get`; `host_ip` stays empty so the provider resolves the host NIC with `ip route get`.
 
 ## Build
 
