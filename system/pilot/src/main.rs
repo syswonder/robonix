@@ -31,6 +31,7 @@ mod pb;
 mod planner;
 mod prompt;
 mod rtdl_stream;
+mod runtime_state;
 mod service;
 mod soma_context;
 mod state_context;
@@ -296,7 +297,7 @@ async fn main() -> Result<()> {
         .context("declare Pilot shared lifecycle Driver")?;
     let lifecycle = SystemLifecycleDriver::new(atlas.clone(), cfg.id.clone());
     atlas
-        .declare_capability(
+        .declare_capability_with_description(
             &cfg.id,
             "robonix/system/pilot",
             atlas_pb::Transport::Grpc,
@@ -306,6 +307,7 @@ async fn main() -> Result<()> {
                 "robonix.contracts.RobonixSystemPilot",
                 "/robonix.contracts.RobonixSystemPilot/SubmitTask",
             ),
+            "pilot_control_v1",
         )
         .await?;
     info!("declared RobonixSystemPilot gRPC at {advertised}");
@@ -325,10 +327,11 @@ async fn main() -> Result<()> {
         .await?;
     info!("declared RobonixSystemPilotGetHealth gRPC at {advertised}");
 
-    let svc = PilotServiceImpl::new(
+    let svc = PilotServiceImpl::new_with_config(
         atlas.clone(),
         cfg.id.clone(),
         cfg.require_keystone,
+        cfg.vlm.clone(),
         vlm,
         history_budget,
     );
