@@ -1,0 +1,241 @@
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Robonix · mapping</title>
+
+<link rel="stylesheet" href="/static/vendor/bootstrap.min.css" />
+<link rel="stylesheet" href="/static/style.css?v=20261206-local-preview-v4" />
+
+<svg class="d-none" aria-hidden="true">
+  <symbol id="i-save" viewBox="0 0 24 24">
+    <path d="M5 3h11l3 3v15H5z" />
+    <path d="M8 3v6h8V3M8 21v-7h8v7" />
+  </symbol>
+  <!-- Stacked layers: saved maps. -->
+  <symbol id="i-library" viewBox="0 0 24 24">
+    <path d="M12 3l9 5-9 5-9-5 9-5z" />
+    <path d="M3 12.5l9 5 9-5" />
+    <path d="M3 17l9 5 9-5" />
+  </symbol>
+  <symbol id="i-pose" viewBox="0 0 24 24">
+    <circle cx="6" cy="18" r="2.2" />
+    <path d="M7.6 16.4L18 6" />
+    <path d="M13 6h5v5" />
+  </symbol>
+  <symbol id="i-reset" viewBox="0 0 24 24">
+    <path d="M20 12a8 8 0 1 1-2.3-5.6" />
+    <path d="M20 4v5h-5" />
+  </symbol>
+  <symbol id="i-fit" viewBox="0 0 24 24">
+    <path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" />
+  </symbol>
+  <symbol id="i-log" viewBox="0 0 24 24">
+    <path d="M5 5h14M5 10h14M5 15h9M5 20h9" />
+  </symbol>
+  <!-- A pin being dropped onto crosshairs: find me again. -->
+  <symbol id="i-reloc" viewBox="0 0 24 24">
+    <circle cx="12" cy="12" r="7" />
+    <path d="M12 2v3M12 19v3M2 12h3M19 12h3" />
+    <circle cx="12" cy="12" r="2" />
+  </symbol>
+  <symbol id="i-close" viewBox="0 0 24 24">
+    <path d="M6 6l12 12M18 6L6 18" />
+  </symbol>
+</svg>
+
+<canvas id="mapcv"></canvas>
+
+<div id="chrome">
+  <div class="bar">
+    <span class="brand">Robonix <span>mapping</span></span>
+    <button class="btn" id="tool-save" onclick="togglePanel('savepanel')" title="Save the live map">
+      <svg><use href="#i-save" /></svg><span class="lbl">Save</span>
+    </button>
+    <button class="btn" id="tool-library" onclick="togglePanel('libpanel')" title="Saved maps">
+      <svg><use href="#i-library" /></svg><span class="lbl">Maps</span>
+    </button>
+    <button class="btn" id="tool-candidates" onclick="togglePanel('candidatepanel')" title="Pose candidates when automatic localization is uncertain">
+      <svg><use href="#i-reloc" /></svg><span class="lbl">Candidates</span>
+    </button>
+    <button class="btn" id="tool-log" onclick="togglePanel('logpanel')" title="Activity log">
+      <svg><use href="#i-log" /></svg><span class="lbl">Log</span>
+    </button>
+    <button class="btn" id="tool-checkpoints" hidden onclick="togglePanel('checkpointpanel')">Checkpoints</button>
+    <span class="sep"></span>
+    <button class="btn" id="btn-pose" onclick="togglePose()" title="Seed the robot's pose by hand">
+      <svg><use href="#i-pose" /></svg><span class="lbl">Pose</span>
+    </button>
+    <button class="btn" id="btn-reloc" onclick="doRelocalize()"
+      title="Find the robot again on this map — for a robot that has been carried">
+      <svg><use href="#i-reloc" /></svg><span class="lbl">Relocalize</span>
+    </button>
+    <button class="btn" onclick="fitView()" title="Fit the map to the window">
+      <svg><use href="#i-fit" /></svg><span class="lbl">Fit</span>
+    </button>
+    <button class="btn danger" id="btn-reset" onclick="doReset()" title="Discard the live map">
+      <svg><use href="#i-reset" /></svg><span class="lbl">Reset</span>
+    </button>
+  </div>
+
+  <!-- The one question that must be answered without being asked: acting on a
+       wrong pose is what makes a robot dangerous, so it gets its own line
+       above the numbers rather than a chip among them. -->
+  <div id="trust" class="trust"><span id="trusticon">?</span><span id="trusttext"></span></div>
+  <div id="loc-progress" hidden role="status" aria-live="polite">
+    <div class="loc-progress-heading"><span id="loc-progress-spinner" class="loc-spinner" hidden></span><b id="loc-progress-title"></b><span id="loc-progress-time"></span></div>
+    <div id="loc-progress-detail"></div>
+    <button class="btn sm" id="loc-progress-action" onclick="togglePanel('candidatepanel')" hidden>View candidates</button>
+  </div>
+
+  <div id="local-banner" role="status" hidden><strong id="local-preview-label">Local rebuild · saved source preview</strong><span> Live pose and scans are hidden. Selecting a region does not change the running map.</span><button class="btn sm" onclick="togglePanel('localpanel')">Selection tools</button></div>
+  <div id="checkpoint-restore" role="status" aria-live="polite" hidden>
+    <strong>Checkpoint restored; waiting for robot placement</strong>
+    <div id="checkpoint-restore-detail"></div>
+    <div>This is a checkpoint map preview. Localization has not started. Move the robot into known free space on this map, keep it still, then confirm.</div>
+    <label><input id="restore-position-ready" type="checkbox" onchange="updateRestoreConfirmation()"> I confirm that the robot is in known free space on this map and can observe its surroundings</label>
+    <button id="restore-confirm" class="btn primary" onclick="confirmCheckpointRestore()" disabled>Robot ready: localize and resume mapping</button>
+  </div>
+
+  <div id="mapping-alert" role="alert" aria-live="polite" hidden>
+    <strong id="mapping-alert-title"></strong>
+    <div id="mapping-alert-detail"></div>
+    <div id="mapping-alert-action"></div>
+  </div>
+
+  <div class="chips">
+    <div class="switch" id="modeswitch">
+      <span class="knob" id="modeknob"></span>
+      <button class="swopt" id="btn-mapping" onclick="doSwitch('mapping')">Mapping</button>
+      <button class="swopt" id="btn-localization" onclick="doSwitch('localization')">
+        Localization
+      </button>
+    </div>
+    <span class="chip" id="modebadge">mode —</span>
+    <span class="chip" id="enginebadge">backend —</span>
+    <span class="chip d-none" id="locbadge">localizing…</span>
+    <span class="chip" id="rangebadge">lidar —</span>
+    <span class="chip" id="posechip">map — pose —</span>
+    <span class="chip" id="status">connecting…</span>
+    <span class="chip" id="checkpoint-status" hidden></span>
+  </div>
+
+  <div id="modewarn">
+    <b>!</b>
+    <span id="modewarntext"></span>
+    <button class="btn sm" onclick="explainModeRisk()">Why?</button>
+  </div>
+</div>
+
+<div id="posehint">
+  <div class="row">
+    <span aria-hidden="true"
+      ><svg viewBox="0 0 66 16" width="66" height="16">
+        <circle class="phdot" cx="7" cy="8" r="2.5" />
+        <g class="phreveal">
+          <line class="phline" x1="7" y1="8" x2="52" y2="8" />
+          <polygon class="phhead" points="52,3.5 62,8 52,12.5" />
+        </g></svg
+    ></span>
+    <b>Press where the robot is, then drag the way it faces.</b>
+  </div>
+  <div class="sub">
+    Release to seed. A short drag will not be accepted — the heading has to be unambiguous. Esc
+    cancels.
+  </div>
+</div>
+
+<!-- One dock, four panes. Only one pane is on screen at a time, so nothing
+     can cover anything else and the toolbar button says which one it is. -->
+<div id="dock">
+  <div id="docktabs">
+    <button class="tab" id="tab-savepanel" onclick="togglePanel('savepanel')">Save</button>
+    <button class="tab" id="tab-libpanel" onclick="togglePanel('libpanel')">Maps</button>
+    <button class="tab" id="tab-candidatepanel" onclick="togglePanel('candidatepanel')">Candidates</button>
+    <button class="tab" id="tab-logpanel" onclick="togglePanel('logpanel')">Log</button>
+    <button class="tab" id="tab-checkpointpanel" hidden onclick="togglePanel('checkpointpanel')">Checkpoints</button>
+    <button class="tab" id="tab-localpanel" hidden onclick="togglePanel('localpanel')">Rebuild</button>
+    <button class="tab" id="dockclose" onclick="closeDock()" title="Close">
+      <svg style="width: 11px; height: 11px; fill: none; stroke: currentColor; stroke-width: 2">
+        <use href="#i-close" />
+      </svg>
+    </button>
+  </div>
+
+  <div class="pane" id="savepanel">
+    <div class="row">
+      <input id="saveid" placeholder="map_id e.g. lab_3f" />
+      <button class="btn primary" onclick="doSave()">Save</button>
+    </div>
+    <div class="hint">
+      A published map is immutable: saving under a name that already exists is refused, and a
+      corrected map goes under a new one.
+    </div>
+  </div>
+
+  <div class="pane" id="libpanel">
+    <button class="btn" id="new-mapping" hidden onclick="doNewMapping()">New mapping session</button>
+    <div id="lib" style="display: flex; flex-direction: column; gap: 6px"></div>
+  </div>
+
+  <div class="pane" id="candidatepanel">
+    <div class="row"><b>Pose candidates</b><button class="btn sm" id="candidate-refresh" onclick="doRelocalize()">Restart localization</button></div>
+    <div class="hint" id="candidate-status" role="status">Candidates appear automatically when the initial scan match is ambiguous.</div>
+    <div class="hint" id="candidate-filter-status"></div>
+    <div id="candidate-list"></div>
+  </div>
+
+  <div class="pane" id="logpanel">
+    <div id="logbox"></div>
+  </div>
+  <div class="pane" id="localpanel">
+    <b>Local rebuild</b>
+    <p class="hint" id="local-source">Choose a saved map in Maps → Local rebuild.</p>
+    <label for="local-mode">Selection tool</label>
+    <select id="local-mode" onchange="localModeChanged()"><option value="polygon">Polygon · click vertices</option><option value="rectangle">Rectangle · drag</option><option value="pan">Pan · drag</option></select>
+    <p class="hint">Click vertices on the main map, then close the polygon. Right-drag to pan; scroll to zoom. After Prepare, the preview switches to the cleared working map.</p>
+    <div class="row"><button class="btn sm" id="local-undo" onclick="undoLocalVertex()">Undo vertex</button><button class="btn sm" id="local-clear" onclick="clearLocalRegion()">Clear</button><button class="btn sm" id="local-finish" onclick="finishLocalPolygon()">Close polygon</button></div>
+    <p class="hint" id="local-bounds">No region selected</p>
+    <button class="btn primary" id="local-prepare" onclick="prepareLocalRebuild()" disabled>Prepare local rebuild</button>
+    <p class="hint">Intersecting historical rays are cleared in a temporary working copy. No intermediate map is saved. Some observations outside the selection may need rescanning. Save the final map after rebuilding.</p>
+    <button class="btn" id="local-preview" onclick="loadPreparedLocalPreview()" hidden>Retry cleared preview</button>
+    <label class="hint"><input id="local-ready" type="checkbox" onchange="syncLocalRebuild()"> The robot is outside the selected region, in retained known free space.</label>
+    <button class="btn primary" id="local-start" onclick="startLocalRebuild()" disabled>Localize and start rebuilding</button>
+    <p class="hint" id="local-status" role="status"></p>
+    <button class="btn" id="local-exit" onclick="exitLocalRebuild()">Back to live map</button>
+  </div>
+  <div class="pane" id="checkpointpanel">
+    <div class="row"><b>Mapping checkpoints</b><button class="btn sm" onclick="doCheckpoint()">Save checkpoint now</button></div>
+    <button class="btn primary" id="confirm-live-map" onclick="confirmLiveMap()" hidden>Confirm map and resume checkpoints</button>
+    <p class="hint" id="checkpoint-policy">Use Save checkpoint now to create a recovery point while mapping.</p>
+    <label class="hint" for="checkpoint-scope">Show checkpoints</label>
+    <select id="checkpoint-scope" onchange="loadCheckpoints()">
+      <option value="current">Current session / selected restore</option>
+      <option value="parent">Restore source session</option>
+      <option value="all">All history (other maps included)</option>
+    </select>
+    <p class="hint" id="checkpoint-context"></p>
+    <div id="checkpoint-list"></div>
+  </div>
+</div>
+
+<div id="maphint">drag = pan · wheel = zoom · double-click = fit · green = live lidar returns</div>
+
+<div id="busy">
+  <div id="busybox">
+    <div class="spinner"></div>
+    <div id="busytitle"></div>
+    <div id="busybody"></div>
+  </div>
+</div>
+
+<div id="modal">
+  <div id="modalbox">
+    <div id="modaltitle"></div>
+    <div id="modalbody"></div>
+    <div id="modalacts">
+      <button class="btn" id="modalno">Cancel</button>
+      <button class="btn danger" id="modalyes">Continue</button>
+    </div>
+  </div>
+</div>
+
+<script src="/static/app.js?v=20261216-checkpoint-auto-save"></script>
