@@ -85,7 +85,7 @@ primitive:
       # An unreadable / unparsable file makes startup fail; it never degrades to
       # "no limits, empty address".
       # **Restart the stack after editing**: read once at INIT, not on every command.
-      workcell_file: "config/workcell.yaml"
+      workcell_file: "${ROBONIX_SOURCE_PATH}/robots/lbbbd-ltg1000-b6/config/workcell.yaml"
 
       move_speed_mm_s: 200.0
       move_speed_deg_s: 90.0
