@@ -1,0 +1,15 @@
+.venv/
+.runtime/
+rbnx-boot/
+**/rbnx-build/
+**/__pycache__/
+*.py[cod]
+.env
+.env.*
+.DS_Store
+*.egg-info/
+
+model/meshes/
+*.zip
+
+!scripts/env.sh

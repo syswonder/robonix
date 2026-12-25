@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "assets": [
+    {
+      "id": "aubo-i5h-meshes",
+      "kind": "robot_mesh",
+      "version": "v1",
+      "filename": "aubo-i5h-meshes-v1.zip",
+      "bytes": 895385,
+      "sha256": "7d8195c81297d3a665fef393207ec6d9df228acb4f5e00da2fc9816f9a6bcd1f",
+      "url": "",
+      "publication_status": "approved",
+      "source": "https://github.com/syswonder/robot-aubo-i5h/tree/bb8a829ee071339ac27fc07468b6b7221fb80c14/model/meshes/aubo_i5H",
+      "license": "BSD (variant not specified by upstream)",
+      "target": "model/meshes"
+    }
+  ]
+}
