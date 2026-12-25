@@ -1,0 +1,9 @@
+[contract]
+id = "robonix/service/go2w_visual_action/status"
+version = "1"
+kind = "service"
+idl = "go2w_visual_action/srv/Status.srv"
+description = "Look up the run_id from run_step to inspect the image decision, motion request and stop confirmation."
+
+[mode]
+type = "rpc"

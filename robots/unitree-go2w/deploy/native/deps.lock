@@ -1,0 +1,5 @@
+# External sources for the Foxy message helper and the wheel model.
+SENSOR_MSGS_PY_REPOSITORY=https://github.com/ros2/common_interfaces.git
+SENSOR_MSGS_PY_COMMIT=6356bc82f3a034f5d2c61c6760df0007a6cadfb0
+GO2W_MODEL_REPOSITORY=unitreerobotics/unitree_ros
+GO2W_MODEL_REVISION=5994d4faef0a9cadd3287f8de0199a67eeb2a259

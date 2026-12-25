@@ -1,0 +1,7 @@
+rbnx-build/
+rbnx-boot/
+.run/
+log/
+logs/
+.env
+!deploy/native/env.sh
