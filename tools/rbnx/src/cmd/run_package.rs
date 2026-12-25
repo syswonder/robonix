@@ -194,15 +194,32 @@ pub async fn execute_build(
     build::execute_local(package_root, clean).await
 }
 
-/// URLs to try for a repository: for GitHub, the `RBNX_GH_MIRROR` prefix
-/// first (default `https://ghfast.top/`, empty to disable), then the URL itself.
+/// URLs to try for a repository: for GitHub URLs, try configured mirror
+/// prefixes in order (`ROBONIX_GH_MIRRORS` or legacy `RBNX_GH_MIRROR`; empty
+/// disables mirrors), then always fall back to the direct GitHub URL itself.
 pub(super) fn url_candidates(url: &str) -> Vec<String> {
-    let mirror = std::env::var("RBNX_GH_MIRROR").unwrap_or_else(|_| "https://ghfast.top/".into());
     let mut urls = Vec::new();
-    if !mirror.is_empty() && url.starts_with("https://github.com/") {
-        urls.push(format!("{}/{url}", mirror.trim_end_matches('/')));
+    if url.starts_with("https://github.com/") {
+        let mirrors_raw = if let Ok(v) = std::env::var("RBNX_GH_MIRROR") {
+            v
+        } else {
+            std::env::var("ROBONIX_GH_MIRRORS").unwrap_or_else(|_| {
+                "https://gh-proxy.com/,https://hk.gh-proxy.com/,https://ghfast.top/".into()
+            })
+        };
+        for raw in mirrors_raw.split(',') {
+            let m = raw.trim().trim_end_matches('/');
+            if !m.is_empty() {
+                let candidate = format!("{m}/{url}");
+                if !urls.contains(&candidate) {
+                    urls.push(candidate);
+                }
+            }
+        }
     }
-    urls.push(url.to_string());
+    if !urls.iter().any(|u| u == url) {
+        urls.push(url.to_string());
+    }
     urls
 }
 

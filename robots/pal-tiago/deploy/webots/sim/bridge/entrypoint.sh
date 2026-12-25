@@ -278,21 +278,25 @@ prepare_office_webots_seed() {
     return 0
   fi
 
-  fetch_url="$url"
-  if [ -n "$mirror" ]; then
-    case "$url" in
-      https://github.com/*)
-        fetch_url="${mirror%/}/${url}"
-        ;;
-    esac
-  fi
-
   archive=$(mktemp "/tmp/${seed_id}.XXXXXX.tar.gz")
   stage=$(mktemp -d "/tmp/${seed_id}.XXXXXX")
-  echo "[entrypoint] downloading Webots office seed: ${fetch_url}"
-  if ! wget --tries=3 --timeout=30 --progress=dot:giga -O "$archive" "$fetch_url"; then
+  seed_ok=0
+  for m in "$mirror" "https://gh-proxy.com/" "https://hk.gh-proxy.com/" "https://ghfast.top/" ""; do
+    if [ -n "$m" ] && case "$url" in https://github.com/*) true ;; *) false ;; esac; then
+      fetch_url="${m%/}/${url}"
+    else
+      fetch_url="$url"
+    fi
+    echo "[entrypoint] downloading Webots office seed: ${fetch_url}"
+    if wget --tries=2 --timeout=25 --progress=dot:giga -O "$archive" "$fetch_url"; then
+      seed_ok=1
+      break
+    fi
+    echo "[entrypoint] warning: seed download failed from ${fetch_url}, trying next mirror..." >&2
+  done
+  if [ "$seed_ok" != 1 ]; then
     rm -rf "$archive" "$stage"
-    echo "[entrypoint] failed to download Webots office seed" >&2
+    echo "[entrypoint] failed to download Webots office seed from all mirrors" >&2
     return 1
   fi
 
@@ -363,8 +367,24 @@ prepare_full_webots_assets() {
 
   mkdir -p "$cache_dir"
   tmp_zip="/tmp/webots-assets-${version}.zip"
-  echo "[entrypoint] downloading Webots full asset library: ${fetch_url}"
-  wget -S --progress=dot:giga -O "$tmp_zip" "$fetch_url"
+  assets_ok=0
+  for m in "$mirror" "https://gh-proxy.com/" "https://hk.gh-proxy.com/" "https://ghfast.top/" ""; do
+    if [ -n "$m" ] && case "$url" in https://github.com/*) true ;; *) false ;; esac; then
+      try_url="${m%/}/${url}"
+    else
+      try_url="$url"
+    fi
+    echo "[entrypoint] downloading Webots full asset library: ${try_url}"
+    if wget --tries=2 --timeout=30 --progress=dot:giga -O "$tmp_zip" "$try_url"; then
+      assets_ok=1
+      break
+    fi
+    echo "[entrypoint] warning: asset download failed from ${try_url}, trying next mirror..." >&2
+  done
+  if [ "$assets_ok" != 1 ]; then
+    echo "[entrypoint] failed to download Webots full asset library from all mirrors" >&2
+    return 1
+  fi
   echo "[entrypoint] extracting Webots full asset library to ${cache_dir}"
   unzip -q -o "$tmp_zip" -d "$cache_dir"
   rm -f "$tmp_zip"

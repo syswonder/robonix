@@ -78,9 +78,16 @@ RUN set -eux; \
 # Match ros-humble-webots-ros2 (~2025.x) — see https://github.com/cyberbotics/webots/releases
 # Default URL uses ghfast.top mirror for reliable access; override with
 # --build-arg WEBOTS_DEB_URL=https://github.com/... for direct GitHub.
-ARG WEBOTS_DEB_URL=https://ghfast.top/https://github.com/cyberbotics/webots/releases/download/R2025a/webots_2025a_amd64.deb
+ARG WEBOTS_DEB_URL=https://github.com/cyberbotics/webots/releases/download/R2025a/webots_2025a_amd64.deb
 RUN set -eux; \
-    wget -S --progress=dot:giga -O /tmp/webots.deb "${WEBOTS_DEB_URL}"; \
+    ok=0; \
+    for u in "${WEBOTS_DEB_URL}" \
+        "https://gh-proxy.com/https://github.com/cyberbotics/webots/releases/download/R2025a/webots_2025a_amd64.deb" \
+        "https://hk.gh-proxy.com/https://github.com/cyberbotics/webots/releases/download/R2025a/webots_2025a_amd64.deb" \
+        "https://github.com/cyberbotics/webots/releases/download/R2025a/webots_2025a_amd64.deb"; do \
+        if wget --tries=2 --timeout=30 --progress=dot:giga -O /tmp/webots.deb "$u"; then ok=1; break; fi; \
+    done; \
+    test "$ok" = 1; \
     ls -lh /tmp/webots.deb; \
     apt-get update; \
     apt-get install -y --no-install-recommends /tmp/webots.deb; \

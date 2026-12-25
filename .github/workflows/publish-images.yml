@@ -67,6 +67,7 @@ jobs:
             base_image: osrf/ros:humble-desktop-full
             build_args: |
               ROS_BASE_IMAGE=osrf/ros:humble-desktop-full
+              WEBOTS_DEB_URL=https://github.com/cyberbotics/webots/releases/download/R2025a/webots_2025a_amd64.deb
     steps:
       - name: Check subset filter
         id: filter
@@ -173,7 +174,6 @@ jobs:
         if: steps.filter.outputs.run == 'true'
         working-directory: system/scene
         run: |
-          bash scripts/prepare_viewer.sh
           python3 scripts/prepare_dualmap.py --root docker/_build/dualmap
 
       - name: Compute tags

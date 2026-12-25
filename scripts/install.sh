@@ -96,7 +96,7 @@ if [[ "$MIRROR_MODE" == "cn" ]]; then
     export HF_ENDPOINT="${HF_ENDPOINT:-https://hf-mirror.com}"
     export ROBONIX_GHCR_MIRRORS="${ROBONIX_GHCR_MIRRORS:-ghcr.m.daocloud.io,ghcr.nju.edu.cn,ghcr.io}"
     export ROBONIX_DOCKER_MIRRORS="${ROBONIX_DOCKER_MIRRORS:-docker.m.daocloud.io,docker.1ms.run,dockerproxy.net}"
-    export RBNX_GH_MIRROR="${RBNX_GH_MIRROR:-https://gh-proxy.com/}"
+    export ROBONIX_GH_MIRRORS="${ROBONIX_GH_MIRRORS:-https://gh-proxy.com/,https://hk.gh-proxy.com/,https://ghfast.top/}"
 
     # Configure Cargo sparse mirror via rsproxy.cn if not already configured
     mkdir -p "${HOME}/.cargo"
@@ -132,7 +132,7 @@ export PIP_INDEX_URL="${PIP_INDEX_URL:-https://mirrors.tuna.tsinghua.edu.cn/pypi
 export HF_ENDPOINT="${HF_ENDPOINT:-https://hf-mirror.com}"
 export ROBONIX_GHCR_MIRRORS="${ROBONIX_GHCR_MIRRORS:-ghcr.m.daocloud.io,ghcr.nju.edu.cn,ghcr.io}"
 export ROBONIX_DOCKER_MIRRORS="${ROBONIX_DOCKER_MIRRORS:-docker.m.daocloud.io,docker.1ms.run,dockerproxy.net}"
-export RBNX_GH_MIRROR="${RBNX_GH_MIRROR:-https://gh-proxy.com/}"
+export ROBONIX_GH_MIRRORS="${ROBONIX_GH_MIRRORS:-https://gh-proxy.com/,https://hk.gh-proxy.com/,https://ghfast.top/}"
 EOF
 fi
 log "Wrote shell environment helper: ${ENV_FILE}"
@@ -253,13 +253,20 @@ clone_with_fallback() {
         return 0
     fi
     if [[ "$MIRROR_MODE" == "cn" ]]; then
-        warn "Direct GitHub clone failed; retrying via gh-proxy.com..."
-        rm -rf "$dest"
-        git -c "url.https://gh-proxy.com/https://github.com/.insteadOf=https://github.com/" \
-            clone --branch "$branch" --recurse-submodules "$repo_url" "$dest"
-    else
-        return 1
+        local mirrors_csv="${ROBONIX_GH_MIRRORS:-https://gh-proxy.com/,https://hk.gh-proxy.com/,https://ghfast.top/}"
+        IFS="," read -r -a _gh_mirrors <<< "$mirrors_csv"
+        for m in "${_gh_mirrors[@]}"; do
+            m="${m%/}"
+            [[ -z "$m" ]] && continue
+            warn "GitHub clone failed; retrying via ${m}..."
+            rm -rf "$dest"
+            if git -c "url.${m}/https://github.com/.insteadOf=https://github.com/" \
+                clone --branch "$branch" --recurse-submodules "$repo_url" "$dest"; then
+                return 0
+            fi
+        done
     fi
+    return 1
 }
 
 if [[ ! -f "${INSTALL_DIR}/Cargo.toml" ]]; then
