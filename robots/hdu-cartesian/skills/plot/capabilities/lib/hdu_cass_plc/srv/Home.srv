@@ -1,0 +1,18 @@
+# Home the axis group; blocks until the PLC returns ACK (i.e. the axis group is in position).
+#
+# The home pose and sequence are defined by PLC firmware constants (ARM1_tsHomePos).
+# config/workcell.yaml contains only the tcp (target + allowlist) and workspace (Cartesian limit box) sections,
+# and does not determine the home target. Homing speed and acceleration are set by motion parameters on the
+# PLC side and cannot be changed here.
+#
+# If the site requires enabling before homing, call them in the order power_on -> home; the semantic layer
+# does not do this step for you (the PLC returns plc_status=4 when not enabled).
+string target_host
+int32 target_port
+---
+bool transport_ok
+int32 transport_error
+int32 plc_status
+int32 plc_err
+bool busy
+float64 elapsed_s

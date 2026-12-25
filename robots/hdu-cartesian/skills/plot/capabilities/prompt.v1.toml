@@ -1,0 +1,8 @@
+[contract]
+id      = "robonix/skill/plot/prompt"
+version = "1"
+kind    = "skill"
+idl     = "plot/srv/DrawPrompt.srv"
+
+[mode]
+type = "rpc"

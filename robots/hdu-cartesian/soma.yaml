@@ -1,0 +1,78 @@
+urdf:
+  path: ./urdf/xyz_plotter.urdf
+  root_link: base_link
+  model_name: xyz_plotter
+
+robot:
+  id: xyz_plotter_01
+  display_name: XYZ Three-Axis Pen Plotter Robot
+  family: cartesian_plotter
+  root_part: gantry
+  dimensions: { length_m: 0.36, width_m: 0.36, height_m: 0.20 }
+  mass_kg: 8.0
+  # It cannot pass through a door at all — it is bolted to a desktop.
+  passable_door_width_m: 0.0
+  footprint:
+    base_frame: base_link
+    points:
+      - [0.18, 0.18]
+      - [0.18, -0.18]
+      - [-0.18, -0.18]
+      - [-0.18, 0.18]
+  exports:
+    - provider_id: write_text
+      capabilities:
+        - { path: robonix/skill/write_text/write, description: "Write Chinese/English text as pen strokes." }
+    - provider_id: draw
+      capabilities:
+        - { path: robonix/skill/draw/config, description: "Read draw policy flags (debug, imagegen_ready) before planning; no motion, no files." }
+        - { path: robonix/skill/draw/scene, description: "Structured/geometric requests. Homes first; writes last_preview.png when debug=true." }
+        - { path: robonix/skill/draw/prompt, description: "Preferred for free-form drawing when imagegen_ready=true; fall back to scene on failure." }
+        - { path: robonix/skill/draw/render_preview, description: "Call before scene when debug=true; writes output_dir/last_preview.png." }
+        - { path: robonix/skill/draw/image, description: "Trace an image from image_dir/output_dir and draw it; homes first." }
+        - { path: robonix/skill/draw/list_images, description: "List images that the image tool is allowed to read." }
+  components:
+    - id: gantry
+      type: cartesian_gantry
+      urdf_link: base_link
+      exports:
+        - provider_id: hdu_cass_plc
+          capabilities:
+            - { path: robonix/primitive/hdu_cass_plc/get_state, description: "Read measured position in ACS (joints) or MCS (x,y,z mm + rx,ry,rz deg), plus transport/PLC status." }
+            - { path: robonix/primitive/hdu_cass_plc/move, description: "Move to an ACS or MCS target and block until PLC ACK; no STOP, no speed parameter." }
+            - { path: robonix/primitive/hdu_cass_plc/home, description: "Home the axis group and block until PLC ACK." }
+            - { path: robonix/primitive/hdu_cass_plc/power_on, description: "Power on and enable the axis group (MCP only)." }
+            - { path: robonix/primitive/hdu_cass_plc/power_off, description: "Power off and disable the axis group (MCP only; not an emergency stop)." }
+    - id: pen
+      type: end_effector
+      urdf_link: z_carriage
+      exports:
+        - provider_id: write_text
+          capabilities:
+            - { path: robonix/skill/write_text/write, description: "Text is rendered by the pen tip." }
+        - provider_id: draw
+          capabilities:
+            - { path: robonix/skill/draw/scene, description: "Directly plotted scene strokes are rendered by the pen tip; previews when debug=true." }
+            - { path: robonix/skill/draw/prompt, description: "Prompt-generated images are traced and rendered by the pen tip; preferred for free-form drawing." }
+            - { path: robonix/skill/draw/render_preview, description: "Writes output_dir/last_preview.png; call before scene when debug=true." }
+            - { path: robonix/skill/draw/image, description: "Image traces are rendered by the pen tip." }
+
+description:
+  summary: >
+    Fixed-base desktop three-axis Cartesian (XYZ) gantry pen plotter with a single pen for writing/drawing;
+    no chassis, no arm joints, no camera. An external PLC executes all motion over TCP, and Robonix only
+    sends millimetre waypoints and waits for ACK.
+    The drawable area and pen heights are in config/plotter.yaml; the PLC address and Cartesian workspace are in config/workcell.yaml.
+  can_do:
+    - Write ASCII letters/digits and GB2312 level-1 hanzi from the font table via robonix/skill/write_text/write, with multi-line layout and dry_run preview.
+    - Draw declarative JSON scenes (lines, polylines, polygons, rectangles, circles, ellipses, arcs) via robonix/skill/draw/*, or trace PNG/JPEG/BMP/WebP images (outline/skeleton/lineart, with invert, mirror, and scale options).
+    - Optionally use an OpenAI-compatible text-to-image service: generate a PNG from a prompt and trace it; no network access unless enabled.
+    - Read pose and status, power on/off, move to MCS/ACS targets, and home via robonix/primitive/hdu_cass_plc/*.
+    - The drawable area and pen heights are read by the skill from config/plotter.yaml; image reads/writes are restricted to the configured image_dir/output_dir; previews can be generated in debug mode; homes by default before drawing.
+  cannot_do:
+    - Cannot move its base or navigate autonomously, cannot sense the environment, avoid obstacles, or recognize objects (no camera, no LiDAR).
+    - Cannot write punctuation or hanzi outside the font table; the single-stroke font covers only ASCII letters/digits and GB2312 level-1 hanzi.
+    - Drawing supports line art only; no fills, colours, gradients, or text; text must go through the write_text skill.
+    - Cannot change pens/colours, control pen pressure, or detect remaining ink; no force control; the Z axis has only two heights: pen-up and pen-down.
+    - The protocol has no STOP/pause interface: on mid-job failure the pen stops in place and can only be re-homed; use the PLC-side emergency stop; there is no speed parameter and speed is set by PLC-side constants.
+    - Position is read via the PLC's READ_POS; powered/homed are inferred from in-process command history, not real-time feedback from encoders or limit switches.
