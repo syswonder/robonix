@@ -186,14 +186,8 @@ document.addEventListener('DOMContentLoaded',()=>{
   }):[]);
   const routeNodes=[];
   if(mode==='plan'&&isPath(route?.reference_path)){
-   const points=route.reference_path,labelStep=Math.max(1,Math.ceil(points.length/30));
-   routeNodes.push(pathNode(points,{fill:'none',stroke:'#e8f2ff','stroke-width':stroke/2,'stroke-dasharray':`${stroke*2} ${stroke}`}));
-   points.forEach((p,i)=>{
-    routeNodes.push(circle(p,{r:3.5*pixel,fill:'#e8f2ff',stroke:'#182231','stroke-width':pixel},i+1));
-    if(i%labelStep===0)routeNodes.push(svgText({x:p.x+7*pixel,y:p.y+7*pixel},{
-     fill:'#ffffff','font-size':18*pixel,'font-weight':700,stroke:'#101827','stroke-width':3*pixel,
-     'stroke-linejoin':'round','paint-order':'stroke','pointer-events':'none'},i+1));
-   });
+   // Route geometry only; the navigation service selects the next target while moving.
+   routeNodes.push(pathNode(route.reference_path,{fill:'none',stroke:'#e8f2ff','stroke-width':stroke/2,'stroke-dasharray':`${stroke*2} ${stroke}`}));
   }
   setLayer('#od-route',routeNodes);
   const pose=mode==='capture'?state?.capture_pose:(state?.is_active?state.status.pose:null),markers=[];
@@ -311,7 +305,7 @@ ${a?`<h3>${esc(a.name)}</h3><div class="od-fields"><span>${esc(t('dock.pos'))}</
   return `<h2>${esc(tr('plan'))}</h2><p>${esc(state.is_active?tr('chooseGoal'):tr('different'))}</p>
    <div class="od-fields">${field('start',start?tr('manual'):tr('current'))}${field('goal',goal?goal.x.toFixed(2)+', '+goal.y.toFixed(2):tr('notSelected'))}${route?field('length',route.length_m.toFixed(1)+' '+tr('meters')):''}</div>
    <label>${esc(tr('destination'))}<select id="od-place"><option value="">—</option>${(state.places||[]).map((p,i)=>`<option value="${i}" ${p.enabled?'':'disabled'} ${goal&&goal.x===p.x&&goal.y===p.y?'selected':''}>${esc(p.name)}</option>`).join('')}</select></label>
-   <p>${esc(tr('measuredPlanning'))}</p>${route?.approach?`<div class="od-box od-warning">${esc(tr('approachHint'))}${route.approach.length_m.toFixed(1)}</div>`:''}
+   <p>${esc(tr('measuredPlanning'))}</p><p class="od-note">${esc(tr('dynamicTargetHint'))}</p>${route?.approach?`<div class="od-box od-warning">${esc(tr('approachHint'))}${route.approach.length_m.toFixed(1)}</div>`:''}
    <div class="od-row">${button('select-start','chooseStart',!state.is_active)}${button('current','usePosition',!state.is_active)}</div>
    ${button('plan','preview',!goal||!state.is_active)}<div class="od-row">${button('execute','execute',!route||!nav.ready||nav.new_task_ready===false)}${button('cancel-task','cancelTask',!active)}</div>
    <div id="od-route-note">${route&&showGait&&!route.gait_annotations_available?esc(tr('unmarkedGait')):''}</div>
