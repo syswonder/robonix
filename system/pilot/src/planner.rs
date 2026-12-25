@@ -5317,8 +5317,6 @@ mod tests {
                     &atlas_address.to_string(),
                     "--listen",
                     &executor_address.to_string(),
-                    "--sentinel-listen",
-                    "127.0.0.1:0",
                     "--id",
                     "executor-rtdl-test",
                     "--config-json",

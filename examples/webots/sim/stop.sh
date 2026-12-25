@@ -40,12 +40,12 @@ kill_ours() {
     done
 }
 
-echo "[sim/stop] killing host-side robonix processes of $WEBOTS_DIR (atlas / executor / soma / pilot / vitals / liaison / rbnx boot)..."
+echo "[sim/stop] killing host-side robonix processes of $WEBOTS_DIR (atlas / sentinel / executor / soma / pilot / vitals / liaison / rbnx boot)..."
 # Every binary spawned by `rbnx boot`'s system: block must be listed here,
 # otherwise its TCP port leaks across boot cycles and the next boot fails
 # with `listen address ':50081' is taken`. Add new ones to deploy.rs's
 # system-bin table AND to this regex.
-kill_ours "rbnx boot|rbnx deploy|rbnx start -p|robonix-atlas|robonix-executor|robonix-soma|robonix-pilot|robonix-vitals|robonix-liaison"
+kill_ours "rbnx boot|rbnx deploy|rbnx start -p|robonix-atlas|robonix-sentinel|robonix-executor|robonix-soma|robonix-pilot|robonix-vitals|robonix-liaison"
 
 echo "[sim/stop] killing host-side python service zombies (speech / memory / scene / audio drivers / nav bridges)..."
 # Host-side packages spawn long-lived Python processes in their own

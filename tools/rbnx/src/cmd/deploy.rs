@@ -973,166 +973,82 @@ listen: 127.0.0.1:50095
     }
 
     #[test]
-    fn executor_rule_paths_resolve_from_the_manifest_directory() {
-        let manifest_dir = PathBuf::from("/tmp/robonix-deployment");
-        let mut system = HashMap::from([(
-            "executor".to_string(),
-            serde_yaml::from_str(
-                r#"
-sentinel_rules: data/sentinel-rules.json
-sentinel_rules_seed: sentinel-rules.v1.json
-"#,
-            )
-            .expect("executor config"),
-        )]);
-
-        resolve_executor_rule_paths(&mut system, &manifest_dir);
-        let args = system_cli_args("executor", system.get("executor"), None);
-        let config_json = args
-            .windows(2)
-            .find(|pair| pair[0] == "--config-json")
-            .map(|pair| pair[1].as_str())
-            .expect("--config-json");
-        let forwarded: serde_json::Value =
-            serde_json::from_str(config_json).expect("Executor config JSON");
-
-        assert_eq!(
-            forwarded["sentinel_rules"].as_str(),
-            Some(
-                manifest_dir
-                    .join("data/sentinel-rules.json")
-                    .to_string_lossy()
-                    .as_ref()
-            )
-        );
-        assert_eq!(
-            forwarded["sentinel_rules_seed"].as_str(),
-            Some(
-                manifest_dir
-                    .join("sentinel-rules.v1.json")
-                    .to_string_lossy()
-                    .as_ref()
-            )
-        );
-    }
-
-    #[test]
-    fn executor_preflight_includes_explicit_sentinel_listen() {
-        let cfg: serde_yaml::Value = serde_yaml::from_str(
-            r#"
-listen: 127.0.0.1:50061
-sentinel_listen: 127.0.0.1:50062
-"#,
+    fn sentinel_rules_resolve_next_to_manifest() {
+        let mut system = serde_yaml::from_str(
+            "sentinel: {listen: '127.0.0.1:51062', rules: data/rules.json, rules_seed: seed.json}",
         )
-        .expect("executor config");
-
-        let listens = system_listens("executor", Some(&cfg)).expect("Executor listen plan");
-
-        assert_eq!(
-            listens
-                .into_iter()
-                .map(|listen| (listen.field, listen.address))
-                .collect::<Vec<_>>(),
-            [
-                ("listen", "127.0.0.1:50061".to_owned()),
-                ("sentinel_listen", "127.0.0.1:50062".to_owned()),
-            ]
-        );
+        .unwrap();
+        configure_sentinel(&mut system, Path::new("/deploy")).unwrap();
+        let args = system_cli_args("sentinel", system.get("sentinel"), Some("127.0.0.1:51051"));
+        let config: serde_json::Value = serde_json::from_str(&args[1]).unwrap();
+        assert_eq!(config["rules"], "/deploy/data/rules.json");
+        assert_eq!(config["rules_seed"], "/deploy/seed.json");
+        assert_eq!(config["listen"], "127.0.0.1:51062");
+        assert!(args.iter().any(|v| v == "127.0.0.1:51051"));
+        assert!(!system.contains_key("executor"));
     }
 
     #[test]
-    fn executor_preflight_rejects_external_sentinel_listen() {
-        let cfg: serde_yaml::Value =
-            serde_yaml::from_str("sentinel_listen: 0.0.0.0:50062").expect("executor config");
-
-        let error = system_listens("executor", Some(&cfg)).expect_err("external Sentinel listen");
-
-        assert!(error.to_string().contains("must listen on 127.0.0.1"));
+    fn sentinel_startup_is_independent_of_executor_selection() {
+        for (declaration, local) in [
+            ("", false),
+            ("sentinel: {status: disabled}", false),
+            ("sentinel: {}", true),
+            ("sentinel: {id: local}", true),
+        ] {
+            for provider in [None, Some("sentinel"), Some("local"), Some("external")] {
+                let executor = provider
+                    .map(|id| format!("sentinel_provider_id: {id}"))
+                    .unwrap_or_default();
+                let raw = format!("system:\n  executor: {{{executor}}}\n  {declaration}");
+                let mut root = serde_yaml::from_str(&raw).unwrap();
+                robonix_cli::manifest::drop_disabled(&mut root).unwrap();
+                let mut deploy: DeployManifest = serde_yaml::from_value(root).unwrap();
+                let configured = deploy.system["executor"].clone();
+                configure_sentinel(&mut deploy.system, Path::new("/deploy")).unwrap();
+                assert_eq!(deploy.system.contains_key("sentinel"), local, "{raw}");
+                assert_eq!(deploy.system["executor"], configured, "{raw}");
+            }
+        }
     }
 
     #[test]
-    fn executor_preflight_includes_derived_sentinel_listen() {
-        let cfg: serde_yaml::Value =
-            serde_yaml::from_str("listen: 127.0.0.1:51061").expect("executor config");
-
-        let listens = system_listens("executor", Some(&cfg)).expect("Executor listen plan");
-
-        assert_eq!(listens[0].field, "listen");
-        assert_eq!(listens[0].address, "127.0.0.1:51061");
-        assert_eq!(listens[1].field, "sentinel_listen (derived)");
-        assert_eq!(listens[1].address, "127.0.0.1:51062");
+    fn legacy_sentinel_settings_require_explicit_migration() {
+        for key in ["sentinel_listen", "sentinel_rules", "sentinel_rules_seed"] {
+            let mut system = serde_yaml::from_str(&format!("executor: {{{key}: old}}")).unwrap();
+            let error = configure_sentinel(&mut system, Path::new("/deploy")).unwrap_err();
+            assert!(error.to_string().contains("system.sentinel"));
+            assert!(!system.contains_key("sentinel"));
+        }
     }
 
     #[test]
-    fn executor_preflight_rejects_adjacent_port_overflow() {
-        let cfg: serde_yaml::Value =
-            serde_yaml::from_str("listen: 127.0.0.1:65535").expect("executor config");
-
-        let error = system_listens("executor", Some(&cfg)).expect_err("port overflow");
-        assert!(error.to_string().contains("port 65535"), "{error:#}");
-    }
-
-    #[test]
-    fn executor_preflight_rejects_explicit_listen_collision() {
-        let executor: serde_yaml::Value = serde_yaml::from_str(
-            r#"
-listen: 0.0.0.0:50061
-sentinel_listen: 127.0.0.1:50061
-"#,
-        )
-        .expect("executor config");
-        let deploy = DeployManifest {
-            system: HashMap::from([("executor".to_owned(), executor)]),
-            ..Default::default()
-        };
-
-        let error = validate_system_listen_plan(&deploy).expect_err("explicit collision");
-        assert!(error.to_string().contains("sentinel_listen"), "{error:#}");
-        assert!(error.to_string().contains("conflicts"), "{error:#}");
-    }
-
-    #[test]
-    fn executor_preflight_rejects_exact_duplicate_listens() {
-        let executor: serde_yaml::Value = serde_yaml::from_str(
-            r#"
-listen: 127.0.0.1:50061
-sentinel_listen: 127.0.0.1:50061
-"#,
-        )
-        .expect("executor config");
-        let deploy = DeployManifest {
-            system: HashMap::from([("executor".to_owned(), executor)]),
-            ..Default::default()
-        };
-
-        let error = validate_system_listen_plan(&deploy).expect_err("duplicate listen");
-        assert!(error.to_string().contains("sentinel_listen"), "{error:#}");
-        assert!(error.to_string().contains("127.0.0.1:50061"), "{error:#}");
-    }
-
-    #[test]
-    fn executor_preflight_rejects_derived_cross_system_collision() {
-        let atlas: serde_yaml::Value =
-            serde_yaml::from_str("listen: 0.0.0.0:50062").expect("atlas config");
-        let executor: serde_yaml::Value =
-            serde_yaml::from_str("listen: 127.0.0.1:50061").expect("executor config");
-        let deploy = DeployManifest {
-            system: HashMap::from([
-                ("atlas".to_owned(), atlas),
-                ("executor".to_owned(), executor),
-            ]),
-            ..Default::default()
-        };
-
-        let error = validate_system_listen_plan(&deploy).expect_err("derived collision");
-        assert!(
-            error.to_string().contains("sentinel_listen (derived)"),
-            "{error:#}"
-        );
-        assert!(
-            error.to_string().contains("system/atlas.listen"),
-            "{error:#}"
-        );
+    fn invalid_sentinel_config_stops_boot() {
+        for raw in [
+            "executor: {sentinel_provider_id: null}",
+            "executor: {sentinel_provider_id: ' '}",
+            "sentinel: {id: ' '}",
+            "sentinel: {rules: ''}",
+            "sentinel: {rules_seed: null}",
+        ] {
+            let mut system = serde_yaml::from_str(raw).unwrap();
+            assert!(
+                configure_sentinel(&mut system, Path::new("/deploy")).is_err(),
+                "{raw}"
+            );
+        }
+        for listen in ["0.0.0.0:51062", "127.0.0.1:50061"] {
+            let system =
+                serde_yaml::from_str(&format!("executor: {{}}\nsentinel: {{listen: '{listen}'}}"))
+                    .unwrap();
+            assert!(
+                validate_system_listen_plan(&DeployManifest {
+                    system,
+                    ..Default::default()
+                })
+                .is_err()
+            );
+        }
     }
 
     #[test]
@@ -1928,34 +1844,80 @@ fn ensure_soma_defaults(
     }
 }
 
-fn resolve_executor_rule_paths(
+/// A local service and Executor's selected provider may have different IDs.
+fn configure_sentinel(
     system: &mut HashMap<String, serde_yaml::Value>,
     manifest_dir: &Path,
-) {
-    let Some(executor) = system
-        .get_mut("executor")
-        .and_then(serde_yaml::Value::as_mapping_mut)
-    else {
-        return;
-    };
-    for key in ["sentinel_rules", "sentinel_rules_seed"] {
-        let yaml_key = serde_yaml::Value::String(key.to_owned());
-        let Some(path) = executor
-            .get(&yaml_key)
-            .and_then(serde_yaml::Value::as_str)
-            .map(str::trim)
-            .filter(|path| !path.is_empty())
-            .map(PathBuf::from)
-        else {
+) -> Result<()> {
+    use serde_yaml::{Mapping, Value};
+    for (name, key) in [("executor", "sentinel_provider_id"), ("sentinel", "id")] {
+        let Some(config) = system.get_mut(name) else {
             continue;
         };
-        if path.is_relative() {
-            executor.insert(
-                yaml_key,
-                serde_yaml::Value::String(manifest_dir.join(path).to_string_lossy().into_owned()),
+        if config.is_null() {
+            *config = Value::Mapping(Mapping::new());
+        }
+        let config = config
+            .as_mapping()
+            .with_context(|| format!("system.{name} must be a mapping"))?;
+        if let Some(id) = config.get(key) {
+            anyhow::ensure!(
+                id.as_str().is_some_and(|id| !id.trim().is_empty()),
+                "system.{name}.{key} must be a nonempty string"
             );
         }
     }
+    if let Some(executor) = system.get("executor") {
+        for key in ["listen", "rules", "rules_seed"] {
+            anyhow::ensure!(
+                executor.get(format!("sentinel_{key}")).is_none(),
+                "move system.executor.sentinel_{key} to system.sentinel.{key} and set system.executor.sentinel_provider_id to enable checks"
+            );
+        }
+    }
+    let Some(sentinel) = system.get_mut("sentinel") else {
+        return Ok(());
+    };
+    for key in ["rules", "rules_seed"] {
+        if let Some(value) = sentinel.get_mut(key) {
+            let path = value
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .with_context(|| format!("system.sentinel.{key} requires a path"))?;
+            *value = Value::String(manifest_dir.join(path).to_string_lossy().into_owned());
+        }
+    }
+    Ok(())
+}
+
+async fn wait_for_active(
+    endpoint: &str,
+    id: &str,
+    contract: &str,
+    child: &mut Child,
+) -> Result<()> {
+    tokio::time::timeout(Duration::from_secs(15), async {
+        let mut atlas =
+            AtlasClient::connect_with_retry(endpoint, 10, Duration::from_millis(200)).await?;
+        loop {
+            if let Some(status) = child.try_wait()? {
+                anyhow::bail!("{id} exited before activation ({status})");
+            }
+            let providers = atlas
+                .query_capabilities(id, contract, atlas_pb::Transport::Grpc)
+                .await?;
+            if providers
+                .iter()
+                .any(|p| p.id == id && p.state == atlas_pb::LifecycleState::StateActive as i32)
+            {
+                return Ok(());
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .with_context(|| format!("timed out waiting for active service '{id}'"))?
 }
 
 // ── child-process helpers ───────────────────────────────────────────────
@@ -2040,6 +2002,11 @@ async fn spawn_system_binary(
     // escapes to the terminal.  Structured logs from within the binary
     // also go through Scribe via the `log` facade auto-init.
     let mut cmd = Command::new(bin);
+    if name == "executor" {
+        // Rule paths configure the JSON service independently of Executor.
+        cmd.env_remove("ROBONIX_SENTINEL_RULES")
+            .env_remove("ROBONIX_SENTINEL_RULES_SEED");
+    }
     if name == "keystone"
         && let Some(password) = bootstrap_password
     {
@@ -2566,7 +2533,7 @@ pub async fn execute(
         ensure_soma_defaults(&mut deploy.system, &manifest_dir, &manifest_path);
     }
     if !skip_system {
-        resolve_executor_rule_paths(&mut deploy.system, &manifest_dir);
+        configure_sentinel(&mut deploy.system, &manifest_dir)?;
         validate_system_listen_plan(&deploy).context("invalid system listen plan")?;
     }
 
@@ -2711,8 +2678,6 @@ pub async fn execute(
     let bringup = async {
         if !skip_system {
             output::boot_section("system");
-            // System Rust binaries: launched in atlas → executor → pilot order.
-            // Each is fed CLI flags translated from `system.<name>:` block.
             // executor + pilot inherit `--atlas` from `system.atlas.listen`
             // unless they declare their own `atlas:` (rare).
             let atlas_listen = deploy
@@ -2763,6 +2728,7 @@ pub async fn execute(
             let bin_map: &[(&str, &str)] = &[
                 ("atlas", "robonix-atlas"),
                 ("chronos", "robonix-chronos"),
+                ("sentinel", "robonix-sentinel"),
                 ("executor", "robonix-executor"),
                 ("keystone", "robonix-keystone"),
                 ("soma", "robonix-soma"),
@@ -2843,7 +2809,36 @@ pub async fn execute(
                     started_at_ms,
                     &children,
                 );
-                tokio::time::sleep(Duration::from_millis(1500)).await;
+                if matches!(*name, "sentinel" | "executor") {
+                    let cfg = &deploy.system[*name];
+                    let (id, contract) = if *name == "sentinel" {
+                        (
+                            cfg["id"].as_str().unwrap_or("sentinel").to_string(),
+                            "robonix/system/sentinel/check_call",
+                        )
+                    } else {
+                        let id = if let Ok(id) = std::env::var("ROBONIX_EXECUTOR_PROVIDER_ID") {
+                            id
+                        } else if let Some(path) = std::env::var_os("ROBONIX_CONFIG_PATH") {
+                            let yaml: serde_yaml::Value =
+                                serde_yaml::from_slice(&tokio::fs::read(path).await?)?;
+                            yaml["id"].as_str().unwrap_or("executor").to_owned()
+                        } else {
+                            "executor".into()
+                        };
+                        (id, "robonix/system/executor/execute")
+                    };
+                    let endpoint = cfg["atlas"].as_str().unwrap_or(&atlas_endpoint);
+                    wait_for_active(
+                        endpoint,
+                        &id,
+                        contract,
+                        &mut children.last_mut().unwrap().child,
+                    )
+                    .await?;
+                } else {
+                    tokio::time::sleep(Duration::from_millis(1500)).await;
+                }
                 if *name == "soma" {
                     if !deploy.primitive.is_empty() {
                         output::boot_section("primitive");
@@ -3376,9 +3371,6 @@ struct SystemListen {
 }
 
 /// Extract every effective `host:port` a system binary will try to bind.
-/// Executor owns both its execution and Sentinel management endpoints; when
-/// `sentinel_listen` is omitted, Executor derives a loopback address one port
-/// above `listen`.
 fn system_listens(name: &str, cfg: Option<&serde_yaml::Value>) -> Result<Vec<SystemListen>> {
     if !is_builtin_system(name) {
         return Ok(Vec::new());
@@ -3392,6 +3384,7 @@ fn system_listens(name: &str, cfg: Option<&serde_yaml::Value>) -> Result<Vec<Sys
         .filter(|value| !value.is_empty());
     let effective_primary = configured_primary.or(match name {
         "executor" => Some(DEFAULT_EXECUTOR_LISTEN),
+        "sentinel" => Some("127.0.0.1:50062"),
         "chronos" => Some("127.0.0.1:50094"),
         "keystone" => Some("127.0.0.1:50095"),
         _ => None,
@@ -3403,48 +3396,22 @@ fn system_listens(name: &str, cfg: Option<&serde_yaml::Value>) -> Result<Vec<Sys
         });
     }
 
-    if name == "executor" {
-        let configured_sentinel = map
-            .and_then(|map| map.get(serde_yaml::Value::String("sentinel_listen".into())))
-            .and_then(serde_yaml::Value::as_str)
-            .map(str::trim)
-            .filter(|value| !value.is_empty());
-        let (field, address) = match configured_sentinel {
-            Some(sentinel) => ("sentinel_listen", sentinel.to_owned()),
-            None => (
-                "sentinel_listen (derived)",
-                adjacent_executor_listen(
-                    effective_primary.expect("Executor always has an effective listen"),
-                )?,
-            ),
-        };
-        let sentinel_address: std::net::SocketAddr = address
-            .parse()
-            .with_context(|| format!("invalid Executor {field} address '{address}'"))?;
-        if sentinel_address.ip() != std::net::Ipv4Addr::LOCALHOST {
-            anyhow::bail!("system/executor.{field} must listen on 127.0.0.1, got '{address}'");
-        }
-        listens.push(SystemListen { field, address });
+    if name == "sentinel"
+        && let Some(address) = effective_primary
+    {
+        let socket: std::net::SocketAddr =
+            address.parse().context("invalid Sentinel listen address")?;
+        anyhow::ensure!(
+            socket.ip() == std::net::Ipv4Addr::LOCALHOST,
+            "system/sentinel.listen must use 127.0.0.1"
+        );
     }
     Ok(listens)
 }
 
-fn adjacent_executor_listen(listen: &str) -> Result<String> {
-    let address: std::net::SocketAddr = listen
-        .parse()
-        .with_context(|| format!("invalid Executor listen address '{listen}'"))?;
-    let port = address.port().checked_add(1).with_context(|| {
-        format!(
-            "cannot derive sentinel_listen from listen port {}",
-            address.port()
-        )
-    })?;
-    Ok(format!("127.0.0.1:{port}"))
-}
-
 /// Validate the whole built-in system listen plan before spawning anything.
 /// Checking ports one component at a time cannot catch two currently-free
-/// addresses that overlap each other, especially Executor's derived endpoint.
+/// addresses that overlap each other.
 fn validate_system_listen_plan(deploy: &DeployManifest) -> Result<()> {
     let mut planned: Vec<(&str, SystemListen)> = Vec::new();
     for &component in robonix_cli::manifest::SYSTEM_BUILTINS {
@@ -3588,7 +3555,7 @@ fn system_cli_args(
             // even when manifests don't mention atlas at all).
             push_pair(&mut out, "--capabilities", s("capabilities"));
         }
-        "keystone" => {
+        "keystone" | "sentinel" => {
             push_pair(&mut out, "--listen", s("listen"));
             push_pair(
                 &mut out,
