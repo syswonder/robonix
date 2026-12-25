@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 set -euo pipefail
 PKG="${RBNX_PACKAGE_ROOT:-$(cd "$(dirname "$0")/.." && pwd)}"
-ROS_SETUP="${RBNX_ROS_SETUP:-/opt/ros/humble/setup.bash}"
+ROS_SETUP="${RBNX_ROS_SETUP:-/opt/ros/${ROS_DISTRO:-humble}/setup.bash}"
 
 # Package-local venv with system site-packages so rclpy from the system ROS 2
 # installation is visible. robonix_api itself is loaded from the Robonix

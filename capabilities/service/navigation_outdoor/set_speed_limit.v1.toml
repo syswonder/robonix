@@ -1,0 +1,10 @@
+# Set an explicit bounded outdoor navigation speed limit for one terrain.
+[contract]
+id          = "robonix/service/navigation_outdoor/set_speed_limit"
+version     = "1"
+kind        = "service"
+idl         = "outdoor_execution/srv/SetOutdoorSpeedLimit.srv"
+description = "Set an explicit flat or stairs outdoor navigation speed limit in m/s."
+
+[mode]
+type = "rpc"
