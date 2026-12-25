@@ -58,6 +58,7 @@ def bridge(monkeypatch):
     )
     monkeypatch.setattr(module, "time", SimpleNamespace(monotonic=lambda: 100.0))
     monkeypatch.setenv("LYNX_ALLOW_MOTION", "1")
+    monkeypatch.setenv("LYNX_ROBOT_IP", "127.0.0.1")
     node = module.Bridge()
     node.state, node.gait, node.mode = 17, 0x3002, 1
     node.motion_at = node.mode_at = 100.0

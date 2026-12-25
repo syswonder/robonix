@@ -176,8 +176,8 @@ primitive:
       # and no longer block move (Nav2 uses the same /NAV_CMD and never checked usage mode anyway; when not in
       # navigation mode the robot ignores velocity commands itself and will not wander). To restore "reject when the check fails", set
       # usage_mode_strict: true.
-      usage_mode_ip: 10.21.33.103
-      usage_mode_port: 30004   # 30003=TLS+mTLS, 30004=DTLS; neither works on this machine (no certificate)
+      robot_ip: 10.21.33.103
+      robot_port: 30004   # 30003=TLS+mTLS, 30004=DTLS; neither works on this machine (no certificate)
       usage_mode_transport: udp
       usage_mode: 1            # 1 = navigation mode (required for /NAV_CMD)
       usage_mode_strict: false # true = move/posture error when usage mode cannot be confirmed

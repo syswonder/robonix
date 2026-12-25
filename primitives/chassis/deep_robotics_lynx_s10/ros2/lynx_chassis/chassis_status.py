@@ -13,7 +13,7 @@ def velocity_limits():
             float(os.environ.get("LYNX_ANGULAR_CEILING", ".4")))
 
 
-def usage_mode(host="10.21.33.103", port=30004, timeout=1.5):
+def usage_mode(host, port=30004, timeout=1.5):
     payload = json.dumps(
         {
             "PatrolDevice": {

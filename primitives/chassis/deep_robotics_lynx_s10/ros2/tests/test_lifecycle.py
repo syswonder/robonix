@@ -32,7 +32,7 @@ def test_shutdown_reaps_only_owned_helpers_and_lock_rejects_second_owner(
     unrelated = SpawnRegistry()
     other = unrelated.spawn([sys.executable, "-c", "import signal; signal.pause()"])
     try:
-        result = main.init({"robot_domain_id": 230, "run_dir": str(tmp_path)})
+        result = main.init({"robot_ip": "127.0.0.1", "robot_domain_id": 230, "run_dir": str(tmp_path)})
         assert isinstance(result, Ok), result
         assert main.processes == []
         assert isinstance(main.activate(), Ok)
@@ -62,6 +62,7 @@ def test_shutdown_reaps_only_owned_helpers_and_lock_rejects_second_owner(
 @pytest.mark.parametrize(
     "config",
     [
+        {}, {"robot_ip": ""}, {"robot_ip": None}, {"robot_ip": "not-an-ip"},
         {"allow_motion": "false"},
         {"allow_gait": True},
         {"robot_domain_id": 229},

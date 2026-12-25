@@ -51,7 +51,7 @@ def ranger_deployment(tmp_path):
     checkout.parent.mkdir(parents=True)
     checkout.symlink_to(ROOT, target_is_directory=True)
     assert (checkout / entry["manifest"]).is_file()
-    return validate(entry["config"], base=tmp_path)
+    return validate(entry["config"], base=checkout)
 
 
 def test_ranger_deployment_is_ready_for_nonmotion_checks(ranger_deployment):

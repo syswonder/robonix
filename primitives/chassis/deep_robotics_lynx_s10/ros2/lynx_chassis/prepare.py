@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Lynx S10 posture/navigation-mode setup over the plaintext UDP monitor
-protocol (10.21.33.103:30004).
+protocol (LYNX_ROBOT_IP, default port 30004).
 
 Usage:
   python3 scripts/prepare_chassis.py            # read BasicStatus only
@@ -18,7 +18,7 @@ import struct
 import sys
 import time
 
-HOST = os.environ.get("LYNX_ROBOT_IP", "10.21.33.103")
+HOST = os.environ.get("LYNX_ROBOT_IP")
 PORT = int(os.environ.get("LYNX_ROBOT_PORT", "30004"))
 HEAD = b"\xeb\x91\xeb\x90"
 DEADLINE = float("inf")
@@ -116,6 +116,8 @@ def main():
     ap.add_argument("--apply", action="store_true")
     ap.add_argument("--timeout", type=float, default=15.0, help="Total seconds to wait for the preparation operation")
     args = ap.parse_args()
+    if not HOST:
+        ap.error("Set LYNX_ROBOT_IP to the chassis address")
     if not 0 < args.timeout <= 60:
         ap.error("--timeout must be between 0 and 60 seconds")
     DEADLINE = time.monotonic() + args.timeout

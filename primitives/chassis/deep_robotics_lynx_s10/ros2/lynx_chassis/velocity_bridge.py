@@ -23,6 +23,7 @@ from .chassis_status import velocity_limits, semantic_status, usage_mode
 class Bridge(Node):
     def __init__(self):
         super().__init__("outdoor_cmd_vel_bridge")
+        self.host = os.environ["LYNX_ROBOT_IP"]
         self.max_v, self.max_w = velocity_limits()
         self.allow_motion = os.environ.get("LYNX_ALLOW_MOTION") == "1"
         self.allow_gait = self.allow_motion and os.environ.get("LYNX_ALLOW_GAIT") == "1"
@@ -54,7 +55,7 @@ class Bridge(Node):
         while not self.closing.is_set():
             try:
                 mode = usage_mode(
-                    host=os.environ.get("LYNX_ROBOT_IP", "10.21.33.103"),
+                    host=self.host,
                     port=int(os.environ.get("LYNX_ROBOT_PORT", "30004")),
                 )
                 if mode is not None:

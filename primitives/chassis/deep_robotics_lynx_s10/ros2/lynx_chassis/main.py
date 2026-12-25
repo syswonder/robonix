@@ -1,6 +1,7 @@
 """Robonix lifecycle for the S10 command translator and native-domain watchdog."""
 
 import fcntl
+from ipaddress import IPv4Address
 import logging
 import os
 from pathlib import Path
@@ -77,7 +78,10 @@ def init(config):
         private = int(os.environ.get("ROS_DOMAIN_ID", "80"))
         if not 0 <= native <= 232 or not 0 <= private <= 232 or native == private:
             raise ValueError("Robot and service ROS domains must be valid and distinct")
-        host = str(config.get("robot_ip", "10.21.33.103"))
+        host = config.get("robot_ip")
+        if not isinstance(host, str) or not host.strip():
+            raise ValueError("robot_ip is required")
+        host = str(IPv4Address(host))
         port = int(config.get("robot_port", 30004))
         if not host or not 1 <= port <= 65535:
             raise ValueError("Invalid robot address")
