@@ -19,7 +19,7 @@ if [[ ! -d .venv ]]; then
     python3 -m venv --system-site-packages .venv
 fi
 .venv/bin/pip install -q --upgrade pip
-.venv/bin/pip install -q ultralytics fastmcp requests
+.venv/bin/pip install -q ultralytics fastmcp "mcp>=1.0,<2" requests
 
 # On Jetson, ultralytics' pip torch is CPU-only (PyPI aarch64 torch mismatches
 # the CUDA driver). Replace it by symlinking the host JetPack CUDA torch family
