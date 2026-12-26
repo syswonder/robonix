@@ -1,0 +1,13 @@
+# Select exactly one run_id or request_id in this operation family.
+# IDs must not be reused across provider restarts. Reject stale or
+# unknown IDs without affecting the currently active run.
+# Do not stop an unrelated run. Cancellation is idempotent; accepted alone
+# does not confirm standstill. Query status to obtain the final outcome.
+string run_id
+string request_id
+---
+bool ok
+string message
+bool accepted
+bool stopped
+string state

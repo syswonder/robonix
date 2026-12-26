@@ -1,0 +1,12 @@
+[contract]
+id = "robonix/primitive/arm/move_pose/status"
+version = "1"
+kind = "primitive"
+idl = "arm/srv/MotionStatus.srv"
+description = "Look up a move_pose request or run without advancing execution."
+
+[mode]
+type = "rpc"
+
+[semantics]
+user_invocable = false

@@ -1,0 +1,27 @@
+frame_id: base
+controlled_frame_id: flange
+motion_backend: native_pose
+allow_native_pose: true
+calibration_path: config/grasp/calibration.json
+ready_pose_path: config/grasp/ready_pose.json
+place_locations_path: config/grasp/place_locations.json
+destination_aliases:
+  白色盒子: 白盒子  # i18n-ok: retained deployment labels and instructions
+  白色箱子: 白盒子  # i18n-ok: retained deployment labels and instructions
+named_poses:
+  ready: ready
+  observe: ready
+  home: ready
+workspace_m:
+  min:
+  - -0.45
+  - -0.2
+  - 0.12
+  max:
+  - -0.08
+  - 0.44
+  - 0.62
+maximum_speed_scale: 0.2
+motion_timeout_s: 120
+position_tolerance_m: 0.0015
+orientation_tolerance_deg: 1.5
