@@ -141,7 +141,7 @@ service:
   - name: nav2
     path: ${ROBONIX_SOURCE_PATH}/services/navigation
     config:
-      params_file: ${ROBONIX_SOURCE_PATH}/robots/deep-robotics-lite3/config/nav2_params_lite3_sim.yml
+      params_file: config/nav2_params_lite3_sim.yml
       bt_xml_file: ${ROBONIX_SOURCE_PATH}/robots/deep-robotics-lite3/config/navigate.xml
       use_sim_time: true
       action_wait_s: 120.0
