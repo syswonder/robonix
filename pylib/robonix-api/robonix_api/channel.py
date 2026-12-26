@@ -40,6 +40,25 @@ def _remaining(deadline):
     return remaining
 
 
+def _is_deadline_exceeded(exc):
+    import grpc
+    return (
+        isinstance(exc, grpc.RpcError)
+        and callable(getattr(exc, "code", None))
+        and exc.code() == grpc.StatusCode.DEADLINE_EXCEEDED
+    )
+
+
+def _atlas_call(call, *args, deadline, **kwargs):
+    timeout = _remaining(deadline)
+    try:
+        return call(*args, timeout=timeout, **kwargs)
+    except Exception as exc:
+        if _is_deadline_exceeded(exc):
+            raise TimeoutError("Channel operation timed out") from exc
+        raise
+
+
 class _ChannelClient:
     """Retain one Atlas client's executions and shared communication resources."""
 
@@ -71,8 +90,10 @@ class _ChannelClient:
     def _descriptor(self, contract_id, transport, deadline):
         atlas = self.atlas
         # atlas.py defines _wire_stub and _wire_pb to use QueryContract defined in atlas.proto
-        resp = atlas._wire_stub.QueryContract(
-            atlas._wire_pb.QueryContractRequest(contract_id=contract_id), timeout=_remaining(deadline),
+        resp = _atlas_call(
+            atlas._wire_stub.QueryContract,
+            atlas._wire_pb.QueryContractRequest(contract_id=contract_id),
+            deadline=deadline,
         )
         if not resp.found:
             raise ValueError(f"Unknown contract: {contract_id}")
@@ -122,9 +143,13 @@ class _ChannelClient:
             protocol_type = _Ros2
         companions = {}
         if descriptor.mode == "rpc" and contract_id.rsplit("/", 1)[-1] not in {"status", "cancel"}:
-            resp = atlas._wire_stub.Query(atlas._wire_pb.QueryRequest(
-                id=provider_id, transport=atlas._transport_enum(Transport.UNSPECIFIED),
-            ), timeout=_remaining(deadline))
+            resp = _atlas_call(
+                atlas._wire_stub.Query,
+                atlas._wire_pb.QueryRequest(
+                    id=provider_id, transport=atlas._transport_enum(Transport.UNSPECIFIED),
+                ),
+                deadline=deadline,
+            )
             capabilities = [c for p in resp.providers for c in p.capabilities]
             available = {c.contract_id for c in capabilities}
             companions = {name: f"{contract_id}/{name}" for name in ("status", "cancel")
@@ -140,8 +165,11 @@ class _ChannelClient:
                     raise ValueError(f"Async companion must use rpc mode: {cid}")
                 if transport == Transport.MCP:
                     mcp_binding(companion)
-        ch = atlas._allocate_channel(consumer_id, provider_id, contract_id, transport,
-                                     timeout=_remaining(deadline))
+        ch = _atlas_call(
+            atlas._allocate_channel,
+            consumer_id, provider_id, contract_id, transport,
+            deadline=deadline,
+        )
         execution = _Execution(self, ch, consumer_id, binding, companions, descriptor)
         ch._execution = execution
         try:
