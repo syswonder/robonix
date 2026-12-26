@@ -582,6 +582,45 @@ def test_whep_delete_accepts_an_already_closed_session_but_keeps_path_validation
             assert client.delete("/api/v1/media/camera/front/whep").status_code == 400
 
 
+def test_map_panel_timeouts_only_extend_reads_for_slow_posts():
+    requests = []
+
+    def upstream(request):
+        requests.append(request)
+        return httpx.Response(204)
+
+    mapping = "com.robonix.service.mapping/map"
+    scene = "com.robonix.system.scene/scene"
+    config = GatewayConfig(fixed_links=[
+        {"owner_id": owner, "name": name, "title": name, "upstream_url": "http://panel/"}
+        for owner, name in (mapping.split("/"), scene.split("/"), ("other", "map"))
+    ])
+    app = create_app(config, Capabilities(None, "test", config), panel_transport=httpx.MockTransport(upstream))
+    origin = "http://testserver:47001"
+    with TestClient(app, base_url=origin) as client:
+        for prefix in ("/api/v1/panel-root/", "/panels/"):
+            headers = {"origin": origin}
+            if prefix.startswith("/api/"):
+                headers["x-robonix-panel-origin"] = origin
+            for method, panel, path, read in [
+                ("POST", scene, "api/maps/load", 300),
+                ("POST", scene, "api/maps/save", 330),
+                ("POST", mapping, "api/switch_mode", 150),
+                ("POST", mapping, "api/load", 420),
+                ("POST", mapping, "api/save", 330),
+                ("POST", mapping, "api/reset", 150),
+                ("GET", mapping, "api/switch_mode", 5),
+                ("POST", mapping, "api/pose_estimate", 5),
+                ("POST", "other/map", "api/switch_mode", 5),
+                ("GET", scene, "api/state", 5),
+            ]:
+                url = f"{prefix}{panel}/{path}"
+                assert client.request(method, url, headers=headers).status_code == 204
+                assert requests[-1].extensions["timeout"] == {
+                    "read": read, "connect": 5, "write": 5, "pool": 5,
+                }, url
+
+
 def test_root_panel_preserves_public_authority_path_query_and_link_revocation(tmp_path):
     requests = []
 
