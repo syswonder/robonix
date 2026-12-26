@@ -1,9 +1,9 @@
 ---
 name: robonix-dev
-description: Develop, test, and debug Robonix 1.2 primitives, services, skills, and core OS components against live physical robots or simulators via Atlas, Scribe logs, and the Robonix MCP server. Use whenever working in a Robonix repository or debugging a running robot.
+description: Develop, test, and debug Robonix primitives, services, skills, and core OS components against live physical robots or simulators via Atlas, Scribe logs, and the Robonix MCP server. Use whenever working in a Robonix repository or debugging a running robot.
 ---
 
-# Robonix 1.2 Developer & Live Robot Skill
+# Robonix Developer & Live Robot Skill
 
 Use this workflow in **DeepSeek Harness (DSH)**, **Claude Code**, **Codex**, **Antigravity**, **Qoder**, **Trae**, or **Cursor** when building Robonix skills/services/primitives, debugging live physical robots or simulators, or contributing to `syswonder/robonix` and `syswonder/robonix-client`.
 
@@ -49,7 +49,7 @@ Every read-only diagnostic tool works identically on **real hardware** (`atlas: 
 5. **End-to-End Verification**:
    - For physical hardware, **always ask the user for confirmation before issuing motion or actuation commands** (`robot.ask` or Robonix Client tasks).
 
-## 4. Robonix 1.2 Architecture & Contribution Rules
+## 4. Robonix Architecture & Contribution Rules
 
 - **Monorepo Layout (`syswonder/robonix` `dev`)**: `system/` (Atlas, Pilot, Executor, Liaison, Sentinel, Scene, Soma, Vitals, Scribe, Keystone, Chronos), `tools/rbnx`, `capabilities/{primitive,service,system,lib}`, `pylib/robonix-api`, `primitives/`, `services/`, `skills/`, `robots/`.
 - **Python SDK (`robonix_api`)**: Use `connect_channel()` (not deprecated `connect_capability()`). Register gRPC topics before `bootstrap()`/`run()`. Omit custom Driver declarations unless strictly needed so the shared lifecycle driver manages `REGISTERED -> INACTIVE -> ACTIVE`.
