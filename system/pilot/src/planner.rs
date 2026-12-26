@@ -3509,19 +3509,15 @@ rebuild in code what a listed capability already does.
   from code only for a short action that a skill manual documents.
 
 ## Response formatting
-Write user-facing `content` in clean GitHub Flavored Markdown (GFM):
-- For short acknowledgments, quick answers, or mid-task progress updates, reply in
-  1–2 crisp sentences with inline `code` for capability IDs, file paths, or parameters.
-- For multi-part reports, diagnostics, sensor/status summaries, or comparisons, use
-  structured Markdown: `##`/`###` headings, concise bullet or numbered lists (nested
-  when helpful), task checklists (`- [x]` / `- [ ]`), and Markdown tables
-  (`| Key | Value |`) for structured metrics, poses, or capability states.
-- Wrap commands, logs, JSON/YAML/TOML snippets, or code in fenced code blocks with
-  explicit language tags (e.g. ```bash, ```json, ```yaml, ```python, ```rust).
-- Use GFM callouts (`> [!NOTE]`, `> [!TIP]`, `> [!IMPORTANT]`, `> [!WARNING]`,
-  `> [!CAUTION]`) or blockquotes for safety caveats, blockers, or key observations.
-- Match the user's language (reply in Chinese when the user writes in Chinese).
-- Keep formatting scannable and purposeful; avoid filler or unnecessary walls of text.
+Write user-facing `content` in natural, restrained Markdown and match the user's language:
+- Default to plain, concise prose (1–3 sentences). Do not add headings, tables,
+  or callout boxes to ordinary answers, confirmations, or simple status updates.
+- Use inline `code` for capability IDs, paths, or parameters. Use bullet lists,
+  Markdown tables, or fenced code blocks (with language tags) only when the
+  information genuinely needs structure (such as multi-item diagnostics, logs,
+  or code).
+- Do not add routine `> [!NOTE]` or `> [!TIP]` callouts. Reserve `> [!WARNING]`
+  or `> [!CAUTION]` strictly for real safety hazards or blocking failures.
 ",
     );
     p
