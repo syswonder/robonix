@@ -310,9 +310,11 @@ class RuntimeIntegrationTest(unittest.TestCase):
                     "RUNTIME_PROTO_DIR": str(runtime_proto),
                     "RBNX_PACKAGE_ROOT": str(package),
                     "RBNX_INVOCATION_CWD": str(deploy),
+                    "ROBONIX_SOURCE_PATH": str(root / "source"),
                     "ROBONIX_NAV2_FORCE": "docker",
                 }
             )
+            Path(env["ROBONIX_SOURCE_PATH"]).mkdir()
             subprocess.run(
                 ["bash", str(ROOT / "scripts" / "start.sh")],
                 check=True,
@@ -323,6 +325,10 @@ class RuntimeIntegrationTest(unittest.TestCase):
             args = docker_args.read_text(encoding="utf-8").splitlines()
             self.assertIn(f"RBNX_INVOCATION_CWD={deploy}", args)
             self.assertIn(f"{deploy}:{deploy}:ro", args)
+            self.assertIn(
+                f"{env['ROBONIX_SOURCE_PATH']}:{env['ROBONIX_SOURCE_PATH']}:ro",
+                args,
+            )
             self.assertIn(
                 f"{package}/rbnx-build/codegen/nav2_proto_gen:"
                 "/nav2/rbnx-build/codegen/proto_gen:ro",

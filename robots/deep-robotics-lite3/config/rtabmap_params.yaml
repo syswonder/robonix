@@ -1,0 +1,46 @@
+# Lite3 hardware: chassis odometry, MID-360 scans and planar ICP registration.
+# Exclude temporary scan node 0 from the global grid in both modes.
+# Nav2 still processes live obstacles separately.
+map_always_update: false
+RGBD/CreateOccupancyGrid: true
+Grid/Sensor: 0
+Grid/RangeMax: 6.0
+Grid/RangeMin: 0.25
+Grid/CellSize: 0.05
+Grid/RayTracing: true
+Grid/3D: false
+Grid/NormalsSegmentation: false
+
+# Height filtering uses the torso frame. With base_link about 0.32 m above
+# level ground, -0.22 m corresponds to roughly 0.10 m above the floor.
+# Recheck ground clearance and body pitch before mapping on slopes.
+Grid/MapFrameProjection: false
+Grid/MaxGroundHeight: -0.22
+Grid/MaxObstacleHeight: 1.5
+
+# Official static length/width are 0.61 x 0.37 m. Use the larger authoritative
+# gait-aware envelope declared in soma.yaml to remove body/leg returns before
+# writing the occupancy grid.
+Grid/FootprintLength: 0.68
+Grid/FootprintWidth: 0.46
+
+Reg/Strategy: 1
+Reg/Force3DoF: true
+Optimizer/Strategy: 1
+Optimizer/GravitySigma: 0
+RGBD/NeighborLinkRefining: true
+RGBD/ProximityBySpace: true
+# Limit spatial proximity search to the nearest path neighbor. This preserves
+# useful corridor loop closures while reducing ambiguous parallel-wall links.
+RGBD/ProximityPathMaxNeighbors: 1
+RGBD/AngularUpdate: 0.05
+RGBD/LinearUpdate: 0.05
+# Mem/IncrementalMemory remains mode-owned by service-map-rbnx: true while
+# mapping and false while localizing. Do not override it in this shared file.
+Mem/NotLinkedNodesKept: true
+# Keep the detection rate within the Nano's current processing budget.
+Rtabmap/DetectionRate: 1.0
+
+Icp/MaxCorrespondenceDistance: 0.2
+Icp/MaxTranslation: 0.5
+Icp/MaxRotation: 0.78

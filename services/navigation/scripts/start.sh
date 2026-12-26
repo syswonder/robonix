@@ -155,6 +155,16 @@ if [[ -n "${RBNX_INVOCATION_CWD:-}" ]]; then
         -e "RBNX_INVOCATION_CWD=$DEPLOY_DIR"
         -v "$DEPLOY_DIR:$DEPLOY_DIR:ro"
     )
+    # A deployment may keep a behavior tree in the robot repository's shared
+    # config directory while keeping its simulation-specific params beside
+    # the simulation manifest. Mount that source tree read-only so absolute
+    # ROBONIX_SOURCE_PATH references remain valid inside the Nav2 container.
+    if [[ -n "${ROBONIX_SOURCE_PATH:-}" && -d "$ROBONIX_SOURCE_PATH" ]]; then
+        SOURCE_DIR="$(cd "$ROBONIX_SOURCE_PATH" && pwd -P)"
+        DEPLOY_ARGS+=(
+            -v "$SOURCE_DIR:$SOURCE_DIR:ro"
+        )
+    fi
 fi
 
 # config arrives via Driver(CMD_INIT) over gRPC; the container's bridge

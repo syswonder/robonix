@@ -1,0 +1,120 @@
+urdf:
+  path: ../../urdf/Lite3.urdf
+  root_link: base_link
+  model_name: deeprobotics_lite3
+
+robot:
+  id: deeprobotics_lite3_01
+  display_name: "Deep Robotics Jueying Lite3"
+  family: quadruped_robot
+  root_part: base
+  dimensions:
+    length_m: 0.610
+    width_m: 0.370
+    height_m: 0.445
+  # Physical plan-view envelope for the Lite3 Explorer. Navigation clearance
+  # is added separately with costmap footprint_padding; keeping this footprint
+  # physical also prevents scan projection from creating an oversized circular
+  # self-filter blind zone.
+  footprint:
+    base_frame: base_link
+    points:
+      - [0.305, 0.185]
+      - [0.305, -0.185]
+      - [-0.305, -0.185]
+      - [-0.305, 0.185]
+  mass_kg: 12.2
+  passable_door_width_m: 0.60
+
+  exports:
+    - provider_id: mapping
+      capabilities:
+        - path: robonix/service/map/occupancy_grid
+          description: "Current 2D occupancy grid."
+        - path: robonix/service/map/pointcloud
+          description: "Fused 3D map point cloud."
+        - path: robonix/service/map/pose
+          description: "Robot pose in the map frame."
+        - path: robonix/service/map/odom
+          description: "Map-aware robot odometry."
+    - provider_id: nav2
+      capabilities:
+        - path: robonix/service/navigation/navigate
+          description: "Navigate the Lite3 to a 2D goal."
+        - path: robonix/service/navigation/navigate/status
+          description: "Report navigation status."
+        - path: robonix/service/navigation/navigate/cancel
+          description: "Cancel the active navigation goal."
+    - provider_id: scene
+      capabilities:
+        - path: robonix/system/scene/list_objects
+          description: "List current semantic scene objects."
+        - path: robonix/system/scene/goal_near
+          description: "Find a reachable navigation goal near a known object."
+    - provider_id: explore
+      capabilities:
+        - path: robonix/skill/explore/explore
+          description: "Run frontier-based autonomous exploration."
+
+  components:
+    - id: base
+      type: mobile_base
+      urdf_link: base_link
+      exports:
+        - provider_id: lite3_quadruped
+          capabilities:
+            - path: robonix/lifecycle/driver
+              description: "Lite3 chassis lifecycle driver."
+            - path: robonix/primitive/chassis/move
+              description: "Internal low-level motion transport for the navigation stack. It bypasses collision checking and must not be exposed directly as a Pilot/MCP motion tool."
+            - path: robonix/primitive/chassis/twist_in
+              description: "Velocity input for the Lite3 chassis."
+            - path: robonix/primitive/chassis/odom
+              description: "Lite3 chassis odometry and runtime motion state."
+            - path: robonix/primitive/quadruped/posture
+              description: "Lite3 stand and sit posture control."
+            - path: robonix/primitive/health/state
+              description: "Chassis telemetry (battery, gait/motion state, fault code) as a Robonix health frame."
+            - path: robonix/primitive/health/stream
+              description: "Stream chassis telemetry into Soma's health collector."
+      components:
+        - id: battery
+          type: battery
+          urdf_link: base_link
+          exports: []
+        - id: torso
+          type: body_part
+          urdf_link: TORSO
+          exports: []
+          components:
+            - id: lite3_sim_lidar
+              type: lidar_3d
+              urdf_link: livox_frame
+              exports:
+                - provider_id: lite3_sim_lidar
+                  capabilities:
+                    - path: robonix/primitive/lidar/lidar
+                      description: Simulated laser scan.
+                    - path: robonix/primitive/lidar/lidar3d
+                      description: Simulated point cloud.
+              components: []
+            - id: front_camera
+              type: camera
+              urdf_link: camera_link
+              exports:
+                - provider_id: lite3_sim_camera
+                  capabilities:
+                    - path: robonix/primitive/camera/rgb
+                      description: Simulated RGB images.
+                    - path: robonix/primitive/camera/intrinsics
+                      description: Simulated camera intrinsics.
+              components: []
+
+description:
+  summary: Lite3 quadruped in MuJoCo.
+  can_do:
+    - Map and navigate the simulated environment with lidar and odometry.
+  cannot_do:
+    - Manipulate objects or operate physical hardware.
+  notes:
+    - Sensor data comes from the simulation bridge.
