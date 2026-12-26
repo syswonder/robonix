@@ -195,7 +195,7 @@ Run `rbnx caps` to inspect the live providers, then try `rbnx chat` and ask the 
 
 Robonix 1.2 provides two dedicated developer toolchains under `syswonder` for both **physical robots** and **simulators**:
 
-- **DeepSeek Harness (DSH) IDE Plugin** — [`syswonder/dsh-robonix-plugin`](https://github.com/syswonder/dsh-robonix-plugin): visual Develop / Robot / Sim / Target workbench inside DeepSeek Harness Desktop.
+- **Robonix Plugin for DeepSeek Harness (DSH)** — [`syswonder/dsh-robonix-plugin`](https://github.com/syswonder/dsh-robonix-plugin): visual Develop / Robot / Sim / Target workbench inside DeepSeek Harness Desktop.
 - **Universal AI Agent Kit (MCP + Skills)** — [`syswonder/robonix-agent-kit`](https://github.com/syswonder/robonix-agent-kit): zero-dependency stdio MCP server (`robonix-mcp`), `robonix-dev` skill, and one-command setup CLI for **Codex, Claude Code, Antigravity, Qoder, Trae, and Cursor**:
 
 ```bash
