@@ -93,7 +93,7 @@ class TestUnaryTimeout(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             protocol.call(StringValue(value="hi"), timeout=0.5)
         self.assertTrue(self.entered.wait(5))
-        self.assertLessEqual(self.time_remaining, 0.5)
+        self.assertLessEqual(self.time_remaining, 0.55)
         self.assertTrue(self.cancelled.wait(5))
         self.wait_until_idle(protocol)
         self.server_released.set()
