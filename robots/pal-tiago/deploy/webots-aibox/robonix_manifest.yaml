@@ -89,8 +89,7 @@ service:
   # Runs native on the board (no docker); the jetson-native manifest name
   # only means "arm64 host, no container".
   - name: mapping
-    url: https://github.com/syswonder/service-map-rbnx
-    branch: main
+    path: ${ROBONIX_SOURCE_PATH}/services/mapping
     manifest: package_manifest.jetson-native.yaml
     config:
       algo: slam_toolbox
@@ -101,8 +100,7 @@ service:
   # Nav2 wraps the standard navigation stack; listed after mapping (its
   # /map provider); on_init returns Deferred until mapping is up.
   - name: nav2
-    url: https://github.com/syswonder/service-navigation-rbnx
-    branch: main
+    path: ${ROBONIX_SOURCE_PATH}/services/navigation
     manifest: package_manifest.jetson-native.yaml
     config:
       # Deployment-owned Nav2 parameters (config/nav2_params.yaml) — a copy
@@ -148,8 +146,7 @@ skill:
   # Frontier-based autonomous exploration; registered after services and
   # left INACTIVE until a task calls it.
   - name: explore
-    url: https://github.com/syswonder/skill-explore-rbnx
-    branch: main
+    path: ${ROBONIX_SOURCE_PATH}/skills/explore
     config:
       strategy: mrtsp
       mrtsp:
