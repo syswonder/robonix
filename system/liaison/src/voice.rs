@@ -1220,7 +1220,9 @@ fn strip_markdown_for_tts(input: &str) -> String {
             continue;
         }
         // Skip horizontal rules and Markdown table alignment rows.
-        if trimmed.chars().all(|c| matches!(c, '-' | '*' | '_' | ':' | '|' | ' '))
+        if trimmed
+            .chars()
+            .all(|c| matches!(c, '-' | '*' | '_' | ':' | '|' | ' '))
             && (trimmed.contains("---") || trimmed.contains("***") || trimmed.contains("___"))
         {
             continue;
@@ -1239,17 +1241,21 @@ fn strip_markdown_for_tts(input: &str) -> String {
             line = without_hashes.trim_start();
         }
         // Strip list markers and task checkboxes.
-        for prefix in ["- [x] ", "- [X] ", "- [ ] ", "* [x] ", "* [ ] ", "- ", "* ", "+ "] {
+        for prefix in [
+            "- [x] ", "- [X] ", "- [ ] ", "* [x] ", "* [ ] ", "- ", "* ", "+ ",
+        ] {
             if let Some(rest) = line.strip_prefix(prefix) {
                 line = rest.trim_start();
                 break;
             }
         }
         // Strip numbered list marker (`1. `).
-        if let Some(dot_idx) = line.find(". ") {
-            if dot_idx > 0 && dot_idx <= 3 && line[..dot_idx].chars().all(|c| c.is_ascii_digit()) {
-                line = line[dot_idx + 2..].trim_start();
-            }
+        if let Some(dot_idx) = line.find(". ")
+            && dot_idx > 0
+            && dot_idx <= 3
+            && line[..dot_idx].chars().all(|c| c.is_ascii_digit())
+        {
+            line = line[dot_idx + 2..].trim_start();
         }
         // Convert table rows into comma-separated spoken phrases.
         let owned_table;
@@ -1283,16 +1289,22 @@ fn strip_inline_markdown_for_tts(line: &str) -> String {
         // Inline image ![alt](url) or link [label](url) -> keep visible label.
         if (chars[i] == '!' && i + 1 < chars.len() && chars[i + 1] == '[') || chars[i] == '[' {
             let start = if chars[i] == '!' { i + 2 } else { i + 1 };
-            if let Some(close_bracket) = chars[start..].iter().position(|&c| c == ']').map(|p| start + p) {
-                if close_bracket + 1 < chars.len() && chars[close_bracket + 1] == '(' {
-                    if let Some(close_paren) = chars[close_bracket + 2..].iter().position(|&c| c == ')').map(|p| close_bracket + 2 + p) {
-                        for &ch in &chars[start..close_bracket] {
-                            out.push(ch);
-                        }
-                        i = close_paren + 1;
-                        continue;
-                    }
+            if let Some(close_bracket) = chars[start..]
+                .iter()
+                .position(|&c| c == ']')
+                .map(|p| start + p)
+                && close_bracket + 1 < chars.len()
+                && chars[close_bracket + 1] == '('
+                && let Some(close_paren) = chars[close_bracket + 2..]
+                    .iter()
+                    .position(|&c| c == ')')
+                    .map(|p| close_bracket + 2 + p)
+            {
+                for &ch in &chars[start..close_bracket] {
+                    out.push(ch);
                 }
+                i = close_paren + 1;
+                continue;
             }
         }
         // Strip bold/italic/strikethrough/code delimiters.

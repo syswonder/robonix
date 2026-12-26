@@ -478,7 +478,7 @@ case "$USE_PROXY" in
         ;;
 esac
 
-if robonix_ensure_prebuilt_image "$IMG" "robonix-scene"; then
+if [[ -z "$SCENE_BUILDKIT_SYNTAX" && "$SCENE_PROFILE" != "full" ]] && robonix_ensure_prebuilt_image "$IMG" "robonix-scene"; then
     echo "[build] using prebuilt $IMG (skipping docker build)"
 else
     echo "[build] docker build -f $SCENE_DOCKERFILE -t $IMG docker/  (target=$TARGET)"
@@ -487,7 +487,7 @@ fi
 
 TRT_IMG="$IMG"
 if [[ "$TARGET" == "x86-docker" && "${SCENE_PERCEPTION_BACKEND:-}" != "concept_graphs" ]]; then
-    if robonix_ensure_prebuilt_image "robonix-scene-dualmap" "robonix-scene-dualmap"; then
+    if [[ -z "$SCENE_BUILDKIT_SYNTAX" && -z "${SCENE_DUALMAP_EXPORT_CLIP:-}" ]] && robonix_ensure_prebuilt_image "robonix-scene-dualmap" "robonix-scene-dualmap"; then
         echo "[build] using prebuilt robonix-scene-dualmap (skipping docker build)"
     else
         echo "[build] DualMap layer -> robonix-scene-dualmap"
