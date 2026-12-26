@@ -216,18 +216,21 @@ def pick_object(req: PickObject_Request) -> PickObject_Response:
                                message=str(data.get("message", "")))
 
 
-# The MCP tool names for status / cancel are the last segment of the contract_id
-# ("status"/"cancel"), and a provider can have only one of each. We register one
-# under both pick and place to keep the capability semantics complete (the executor
-# detects async via <id>/status + <id>/cancel), even though both are implemented
-# identically -- task IDs are global on the simulation side, so behavior is the same
-# even if FastMCP deduplicates by tool name.
-@skill.mcp("robonix/skill/manipulation/pick_object/status")
+# Both pick_object and place_object share the same simulation-side task status
+# and cancel endpoints, so declare the place_object companion contracts as MCP
+# aliases of the single status / cancel handlers.
+@skill.mcp(
+    "robonix/skill/manipulation/pick_object/status",
+    aliases=("robonix/skill/manipulation/place_object/status",),
+)
 def pick_object_status(req: GetTaskStatus_Request) -> GetTaskStatus_Response:
     return _status(_run_id_of(req))
 
 
-@skill.mcp("robonix/skill/manipulation/pick_object/cancel")
+@skill.mcp(
+    "robonix/skill/manipulation/pick_object/cancel",
+    aliases=("robonix/skill/manipulation/place_object/cancel",),
+)
 def pick_object_cancel(req: CancelTask_Request) -> CancelTask_Response:
     return _cancel()
 
@@ -248,16 +251,6 @@ def place_object(req: PlaceObject_Request) -> PlaceObject_Response:
     return PlaceObject_Response(accepted=bool(data.get("accepted")),
                                 run_id=str(data.get("run_id", "")),
                                 message=str(data.get("message", "")))
-
-
-@skill.mcp("robonix/skill/manipulation/place_object/status")
-def place_object_status(req: GetTaskStatus_Request) -> GetTaskStatus_Response:
-    return _status(_run_id_of(req))
-
-
-@skill.mcp("robonix/skill/manipulation/place_object/cancel")
-def place_object_cancel(req: CancelTask_Request) -> CancelTask_Response:
-    return _cancel()
 
 
 def _status(run_id: str) -> GetTaskStatus_Response:

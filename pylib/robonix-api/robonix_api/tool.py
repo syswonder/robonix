@@ -144,8 +144,24 @@ def mcp_contract(
     """
     def decorator(user_fn: Callable[..., Any]) -> Callable[..., Any]:
         input_cls, output_cls = io_types_from_handler(user_fn, contract_id=contract_id)
-        shim = make_shim(user_fn, input_cls, output_cls)
         tool_name = contract_id.rsplit("/", 1)[-1]
+        # FastMCP logs a warning and keeps the first tool on duplicate names,
+        # which would let Atlas advertise a second contract served by the first.
+        manager = getattr(mcp, "_tool_manager", None)
+        existing = manager.get_tool(tool_name) if manager is not None else None
+        if existing is not None:
+            existing_contract = getattr(existing.fn, "_robonix_contract_id", None)
+            if existing_contract is not None:
+                raise ValueError(
+                    f"MCP tool name {tool_name!r} for contract {contract_id!r} "
+                    f"conflicts with already registered contract {existing_contract!r}"
+                )
+            raise ValueError(
+                f"MCP tool name {tool_name!r} for contract {contract_id!r} "
+                "conflicts with an already registered MCP tool"
+            )
+        shim = make_shim(user_fn, input_cls, output_cls)
+        shim._robonix_contract_id = contract_id  # type: ignore[attr-defined]
         mcp.add_tool(
             shim,
             name=tool_name,
