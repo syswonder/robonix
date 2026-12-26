@@ -191,6 +191,27 @@ rbnx boot
 
 Run `rbnx caps` to inspect the live providers, then try `rbnx chat` and ask the robot to say hello. Each example package keeps its manifest, `config.spec`, build/start scripts, implementation, and optional capability definitions in one directory. Start there, then follow the [package integration guide](https://book.robonix.ai/integration-guide/package-catalog) to publish a reusable package.
 
+### AI-Native Development (DSH · Codex · Claude Code · Antigravity · Qoder · Trae)
+
+Robonix 1.2 ships an official IDE plugin for **DeepSeek Harness (DSH)** plus a universal MCP server (`robonix-mcp`) and `robonix-dev` skill for **Codex, Claude Code, Antigravity, Qoder, Trae, and Cursor** via [`syswonder/dsh-robonix-plugin`](https://github.com/syswonder/dsh-robonix-plugin):
+
+```bash
+git clone https://github.com/syswonder/dsh-robonix-plugin.git
+cd dsh-robonix-plugin
+
+# DeepSeek Harness Desktop (official visual Develop / Robot / Sim / Target workbench)
+node bin/robonix-agent.js setup dsh
+
+# Or connect your daily AI coding agent to a real robot or local dev host in one command:
+node bin/robonix-agent.js setup claude      --mode ssh --host <robot-or-dev-host> --project ~/robonix --atlas <robot-ip>:50051
+node bin/robonix-agent.js setup codex       --mode ssh --host <robot-or-dev-host> --project ~/robonix --atlas <robot-ip>:50051
+node bin/robonix-agent.js setup antigravity --mode ssh --host <robot-or-dev-host> --project ~/robonix --atlas <robot-ip>:50051
+node bin/robonix-agent.js setup qoder       --mode ssh --host <robot-or-dev-host> --project ~/robonix --atlas <robot-ip>:50051
+node bin/robonix-agent.js setup trae        --mode ssh --host <robot-or-dev-host> --project ~/robonix --atlas <robot-ip>:50051
+```
+
+This repository also bundles [`.agents/skills/robonix-dev/SKILL.md`](.agents/skills/robonix-dev/SKILL.md) so coding agents automatically know how to run `rbnx doctor`, inspect live Atlas providers & MCP tools (`rbnx inspect` / `rbnx tools`), filter Scribe logs, and hot-attach new skills to a running physical robot or simulator via `ROBONIX_ATLAS`. See the [AI Coding IDE & Agent Toolchain guide](https://book.robonix.ai/getting-started/ai-agent-ide).
+
 ## Supported Robots
 
 [![robots](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fpackages.robonix.ai%2Fapi%2Fv1%2Frobots&query=%24.robots.length&label=robots&color=2563eb)](https://packages.robonix.ai/robots/)
@@ -308,6 +329,7 @@ Full documentation lives at **[book.robonix.ai](https://book.robonix.ai/)**.
 **Getting started**
 
 - [Quickstart](https://book.robonix.ai/getting-started/quickstart) — the full version of the Webots walkthrough in this README
+- [AI Coding IDE & Agent Toolchain](https://book.robonix.ai/getting-started/ai-agent-ide) — develop & debug real robots or sims from DSH, Codex, Claude Code, Antigravity, Qoder, and Trae
 - [Host Platforms](#host-platforms) — what is tested, and what is not
 
 **Understanding the system**
