@@ -508,7 +508,8 @@ jobs:
             uv python install 3.11
             uv venv "$PY311_VENV" --python 3.11
             uv pip install --python "$PY311_VENV/bin/python" -q -e "$PWD/pylib/robonix-api[codegen]" pytest
-            ln -sfn "$PY311_VENV/bin/python" /usr/local/bin/python3.11
+            printf '#!/usr/bin/env bash\nexec "%s" "$@"\n' "$PY311_VENV/bin/python" > /usr/local/bin/python3.11
+            chmod +x /usr/local/bin/python3.11
           fi
           chmod +x "$RUNNER_TEMP/rbnx-bin/rbnx" "$RUNNER_TEMP/rbnx-bin/robonix-codegen" "$RUNNER_TEMP/rbnx-bin/robonix-atlas"
           "$RUNNER_TEMP/rbnx-bin/rbnx" setup "$PWD"
