@@ -10,6 +10,7 @@ Use this workflow in **DeepSeek Harness (DSH)**, **Claude Code**, **Codex**, **A
 ## 1. Discover the Environment & Live Robot First
 
 Before editing code or assuming paths:
+
 1. Call `robonix_runtime` with `{"action": "env.probe"}` (or run `rbnx doctor --json`) to detect `rbnx`, `~/.robonix/config.yaml`, ROS 2 distros, project checkouts, and Atlas reachability.
 2. Call `robonix_project` with `{"action": "project.list"}` to inspect the active Git branch/revision, deployment manifests (`robots/*/robonix_manifest.yaml`), and packages (`primitives/`, `services/`, `skills/`).
 3. Never hardcode a robot model or assume a simulation is running — verify the live stack via `robonix_robot`.
@@ -18,17 +19,18 @@ Before editing code or assuming paths:
 
 Every read-only diagnostic tool works identically on **real hardware** (`atlas: "<robot-ip>:50051"`) and **local simulation** (`atlas: "localhost:50051"`):
 
-| Goal | MCP Tool Call | CLI Equivalent |
-| --- | --- | --- |
-| Diagnose toolchain / GPU / Docker / mirrors | `robonix_robot` `{"action": "robot.doctor"}` | `rbnx doctor --json` |
-| Inspect live providers & lifecycle states | `robonix_robot` `{"action": "robot.inspect", "atlas": "<host:port>"}` | `rbnx inspect --server <host:port>` |
-| Verify Pilot/Executor visible MCP tools | `robonix_robot` `{"action": "robot.tools", "atlas": "<host:port>"}` | `rbnx tools --server <host:port> --json` |
-| Check loaded capability contracts | `robonix_robot` `{"action": "robot.contracts", "prefix": "robonix/primitive/"}` | `rbnx contracts -p <prefix>` |
-| Read live `CAPABILITY.md` of a provider | `robonix_robot` `{"action": "robot.describe", "provider": "<id>"}` | `rbnx describe --provider <id>` |
-| Check active consumer -> provider channels | `robonix_robot` `{"action": "robot.channels"}` | `rbnx channels` |
-| Discover & filter Scribe logs | `robonix_robot` `{"action": "robot.logs", "listTags": true}` then `{"action": "robot.logs", "tag": "<tag>", "level": "warn"}` | `rbnx logs --list-tags` / `rbnx logs -t <tag> -l warn` |
+| Goal                                        | MCP Tool Call                                                                                                                 | CLI Equivalent                                         |
+| ------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------ |
+| Diagnose toolchain / GPU / Docker / mirrors | `robonix_robot` `{"action": "robot.doctor"}`                                                                                  | `rbnx doctor --json`                                   |
+| Inspect live providers & lifecycle states   | `robonix_robot` `{"action": "robot.inspect", "atlas": "<host:port>"}`                                                         | `rbnx inspect --server <host:port>`                    |
+| Verify Pilot/Executor visible MCP tools     | `robonix_robot` `{"action": "robot.tools", "atlas": "<host:port>"}`                                                           | `rbnx tools --server <host:port> --json`               |
+| Check loaded capability contracts           | `robonix_robot` `{"action": "robot.contracts", "prefix": "robonix/primitive/"}`                                               | `rbnx contracts -p <prefix>`                           |
+| Read live `CAPABILITY.md` of a provider     | `robonix_robot` `{"action": "robot.describe", "provider": "<id>"}`                                                            | `rbnx describe --provider <id>`                        |
+| Check active consumer -> provider channels  | `robonix_robot` `{"action": "robot.channels"}`                                                                                | `rbnx channels`                                        |
+| Discover & filter Scribe logs               | `robonix_robot` `{"action": "robot.logs", "listTags": true}` then `{"action": "robot.logs", "tag": "<tag>", "level": "warn"}` | `rbnx logs --list-tags` / `rbnx logs -t <tag> -l warn` |
 
 ### Five-Step Live Troubleshooting Checklist
+
 1. **Host & Toolchain**: Run `robot.doctor` to catch missing Rust/uv/ROS 2/Docker/LLM settings.
 2. **Contract Loaded?**: Run `robot.contracts` to verify the `.toml` contract is registered by Atlas.
 3. **Provider ACTIVE?**: Run `robot.inspect` — confirm lifecycle reached `REGISTERED -> INACTIVE -> ACTIVE` with zero errors.
