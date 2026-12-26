@@ -96,10 +96,12 @@ if [[ "$TARGET" == "jetson-native" ]]; then
     export PATH="$(dirname "$SCENE_NATIVE_PYTHON"):$PATH"
     export RBNX_CODEGEN_PYTHON="$SCENE_NATIVE_PYTHON"
     PIP_IDX="${PIP_INDEX_URL:-https://pypi.tuna.tsinghua.edu.cn/simple}"
+    # Jammy's bundled pip can load the host setuptools during the editable build.
+    "$SCENE_NATIVE_PYTHON" -m pip install --index-url "$PIP_IDX" "pip==26.3.1"
     "$SCENE_NATIVE_PYTHON" -m pip install --no-deps --index-url "$PIP_IDX" -e "$REPO_ROOT/pylib/robonix-api"
-    for req in scene-base scene-perception-native; do
-        "$SCENE_NATIVE_PYTHON" -m pip install -r "docker/requirements/${req}.txt" --index-url "$PIP_IDX"
-    done
+    # Codegen also disables user-site imports, so resolve its dependencies the same way.
+    PYTHONNOUSERSITE=1 "$SCENE_NATIVE_PYTHON" -m pip install -r docker/requirements/scene-base.txt --index-url "$PIP_IDX"
+    "$SCENE_NATIVE_PYTHON" -m pip install -r docker/requirements/scene-perception-native.txt --index-url "$PIP_IDX"
     "$SCENE_NATIVE_PYTHON" -m pip install --no-deps -r docker/requirements/scene-viewer.txt --index-url "$PIP_IDX"
     bash scripts/prepare_viewer.sh "$(dirname "$(dirname "$SCENE_NATIVE_PYTHON")")/rerun-web-viewer"
     if [[ "${SCENE_PERCEPTION_BACKEND:-}" == dualmap ]]; then
