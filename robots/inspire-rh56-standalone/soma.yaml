@@ -1,0 +1,102 @@
+# Inspire Robots RH56 dexterous-hand body model — served by the built-in Soma
+# system component. `rbnx boot` auto-injects this file as soma's robot_yaml
+# because it sits next to robonix_manifest.yaml.
+#
+# What soma actually parses (system/soma/src/store.rs::MinimalSomaDoc):
+#   - urdf.path          (resolved relative to this file; must exist)
+#   - robot.id           (required, non-empty)
+#   - robot.components   (logical component tree, flattened to body/<id> paths)
+#   - robot.footprint    (optional; validated >=3 pts; omitted here — this is
+#                         not a mobile body, so no driveable footprint exists)
+# Everything else (dimensions, tree, description, exports) is served verbatim
+# via robonix/system/soma/get_yaml and consumed by Pilot as body context.
+
+urdf:
+  # Relative to this file's directory. Standalone RH56 hand URDF under urdf/.
+  path: ./urdf/inspire_rh56_right.urdf
+  root_link: hand_base_link
+  model_name: inspire_rh56
+
+robot:
+  id: inspire_rh56
+  display_name: "Inspire Robots RH56 five-finger dexterous hand (six axes, standalone, Modbus RTU over USB serial)"
+  family: standalone_dexterous_hand
+  root_part: hand
+
+  components:
+    - id: hand
+      display_name: "RH56 five-finger dexterous hand"
+      type: end_effector
+      urdf_link: hand_base_link
+      # Capabilities exported by the inspire_hand primitive instance declared
+      # in robonix_manifest.yaml's `primitive:` block (provider_id must match
+      # that instance's `name:` verbatim).
+      exports:
+        - provider_id: inspire_hand
+          capabilities:
+            - { path: robonix/primitive/hand/info, description: "Query the six control axes and their (finger, type) mapping." }
+            - { path: robonix/primitive/hand/move_finger, description: "Move fingers by hardware-independent (finger, type) pairs, normalized [0,1]." }
+            - { path: robonix/primitive/hand/move_joint, description: "Move axes by JointInfo.name, normalized [0,1] (0=open/1=closed)." }
+            - { path: robonix/primitive/hand/set_finger_speed_limits, description: "Set per-finger speed limits, normalized [0,1]." }
+            - { path: robonix/primitive/hand/set_finger_torque_limits, description: "Set per-finger torque limits, normalized [0,1]." }
+            - { path: robonix/primitive/hand/set_joint_speed_limits, description: "Set per-axis speed limits, normalized [0,1]." }
+            - { path: robonix/primitive/hand/set_joint_torque_limits, description: "Set per-axis torque limits, normalized [0,1]." }
+            - { path: robonix/primitive/hand/state_finger, description: "Stream per-finger current positions, normalized [0,1]." }
+            - { path: robonix/primitive/hand/state_joint, description: "Stream per-axis current positions, normalized [0,1]." }
+      components:
+        - id: thumb_rotate
+          display_name: "Thumb rotation (opposition)"
+          type: joint
+          urdf_joint: thumb_rotate
+          urdf_link: thumb_base_link
+          exports: []
+        - id: thumb_bend
+          display_name: "Thumb flexion"
+          type: joint
+          urdf_joint: thumb_bend
+          urdf_link: thumb_link
+          exports: []
+        - id: index_bend
+          display_name: "Index flexion"
+          type: joint
+          urdf_joint: index_bend
+          urdf_link: index_link
+          exports: []
+        - id: middle_bend
+          display_name: "Middle flexion"
+          type: joint
+          urdf_joint: middle_bend
+          urdf_link: middle_link
+          exports: []
+        - id: ring_bend
+          display_name: "Ring flexion"
+          type: joint
+          urdf_joint: ring_bend
+          urdf_link: ring_link
+          exports: []
+        - id: pinky_bend
+          display_name: "Pinky flexion"
+          type: joint
+          urdf_joint: pinky_bend
+          urdf_link: pinky_link
+          exports: []
+
+description:
+  summary: "A standalone Inspire Robots RH56 five-finger dexterous hand (six axes) wired over Modbus RTU on a USB serial port. There is no arm, no mobile base and no camera."
+  can_do:
+    - "Open and close the five fingers, pose the thumb (bend + rotation), and move individual axes through the inspire_hand primitive's hand contracts."
+    - "Report the current position of every axis and finger via the state_joint / state_finger streams."
+    - "Set per-axis or per-finger speed and torque (grip force) limits; the deployment starts with a conservative force ceiling."
+    - "Perform a rhythmic open/close finger dance for a chosen duration via the hand_gesture skill (MCP tool robonix/skill/hand_gesture/gesture_dance), returning to open."
+    - "Hold nine conservative static gestures (open, fist, point, peace, three, thumbs_up, six, claw, relaxed) via the hand_pose skill (MCP tool robonix/skill/hand_pose/show_gesture), always returning to open."
+  cannot_do:
+    - "Reach, lift or move an object anywhere — there is NO arm in this deployment. The hand is bench-mounted and its base does not move."
+    - "Drive a chassis or navigate — there are no wheels and no mobile base."
+    - "See anything — there is no camera in this deployment."
+    - "Bend the thumb or finger links independently beyond the six actuated axes — the RH56 has exactly six motors, one per listed axis."
+    - "Provide tactile sensing — this hand is the non-tactile RH56 variant."
+  notes:
+    - "All hand values are normalized to [0,1] per axis: position 0 = open/extended, 1 = closed/flexed (thumb rotation: 0 = neutral, 1 = full opposition); speed and torque limits 0 = min, 1 = max."
+    - "The single body part is served by one primitive, inspire_hand (see the manifest's primitive list and this file's exports). It talks to the hand over Modbus RTU at /dev/ttyUSB0, 115200 8N1, slave 1."
+    - "Per-body travel and force limits are configured on the primitive (axis_angle_ranges and max_force_g in its config) rather than baked into this file, so the same body model can be deployed on different hands/sides."
+    - "This deployment includes the generic six-axis hand skills from syswonder/skill-hand-gesture-rbnx (MCP tool gesture_dance) and syswonder/skill-hand-pose-rbnx (MCP tool show_gesture), which drive only inspire_hand; operator confirmation is required before reusing them or running them on the real hand."
