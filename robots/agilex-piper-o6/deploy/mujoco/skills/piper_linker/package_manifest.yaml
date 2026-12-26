@@ -7,7 +7,7 @@
 manifestVersion: 1
 
 package:
-  name: com.robonix.skill.piper_linker
+  name: robonix.skill.piper_linker
   version: 0.1.0
   vendor: jokeryun
   description: >-

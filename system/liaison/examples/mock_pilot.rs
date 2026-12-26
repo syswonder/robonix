@@ -5,7 +5,7 @@
 // Liaison ↔ Pilot wiring (no VLM, no Executor, no skill index).
 //
 // Behaviour:
-//   * Registers as `com.robonix.demo.mock_pilot` in Atlas under
+//   * Registers as `robonix.demo.mock_pilot` in Atlas under
 //     `robonix/system/pilot` (same contract as the real Pilot).
 //   * Implements RobonixSystemPilot.SubmitTask:
 //       - On `{"abort_turn":true}` / `{"session_end":true}` → close immediately.
@@ -26,7 +26,7 @@ use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
 use tonic::{Request, Response, Status};
 
-const CAPABILITY_ID: &str = "com.robonix.demo.mock_pilot";
+const CAPABILITY_ID: &str = "robonix.demo.mock_pilot";
 const NAMESPACE: &str = "robonix/system/pilot";
 const CONTRACT_ID: &str = "robonix/system/pilot";
 

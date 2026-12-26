@@ -9,7 +9,7 @@
 manifestVersion: 1
 
 package:
-  name: com.robonix.example.tiago_camera
+  name: robonix.example.tiago_camera
   version: 0.1.0
   vendor: wheatfox <wheatfox17@icloud.com>
   description: Tiago camera driver — RGB + depth head camera over Webots ROS2.

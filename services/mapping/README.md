@@ -23,7 +23,7 @@ rbnx path root
 rbnx codegen -p "$ROBONIX_SOURCE_PATH/services/mapping" --mcp --ros2
 ```
 
-Replace the old service URL and branch with `path: ${ROBONIX_SOURCE_PATH}/services/mapping` in the robot manifest. Keep its provider name, target manifest, status, sensor bindings and calibration. The default package ID is `robonix.service.mapping` (0.5.0). Both Jetson manifests retain `com.robonix.service.mapping` (0.4.0). The [package contract](capabilities/get_pose_candidates.v1.toml) supplements the shared [map contracts](../../capabilities/service/map). No separate checkout of the mapping repository is needed.
+Replace the old service URL and branch with `path: ${ROBONIX_SOURCE_PATH}/services/mapping` in the robot manifest. Keep its provider name, target manifest, status, sensor bindings and calibration. All platform manifests use the package ID `robonix.service.mapping`. The [package contract](capabilities/get_pose_candidates.v1.toml) supplements the shared [map contracts](../../capabilities/service/map). No separate checkout of the mapping repository is needed.
 
 | Package directory                     | Contents                                                                                                  |
 | ------------------------------------- | --------------------------------------------------------------------------------------------------------- |

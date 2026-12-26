@@ -6,7 +6,7 @@
 manifestVersion: 1
 
 package:
-  name: com.robonix.skill.greet
+  name: robonix.skill.greet
   version: 0.1.0
   vendor: robonix
   description: Passerby-greeting skill (camera + YOLO + VLM + speech).

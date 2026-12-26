@@ -6,7 +6,7 @@
 manifestVersion: 1
 
 package:
-  name: com.robonix.sim.piper_linker_arm
+  name: robonix.sim.piper_linker_arm
   version: 0.1.0
   vendor: jokeryun
   description: >-

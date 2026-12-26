@@ -322,7 +322,7 @@ impl ProcessManager {
     /// Start a process; blocks until it exits.  Stdout / stderr are captured
     /// line-by-line and written to Scribe structured logs under
     /// `$SCRIBE_LOG_DIR/{tag}.log` (tag = `std_name`, e.g.
-    /// `"com.robonix.service.mapping"`).  Lines are NOT forwarded to the
+    /// `"robonix.service.mapping"`).  Lines are NOT forwarded to the
     /// terminal — `rbnx boot` owns the display and raw package output would
     /// drown out the boot progress lines.  Use `rbnx logs -f` for live
     /// per-package log tailing.

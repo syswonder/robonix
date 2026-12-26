@@ -589,12 +589,11 @@ def test_map_panel_timeouts_only_extend_reads_for_slow_posts():
         requests.append(request)
         return httpx.Response(204)
 
-    mapping = "com.robonix.service.mapping/map"
-    mapping_x86 = "robonix.service.mapping/map"
-    scene = "com.robonix.system.scene/scene"
+    mapping = "robonix.service.mapping/map"
+    scene = "robonix.system.scene/scene"
     config = GatewayConfig(fixed_links=[
         {"owner_id": owner, "name": name, "title": name, "upstream_url": "http://panel/"}
-        for owner, name in (mapping.split("/"), mapping_x86.split("/"), scene.split("/"), ("other", "map"))
+        for owner, name in (mapping.split("/"), scene.split("/"), ("other", "map"))
     ])
     app = create_app(config, Capabilities(None, "test", config), panel_transport=httpx.MockTransport(upstream))
     origin = "http://testserver:47001"
@@ -610,10 +609,6 @@ def test_map_panel_timeouts_only_extend_reads_for_slow_posts():
                 ("POST", mapping, "api/load", 420),
                 ("POST", mapping, "api/save", 330),
                 ("POST", mapping, "api/reset", 150),
-                ("POST", mapping_x86, "api/switch_mode", 150),
-                ("POST", mapping_x86, "api/load", 420),
-                ("POST", mapping_x86, "api/save", 330),
-                ("POST", mapping_x86, "api/reset", 150),
                 ("GET", mapping, "api/switch_mode", 5),
                 ("POST", mapping, "api/pose_estimate", 5),
                 ("POST", "other/map", "api/switch_mode", 5),

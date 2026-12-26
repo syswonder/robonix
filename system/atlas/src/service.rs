@@ -401,7 +401,7 @@ impl AtlasRegistry {
     }
 
     fn assign_id() -> String {
-        format!("com.robonix.ephemeral.{}", Uuid::new_v4())
+        format!("robonix.ephemeral.{}", Uuid::new_v4())
     }
 
     fn require<'a>(field: &str, value: &'a str) -> Result<&'a str, Status> {

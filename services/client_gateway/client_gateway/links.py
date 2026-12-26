@@ -21,18 +21,12 @@ ROOT_PANEL_ROUTE = "/api/v1/panel-root/{owner_id}/{name}/{path:path}"
 
 # Map operations wait for multiple backend calls before sending response headers.
 MAP_POST_READ_TIMEOUTS = {
-    **{
-        (owner_id, "map", route): timeout
-        for owner_id in ("com.robonix.service.mapping", "robonix.service.mapping")
-        for route, timeout in (
-            ("api/switch_mode", 150),
-            ("api/reset", 150),
-            ("api/load", 420),
-            ("api/save", 330),
-        )
-    },
-    ("com.robonix.system.scene", "scene", "api/maps/load"): 300,
-    ("com.robonix.system.scene", "scene", "api/maps/save"): 330,
+    ("robonix.service.mapping", "map", "api/switch_mode"): 150,
+    ("robonix.service.mapping", "map", "api/reset"): 150,
+    ("robonix.service.mapping", "map", "api/load"): 420,
+    ("robonix.service.mapping", "map", "api/save"): 330,
+    ("robonix.system.scene", "scene", "api/maps/load"): 300,
+    ("robonix.system.scene", "scene", "api/maps/save"): 330,
 }
 
 

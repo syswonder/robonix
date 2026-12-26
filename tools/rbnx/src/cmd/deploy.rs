@@ -494,7 +494,7 @@ panels:
             r#"
 manifestVersion: 1
 package:
-  name: com.robonix.system.scene
+  name: robonix.system.scene
 panels:
   - name: scene
     title: Scene
@@ -558,7 +558,7 @@ service:
         );
         assert_eq!(
             links[2]["owner_id"].as_str(),
-            Some("com.robonix.system.scene")
+            Some("robonix.system.scene")
         );
         assert_eq!(links[2]["name"].as_str(), Some("scene"));
         assert_eq!(links[2]["provider_id"].as_str(), Some("scene"));
@@ -763,7 +763,7 @@ skill:
             scene.join("package_manifest.yaml"),
             r#"manifestVersion: 1
 package:
-  name: com.robonix.system.scene.test
+  name: robonix.system.scene.test
   version: 0.1.0
   description: test system package
   license: MulanPSL-2.0

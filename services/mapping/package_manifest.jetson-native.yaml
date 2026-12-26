@@ -16,7 +16,7 @@
 manifestVersion: 1
 
 package:
-  name: com.robonix.service.mapping
+  name: robonix.service.mapping
   version: 0.4.0
   vendor: robonix
   description: SLAM mapping service (Jetson + native host-ROS2 target).

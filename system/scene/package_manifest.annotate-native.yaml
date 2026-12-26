@@ -1,6 +1,6 @@
 manifestVersion: 1
 package:
-  name: com.robonix.system.scene
+  name: robonix.system.scene
   version: 0.1.0
   vendor: robonix
   description: Scene maps and manual annotations on native ROS, without perception

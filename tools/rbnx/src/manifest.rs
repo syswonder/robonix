@@ -1314,7 +1314,7 @@ mod tests {
             r#"
 manifestVersion: 1
 package:
-  name: com.robonix.system.scene
+  name: robonix.system.scene
   version: 0.1.0
   vendor: robonix
   description: Legacy package metadata example.
