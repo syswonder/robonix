@@ -193,16 +193,16 @@ Run `rbnx caps` to inspect the live providers, then try `rbnx chat` and ask the 
 
 ### AI-Native Development (DSH · Codex · Claude Code · Antigravity · Qoder · Trae)
 
-Robonix 1.2 ships an official IDE plugin for **DeepSeek Harness (DSH)** plus a universal MCP server (`robonix-mcp`) and `robonix-dev` skill for **Codex, Claude Code, Antigravity, Qoder, Trae, and Cursor** via [`syswonder/dsh-robonix-plugin`](https://github.com/syswonder/dsh-robonix-plugin):
+Robonix 1.2 provides two dedicated developer toolchains under `syswonder` for both **physical robots** and **simulators**:
+
+- **DeepSeek Harness (DSH) IDE Plugin** — [`syswonder/dsh-robonix-plugin`](https://github.com/syswonder/dsh-robonix-plugin): visual Develop / Robot / Sim / Target workbench inside DeepSeek Harness Desktop.
+- **Universal AI Agent Kit (MCP + Skills)** — [`syswonder/robonix-agent-kit`](https://github.com/syswonder/robonix-agent-kit): zero-dependency stdio MCP server (`robonix-mcp`), `robonix-dev` skill, and one-command setup CLI for **Codex, Claude Code, Antigravity, Qoder, Trae, and Cursor**:
 
 ```bash
-git clone https://github.com/syswonder/dsh-robonix-plugin.git
-cd dsh-robonix-plugin
+git clone https://github.com/syswonder/robonix-agent-kit.git
+cd robonix-agent-kit
 
-# DeepSeek Harness Desktop (official visual Develop / Robot / Sim / Target workbench)
-node bin/robonix-agent.js setup dsh
-
-# Or connect your daily AI coding agent to a real robot or local dev host in one command:
+# Connect your daily AI coding agent to a real robot or local dev host in one command:
 node bin/robonix-agent.js setup claude      --mode ssh --host <robot-or-dev-host> --project ~/robonix --atlas <robot-ip>:50051
 node bin/robonix-agent.js setup codex       --mode ssh --host <robot-or-dev-host> --project ~/robonix --atlas <robot-ip>:50051
 node bin/robonix-agent.js setup antigravity --mode ssh --host <robot-or-dev-host> --project ~/robonix --atlas <robot-ip>:50051
