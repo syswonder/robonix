@@ -1,0 +1,22 @@
+frame_id: arm/base_link
+calibration_path: ${ROBONIX_DEPLOY_DIR}/config/manipulation/calibration.local.json
+ready_pose_path: ${ROBONIX_DEPLOY_DIR}/config/manipulation/observation_pose.local.json
+place_locations_path: ${ROBONIX_DEPLOY_DIR}/config/manipulation/place_locations.local.json
+named_poses:
+  ready: ready
+workspace_m:
+  min:
+  - 0.0
+  - -0.35
+  - 0.05
+  max:
+  - 0.55
+  - 0.35
+  - 0.5
+maximum_speed_scale: 0.1
+motion_timeout_s: 45
+position_tolerance_m: 0.006
+orientation_tolerance_deg: 5
+motion_backend: native_pose
+allow_native_pose: true
+controlled_frame_id: link6

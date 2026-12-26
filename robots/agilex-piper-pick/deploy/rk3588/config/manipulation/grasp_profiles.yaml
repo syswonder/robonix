@@ -1,0 +1,52 @@
+profiles:
+  tabletop:
+    strategy: planar_top
+    localization: planar
+    geometry: fixed_pose
+    observation_pose: ready
+    observation_poses:
+    - ready
+    jaw_alignment_confirmed: true
+    jaw_axis_offset_deg: 0
+    approach:
+      mode: vertical
+      orientation_xyzw:
+      - 0
+      - 1
+      - 0
+      - 0
+    orientation_candidates_deg:
+    - 0
+    - 90
+    - 180
+    - 270
+    approach_height_m: 0.08
+    speed_scale: 0.1
+    vertical_speed_scale: 0.08
+    vertical_tolerance_deg: 5
+    maximum_calibration_error_m: 0.019
+    observation_validity_s: 90
+    gripper_timeout_s: 5
+    flow:
+    - PRESHAPE
+    - PREGRASP
+    - APPROACH
+    - CLOSE
+    - RETREAT
+    - VERIFY
+    expected_object_width_m: 0.025
+    end_effector:
+      kind: gripper
+      relative_speed: 0.0
+      relative_effort: 0.15
+      use_expected_width: true
+      opening_tolerance_m: 0.003
+    verification:
+      mode: feedback
+    recovery:
+      max_attempts: 1
+      retry_on: []
+    execution:
+      auto_place: false
+      auto_enable_arm: false
+      arm_enable_timeout_s: 10

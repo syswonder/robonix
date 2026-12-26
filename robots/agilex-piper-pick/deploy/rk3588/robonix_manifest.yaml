@@ -1,0 +1,169 @@
+manifestVersion: 1
+name: robonix-agilex-piper_rk3588
+catalog:
+  name: robonix.robot.agilex.piper_rk3588
+  version: 0.3.1
+  description: AgileX Piper and Orbbec on RK3588 with standard camera/arm primitives
+    and the unmodified generic pick pipeline.
+  license: MulanPSL-2.0
+  tags:
+  - robot
+  - deploy
+  - agilex
+  - piper
+  - rk3588
+  - rgbd
+  - manipulation
+  - gripper
+  - vision
+  maintainers:
+  - kaileliu <kaileliu@users.noreply.github.com>
+  - lhw2002426 <lhw2002426@users.noreply.github.com>
+env:
+  SPEECH_BACKEND: custom
+  ROBONIX_DEPLOY_DIR: ${ROBONIX_SOURCE_PATH}/robots/agilex-piper-pick/deploy/rk3588
+  ROBONIX_PICK_CONFIG_ROOT: ${ROBONIX_DEPLOY_DIR}
+system:
+  atlas:
+    listen: 0.0.0.0:50051
+    log: info
+  executor:
+    listen: 0.0.0.0:50061
+    log: info
+  pilot:
+    listen: 127.0.0.1:50071
+    log: info
+    vlm:
+      upstream: ${VLM_BASE_URL}
+      api_key: ${VLM_API_KEY}
+      model: ${VLM_MODEL}
+      api_format: openai
+  liaison:
+    listen: 0.0.0.0:50081
+    log: info
+  soma:
+    listen: 127.0.0.1:50091
+    log: info
+    provider_id: soma
+    robot_yaml: ${ROBONIX_DEPLOY_DIR}/soma.yaml
+    config: ${ROBONIX_DEPLOY_DIR}/config/soma.yaml
+primitive:
+- name: orbbec_camera
+  path: ${ROBONIX_SOURCE_PATH}/primitives/camera/orbbec
+  config:
+    camera_model: gemini330_series
+    camera_name: camera
+    depth_registration: true
+    enable_d2c_viewer: false
+    color_width: 1280
+    color_height: 720
+    color_fps: 10
+    color_format: MJPG
+    depth_width: 0
+    depth_height: 0
+    depth_fps: 0
+    sentinel_timeout_s: 30.0
+    serial_number: ""
+    pick_intrinsics_path: ${ROBONIX_DEPLOY_DIR}/config/manipulation/calibration.local.json
+    pick_max_frame_age_s: 2.0
+- name: piper_ctl
+  path: ${ROBONIX_SOURCE_PATH}/primitives/arm/agilex_piper
+  config:
+    can_port: can0
+    can_bitrate: 1000000
+    auto_can_setup: false
+    auto_enable: false
+    gripper_exist: true
+    gripper_val_mutiple: 2
+    sentinel_timeout_s: 30.0
+    can_usb_serial: ""
+    urdf_path: ${ROBONIX_DEPLOY_DIR}/urdf/piper.urdf
+    frame_id: arm/base_link
+    controlled_frame_id: link6
+    maximum_speed_scale: 0.1
+    motion_timeout_s: 45
+    feedback_max_age_s: 0.5
+    max_gripper_width_m: 0.08
+    holding_min_width_m: 0.005
+    holding_min_effort_nm: 0.1
+    workspace_m:
+      min:
+      - 0
+      - -0.35
+      - 0.05
+      max:
+      - 0.55
+      - 0.35
+      - 0.5
+- name: robot_description
+  path: ${ROBONIX_SOURCE_PATH}/primitives/description/robot_description
+  config: {}
+- name: audio_driver
+  path: ${ROBONIX_SOURCE_PATH}/primitives/audio/alsa
+  config:
+    mic_device: ''
+    mic_sample_rate: 16000
+    mic_channels: 1
+    mic_bits: 16
+    mic_chunk_ms: 100
+- name: audio_client_bridge
+  path: ${ROBONIX_SOURCE_PATH}/primitives/audio/client_bridge
+  config:
+    transport: reverse
+    listen_host: 0.0.0.0
+    listen_port: 60002
+service:
+- name: speech
+  path: ${ROBONIX_SOURCE_PATH}/services/speech
+  config:
+    speech_backend: local
+    disable_whisper: true
+    wake_words:
+    - 罗伯特 # i18n-ok: configured Chinese wake word
+    tts_voice: zh-CN-XiaoxiaoNeural
+    default_speaker_provider_id: audio_client_bridge
+- name: object_detect_for_arm
+  url: https://github.com/syswonder/service-object-detect-for-arm-rbnx.git
+  branch: main
+  config:
+    camera_provider_id: orbbec_camera
+    camera_protocol: standard
+    workcell_path: ${ROBONIX_DEPLOY_DIR}/config/manipulation/workcell.yaml
+    backend: vlm
+    vlm_base_url: ${VLM_BASE_URL}
+    vlm_api_key: ${VLM_API_KEY}
+    vlm_model: ${VLM_MODEL}
+    vlm_timeout_s: 60
+    camera_max_frame_age_s: 2
+    max_frame_age_s: 3.0
+    clock_skew_tolerance_s: 0.5
+    min_confidence: 0.5
+- name: grasp_planning
+  url: https://github.com/syswonder/service-grasp-planning-rbnx.git
+  branch: main
+  config:
+    workcell_path: ${ROBONIX_DEPLOY_DIR}/config/manipulation/workcell.yaml
+    profiles_path: ${ROBONIX_DEPLOY_DIR}/config/manipulation/grasp_profiles.yaml
+    default_profile_id: tabletop
+- name: arm_manipulation
+  url: https://github.com/syswonder/service-arm-manipulation-rbnx.git
+  branch: main
+  config:
+    arm_provider_id: piper_ctl
+    workcell_path: ${ROBONIX_DEPLOY_DIR}/config/manipulation/workcell.yaml
+    motion_state_path: rbnx-boot/arm-manipulation/requests.json
+skill:
+- name: pick
+  url: https://github.com/syswonder/skill-pick-rbnx.git
+  branch: main
+  config:
+    object_detect_for_arm_provider_id: object_detect_for_arm
+    grasp_planning_provider_id: grasp_planning
+    arm_manipulation_provider_id: arm_manipulation
+    end_effector_kind: gripper
+    end_effector_provider_id: piper_ctl
+    workcell_path: ${ROBONIX_DEPLOY_DIR}/config/manipulation/workcell.yaml
+    profiles_path: ${ROBONIX_DEPLOY_DIR}/config/manipulation/grasp_profiles.yaml
+    default_profile_id: tabletop
+    task_state_path: rbnx-boot/pick/operations.json
+    gripper_feedback_transport: grpc
