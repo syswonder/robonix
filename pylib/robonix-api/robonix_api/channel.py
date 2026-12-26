@@ -267,11 +267,13 @@ class _Execution:
             result = ch.call(args, timeout=_remaining(deadline))
         except Exception as error:
             try:
-                ch.close(timeout=max(0, deadline - time.monotonic()))
+                # Give companion teardown its own bounded timeout; after a call
+                # timeout the remaining deadline is 0s and aborts close().
+                ch.close()
             except Exception as cleanup:
                 raise self._error(f"Companion {name} failed: {error}; cleanup failed: {cleanup}") from error
             raise
-        ch.close(timeout=max(0, deadline - time.monotonic()))
+        ch.close()
         if name == "status":
             state = getattr(result, "state", None)
             if not isinstance(state, str) or state.upper() not in _STATES:
