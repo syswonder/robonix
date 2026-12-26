@@ -4,14 +4,30 @@
 set -euo pipefail
 
 ROOT="${ROBONIX_SOURCE_PATH:-$(cd "$(dirname "$0")/.." && pwd)}"
-ATLAS_ADDR="${RBNX_TEST_ATLAS_ADDR:-127.0.0.1:52051}"
-EXECUTOR_ADDR="${RBNX_TEST_EXECUTOR_ADDR:-127.0.0.1:52061}"
-SENTINEL_ADDR="${RBNX_TEST_SENTINEL_ADDR:-127.0.0.1:52062}"
-KEYSTONE_ADDR="${RBNX_TEST_KEYSTONE_ADDR:-127.0.0.1:52095}"
-PILOT_ADDR="${RBNX_TEST_PILOT_ADDR:-127.0.0.1:52071}"
-LIAISON_ADDR="${RBNX_TEST_LIAISON_ADDR:-127.0.0.1:52081}"
-VLM_ADDR="${RBNX_TEST_VLM_ADDR:-127.0.0.1:52091}"
 TEST_PYTHON="${RBNX_TEST_PYTHON:-python3}"
+pick_free_ports() {
+  "$TEST_PYTHON" - "$1" <<'PYPORT'
+import socket, sys
+socks = []
+ports = []
+for _ in range(int(sys.argv[1])):
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    s.bind(("127.0.0.1", 0))
+    ports.append(str(s.getsockname()[1]))
+    socks.append(s)
+for s in socks:
+    s.close()
+print(" ".join(ports))
+PYPORT
+}
+read -r _P_ATLAS _P_EXEC _P_SENT _P_KEY _P_PILOT _P_LIAISON _P_VLM <<<"$(pick_free_ports 7)"
+ATLAS_ADDR="${RBNX_TEST_ATLAS_ADDR:-127.0.0.1:${_P_ATLAS}}"
+EXECUTOR_ADDR="${RBNX_TEST_EXECUTOR_ADDR:-127.0.0.1:${_P_EXEC}}"
+SENTINEL_ADDR="${RBNX_TEST_SENTINEL_ADDR:-127.0.0.1:${_P_SENT}}"
+KEYSTONE_ADDR="${RBNX_TEST_KEYSTONE_ADDR:-127.0.0.1:${_P_KEY}}"
+PILOT_ADDR="${RBNX_TEST_PILOT_ADDR:-127.0.0.1:${_P_PILOT}}"
+LIAISON_ADDR="${RBNX_TEST_LIAISON_ADDR:-127.0.0.1:${_P_LIAISON}}"
+VLM_ADDR="${RBNX_TEST_VLM_ADDR:-127.0.0.1:${_P_VLM}}"
 ATLAS_BIN="${ROBONIX_ATLAS_BIN:-$ROOT/target/debug/robonix-atlas}"
 KEYSTONE_BIN="${ROBONIX_KEYSTONE_BIN:-$ROOT/target/debug/robonix-keystone}"
 SENTINEL_BIN="${ROBONIX_SENTINEL_BIN:-$ROOT/target/debug/robonix-sentinel}"
