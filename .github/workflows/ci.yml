@@ -2,14 +2,14 @@
 #
 # Architecture (aligned with standard OS / ROS 2 distro monorepos):
 #   Stage 0  Gate             — secrets, portability, docs/mdformat, authorship, path scoping
-#   Stage 1  OS Core          — unified Cargo + per-package uv venvs (system/, tools/, capabilities/, pylib/)
+#   Stage 1  System & Tools   — unified Cargo + per-package uv venvs (system/, tools/, capabilities/, pylib/)
 #                               + native OS Python + daemon startup smoke on Ubuntu 22.04 (x86_64, arm64)
 #                               & Debian 12 (x86_64)
 #   Stage 2A Manifests/Robots — rbnx validate + YAML/schema/binding checks across all packages & robots/
 #   Stage 2B Distro Packages  — auto-discovered OS x Arch x ROS 2 x RMW (Zenoh) matrix for
 #                               primitives/, services/, skills/, and robot-local packages under robots/:
 #                               L0 validate/syntax -> L1 build/pytest -> L2 Atlas smoke
-#   Stage 2C Sim & Harness    — lightweight testing/ & robots/pal-tiago/deploy/webots/ unit tests (GPU Webots E2E is manual)
+#   Stage 2C Simulation & Testing — lightweight testing/ & robots/pal-tiago/deploy/webots/ unit tests (GPU Webots E2E is manual)
 #   Stage 3  CI / Summary     — single stable gate for branch protection
 name: CI
 
@@ -176,13 +176,13 @@ jobs:
           python3 scripts/check_commit_authorship.py --base "$base" --head "$head"
 
   # ──────────────────────────────────────────────────────────────────────────
-  # Stage 1A: OS Core — Unified Rust + Python Workspaces & Daemon Smoke
+  # Stage 1A: System & Tools — Unified Rust + Python Workspaces & Daemon Smoke
   #   - Full run (push / os_core PR): Cargo workspace + per-package uv venvs
   #     on native OS Python 3.10 (robonix-api, chronos, soma, scene) + live Atlas smoke
   #   - Package-only PR: fast cached build of rbnx + robonix-codegen + robonix-atlas
   # ──────────────────────────────────────────────────────────────────────────
   os-core:
-    name: OS Core (${{ matrix.os }} · ${{ matrix.arch }} · py3.10)
+    name: System & Tools (${{ matrix.os }} · ${{ matrix.arch }} · py3.10)
     needs: [gate]
     runs-on: ${{ matrix.runner }}
     strategy:
@@ -236,7 +236,7 @@ jobs:
           cargo build --locked --workspace
           cargo test --locked --workspace
 
-      - name: Build & test OS Core Python workspace (native OS Python 3.10)
+      - name: Build & test System Python workspace (native OS Python 3.10)
         if: needs.gate.outputs.run_os_core == 'true'
         run: |
           set -euo pipefail
@@ -287,7 +287,7 @@ jobs:
         if: needs.gate.outputs.run_os_core == 'true' && matrix.run_lint
         run: RBNX_TEST_PYTHON="$RUNNER_TEMP/os-core-api-venv/bin/python" bash scripts/test_sentinel_keystone.sh
 
-      - name: OS Core daemon startup smoke
+      - name: System daemon startup smoke
         if: needs.gate.outputs.run_os_core == 'true'
         run: |
           set -euo pipefail
@@ -314,7 +314,7 @@ jobs:
           '
           PYTHONPATH="system/scene:pylib/robonix-api" "$RUNNER_TEMP/os-core-scene-venv/bin/python" -c "import scene_service.web; print('scene_service.web import OK')"
 
-      - name: Upload OS Core runtime binaries for package matrix
+      - name: Upload System runtime binaries for package matrix
         uses: actions/upload-artifact@v4
         with:
           name: os-core-bins-${{ matrix.arch }}
@@ -325,10 +325,10 @@ jobs:
             target/debug/robonix-atlas
 
   # ──────────────────────────────────────────────────────────────────────────
-  # Stage 1B: OS Core Cross-Distro Portability (Debian 12 bookworm · x86_64)
+  # Stage 1B: System & Tools Cross-Distro Portability (Debian 12 bookworm · x86_64)
   # ──────────────────────────────────────────────────────────────────────────
   os-core-debian:
-    name: OS Core (debian-12 · x86_64 · py3.11)
+    name: System & Tools (debian-12 · x86_64 · py3.11)
     needs: [gate]
     if: needs.gate.outputs.run_os_core == 'true'
     runs-on: ubuntu-22.04
@@ -451,6 +451,7 @@ jobs:
             ros_deps+=("ros-${distro}-librealsense2")
           elif [ "${{ matrix.category }}" = "robots" ]; then
             ros_deps+=(
+              "openjdk-17-jdk-headless"
               "ros-${distro}-librealsense2"
               "ros-${distro}-moveit-ros-planning-interface"
               "ros-${distro}-moveit-planners-ompl"
@@ -501,12 +502,21 @@ jobs:
           uv venv "$PKG_VENV" --system-site-packages --python /usr/bin/python3
           VIRTUAL_ENV="$PKG_VENV" uv sync --active --frozen --package robonix-api --extra codegen --no-managed-python --python /usr/bin/python3
           uv pip install --python "$PKG_VENV/bin/python" -q pytest
+          if [ "${{ matrix.category }}" = "robots" ]; then
+            # Provide Python 3.11 + robonix-api[codegen] for robot packages targeting python3.11 (e.g. unitree-go2w)
+            PY311_VENV="$RUNNER_TEMP/ci-py311-venv"
+            uv python install 3.11
+            uv venv "$PY311_VENV" --python 3.11
+            uv pip install --python "$PY311_VENV/bin/python" -q -e "$PWD/pylib/robonix-api[codegen]" pytest
+            ln -sfn "$PY311_VENV/bin/python" /usr/local/bin/python3.11
+          fi
           chmod +x "$RUNNER_TEMP/rbnx-bin/rbnx" "$RUNNER_TEMP/rbnx-bin/robonix-codegen" "$RUNNER_TEMP/rbnx-bin/robonix-atlas"
           "$RUNNER_TEMP/rbnx-bin/rbnx" setup "$PWD"
       - name: Run L0 validate/syntax, L1 build/pytest & L2 Atlas launch smoke
         shell: bash
         env:
           RMW_IMPLEMENTATION: ${{ matrix.rmw }}
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           set +u
           source "/opt/ros/${{ matrix.ros_distro }}/setup.bash"
@@ -531,10 +541,10 @@ jobs:
             $extra_flag
 
   # ──────────────────────────────────────────────────────────────────────────
-  # Stage 2C: Simulation & Test Harness Unit Tests (non-GPU)
+  # Stage 2C: Simulation & Testing Unit Tests (non-GPU)
   # ──────────────────────────────────────────────────────────────────────────
   sim-harness:
-    name: Sim & Harness / Unit Tests (ubuntu-22.04 · x86_64 · py3.10)
+    name: Simulation & Testing / Unit Tests (ubuntu-22.04 · x86_64 · py3.10)
     needs: [gate]
     if: needs.gate.outputs.run_sim_harness == 'true'
     runs-on: ubuntu-22.04

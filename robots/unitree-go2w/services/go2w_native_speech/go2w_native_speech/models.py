@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 import hashlib
 import json
+import os
 from pathlib import Path, PurePosixPath
 import shutil
 import subprocess
@@ -93,7 +94,11 @@ def download(kind):
         print(f"{kind}: verified existing official model", flush=True)
         return previous
     endpoint = "https://api.github.com/repos/k2-fsa/sherpa-onnx/releases/tags/" + model["tag"]
-    request = urllib.request.Request(endpoint, headers={"User-Agent": "go2-native-speech-build"})
+    headers = {"User-Agent": "go2-native-speech-build"}
+    token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    request = urllib.request.Request(endpoint, headers=headers)
     with urllib.request.urlopen(request, timeout=20) as response:
         release = json.load(response)
     asset = next((item for item in release["assets"] if item["name"] == model["asset"]), None)
