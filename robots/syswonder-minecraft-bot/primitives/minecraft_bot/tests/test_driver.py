@@ -10,12 +10,16 @@ import socket
 import struct
 import sys
 import threading
-import tomllib
 import unittest
 from io import BytesIO
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from unittest.mock import Mock, patch
+
+try:
+    import tomllib
+except ModuleNotFoundError:  # Python 3.10 on Humble and JetPack 6 hosts
+    import tomli as tomllib
 
 from PIL import Image as PILImage
 import yaml
