@@ -48,10 +48,10 @@ if [ ! -x "$VENV/bin/python3" ]; then
   echo "[minecraft-mod/build] create codegen venv"
   python3 -m venv --system-site-packages "$VENV"
 fi
-if ! "$VENV/bin/python3" -c 'import grpc_tools.protoc, yaml, numpy, PIL; from mcp.server.fastmcp import FastMCP' 2>/dev/null; then
+if ! "$VENV/bin/python3" -c 'import sys, grpc_tools.protoc, yaml, numpy, PIL; from mcp.server.fastmcp import FastMCP; __import__("tomllib" if sys.version_info >= (3, 11) else "tomli")' 2>/dev/null; then
   echo "[minecraft-mod/build] install Python runtime/codegen deps"
   "$VENV/bin/python3" -m pip install grpcio-tools "mcp>=1.28.1,<2" \
-    "pyyaml>=6" "numpy>=1.26" "pillow>=10"
+    "pyyaml>=6" "numpy>=1.26" "pillow>=10" "tomli>=2; python_version < '3.11'"
 fi
 export PATH="$VENV/bin:$PATH"
 

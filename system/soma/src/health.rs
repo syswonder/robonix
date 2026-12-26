@@ -529,8 +529,14 @@ fn scalar(value: f64, unit: &str) -> Scalar {
 /// Preserve the existing health-source elapsed-time origin through Chronos steady reads.
 fn chrono_now_ns() -> Result<i64> {
     static START: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    let start = match START.get() {
+        Some(start) => *start,
+        None => {
+            let initial = robonix_chronos_clock::steady_time()?.timestamp_ns;
+            *START.get_or_init(|| initial)
+        }
+    };
     let now = robonix_chronos_clock::steady_time()?.timestamp_ns;
-    let start = *START.get_or_init(|| now);
     let elapsed = now
         .checked_sub(start)
         .ok_or_else(|| anyhow::anyhow!("Chronos steady time regressed"))?;

@@ -24,7 +24,7 @@ def _section(number):
 
 def spec_contracts():
     """{contract_id: mode} from section 1."""
-    rows = re.findall(r"^\| `(robonix/[^`]+)` \| (\w+) \|$", _section(1), re.M)
+    rows = re.findall(r"^\|\s*`(robonix/[^`]+)`\s*\|\s*(\w+)\s*\|$", _section(1), re.M)
     return dict(rows)
 
 
@@ -39,7 +39,7 @@ def _parse_default(cell):
 
 def spec_defaults():
     """{key: default} from section 4."""
-    rows = re.findall(r"^\| `(\w+)` \| ([^|]+) \|", _section(4), re.M)
+    rows = re.findall(r"^\|\s*`(\w+)`\s*\|\s*([^|]+?)\s*\|", _section(4), re.M)
     return {key: _parse_default(value) for key, value in rows}
 
 

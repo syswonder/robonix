@@ -82,6 +82,6 @@ def test_readme_documents_every_config_key_with_its_default():
     readme = (ROOT / "README.md").read_text()
     for key, knob in KNOBS.items():
         default = str(knob.default).lower() if isinstance(knob.default, bool) else str(knob.default)
-        row = re.search(rf"^\| `{key}` \|[^\n]*$", readme, re.MULTILINE)
+        row = re.search(rf"^\|\s*`{key}`\s*\|[^\n]*$", readme, re.MULTILINE)
         assert row, key
         assert f"`{default}`" in row.group(0), (key, default)

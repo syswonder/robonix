@@ -1044,9 +1044,13 @@ async fn synthesize_and_play(
         )?))
         .await;
 
+    let spoken_text = strip_markdown_for_tts(text);
+    if spoken_text.is_empty() {
+        return Ok(());
+    }
     let response = tts
         .call(tts::SynthesizeRequest {
-            text: text.to_string(),
+            text: spoken_text,
             language: language.to_string(),
             voice: String::new(),
             speed: 1.0,
@@ -1197,6 +1201,125 @@ fn tts_boundary_text(kind: u32, streamed: String, final_text: &str) -> Option<St
         return Some(final_text.trim().to_string());
     }
     (!streamed.trim().is_empty()).then_some(streamed)
+}
+
+/// Convert GFM Markdown replies into natural plain text for TTS synthesis.
+fn strip_markdown_for_tts(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut in_fence = false;
+    for raw_line in input.lines() {
+        let trimmed = raw_line.trim();
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            in_fence = !in_fence;
+            continue;
+        }
+        if in_fence {
+            continue;
+        }
+        if trimmed.is_empty() {
+            continue;
+        }
+        // Skip horizontal rules and Markdown table alignment rows.
+        if trimmed
+            .chars()
+            .all(|c| matches!(c, '-' | '*' | '_' | ':' | '|' | ' '))
+            && (trimmed.contains("---") || trimmed.contains("***") || trimmed.contains("___"))
+        {
+            continue;
+        }
+        let mut line = trimmed;
+        // Strip blockquote prefixes and GFM callout tags (`> [!NOTE]`).
+        while let Some(rest) = line.strip_prefix('>') {
+            line = rest.trim_start();
+        }
+        if line.starts_with("[!") && line.ends_with(']') && line.len() <= 16 {
+            continue;
+        }
+        // Strip heading hashes.
+        let without_hashes = line.trim_start_matches('#');
+        if without_hashes.len() < line.len() && without_hashes.starts_with(' ') {
+            line = without_hashes.trim_start();
+        }
+        // Strip list markers and task checkboxes.
+        for prefix in [
+            "- [x] ", "- [X] ", "- [ ] ", "* [x] ", "* [ ] ", "- ", "* ", "+ ",
+        ] {
+            if let Some(rest) = line.strip_prefix(prefix) {
+                line = rest.trim_start();
+                break;
+            }
+        }
+        // Strip numbered list marker (`1. `).
+        if let Some(dot_idx) = line.find(". ")
+            && dot_idx > 0
+            && dot_idx <= 3
+            && line[..dot_idx].chars().all(|c| c.is_ascii_digit())
+        {
+            line = line[dot_idx + 2..].trim_start();
+        }
+        // Convert table rows into comma-separated spoken phrases.
+        let owned_table;
+        if line.starts_with('|') && line.ends_with('|') && line.len() > 2 {
+            let cells: Vec<&str> = line
+                .trim_matches('|')
+                .split('|')
+                .map(str::trim)
+                .filter(|c| !c.is_empty())
+                .collect();
+            owned_table = cells.join(", ");
+            line = &owned_table;
+        }
+        let cleaned = strip_inline_markdown_for_tts(line);
+        let cleaned = cleaned.trim();
+        if !cleaned.is_empty() {
+            if !out.is_empty() {
+                out.push(' ');
+            }
+            out.push_str(cleaned);
+        }
+    }
+    out
+}
+
+fn strip_inline_markdown_for_tts(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let chars: Vec<char> = line.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        // Inline image ![alt](url) or link [label](url) -> keep visible label.
+        if (chars[i] == '!' && i + 1 < chars.len() && chars[i + 1] == '[') || chars[i] == '[' {
+            let start = if chars[i] == '!' { i + 2 } else { i + 1 };
+            if let Some(close_bracket) = chars[start..]
+                .iter()
+                .position(|&c| c == ']')
+                .map(|p| start + p)
+                && close_bracket + 1 < chars.len()
+                && chars[close_bracket + 1] == '('
+                && let Some(close_paren) = chars[close_bracket + 2..]
+                    .iter()
+                    .position(|&c| c == ')')
+                    .map(|p| close_bracket + 2 + p)
+            {
+                for &ch in &chars[start..close_bracket] {
+                    out.push(ch);
+                }
+                i = close_paren + 1;
+                continue;
+            }
+        }
+        // Strip bold/italic/strikethrough/code delimiters.
+        if chars[i] == '`' {
+            i += 1;
+            continue;
+        }
+        if chars[i] == '*' || (chars[i] == '~' && i + 1 < chars.len() && chars[i + 1] == '~') {
+            i += 1;
+            continue;
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    out
 }
 
 fn is_narration_boundary(kind: u32) -> bool {
@@ -1687,6 +1810,21 @@ mod tests {
             tts_boundary_text(3, "still navigating".to_string(), ""),
             Some("still navigating".to_string())
         );
+    }
+
+    #[test]
+    fn strip_markdown_for_tts_cleans_gfm_blocks_for_speech() {
+        let md = "## Status\n> [!NOTE]\n> **Explore** `done` with [map](https://example.com).\n\n| Metric | Value |\n| --- | --- |\n| Area | 17.25 m2 |\n\n```bash\nrbnx status\n```\n- [x] Returned home";
+        let spoken = strip_markdown_for_tts(md);
+        assert!(spoken.contains("Status"));
+        assert!(spoken.contains("Explore done with map."));
+        assert!(spoken.contains("Area, 17.25 m2"));
+        assert!(spoken.contains("Returned home"));
+        assert!(!spoken.contains("```"));
+        assert!(!spoken.contains("rbnx status"));
+        assert!(!spoken.contains("[!NOTE]"));
+        assert!(!spoken.contains("**"));
+        assert!(!spoken.contains("---"));
     }
 
     #[test]

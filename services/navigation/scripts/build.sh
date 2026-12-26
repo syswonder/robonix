@@ -45,11 +45,15 @@ case "$TARGET" in
             echo "[nav2/build] error: target $TARGET needs docker on PATH" >&2
             exit 1
         fi
-        DOCKER_BUILD_FLAGS=(--network=host --pull=false --build-arg "ROS_BASE_IMAGE=${ROS_BASE_IMAGE}")
+        if robonix_ensure_prebuilt_image "$IMG" "robonix-nav2"; then
+            echo "[nav2/build] using prebuilt $IMG (skipping docker build)"
+        else
+            DOCKER_BUILD_FLAGS=(--network=host --pull=false --build-arg "ROS_BASE_IMAGE=${ROS_BASE_IMAGE}")
             robonix_ensure_local_base_image "$ROS_BASE_IMAGE" "$UPSTREAM_ROS_BASE_IMAGE"
-        [[ "$CLEAN" == "1" ]] && DOCKER_BUILD_FLAGS+=(--no-cache)
-        echo "[nav2/build] docker build -f docker/Dockerfile -t $IMG"
-        docker build "${DOCKER_BUILD_FLAGS[@]}" -f docker/Dockerfile -t "$IMG" docker/
+            [[ "$CLEAN" == "1" ]] && DOCKER_BUILD_FLAGS+=(--no-cache)
+            echo "[nav2/build] docker build -f docker/Dockerfile -t $IMG"
+            docker build "${DOCKER_BUILD_FLAGS[@]}" -f docker/Dockerfile -t "$IMG" docker/
+        fi
         ;;
     jetson-native)
         echo "[nav2/build] native target — verifying host ROS2 + nav2"

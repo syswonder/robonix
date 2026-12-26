@@ -21,8 +21,8 @@ use crate::pb::pilot::{
 };
 use crate::planner::{self, ExecutorConn, HistoryBudget, SessionForest};
 use crate::runtime_state::{
-    PilotRuntimeMeta, RuntimeCatalog, SessionRuntimeOverrides, SessionTelemetryState,
-    TurnRuntimeContext, compute_context_snapshot, encode_pilot_meta,
+    ActiveModelInfo, CatalogModelInfo, PilotRuntimeMeta, RuntimeCatalog, SessionRuntimeOverrides,
+    SessionTelemetryState, TurnRuntimeContext, compute_context_snapshot, encode_pilot_meta,
 };
 use crate::tasks::TaskTable;
 use crate::transcript::Transcript;
@@ -652,29 +652,15 @@ impl RobonixSystemPilot for PilotServiceImpl {
 
             match control.as_str() {
                 "inspect" | "set_config" => {
-                    let history = history_arc.lock().await;
-                    let tasks = task_state_arc.lock().await;
-                    let mut st = telemetry_arc.lock().await;
-                    let sections = st.last_sections.clone();
-                    let snap = compute_context_snapshot(
-                        &history,
-                        &tasks,
+                    let meta = build_inspect_runtime_meta(
+                        &history_arc,
+                        &task_state_arc,
+                        &telemetry_arc,
                         &history_budget,
-                        &sections,
-                        &st,
-                        "idle",
-                    );
-                    st.context = snap.clone();
-                    let meta = PilotRuntimeMeta {
-                        kind: "pilot_runtime".to_string(),
-                        model: active_model,
+                        active_model,
                         available_models,
-                        context: snap,
-                        telemetry: st.metrics.clone(),
-                    };
-                    drop(st);
-                    drop(tasks);
-                    drop(history);
+                    )
+                    .await;
                     let (tx, rx) = tokio::sync::mpsc::channel::<Result<PilotEvent, Status>>(2);
                     let _ = tx
                         .send(Ok(pack(
@@ -976,6 +962,50 @@ impl RobonixSystemPilot for PilotServiceImpl {
         });
 
         Ok(Response::new(rx))
+    }
+}
+
+/// Build a runtime inspection payload without blocking on active-turn locks.
+///
+/// While a turn is running it holds `history` and `task_state` for the entire
+/// turn and refreshes `telemetry.context` on every round. Falling back to the
+/// latest cached telemetry snapshot when those locks are busy prevents client
+/// inspection requests from hitting `DEADLINE_EXCEEDED` mid-stream.
+async fn build_inspect_runtime_meta(
+    history_arc: &Arc<Mutex<Vec<Message>>>,
+    task_state_arc: &Arc<Mutex<TaskTable>>,
+    telemetry_arc: &Arc<Mutex<SessionTelemetryState>>,
+    history_budget: &HistoryBudget,
+    active_model: ActiveModelInfo,
+    available_models: Vec<CatalogModelInfo>,
+) -> PilotRuntimeMeta {
+    let (snap, metrics) = match (history_arc.try_lock(), task_state_arc.try_lock()) {
+        (Ok(history), Ok(tasks)) => {
+            let mut st = telemetry_arc.lock().await;
+            let sections = st.last_sections.clone();
+            let snap =
+                compute_context_snapshot(&history, &tasks, history_budget, &sections, &st, "idle");
+            st.context = snap.clone();
+            (snap, st.metrics.clone())
+        }
+        _ => {
+            let st = telemetry_arc.lock().await;
+            let mut snap = st.context.clone();
+            if snap.window_tokens.is_none()
+                && let Some(limit) = history_budget.context_window_tokens
+            {
+                snap.window_tokens = Some(limit);
+                snap.window_source = history_budget.context_window_source.to_string();
+            }
+            (snap, st.metrics.clone())
+        }
+    };
+    PilotRuntimeMeta {
+        kind: "pilot_runtime".to_string(),
+        model: active_model,
+        available_models,
+        context: snap,
+        telemetry: metrics,
     }
 }
 
@@ -1440,5 +1470,56 @@ mod tests {
         assert_eq!(ov.reasoning_effort, Some(Some("low".to_string())));
         assert_eq!(ov.temperature, Some(Some(0.3)));
         assert_eq!(ov.max_tokens, Some(Some(4096)));
+    }
+
+    #[tokio::test]
+    async fn inspect_runtime_meta_does_not_block_while_turn_locks_are_held() {
+        use super::{
+            ActiveModelInfo, Arc, HistoryBudget, Message, Mutex, SessionTelemetryState, TaskTable,
+        };
+        let history_arc = Arc::new(Mutex::new(vec![Message::user("navigate to the door")]));
+        let task_state_arc = Arc::new(Mutex::new(TaskTable::default()));
+        let telemetry_arc = Arc::new(Mutex::new(SessionTelemetryState::default()));
+        {
+            let mut st = telemetry_arc.lock().await;
+            st.context.window_tokens = Some(100_000);
+            st.context.window_source = "catalog".to_string();
+            st.context.used_tokens = 40_000;
+            st.context.used_pct = Some(40.0);
+            st.metrics.tokens_per_sec = Some(52.0);
+        }
+
+        // Hold both session turn locks to simulate an in-flight navigation turn.
+        let _history_guard = history_arc.lock().await;
+        let _tasks_guard = task_state_arc.lock().await;
+
+        let active_model = ActiveModelInfo {
+            id: "deepseek-v4".to_string(),
+            provider: "deepseek".to_string(),
+            model: "deepseek-v4".to_string(),
+            reasoning_effort: None,
+            temperature: None,
+            max_tokens: None,
+        };
+        let budget = HistoryBudget::new(Some(100_000), "catalog");
+
+        let meta = tokio::time::timeout(
+            std::time::Duration::from_millis(200),
+            super::build_inspect_runtime_meta(
+                &history_arc,
+                &task_state_arc,
+                &telemetry_arc,
+                &budget,
+                active_model,
+                vec![],
+            ),
+        )
+        .await
+        .expect("inspect must return promptly while turn locks are held");
+
+        assert_eq!(meta.model.id, "deepseek-v4");
+        assert_eq!(meta.context.used_tokens, 40_000);
+        assert_eq!(meta.context.used_pct, Some(40.0));
+        assert_eq!(meta.telemetry.tokens_per_sec, Some(52.0));
     }
 }

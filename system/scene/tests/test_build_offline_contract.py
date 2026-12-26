@@ -171,6 +171,7 @@ printf 'downloaded-clip' > "$out"
                 "PATH": f"{fake_bin}{os.pathsep}{env['PATH']}",
                 "RBNX_PACKAGE_ROOT": str(scene),
                 "RBNX_BUILD_PROXY": "0",
+                "ROBONIX_PREBUILT_IMAGES": "0",
                 "SCENE_PERCEPTION_BACKEND": "concept_graphs",
                 "ROBONIX_MODEL_CACHE_DIR": str(root / "model-cache"),
                 "RBNX_HF_MIRROR": "https://hf.invalid",

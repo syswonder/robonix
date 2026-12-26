@@ -186,6 +186,9 @@ service:
       bt_xml_file: ../../config/navigate.xml
       dynamic_speed:
         max_linear_speed_mps: 0.3
+        default_percentage: 75
+        step_percentage: 20
+        min_percentage: 20
       scan_projection:
         enabled: true
         min_height_m: 0.30

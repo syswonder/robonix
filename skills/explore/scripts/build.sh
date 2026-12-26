@@ -42,15 +42,19 @@ if ! command -v docker >/dev/null 2>&1; then
     exit 1
 fi
 
-DOCKER_BUILD_FLAGS=(--network=host --pull=false --build-arg "ROS_BASE_IMAGE=${ROS_BASE_IMAGE}")
-robonix_ensure_local_base_image "$ROS_BASE_IMAGE" "$UPSTREAM_ROS_BASE_IMAGE"
-[[ "$CLEAN" == "1" ]] && DOCKER_BUILD_FLAGS+=(--no-cache)
+if robonix_ensure_prebuilt_image "$IMG" "robonix-explore"; then
+    echo "[build] using prebuilt $IMG (skipping docker build)"
+else
+    DOCKER_BUILD_FLAGS=(--network=host --pull=false --build-arg "ROS_BASE_IMAGE=${ROS_BASE_IMAGE}")
+    robonix_ensure_local_base_image "$ROS_BASE_IMAGE" "$UPSTREAM_ROS_BASE_IMAGE"
+    [[ "$CLEAN" == "1" ]] && DOCKER_BUILD_FLAGS+=(--no-cache)
 
-if [[ "$CLEAN" != "1" ]] && docker image inspect "$IMG" >/dev/null 2>&1; then
-    echo "[build] image $IMG present; rebuilding incrementally"
+    if [[ "$CLEAN" != "1" ]] && docker image inspect "$IMG" >/dev/null 2>&1; then
+        echo "[build] image $IMG present; rebuilding incrementally"
+    fi
+
+    echo "[build] docker build -f docker/Dockerfile -t $IMG"
+    docker build "${DOCKER_BUILD_FLAGS[@]}" -f docker/Dockerfile -t "$IMG" docker/
 fi
-
-echo "[build] docker build -f docker/Dockerfile -t $IMG"
-docker build "${DOCKER_BUILD_FLAGS[@]}" -f docker/Dockerfile -t "$IMG" docker/
 
 echo "[build] done."

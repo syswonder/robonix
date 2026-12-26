@@ -105,11 +105,17 @@ case "$TARGET" in
                 *) echo "[build] unknown RBNX_BUILD_VARIANT: $VARIANT (light|fastlio2_full)" >&2; exit 2 ;;
             esac
         fi
-        if [[ "$CLEAN" != "1" ]] && docker image inspect "$IMG" >/dev/null 2>&1; then
-            echo "[build] image $IMG present; rebuilding incrementally"
+        _PREBUILT_TAG="${ROBONIX_IMAGE_TAG:-dev-$(robonix_arch_name)}"
+        [[ "$TARGET" == "jetson-docker" ]] && _PREBUILT_TAG="${ROBONIX_IMAGE_TAG:-dev-jetpack-arm64}"
+        if [[ "$VARIANT" == "light" ]] && robonix_ensure_prebuilt_image "$IMG" "robonix-mapping" "$_PREBUILT_TAG"; then
+            echo "[build] using prebuilt $IMG (skipping docker build)"
+        else
+            if [[ "$CLEAN" != "1" ]] && docker image inspect "$IMG" >/dev/null 2>&1; then
+                echo "[build] image $IMG present; rebuilding incrementally"
+            fi
+            echo "[build] docker build -f $DF -t $IMG"
+            docker build "${DOCKER_BUILD_FLAGS[@]}" -f "$DF" -t "$IMG" docker/
         fi
-        echo "[build] docker build -f $DF -t $IMG"
-        docker build "${DOCKER_BUILD_FLAGS[@]}" -f "$DF" -t "$IMG" docker/
         # Build the RTAB-Map heap-trim preload library in the target image,
         # so the .so matches the target architecture and glibc. The output
         # lands on the host bind mount at /mapping/scripts and is gitignored.

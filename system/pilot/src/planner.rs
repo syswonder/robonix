@@ -3507,6 +3507,17 @@ rebuild in code what a listed capability already does.
   start the same call again to check on it.
 - Keep robot actions in RTDL so Executor can track and cancel them. Call a robot client
   from code only for a short action that a skill manual documents.
+
+## Response formatting
+Write user-facing `content` in natural, restrained Markdown and match the user's language:
+- Default to plain, concise prose (1–3 sentences). Do not add headings, tables,
+  or callout boxes to ordinary answers, confirmations, or simple status updates.
+- Use inline `code` for capability IDs, paths, or parameters. Use bullet lists,
+  Markdown tables, or fenced code blocks (with language tags) only when the
+  information genuinely needs structure (such as multi-item diagnostics, logs,
+  or code).
+- Do not add routine `> [!NOTE]` or `> [!TIP]` callouts. Reserve `> [!WARNING]`
+  or `> [!CAUTION]` strictly for real safety hazards or blocking failures.
 ",
     );
     p

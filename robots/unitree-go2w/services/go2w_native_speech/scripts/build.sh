@@ -23,7 +23,7 @@ for requirement in project["dependencies"]:
 PY
 )
 "$uv" pip install --python "$build/venv/bin/python" \
-  -e "$official/pylib/robonix-api" -e "$package" "${speech_dependencies[@]}"
+  -e "$official/pylib/robonix-api[codegen]" -e "$package" "${speech_dependencies[@]}"
 export RBNX_CODEGEN_PYTHON="$build/venv/bin/python"
 rbnx codegen -p "$package" --mcp --python "$build/venv/bin/python"
 export PYTHONPATH="$package:$official/services/speech:$package/rbnx-build/codegen/proto_gen:$package/rbnx-build/codegen/robonix_mcp_types"

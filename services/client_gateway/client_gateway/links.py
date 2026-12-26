@@ -19,6 +19,22 @@ from .link_registry import SEGMENT, LinkPatch, LinkRegistry, ManualLink, safe_pa
 
 ROOT_PANEL_ROUTE = "/api/v1/panel-root/{owner_id}/{name}/{path:path}"
 
+# Map operations wait for multiple backend calls before sending response headers.
+MAP_POST_READ_TIMEOUTS = {
+    **{
+        (owner_id, "map", route): timeout
+        for owner_id in ("com.robonix.service.mapping", "robonix.service.mapping")
+        for route, timeout in (
+            ("api/switch_mode", 150),
+            ("api/reset", 150),
+            ("api/load", 420),
+            ("api/save", 330),
+        )
+    },
+    ("com.robonix.system.scene", "scene", "api/maps/load"): 300,
+    ("com.robonix.system.scene", "scene", "api/maps/save"): 330,
+}
+
 
 def root_panel_origin(request):
     if not request.scope["path"].startswith("/api/v1/panel-root/"):
@@ -432,6 +448,8 @@ def link_routes(registry: LinkRegistry, media) -> APIRouter:
         if origin and headers.get("content-type", "").startswith("application/grpc-web"):
             # An idle Rerun feed can stay open until its Link is revoked.
             extensions["timeout"] = client.timeout.as_dict() | {"read": None}
+        elif request.method == "POST" and (read := MAP_POST_READ_TIMEOUTS.get((owner_id, name, path))):
+            extensions["timeout"] = client.timeout.as_dict() | {"read": read}
         configured = urlsplit(entry.data.upstream_url)
         base_paths = {configured.path, configured.path.rstrip("/")} if not path and configured.path != "/" else set()
         allowed_origins = {(configured.scheme, configured.netloc)}
