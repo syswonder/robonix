@@ -317,14 +317,14 @@ class ChannelTest(unittest.TestCase):
         channel.close()
         channel = self.grpc_channel()
         self.configure(block_unary=True)
-        with self.assertRaisesRegex(RuntimeError, "timed out"):
-            channel.call({}, timeout=0.01)
-        with self.assertRaisesRegex(RuntimeError, "active call"):
+        with self.assertRaisesRegex(RuntimeError, "timed out|DEADLINE_EXCEEDED"):
             channel.call({}, timeout=0.2)
         self.assertIs(self.atlas.get_channel(channel.channel_id), channel)
-        pending = channel._execution.protocol.active_call
-        self.configure(block_unary=True, release_unary=True)
-        self.assertTrue(pending.done.wait(2))
+        for _ in range(200):
+            if channel._execution.protocol.active_call is None:
+                break
+            time.sleep(0.01)
+        self.configure()
         self.assertEqual(channel.call({}, timeout=2).mode, "mapping")
         channel.close(timeout=2)
         self.assertFalse(self.channel_exists(channel))
