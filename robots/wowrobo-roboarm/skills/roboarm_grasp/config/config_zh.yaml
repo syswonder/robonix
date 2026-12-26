@@ -1,0 +1,121 @@
+# Roboarm grasp skill — motion, vision, and LLM parameters.
+# Paths are relative to skills/roboarm_grasp/assets/ unless absolute.
+
+
+default_desktop_height: 0.075
+
+
+catch_time_interval_s: 0.1
+
+get_arm_angles_retry_times: 3
+arm_reach_mse_threshold_deg2: 1.0
+
+
+move_gripper_aside_for_camera: true
+
+default_gripper_aside_pos:
+  - 0.1
+  - 0.0
+  - 0.12
+
+calibration_xy_offset:
+  - 0.0
+  - -0.018
+
+return_home_after_grasp_by_instruction: false
+
+default_gripper_close_threshold: 0.05
+
+gripper_close_repeat: 2
+
+gripper_close_hold_s: 0.3
+
+gripper_open_hold_s: 0.3
+
+catch_raise_height: 0.1
+place_raise_height: 0.23
+
+go_down_before_open_gripper_in_place: true
+
+place_hover_settle_s: 0.3
+
+
+llm_base_url: ""
+llm_api_key: ""
+prompts_file: prompts_zh.toml
+https_proxy:
+llm_model: qwen3.6-flash
+
+RotationCam2Arm: false
+
+gripper_angle_mirror_long_edge_x: true
+
+
+instruction_detect_backend: yolo
+
+
+mobile_sam_enabled: true
+mobile_sam_checkpoint: models/mobile_sam/mobile_sam.pt
+mobile_sam_model_type: vit_t
+mobile_sam_device: auto
+mobile_sam_use_box_prompt: true
+mobile_sam_multimask_output: true
+mobile_sam_min_mask_area: 200
+
+
+classification_YOLO_model_path:
+  - models/yolo/blocks/best.pt
+default_conf_thres: 0.8
+
+
+default_place_pos:
+  - 0.1
+  - 0.1
+place_pos:
+  blue_block:
+    pos:
+      - -0.1
+      - 0.1
+    keywords:
+      - blue
+      - 蓝
+  red_block:
+    pos:
+      - -0.2
+      - 0.06
+    keywords:
+      - red
+      - 红
+  yellow_block:
+    pos:
+      - 0.2
+      - 0.1
+    keywords:
+      - yellow
+      - 黄
+  white_block:
+    pos:
+      - y
+      - x
+    keywords:
+      - white
+      - 白
+  box:
+    pos:
+      - -0.2
+      - 0.06
+    keywords:
+      - box
+      - 盒
+
+
+place_distance_threshold: 0.05
+
+catch_offset: 0.01
+
+
+dev: true
+
+cv2_headless_port:
+
+save_img: true

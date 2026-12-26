@@ -1,0 +1,33 @@
+manifestVersion: 1
+build: bash scripts/build.sh
+start: bash scripts/start.sh
+package:
+  name: robonix.skill.wowrobo.roboarm.grasp
+  version: 0.1.0
+  description: Block classification and instruction-based grasping using arm and camera
+    primitives through Atlas.
+  tags:
+  - skill
+  - robonix
+  - grasp
+  - manipulation
+  maintainers:
+  - Yuzheng Gao <2300013159@stu.pku.edu.cn>
+  license: Apache-2.0
+capabilities:
+- name: robonix/skill/roboarm_grasp/driver
+  path: capabilities/driver.v1.toml
+  transport: grpc
+- name: robonix/skill/roboarm_grasp/grasp_by_instruction
+  path: capabilities/grasp_by_instruction.v1.toml
+  transport: mcp
+- name: robonix/skill/roboarm_grasp/grasp_all_by_instruction
+  path: capabilities/grasp_all_by_instruction.v1.toml
+  transport: mcp
+- name: robonix/skill/roboarm_grasp/place_by_instruction
+  path: capabilities/place_by_instruction.v1.toml
+  transport: mcp
+- name: robonix/skill/roboarm_grasp/classify_and_grasp
+  path: capabilities/classify_and_grasp.v1.toml
+  transport: mcp
+depends: []

@@ -1,0 +1,6 @@
+
+std_msgs/String instruction
+---
+bool success
+std_msgs/String message
+std_msgs/String class_name
