@@ -13,7 +13,10 @@ class BuildScriptTests(unittest.TestCase):
         self.root = Path(self.temporary.name)
         self.trace = self.root / "trace"
         self.python = self.root / "selected-python"
-        self.python.write_bytes(b'#!/usr/bin/env bash\nprintf "python %s\\n" "$*" >> "$TRACE_FILE"\nexit "$INSTALL_EXIT_CODE"\n')
+        self.python.write_bytes(b'#!/usr/bin/env bash\necho "No module named pip" >&2\nexit 99\n')
+        uv = self.root / "uv"
+        uv.write_bytes(b'#!/usr/bin/env bash\nprintf "uv %s\\n" "$*" >> "$TRACE_FILE"\nexit "$INSTALL_EXIT_CODE"\n')
+        uv.chmod(0o755)
         rbnx = self.root / "rbnx"
         rbnx.write_bytes(b'#!/usr/bin/env bash\nprintf "rbnx %s\\n" "$*" >> "$TRACE_FILE"\n')
         self.python.chmod(0o755)
@@ -32,11 +35,11 @@ class BuildScriptTests(unittest.TestCase):
     def build(self):
         return subprocess.run([self.bash, str(self.script)], env=self.env, capture_output=True, text=True)
 
-    def test_installs_package_requirements_before_codegen(self):
+    def test_installs_into_python_without_pip_before_codegen(self):
         result = self.build()
         self.assertEqual(result.returncode, 0, result.stderr)
         calls = self.trace.read_text().splitlines()
-        self.assertEqual(calls[0], f"python -m pip install -r {self.root}/requirements.txt")
+        self.assertEqual(calls[0], f"uv pip install --python {self.python} -r {self.root}/requirements.txt")
         self.assertEqual(len(calls), 3)
         self.assertTrue(all(call.startswith("rbnx codegen -p ") for call in calls[1:]))
 
