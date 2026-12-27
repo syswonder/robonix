@@ -263,6 +263,7 @@ class MappingSession:
         self.capture, self.operation_lock = capture, operation_lock
         self.area_m2, self.min_interval_s, self.keep = area_m2, min_interval_s, keep
         self.guard, self.on_suspect, self.max_interval_s = guard, on_suspect, max_interval_s
+        self.on_resume = None
         self._lock = threading.RLock()
         self._wake, self._closed = threading.Event(), threading.Event()
         self._latest_grid = None
@@ -301,7 +302,8 @@ class MappingSession:
         with self._lock:
             review = {}
             if self._state.get("review_pending"):
-                review["review_blocker"] = self.guard.review_blocker()
+                blocker = getattr(self.guard, "review_blocker", lambda: None)()
+                review["review_blocker"] = blocker or ""
             return {**self._state, **review, "checkpoint_auto_save": self.auto_save and not self._state.get("review_pending", False),
                     "area_threshold_m2": self.area_m2, "min_interval_s": self.min_interval_s}
 
@@ -321,6 +323,16 @@ class MappingSession:
             blocker = self.guard.review_blocker()
             if blocker:
                 return {"ok": False, "detail": blocker}
+            if self.on_resume:
+                self._lock.release()
+                try:
+                    if not self.on_resume():
+                        return {"ok": False, "detail": "SLAM resume failed; protection remains active"}
+                except Exception as exc:
+                    return {"ok": False, "detail": f"SLAM resume failed: {exc}"}
+                finally:
+                    self._lock.acquire()
+                state.pop("paused", None)
             state.update(state="mapping", review_pending=False, error="")
             state.pop("review_token")
             # Keep the trusted checkpoint, coverage baseline and live guard reference.
@@ -409,21 +421,22 @@ class MappingSession:
                         shutil.rmtree(self.store.path(session_id, old["checkpoint_id"]))
                     fsync_dir(self.store.root/session_id)
             except MappingDiverged as exc:
-                with self.operation_lock, self._lock:
-                    if self._state["session_id"] != session_id or self._state["state"] == "idle":
-                        continue
-                    review = isinstance(exc.args[0], PoseCorrection)
-                    self._state.update(state="suspect", error=str(exc), review_pending=review)
-                    self._request = None
-                    self._state.pop("review_token", None)
-                    if review:
-                        self._state["review_token"] = uuid.uuid4().hex
-                        self.guard.acknowledge_correction()
-                        logging.getLogger(__name__).warning(
-                            "Mapping continues, checkpoints paused for review: %s", exc)
-                        continue
+                with self.operation_lock:
+                    with self._lock:
+                        if self._state["session_id"] != session_id or self._state["state"] == "idle":
+                            continue
+                        self._state.update(state="suspect", error=str(exc), review_pending=True,
+                                           review_token=uuid.uuid4().hex)
+                        self._request = None
+                        acknowledge = getattr(self.guard, "acknowledge_correction", None)
+                        if acknowledge:
+                            acknowledge()
+                    # Service replies need the ROS executor, whose callbacks take _lock.
                     if self.on_suspect:
-                        self.on_suspect(str(exc))
+                        try:
+                            self.on_suspect(str(exc))
+                        except Exception:
+                            logging.getLogger(__name__).exception("Protection callback failed")
             except Exception as exc:
                 with self._lock:
                     self._state.update(state="mapping", error=str(exc))

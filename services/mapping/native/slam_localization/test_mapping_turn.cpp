@@ -3,6 +3,8 @@
 #include "mapping_node.h"
 #include <geometry_msgs/msg/transform_stamped.hpp>
 #include <iostream>
+#include <future>
+#include <cstring>
 #include <set>
 #include <type_traits>
 #include <stdexcept>
@@ -45,6 +47,76 @@ template<class Base> class GraphProbe : public Base {
     this->laserCallback(scan);
   }
 
+  // Isolated test only. The upstream TF publisher consumes scan_header
+  // under the TF mutex, even if a grid rebuild holds the mapper mutex.
+  void checkContention(double yaw) {
+    using namespace std::chrono_literals;
+    auto stamp = [this] {
+      boost::mutex::scoped_lock lock(this->map_to_odom_mutex_);
+      return rclcpp::Time(this->scan_header.stamp).nanoseconds();
+    };
+    boost::mutex::scoped_lock lock(this->smapper_mutex_);
+    const auto before = stamp();
+    std::promise<void> started;
+    auto ready = started.get_future();
+    auto callback = std::async(std::launch::async, [&] {
+      started.set_value();
+      feed(41, .2, yaw);
+    });
+    ready.wait();
+    const auto status = callback.wait_for(120ms);
+    const auto during = stamp();
+    lock.unlock();
+    callback.get();
+    const auto after = stamp();
+    std::cout << "blocked_ms=120 tf_source_ns=" << before << "," << during << "," << after << std::endl;
+    if (status != std::future_status::timeout || before != 9000000000LL ||
+        during != before || after != 9200000000LL)
+      throw std::runtime_error("unexpected TF source during simulated mapper contention");
+  }
+
+  // Exercise a deep copy with a stable sensor registry. Mutate the live graph
+  // before rendering, then compare to the grid at capture time.
+  void checkSnapshot(double yaw) {
+    typename Base::Snapshot snapshot;
+    this->capture(snapshot);
+    boost::mutex::scoped_lock lock(this->smapper_mutex_);
+    std::unique_ptr<karto::OccupancyGrid> expected(this->smapper_->getOccupancyGrid(.05));
+    lock.unlock();
+    feed(42, .4, yaw);
+    std::unique_ptr<karto::OccupancyGrid> actual(karto::OccupancyGrid::CreateFromScans(
+        snapshot.scans, .05, snapshot.minimum, snapshot.threshold));
+    if (!actual || !expected || actual->GetWidth() != expected->GetWidth() ||
+        actual->GetHeight() != expected->GetHeight() ||
+        actual->GetCoordinateConverter()->GetOffset() != expected->GetCoordinateConverter()->GetOffset() ||
+        std::memcmp(actual->GetDataPointer(), expected->GetDataPointer(), expected->GetDataSize()))
+      throw std::runtime_error("snapshot grid mismatch");
+
+    // Subscribe so the actual worker redraws. Inspect its cached service map
+    // under the same mutex used by the dynamic_map handler.
+    using Grid = nav_msgs::msg::OccupancyGrid;
+    auto sub = this->template create_subscription<Grid>(
+        this->map_name_, 1, [](Grid::ConstSharedPtr) {});
+    Grid reference;
+    reference.info.resolution = .05;
+    lock.lock();
+    std::unique_ptr<karto::OccupancyGrid> current(this->smapper_->getOccupancyGrid(.05));
+    vis_utils::toNavMap(current.get(), reference);
+    lock.unlock();
+    for (int attempt = 0; attempt < 300; ++attempt) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+      boost::mutex::scoped_lock read(this->smapper_mutex_);
+      auto &map = this->map_.map;
+      if (rclcpp::Time(map.header.stamp).nanoseconds() != 9400000000LL) continue;
+      if (map.header.frame_id != "test_map" || map.data != reference.data ||
+          map.info.width != reference.info.width || map.info.height != reference.info.height)
+        throw std::runtime_error("worker map mismatch");
+      std::cout << "worker map verified" << std::endl;
+      return;
+    }
+    throw std::runtime_error("worker map timeout");
+  }
+
   void expect(size_t expected, const char *stage) {
     boost::mutex::scoped_lock lock(this->smapper_mutex_);
     auto *graph = this->smapper_->getMapper()->GetGraph();
@@ -80,6 +152,7 @@ template<class Base> void exercise(bool fixed, double heading) {
       rclcpp::Parameter("minimum_travel_heading", heading),
       rclcpp::Parameter("minimum_time_interval", .2),
       rclcpp::Parameter("transform_publish_period", 0.),
+      rclcpp::Parameter("resolution", .05),
       rclcpp::Parameter("map_update_interval", .05)});
   auto node = std::make_shared<GraphProbe<Base>>(options);
   node->configure();
@@ -101,6 +174,11 @@ template<class Base> void exercise(bool fixed, double heading) {
     node->expect(fixed ? 32 : 1, "stopped after half turn");
     node->feed(40, .2, 1.1 * heading + karto::KT_PI);
     node->expect(fixed ? 33 : 2, "translation");
+    if constexpr (std::is_same_v<Base, mapping_slam::MappingNode>) {
+      node->checkContention(1.1 * heading + karto::KT_PI);
+      node->checkSnapshot(1.1 * heading + karto::KT_PI);
+      node->expect(34, "translation after snapshot");
+    }
   } catch (...) { node->shutdown(); throw; }
   node->shutdown();
 }

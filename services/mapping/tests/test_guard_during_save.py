@@ -83,7 +83,7 @@ class GuardDuringSave(unittest.TestCase):
             time.sleep(.01)
         status = self.session.status()
         self.assertTrue(status["review_pending"])
-        self.assertFalse(stopped.is_set())
+        self.assertTrue(stopped.is_set())
         self.assertFalse(self.session.request()["ok"])
         self.assertIsNone(status["last_checkpoint"])
         self.assertEqual(mapping_health(status, None, 0., now=status["started_at"]+10)["code"], "status_unavailable")
@@ -113,7 +113,7 @@ class GuardDuringSave(unittest.TestCase):
         self.g.observe_odom(message(300_000_000, (0., 0., 0.)))
         self.g.observe_odom(message(400_000_000, (3., 0., 0.)))
         self.assertTrue(stopped.wait(2))
-        self.assertFalse(self.session.status()["review_pending"])
+        self.assertTrue(self.session.status()["review_pending"])
         self.assertFalse(self.session.resume_review(status["session_id"], status["review_token"])["ok"])
 
     def test_missing_intermediate_tf_accumulates_small_corrections(self):

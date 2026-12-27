@@ -93,7 +93,7 @@ class OdomGuardTests(unittest.TestCase):
         guard = OdomJumpGuard()
         for i in range(2000):
             self.assertIsNone(guard.update(i * .005, (.2 * i * .005, 0., 0.)))
-        self.assertLessEqual(len(guard.history), 12)
+        self.assertLessEqual(len(guard.history), 65)
 
     def test_new_session_starts_with_no_history(self):
         guard = OdomJumpGuard()

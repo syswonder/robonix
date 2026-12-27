@@ -283,11 +283,46 @@ def _slam_session():
                 _SLAM_SESSION.observe, QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
             from .slam_guard import RuntimeGuard
             _SLAM_SESSION.guard = RuntimeGuard(_get_node(), _SLAM_SESSION, _engine())
+            def cancel_navigation(node):
+                try:
+                    from action_msgs.srv import CancelGoal
+                    request = CancelGoal.Request()
+                    request.goal_info.goal_id.uuid = [0] * 16
+                    ok, detail = _call_service(node, CancelGoal,
+                        "/navigate_to_pose/_action/cancel_goal", request, 2.0)
+                    log.warning("mapping protection navigation cancel ok=%s detail=%s", ok, detail)
+                except Exception:
+                    log.exception("mapping protection could not cancel navigation")
+
             def withdraw(detail):
-                log.error("mapping withdrawn for review: %s", detail)
-                _engine().stop_engine()
-                lifecycle.set_state("", "localization", bump=True)
+                # This callback is idempotent. Freeze pauses map updates while
+                # leaving the live graph available to the normal save_map API.
+                log.error("mapping protection latched; map remains savable: %s", detail)
+                node = _get_node()
+                if node is None or _SLAM_SESSION._state.get("paused"):
+                    return
+                cancel_navigation(node)
+                try:
+                    frozen, freeze_detail = _engine().freeze(node, 10.0)
+                    log.warning("mapping protection freeze frozen=%s detail=%s", frozen, freeze_detail)
+                    if frozen:
+                        with _SLAM_SESSION._lock:
+                            _SLAM_SESSION._state["paused"] = True
+                except Exception:
+                    log.exception("mapping protection freeze failed; save_map may still be attempted")
+
+            def resume_protected_mapping():
+                if not _SLAM_SESSION._state.get("paused"):
+                    return False
+                node = _get_node()
+                if node is None:
+                    return False
+                ok, detail = _engine().resume(node, 10.0)
+                log.warning("mapping protection resume ok=%s detail=%s", ok, detail)
+                return ok
+
             _SLAM_SESSION.on_suspect = withdraw
+            _SLAM_SESSION.on_resume = resume_protected_mapping
         return _SLAM_SESSION
 
 

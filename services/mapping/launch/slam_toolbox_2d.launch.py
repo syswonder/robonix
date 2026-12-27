@@ -152,9 +152,16 @@ def _launch_setup(context, *args, **kwargs):
         if value != "":
             gate_args += ["-p", f"{key}:={value}"]
     slam_params["scan_topic"] = "/slam_toolbox/input_scan"
-    rebuild_env = mapping_process_environment(
-        LaunchConfiguration("regional_rebuild").perform(context).lower() == "true",
-        bootstrap["map_file_name"])
+    regional = LaunchConfiguration("regional_rebuild").perform(context).lower() == "true"
+    rebuild_env = mapping_process_environment(regional, bootstrap["map_file_name"])
+    # A fresh graph has no candidate frame to quarantine. Switch both ends
+    # together so the gate never echoes the mapper's public transform.
+    remappings = [("/map", "/slam_toolbox/map"),
+                  ("/map_metadata", "/slam_toolbox/map_metadata")]
+    if mode == "mapping" and not bootstrap["map_file_name"] and not regional:
+        gate_args += ["-p", "direct_tf:=true"]
+    else:
+        remappings.append(("/tf", "/slam_toolbox/internal_tf"))
     # The two adapters are standalone scripts under scripts/, not ros2
     # entrypoints registered in a setup.py, so they are run the same way
     # rtabmap_2d.launch.py runs tf_to_pose: ExecuteProcess with python3.
@@ -169,9 +176,7 @@ def _launch_setup(context, *args, **kwargs):
         Node(executable=mapping_executable(),
              name="slam_toolbox", output="screen", parameters=[slam_params],
              additional_env=rebuild_env,
-             remappings=[("/map", "/slam_toolbox/map"),
-                         ("/tf", "/slam_toolbox/internal_tf"),
-                         ("/map_metadata", "/slam_toolbox/map_metadata")]),
+             remappings=remappings),
         ExecuteProcess(
             cmd=["python3", os.path.join(_PKG_DIR, "scripts", "map_cover_robot.py"),
                  "--ros-args",

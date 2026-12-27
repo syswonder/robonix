@@ -829,7 +829,7 @@ function renderCheckpointState(session) {
     return;
   }
   if (session.review_pending) {
-    document.getElementById("checkpoint-status").textContent = "Mapping continues · " + session.error;
+    document.getElementById("checkpoint-status").textContent = (session.paused ? "Mapping paused · " : "Protection triggered · ") + session.error;
     document.getElementById("checkpoint-policy").textContent = blocked ? "Cannot resume: " + blocked : "Checkpoints paused. Verify the robot pose, live scans and map geometry before confirming. If the map is damaged, restore a trusted checkpoint.";
     return;
   }
