@@ -61,6 +61,20 @@ def _nodes(context, *args, **kwargs):
         "start_x", "start_y", "start_yaw")}
     use_sim_time = cfg["use_sim_time"].lower() == "true"
 
+    def _opt(name):
+        try:
+            return LaunchConfiguration(name).perform(context).strip()
+        except KeyError:
+            return ""
+
+    raw_space = _opt("loop_search_space_dimension")
+    raw_coarse = _opt("loop_match_minimum_response_coarse")
+    raw_fine = _opt("loop_match_minimum_response_fine")
+    raw_var = _opt("loop_match_maximum_variance_coarse")
+    raw_expand = _opt("use_response_expansion").lower()
+    raw_penalty = _opt("minimum_distance_penalty")
+    raw_loss = _opt("ceres_loss_function")
+
     params = slam_toolbox_params(
         scan_topic=cfg["scan_topic"], base_frame=cfg["base_frame"],
         odom_frame=cfg["odom_frame"], map_frame=cfg["map_frame"],
@@ -69,7 +83,14 @@ def _nodes(context, *args, **kwargs):
         travel_distance=float(cfg["minimum_travel_distance"]),
         travel_heading=float(cfg["minimum_travel_heading"]),
         scan_buffer=int(float(cfg["scan_buffer_size"])),
-        loop_distance=float(cfg["loop_search_maximum_distance"]))
+        loop_distance=float(cfg["loop_search_maximum_distance"]),
+        loop_search_space=float(raw_space) if raw_space else None,
+        loop_response_coarse=float(raw_coarse) if raw_coarse else 0.4,
+        loop_response_fine=float(raw_fine) if raw_fine else 0.5,
+        loop_max_variance_coarse=float(raw_var) if raw_var else 2.0,
+        use_response_expansion=(raw_expand == "true") if raw_expand in ("true", "false") else None,
+        min_distance_penalty=float(raw_penalty) if raw_penalty else None,
+        ceres_loss_function=raw_loss or None)
     params.update({
         # Loop closure exists to fix drift accumulated in a graph being built.
         # Against a map that is already fixed it has nothing to correct and
@@ -133,6 +154,13 @@ def generate_launch_description() -> LaunchDescription:
         DeclareLaunchArgument("minimum_travel_heading", default_value="0.1"),
         DeclareLaunchArgument("scan_buffer_size", default_value="30"),
         DeclareLaunchArgument("loop_search_maximum_distance", default_value="2.5"),
+        DeclareLaunchArgument("loop_search_space_dimension", default_value=""),
+        DeclareLaunchArgument("loop_match_minimum_response_coarse", default_value=""),
+        DeclareLaunchArgument("loop_match_minimum_response_fine", default_value=""),
+        DeclareLaunchArgument("loop_match_maximum_variance_coarse", default_value=""),
+        DeclareLaunchArgument("use_response_expansion", default_value=""),
+        DeclareLaunchArgument("minimum_distance_penalty", default_value=""),
+        DeclareLaunchArgument("ceres_loss_function", default_value=""),
         DeclareLaunchArgument("start_x", default_value="0.0"),
         DeclareLaunchArgument("start_y", default_value="0.0"),
         DeclareLaunchArgument("start_yaw", default_value="0.0"),

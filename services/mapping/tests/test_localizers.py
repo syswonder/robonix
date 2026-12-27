@@ -499,14 +499,38 @@ class SlamToolboxParamTests(unittest.TestCase):
         self.assertEqual(self.bridge.resolve_slam_toolbox_overrides({}), {})
 
     def test_known_keys_reach_the_resolved_file(self):
-        out = self.bridge.resolve_slam_toolbox_overrides({"min_travel_m": 0.15, "scan_buffer": 40})
-        self.assertEqual(out, {"slam_toolbox_min_travel_m": "0.15",
-                               "slam_toolbox_scan_buffer": "40.0"})
+        out = self.bridge.resolve_slam_toolbox_overrides({
+            "min_travel_m": 0.15,
+            "scan_buffer": 40,
+            "max_laser_range_m": 6.0,
+            "loop_search_space_m": 2.0,
+            "loop_response_coarse": 0.65,
+            "loop_response_fine": 0.65,
+            "loop_max_variance_coarse": 0.4,
+            "min_distance_penalty": 0.5,
+            "use_response_expansion": False,
+            "ceres_loss_function": "HuberLoss",
+        })
+        self.assertEqual(out, {
+            "slam_toolbox_min_travel_m": "0.15",
+            "slam_toolbox_scan_buffer": "40.0",
+            "slam_toolbox_max_laser_range_m": "6.0",
+            "slam_toolbox_loop_search_space_m": "2.0",
+            "slam_toolbox_loop_response_coarse": "0.65",
+            "slam_toolbox_loop_response_fine": "0.65",
+            "slam_toolbox_loop_max_variance_coarse": "0.4",
+            "slam_toolbox_min_distance_penalty": "0.5",
+            "slam_toolbox_use_response_expansion": "false",
+            "slam_toolbox_ceres_loss_function": "HuberLoss",
+        })
 
     def test_typo_and_bad_values_are_refused_by_name(self):
         for bad, expect in (({"min_travel": 0.1}, "unknown slam_toolbox_params"),
                             ({"scan_buffer": "many"}, "is not a number"),
+                            ({"min_travel_m": True}, "is not a number"),
                             ({"min_travel_m": 0}, "must be positive"),
+                            ({"use_response_expansion": "false"}, "must be a boolean"),
+                            ({"ceres_loss_function": "InvalidLoss"}, "must be one of"),
                             ([("min_travel_m", 1)], "must be a mapping")):
             with self.assertRaises(RuntimeError) as ctx:
                 self.bridge.resolve_slam_toolbox_overrides(bad)
