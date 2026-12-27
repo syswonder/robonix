@@ -139,23 +139,20 @@ service:
     clock_skew_tolerance_s: 0.5
     min_confidence: 0.5
 - name: grasp_planning
-  url: https://github.com/syswonder/service-grasp-planning-rbnx.git
-  branch: main
+  path: ${ROBONIX_SOURCE_PATH}/services/grasp_planning
   config:
     workcell_path: ${ROBONIX_DEPLOY_DIR}/config/manipulation/workcell.yaml
     profiles_path: ${ROBONIX_DEPLOY_DIR}/config/manipulation/grasp_profiles.yaml
     default_profile_id: tabletop
 - name: arm_manipulation
-  url: https://github.com/syswonder/service-arm-manipulation-rbnx.git
-  branch: main
+  path: ${ROBONIX_SOURCE_PATH}/services/arm_manipulation
   config:
     arm_provider_id: piper_ctl
     workcell_path: ${ROBONIX_DEPLOY_DIR}/config/manipulation/workcell.yaml
     motion_state_path: rbnx-boot/arm-manipulation/requests.json
 skill:
 - name: pick
-  url: https://github.com/syswonder/skill-pick-rbnx.git
-  branch: main
+  path: ${ROBONIX_SOURCE_PATH}/skills/pick
   config:
     object_detect_for_arm_provider_id: object_detect_for_arm
     grasp_planning_provider_id: grasp_planning

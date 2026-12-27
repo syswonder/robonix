@@ -8,7 +8,7 @@ RK3588 deployment for an AgileX Piper arm, gripper and wrist mounted Orbbec Gemi
 
 The manifest points at packages in the Robonix source tree using `${ROBONIX_SOURCE_PATH}`. The shared Piper arm and Orbbec camera primitives are resolved from `primitives/arm/agilex_piper` and `primitives/camera/orbbec`; this deployment PR does not duplicate their source. The audio, client bridge, robot description and speech paths point to packages already in the main repository.
 
-The generic `object_detect_for_arm`, `grasp_planning`, `arm_manipulation` and `pick` packages remain Git dependencies until their shared package PRs land. Their URLs and branches stay in the deployment manifest. They must be available to `rbnx build` when this profile is built.
+The deployment uses the shared `services/grasp_planning`, `services/arm_manipulation` and `skills/pick` packages through `${ROBONIX_SOURCE_PATH}`. Only `object_detect_for_arm` remains a Git dependency and must be available to `rbnx build` when this profile is built.
 
 ## Configure and build
 
