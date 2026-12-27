@@ -34,7 +34,7 @@ The shared primitive accepts the preserved configuration and provides the same f
 
 model/aubo_i5H.urdf keeps this robot's calibrated joint origins, limits and TCP. Its visual and collision meshes are external assets. TF and URDF parsing do not require those files; rendering and mesh-based collision checks do. Restore all meshes before using either feature.
 
-config/assets.json records aubo-i5h-meshes v1, its source, size and SHA-256. Its url is intentionally empty until the manual Hub upload is approved. Download the recorded ZIP, verify it, then extract it in model so it restores meshes/aubo_i5H/:
+config/assets.json records aubo-i5h-meshes v1, its source, size and SHA-256. Its url points to the approved Hub download. Download the recorded ZIP, verify it, then extract it in model so it restores meshes/aubo_i5H/:
 
 ```bash
 printf '%s  %s\n' 7d8195c81297d3a665fef393207ec6d9df228acb4f5e00da2fc9816f9a6bcd1f aubo-i5h-meshes-v1.zip | sha256sum -c -
