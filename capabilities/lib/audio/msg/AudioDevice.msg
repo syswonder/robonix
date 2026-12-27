@@ -1,7 +1,7 @@
 # One OS-level audio device that a multi-device audio cap's driver can
 # route to internally. NOT a robonix cap — robonix caps stay 1:1 with
 # packages. This message describes the driver's internal routing table:
-# `com.robonix.primitive.audio.alsa` (one cap) drives many ALSA "hw:X,Y"
+# `robonix.primitive.audio.alsa` (one cap) drives many ALSA "hw:X,Y"
 # devices, this is one row of that table.
 #
 # Each impl owns its own id space — sounddevice uses integer indices,
