@@ -3,6 +3,7 @@
 import json
 import math
 import os
+import subprocess
 import sys
 import unittest
 from pathlib import Path
@@ -16,7 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 HERE = ROOT / "deploy/indoor"
 sys.path.insert(0, str(HERE))
 import profile_go2 as indoor
-from stage_sources import SOURCES, current_manifest
+from stage_sources import OVERLAYS, REPO, SOURCES, current_manifest
 
 try:
     import numpy as np
@@ -41,6 +42,16 @@ class Deployment(unittest.TestCase):
     @staticmethod
     def config(data, name):
         return next(p["config"] for p in data["primitive"] + data["service"] if p["name"] == name)
+
+    def test_indoor_patches_apply_to_checkout(self):
+        for name, target in OVERLAYS.items():
+            with self.subTest(overlay=name):
+                overlay = HERE / "patches" / f"{name}.patch"
+                subprocess.run(
+                    ["git", "apply", "--check", "--no-index", "--whitespace=error", overlay],
+                    cwd=REPO / target,
+                    check=True,
+                )
 
     def test_build_and_mapping_do_not_inherit_motion(self):
         os.environ.update(
