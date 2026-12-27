@@ -18,6 +18,7 @@ use robonix_atlas::pb as atlas_pb;
 use robonix_keystone::KeystoneStore;
 use robonix_keystone::pb::contracts::{
     robonix_lifecycle_driver_server::{RobonixLifecycleDriver, RobonixLifecycleDriverServer},
+    robonix_system_keystone_admin_create_user_server::RobonixSystemKeystoneAdminCreateUserServer,
     robonix_system_keystone_admin_delete_user_server::RobonixSystemKeystoneAdminDeleteUserServer,
     robonix_system_keystone_admin_reset_voiceprint_server::RobonixSystemKeystoneAdminResetVoiceprintServer,
     robonix_system_keystone_admin_update_user_server::RobonixSystemKeystoneAdminUpdateUserServer,
@@ -217,6 +218,7 @@ const CAPABILITIES: &[CapabilityBinding] = &[
     capability!("update_profile", "UpdateProfile"),
     capability!("change_password", "ChangePassword"),
     capability!("list_users", "ListUsers"),
+    capability!("admin_create_user", "AdminCreateUser"),
     capability!("admin_update_user", "AdminUpdateUser"),
     capability!("admin_delete_user", "AdminDeleteUser"),
     capability!("replace_voiceprint", "ReplaceVoiceprint"),
@@ -317,6 +319,9 @@ async fn main() -> Result<()> {
                 service.clone(),
             ))
             .add_service(RobonixSystemKeystoneListUsersServer::from_arc(
+                service.clone(),
+            ))
+            .add_service(RobonixSystemKeystoneAdminCreateUserServer::from_arc(
                 service.clone(),
             ))
             .add_service(RobonixSystemKeystoneAdminUpdateUserServer::from_arc(

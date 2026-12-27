@@ -251,6 +251,68 @@ mod tests {
     }
 
     #[test]
+    fn user_subcommands_parse_expected_flags() {
+        assert!(Cli::try_parse_from(["rbnx", "user", "whoami", "--json"]).is_ok());
+        assert!(Cli::try_parse_from(["rbnx", "user", "me"]).is_ok());
+        assert!(Cli::try_parse_from(["rbnx", "user", "passwd"]).is_ok());
+        assert!(
+            Cli::try_parse_from([
+                "rbnx",
+                "user",
+                "profile",
+                "--display-name",
+                "Alice",
+                "--email",
+                "alice@example.com",
+            ])
+            .is_ok()
+        );
+        assert!(
+            Cli::try_parse_from([
+                "rbnx",
+                "user",
+                "create",
+                "alice",
+                "--display-name",
+                "Alice",
+                "--role",
+                "user,admin",
+                "--require-password-change",
+                "--password-stdin",
+            ])
+            .is_ok()
+        );
+        assert!(
+            Cli::try_parse_from([
+                "rbnx",
+                "user",
+                "register",
+                "bob",
+                "--login",
+                "--password-stdin",
+            ])
+            .is_ok()
+        );
+        assert!(Cli::try_parse_from(["rbnx", "user", "list", "--json"]).is_ok());
+        assert!(
+            Cli::try_parse_from([
+                "rbnx", "user", "update", "alice", "--role", "admin", "--enable"
+            ])
+            .is_ok()
+        );
+        assert!(
+            Cli::try_parse_from(["rbnx", "user", "update", "alice", "--enable", "--disable"])
+                .is_err()
+        );
+        assert!(Cli::try_parse_from(["rbnx", "user", "enable", "alice"]).is_ok());
+        assert!(Cli::try_parse_from(["rbnx", "user", "disable", "alice"]).is_ok());
+        assert!(Cli::try_parse_from(["rbnx", "user", "delete", "alice", "-y"]).is_ok());
+        assert!(Cli::try_parse_from(["rbnx", "user", "signup"]).is_ok());
+        assert!(Cli::try_parse_from(["rbnx", "user", "signup", "on"]).is_ok());
+        assert!(Cli::try_parse_from(["rbnx", "user", "signup", "off"]).is_ok());
+    }
+
+    #[test]
     fn login_accepts_an_optional_username() {
         let cli =
             Cli::try_parse_from(["rbnx", "login", "alice"]).expect("login username should parse");

@@ -14,7 +14,7 @@ rbnx-boot/data/keystone-bootstrap-admin.txt
 
 On Unix the file mode is `0600`. The administrator must change the password after the first login. Keystone then removes the credential file.
 
-New databases start with public signup disabled. To allow registration, an administrator calls `robonix/system/keystone/update_system_config` with their session token and `signup_enabled` set to `true`. Keystone preserves this setting across restarts.
+New databases start with public signup disabled. Administrators can create accounts directly without opening public signup using `rbnx user create <username>` (or the `robonix/system/keystone/admin_create_user` gRPC capability), and manage users via `rbnx user list|update|enable|disable|delete|passwd|profile|whoami`. To allow public self-registration (`rbnx user register`), run `rbnx user signup on` (or call `robonix/system/keystone/update_system_config` with `signup_enabled: true`). Keystone preserves this setting across restarts.
 
 ## Deployment configuration
 

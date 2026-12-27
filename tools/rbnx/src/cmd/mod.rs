@@ -38,6 +38,7 @@ mod setup;
 mod shutdown;
 mod teardown;
 mod update;
+mod user;
 mod validate;
 mod version;
 
@@ -100,6 +101,11 @@ pub enum Commands {
         /// robonix-atlas endpoint used to discover Keystone
         #[arg(long, env = "ROBONIX_ATLAS", default_value = DEFAULT_ENDPOINT)]
         server: String,
+    },
+    /// Manage Keystone user accounts, passwords, and signup settings
+    User {
+        #[command(subcommand)]
+        action: user::UserAction,
     },
     /// Build a package (local path or system-installed)
     Build {
@@ -550,6 +556,7 @@ pub async fn execute(command: Commands, config: Config) -> Result<()> {
     match command {
         Commands::Login { username, server } => auth::login(&server, username).await,
         Commands::Logout { server } => auth::logout(&server).await,
+        Commands::User { action } => user::execute(action).await,
         Commands::Build {
             file,
             path,

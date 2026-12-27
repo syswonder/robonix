@@ -11,6 +11,7 @@ use tokio::sync::{Mutex, Notify, Semaphore};
 use tonic::{Request, Response, Status};
 
 use robonix_keystone::pb::contracts::{
+    robonix_system_keystone_admin_create_user_server::RobonixSystemKeystoneAdminCreateUser,
     robonix_system_keystone_admin_delete_user_server::RobonixSystemKeystoneAdminDeleteUser,
     robonix_system_keystone_admin_reset_voiceprint_server::RobonixSystemKeystoneAdminResetVoiceprint,
     robonix_system_keystone_admin_update_user_server::RobonixSystemKeystoneAdminUpdateUser,
@@ -29,15 +30,15 @@ use robonix_keystone::pb::contracts::{
     robonix_system_keystone_verify_voice_server::RobonixSystemKeystoneVerifyVoice,
 };
 use robonix_keystone::pb::keystone::{
-    AdminDeleteUserRequest, AdminDeleteUserResponse, AdminResetVoiceprintRequest,
-    AdminResetVoiceprintResponse, AdminUpdateUserRequest, AdminUpdateUserResponse,
-    ChangePasswordRequest, ChangePasswordResponse, GetProfileRequest, GetProfileResponse,
-    GetSystemConfigRequest, GetSystemConfigResponse, GetVoiceprintPreviewRequest,
-    GetVoiceprintPreviewResponse, ListUsersRequest, ListUsersResponse, LoginRequest, LoginResponse,
-    LogoutRequest, LogoutResponse, RegisterRequest, RegisterResponse, ReplaceVoiceprintRequest,
-    ReplaceVoiceprintResponse, UnbindVoiceprintRequest, UnbindVoiceprintResponse,
-    UpdateProfileRequest, UpdateProfileResponse, UpdateSystemConfigRequest,
-    UpdateSystemConfigResponse, VerifyVoiceRequest, VerifyVoiceResponse,
+    AdminCreateUserRequest, AdminCreateUserResponse, AdminDeleteUserRequest,
+    AdminDeleteUserResponse, AdminResetVoiceprintRequest, AdminResetVoiceprintResponse,
+    AdminUpdateUserRequest, AdminUpdateUserResponse, ChangePasswordRequest, ChangePasswordResponse,
+    GetProfileRequest, GetProfileResponse, GetSystemConfigRequest, GetSystemConfigResponse,
+    GetVoiceprintPreviewRequest, GetVoiceprintPreviewResponse, ListUsersRequest, ListUsersResponse,
+    LoginRequest, LoginResponse, LogoutRequest, LogoutResponse, RegisterRequest, RegisterResponse,
+    ReplaceVoiceprintRequest, ReplaceVoiceprintResponse, UnbindVoiceprintRequest,
+    UnbindVoiceprintResponse, UpdateProfileRequest, UpdateProfileResponse,
+    UpdateSystemConfigRequest, UpdateSystemConfigResponse, VerifyVoiceRequest, VerifyVoiceResponse,
 };
 use robonix_keystone::pb::voiceprint::{
     DeleteEnrolledRequest, EnrollRequest, ServiceVoiceprintDelete, ServiceVoiceprintEnroll,
@@ -362,6 +363,33 @@ impl RobonixSystemKeystoneListUsers for KeystoneService {
             .await?;
         Ok(Response::new(ListUsersResponse {
             users: users.into_iter().map(user_message).collect(),
+        }))
+    }
+}
+
+#[tonic::async_trait]
+impl RobonixSystemKeystoneAdminCreateUser for KeystoneService {
+    async fn admin_create_user(
+        &self,
+        request: Request<AdminCreateUserRequest>,
+    ) -> Result<Response<AdminCreateUserResponse>, Status> {
+        let input = request.into_inner();
+        let user = self
+            .with_store(move |store| {
+                store.admin_create_user(
+                    &input.session_token,
+                    &input.username,
+                    &input.display_name,
+                    &input.email,
+                    &input.password,
+                    &input.roles,
+                    input.enabled,
+                    input.password_change_required,
+                )
+            })
+            .await?;
+        Ok(Response::new(AdminCreateUserResponse {
+            user: Some(user_message(user)),
         }))
     }
 }

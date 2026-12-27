@@ -1,0 +1,10 @@
+string session_token
+string username
+string display_name
+string email
+string password
+string[] roles
+bool enabled
+bool password_change_required
+---
+keystone/User user

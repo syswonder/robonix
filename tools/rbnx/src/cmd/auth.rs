@@ -24,7 +24,7 @@ fn keystone_provider_id() -> String {
     std::env::var("ROBONIX_KEYSTONE_PROVIDER_ID").unwrap_or_else(|_| "keystone".into())
 }
 
-async fn keystone_rpc<C: ChannelContract>(
+pub(super) async fn keystone_rpc<C: ChannelContract>(
     atlas: &AtlasClient,
     request: C::Input,
 ) -> Result<C::Output> {
@@ -72,6 +72,107 @@ pub async fn resolve(server: &str, allow_login: bool) -> Result<Session> {
             }
         }
     }
+}
+
+pub(super) async fn connect_keystone(server: &str) -> Result<(String, AtlasClient)> {
+    let endpoint = super::canonical_endpoint(server);
+    let mut atlas = AtlasClient::connect(&endpoint)
+        .await
+        .with_context(|| format!("connect to atlas at '{server}'"))?;
+    if !has_keystone(&mut atlas).await? {
+        anyhow::bail!(
+            "Keystone is not enabled on Atlas endpoint '{server}'.              Enable Keystone in your deployment manifest first."
+        );
+    }
+    Ok((endpoint, atlas))
+}
+
+pub(super) async fn try_connect_keystone(server: &str) -> Result<Option<(String, AtlasClient)>> {
+    let endpoint = super::canonical_endpoint(server);
+    let mut atlas = AtlasClient::connect(&endpoint)
+        .await
+        .with_context(|| format!("connect to atlas at '{server}'"))?;
+    if !has_keystone(&mut atlas).await? {
+        return Ok(None);
+    }
+    Ok(Some((endpoint, atlas)))
+}
+
+pub(super) fn current_session_token(server: &str, endpoint: &str) -> Result<String> {
+    if let Some(token) = environment_session_token() {
+        return Ok(token);
+    }
+    let stored = load_session()?.filter(|session| session.atlas_endpoint == endpoint);
+    if stored.as_ref().is_some_and(session_is_expired) {
+        remove_session()?;
+        anyhow::bail!(
+            "Saved Keystone login session has expired.              Run `rbnx login --server {server}` or set ROBONIX_SESSION_TOKEN."
+        );
+    }
+    stored
+        .map(|session| session.session_token)
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "No saved Keystone session exists for Atlas endpoint '{server}'.                  Run `rbnx login --server {server}` or set ROBONIX_SESSION_TOKEN."
+            )
+        })
+}
+
+pub(super) async fn fetch_profile(atlas: &mut AtlasClient, token: &str) -> Result<User> {
+    get_profile(atlas, token).await
+}
+
+pub(super) async fn save_login_session(
+    atlas: &mut AtlasClient,
+    endpoint: &str,
+    session_token: String,
+    expires_at_ms: u64,
+) -> Result<()> {
+    revoke_previous_session(atlas, endpoint, &session_token).await?;
+    save_session(&StoredSession {
+        atlas_endpoint: endpoint.to_string(),
+        session_token,
+        expires_at_ms,
+    })
+}
+
+pub(super) async fn revoke_token(atlas: &mut AtlasClient, token: &str) -> Result<()> {
+    logout_with_atlas(atlas, token).await
+}
+
+pub(super) fn read_password_from_stdin() -> Result<String> {
+    let mut value = String::new();
+    io::stdin()
+        .read_line(&mut value)
+        .context("read password from stdin")?;
+    Ok(value.trim_end_matches(['\r', '\n']).to_string())
+}
+
+pub(super) fn prompt_confirmed_password(
+    prompt: &str,
+    confirm_prompt: &str,
+    password_stdin: bool,
+) -> Result<String> {
+    if password_stdin {
+        let password = read_password_from_stdin()?;
+        if password.is_empty() {
+            anyhow::bail!("password from stdin cannot be empty");
+        }
+        return Ok(password);
+    }
+    let password = prompt_password(prompt)?;
+    if password.is_empty() {
+        anyhow::bail!("password cannot be empty");
+    }
+    let confirmation = prompt_password(confirm_prompt)?;
+    if password != confirmation {
+        anyhow::bail!("password confirmation does not match");
+    }
+    Ok(password)
+}
+
+pub(super) fn local_fallback_username() -> String {
+    local_username()
 }
 
 async fn resolve_existing(server: &str) -> Result<SessionResolution> {
@@ -356,7 +457,7 @@ fn prompt_line(prompt: &str) -> Result<String> {
     Ok(value)
 }
 
-fn prompt_password(prompt: &str) -> Result<String> {
+pub(super) fn prompt_password(prompt: &str) -> Result<String> {
     eprint!("{prompt}");
     io::stderr().flush()?;
     if !io::stdin().is_terminal() {
