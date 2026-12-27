@@ -23,18 +23,29 @@ from __future__ import annotations
 import json
 import math
 import os
+import threading
 import time
 
-from robonix_api import Primitive, Ok, Err, Deferred
+from robonix_api import Ok, Primitive
+
+from .bounded import drive_to_target
 
 tiago_chassis = Primitive(id="tiago_chassis", namespace="robonix/primitive/chassis")
 
+motion_lock = threading.Lock()
+latest_odom = None
 cmd_vel_pub = None  # rclpy publisher to /cmd_vel; created in init()
 
 
 # ── gRPC RPC: `move` (no MCP — keep velocity primitive off the LLM tool list) ─
 import chassis_pb2  # noqa: E402  (proto codegen, on PYTHONPATH via rbnx-build/codegen/proto_gen)
 import std_msgs_pb2  # noqa: E402
+
+
+def _receive_odom(message):
+    global latest_odom
+    stamp = message.header.stamp
+    latest_odom = (time.monotonic(), stamp.sec + stamp.nanosec * 1e-9, message.pose.pose)
 
 
 @tiago_chassis.grpc("robonix/primitive/chassis/move")
@@ -64,17 +75,10 @@ def move(req: "chassis_pb2.ExecuteMoveCommand_Request") -> "chassis_pb2.ExecuteM
 
     from geometry_msgs.msg import Twist  # type: ignore
     tw = Twist()
-    if forward_m != 0.0:
-        sign = 1.0 if forward_m > 0 else -1.0
-        tw.linear.x = sign * speed_mps
-        duration = abs(forward_m) / speed_mps
-        mode = "forward_m"
-    elif rotate_deg != 0.0:
-        rad = math.radians(rotate_deg)
-        sign = 1.0 if rad > 0 else -1.0
-        tw.angular.z = sign * ang_speed_rps
-        duration = abs(rad) / ang_speed_rps
-        mode = "rotate_deg"
+    if forward_m or rotate_deg:
+        mode = "forward_m" if forward_m else "rotate_deg"
+        target = forward_m or math.radians(rotate_deg)
+        limit = speed_mps if forward_m else ang_speed_rps
     else:
         tw.linear.x = float(msg.linear_x)
         tw.linear.y = float(msg.linear_y)
@@ -85,12 +89,43 @@ def move(req: "chassis_pb2.ExecuteMoveCommand_Request") -> "chassis_pb2.ExecuteM
         duration = duration_sec if duration_sec > 0 else default_dur
         mode = "velocity"
 
-    stop = Twist()
-    steps = max(1, int(duration / 0.1))
-    for _ in range(steps):
-        cmd_vel_pub.publish(tw)
-        time.sleep(0.1)
-    cmd_vel_pub.publish(stop)
+    if not motion_lock.acquire(blocking=False):
+        return chassis_pb2.ExecuteMoveCommand_Response(
+            status=std_msgs_pb2.String(data=json.dumps({"error": "Chassis busy"})),
+        )
+    try:
+        pub = cmd_vel_pub
+        if pub is None:
+            raise RuntimeError("Chassis stopped")
+
+        def publish(value):
+            if pub is not cmd_vel_pub:
+                raise RuntimeError("Chassis stopped")
+            if forward_m:
+                tw.linear.x = value
+            else:
+                tw.angular.z = value
+            pub.publish(tw)
+
+        try:
+            if forward_m or rotate_deg:
+                started = time.monotonic()
+                error = drive_to_target(lambda: latest_odom, publish, target, limit, turn=not forward_m)
+                duration = time.monotonic() - started
+                if error:
+                    return chassis_pb2.ExecuteMoveCommand_Response(
+                        status=std_msgs_pb2.String(data=json.dumps({"error": error})),
+                    )
+            else:
+                for _ in range(max(1, int(duration / 0.1))):
+                    if pub is not cmd_vel_pub:
+                        raise RuntimeError("Chassis stopped")
+                    pub.publish(tw)
+                    time.sleep(0.1)
+        finally:
+            pub.publish(Twist())
+    finally:
+        motion_lock.release()
     return chassis_pb2.ExecuteMoveCommand_Response(
         status=std_msgs_pb2.String(data=json.dumps({
             "status": "done", "mode": mode,
@@ -104,11 +139,17 @@ def move(req: "chassis_pb2.ExecuteMoveCommand_Request") -> "chassis_pb2.ExecuteM
 # ── lifecycle ────────────────────────────────────────────────────────────────
 @tiago_chassis.on_init
 def init(cfg):
-    global cmd_vel_pub
+    global cmd_vel_pub, latest_odom
+    latest_odom = None
     odom_topic = cfg.get("odom_topic") or os.environ.get("TIAGO_ODOM_TOPIC", "/odom")
     twist_in_topic = cfg.get("twist_in_topic") or os.environ.get("TIAGO_CMD_VEL_TOPIC", "/cmd_vel")
 
     from geometry_msgs.msg import Twist  # type: ignore
+    from nav_msgs.msg import Odometry
+    tiago_chassis.create_subscription(
+        "robonix/primitive/chassis/odom", topic=odom_topic, msg_type=Odometry,
+        callback=_receive_odom, declare=False,
+    )
     cmd_vel_pub = tiago_chassis.create_publisher(
         "robonix/primitive/chassis/twist_in",
         topic=twist_in_topic, msg_type=Twist, qos="reliable",
