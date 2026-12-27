@@ -30,7 +30,7 @@ bash scripts/stop_navigation.sh
 
 当前建图记录原始 RTK 天线坐标，导航使用 `estimator_mode: rtk` 直接读取同一位置， 不使用惯性位置融合、位置外推或 11cm 补偿。IMU 只提供航向和角速度，沿用已保存的航向校准； `antenna_xy_m: [-0.11, 0.0]` 保留安装信息。地图与导航的位置参考点必须一致。
 
-首次安装需要 ROS、drdds、雷达驱动、Nav2、Rust、uv 和本目录的 `.venv`。 GNSS 差分参数在 `config/gnss.base.yaml`，密码在权限为 600 的 `config/secrets.json`；安装参数和真实楼梯效果仍需现场核对。
+首次安装需要 ROS、drdds、雷达驱动、Nav2（含平地转向插件 `nav2_rotation_shim_controller`）、Rust、uv 和本目录的 `.venv`。 GNSS 差分参数在 `config/gnss.base.yaml`，密码在权限为 600 的 `config/secrets.json`；安装参数和真实楼梯效果仍需现场核对。
 
 ## Robonix Client（可选）
 

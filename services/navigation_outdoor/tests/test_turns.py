@@ -2,6 +2,7 @@
 import ast
 import asyncio
 import math
+import time
 from pathlib import Path
 from types import SimpleNamespace as S
 
@@ -109,7 +110,7 @@ def test_alignment_can_exceed_old_timeout_and_stops_inside_ten_degrees():
         commands.append(node.align_override.angular.z)
         clock[0]+=seconds
     scope={'math':math,'Twist':Twist,'time':S(monotonic=lambda:clock[0])}
-    node=S(config={},interrupted=lambda task:False,wait_for_ready_pose=pose,pause=pause,
+    node=S(config={}, odom_twist=(0., 0.), interrupted=lambda task:False,wait_for_ready_pose=pose,pause=pause,
            tasks=S(update=lambda *a,**k:None),controller_id=lambda:'FollowPath',command_pub=S(publish=lambda x:None))
     asyncio.run(method('align_to_heading',scope)(node,math.pi/2,'task'))
     assert clock[0]>10. and commands and all(w>0 for w in commands)
@@ -174,3 +175,37 @@ def test_boundary_alignment_override_is_not_nav2_deadband_filtered():
     scope={'time':S(monotonic=lambda:10.1),'Twist':Twist}
     method('safety_tick',scope)(node)
     assert sent[-1].angular.z==.05
+
+
+@pytest.mark.parametrize('turn', [30, 90, -90, 170])
+def test_alignment_brakes_before_delayed_turn_coasts_past_tolerance(turn):
+    from collections import deque
+    delayed = deque([0.] * 18)
+    yaw = rate = 0.
+    steps = 0
+
+    def step(command):
+        nonlocal yaw, rate, steps
+        steps += 1
+        assert steps < 350
+        delayed.append(command)
+        rate += .25 * (.9536 * delayed.popleft() - rate)
+        yaw += rate * .05
+
+    async def pose(task):
+        return {'yaw': yaw}
+
+    async def pause(seconds):
+        assert seconds == .05 and abs(yaw) < math.pi
+        step(node.align_override.angular.z)
+        node.odom_twist = (0., rate)
+
+    node = S(config={'min_angular_speed_rps': .1}, odom_twist=(0., 0.), interrupted=lambda task: False,
+             wait_for_ready_pose=pose, pause=pause, tasks=S(update=lambda *a, **k: None),
+             controller_id=lambda: 'FollowPath', command_pub=S(publish=lambda msg: None))
+    target = math.radians(turn)
+    align = method('align_to_heading', {'math': math, 'Twist': Twist, 'time': time})
+    asyncio.run(align(node, target, 'task'))
+    for _ in range(50):
+        step(0.)
+    assert abs(yaw - target) <= math.radians(10)

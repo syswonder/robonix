@@ -41,3 +41,23 @@ def test_history_is_bounded_and_attitude_only_gap_is_detected():
     health.update(50.,{'raw':50.,'attitude':46.},50.)
     snapshot=health.snapshot(50.,{'raw':50.,'attitude':46.},None)
     assert snapshot['state']=='interrupted' and snapshot['missing']==['attitude']
+
+
+def test_usable_estimate_does_not_allow_navigation_during_imu_loss(tmp_path, monkeypatch):
+    from types import SimpleNamespace as S
+    from localization_outdoor import node
+    from test_fusion import initialized
+
+    engine = initialized()
+    c = dict(engine.config, require_map_reference=False, run_dir=str(tmp_path))
+    inputs = Inputs(c)
+    inputs.engine = engine
+    localizer = S(inputs=inputs, config=c, active=True, conflict=False, navigation_epoch='test',
+                  capture_block_reason=lambda *_: None, get_clock=lambda: S(now=lambda: S(nanoseconds=0)))
+    monkeypatch.setattr(node.time, 'monotonic', lambda: 10.2)
+    for state, connected, ready in [('normal', True, True), ('normal', False, False),
+                                    ('interrupted', True, False), ('recovered', True, True)]:
+        inputs.imu_diagnostics = lambda _: dict(state=state, serial_connected=connected)
+        status = node.Localizer.snapshot(localizer)
+        assert status['estimate_valid'] and status['ready'] is ready
+        assert (status['navigation_sample'] is not None) is ready

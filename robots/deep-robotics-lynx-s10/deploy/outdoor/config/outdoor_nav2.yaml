@@ -26,7 +26,13 @@ controller_server:
       yaw_goal_tolerance: 0.20
       stateful: true
     FollowPath:
-      plugin: dwb_core::DWBLocalPlanner
+      # When a return path starts behind the chassis, face it before DWB samples velocities.
+      plugin: nav2_rotation_shim_controller::RotationShimController
+      primary_controller: dwb_core::DWBLocalPlanner
+      angular_dist_threshold: 1.5707963267948966
+      angular_disengage_threshold: 0.7853981633974483
+      forward_sampling_distance: 0.5
+      max_angular_accel: 0.6
       min_vel_x: 0.0
       min_vel_y: 0.0
       max_vel_y: 0.0

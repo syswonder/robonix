@@ -215,7 +215,11 @@ class Localizer(Node):
         e = self.inputs.engine
         c = self.config
         bound = not c["require_map_reference"] or bool(c.get("map_id"))
-        ready = bound and e.ready(now) and self.active and not self.conflict
+        imu_stream = self.inputs.imu_diagnostics(now)
+        imu_lost = (imu_stream.get("serial_connected") is False
+                    or imu_stream.get("state") == "interrupted")
+        ready = (bound and e.ready(now) and self.active and not self.conflict
+                 and not imu_lost)
         sample = e.sample(now) if bound else None
         capture_block = self.capture_block_reason(now, sample)
         fused = isinstance(e, FusionFeedback)
@@ -257,7 +261,7 @@ class Localizer(Node):
                 "antenna_xy_m": list(c["antenna_xy_m"]),
             },
             "grade": e.grade,
-            "imu_stream": self.inputs.imu_diagnostics(now),
+            "imu_stream": imu_stream,
             "rtk": rtk_diagnostic,
             "fault": ("Load an outdoor map to bind localization" if not bound else None) or e.fault
             or (None if ready else self.inputs.reason or "localization_unready"),

@@ -20,6 +20,8 @@ from launch.events import Shutdown
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node, SetRemap
 
+from outdoor_nav.core.guidance import leg_goal_tolerance
+
 
 def nodes(context):
     runtime_file = LaunchConfiguration("runtime").perform(context)
@@ -37,6 +39,12 @@ def nodes(context):
                        ("trans_stopped_velocity", robot["stopped_linear_mps"])):
         if not runtime.get("ranger_segments") or key not in follow:
             follow[key] = value
+    if runtime["gait_switching_enabled"] and "RotateToGoal" in follow.get("critics", []):
+        # DWB latches rotation-only at startup's radius, even if the goal checker
+        # later requests a tighter approach to a gait change.
+        radius = leg_goal_tolerance(True, robot["controller_goal_tolerance_m"],
+                                    robot["gait_boundary_tolerance_m"])
+        follow["xy_goal_tolerance"] = follow["RotateToGoal.xy_goal_tolerance"] = radius
     nav2_tf = follow["transform_tolerance"]
     controllers["StairsFollowPath"] = {
         "plugin": "nav2_regulated_pure_pursuit_controller::RegulatedPurePursuitController",
@@ -113,6 +121,8 @@ def nodes(context):
         params[name] = {name: {"ros__parameters": costmap}}
     linear, angular = robot["max_speed_mps"], robot["max_angular_speed_rps"]
     follow.update(max_vel_x=linear, max_speed_xy=linear, max_vel_theta=angular)
+    if follow["plugin"] == "nav2_rotation_shim_controller::RotationShimController":
+        follow["rotate_to_heading_angular_vel"] = angular
     smoother = params["velocity_smoother"]["ros__parameters"]
     smoother.setdefault("max_velocity", [0., 0., 0.])[0] = linear
     smoother["max_velocity"][2] = angular
@@ -232,7 +242,7 @@ def nodes(context):
             parameters=[
                 {
                     "use_sim_time": False,
-                    "autostart": True,
+                    "autostart": False,
                     "node_names": [
                         "planner_server",
                         "controller_server",

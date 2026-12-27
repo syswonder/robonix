@@ -101,3 +101,43 @@ def test_relocation_releases_controller_before_accepting_new_position():
         assert asyncio.run(n.wait_for_ready_pose('task'))==p(1,0)
     n.release_controller.assert_awaited_once_with(['old'],{}); n.confirm_stop.assert_awaited_once()
     assert n.handled_route_revision==2 and n.active_controller is None
+
+
+def test_short_retreat_moves_the_preview_back_without_a_gait_reset():
+    route = [p(0, 0), p(40, 0)]
+    g = RouteGuidance(route, *route)
+    schedule = GaitSchedule(route, [dict(start_m=0, end_m=40, gait='flat')])
+    targets, indices = [], []
+    for x in (4., 3.5, 3., 3.5):
+        here = p(x, 0)
+        schedule.route.update(here)
+        g.sync_route(schedule.route)
+        i, = g.window(here, sparse=True)
+        targets.append(g.points[i]['x'])
+        indices.append(g.index)
+    assert indices[0] > indices[1] > indices[2] < indices[3]
+    assert targets == [24., 23.5, 23., 23.5]
+    assert schedule.route.revision == 0
+
+
+def test_confirmed_return_from_parallel_road_reopens_gait_and_preview():
+    points = [p(0, 0), p(30, 0), p(30, 3), p(0, 3)]
+    intervals = [dict(start_m=0, end_m=30, gait='flat'),
+                 dict(start_m=30, end_m=33, gait='stairs'),
+                 dict(start_m=33, end_m=63, gait='flat')]
+    schedule = GaitSchedule(points, intervals, max_speed=1.)
+    g = RouteGuidance(points, points[0], points[-1], checkpoints=points[1:3])
+    def update(x, y, t):
+        here = dict(x=x, y=y, stamp_s=t)
+        schedule.tick(here, t, FLAT, 0., True, stopped=True, guidance=g)
+        if schedule.route.ready:
+            g.sync_route(schedule.route)
+            i, = g.window(here, sparse=True)
+            return g.points[i]
+    assert update(20, 0, 0) == points[1]
+    assert update(3, 3, 1) is None
+    assert update(3, 3, 2.1) == points[-1]
+    assert g.pending_boundary() is None
+    assert update(21, 0, 3) is None
+    assert update(21, 0, 4.1) == points[1]
+    assert schedule.route.station == 21 and g.pending_boundary() == g.points.indices[1]

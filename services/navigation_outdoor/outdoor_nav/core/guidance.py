@@ -201,11 +201,11 @@ class SampledPolyline(Sequence):
     def __init__(self, corners, max_step=.5):
         self.corners = corners
         self.indices = [0]
+        self.offsets = [0.]
         for a, b in zip(corners, corners[1:]):
-            self.indices.append(self.indices[-1] + max(1, math.ceil(distance(a, b) / max_step)))
-        self.remaining = [0.0] * len(corners)
-        for i in range(len(corners) - 2, -1, -1):
-            self.remaining[i] = distance(corners[i], corners[i + 1]) + self.remaining[i + 1]
+            length = distance(a, b)
+            self.indices.append(self.indices[-1] + max(1, math.ceil(length / max_step)))
+            self.offsets.append(self.offsets[-1] + length)
 
     def __len__(self):
         return self.indices[-1] + 1
@@ -226,7 +226,7 @@ class SampledPolyline(Sequence):
 
     def remaining_length(self, index):
         end = bisect_left(self.indices, index)
-        return distance(self[index], self.corners[end]) + self.remaining[end]
+        return distance(self[index], self.corners[end]) + (self.offsets[-1] - self.offsets[end])
 
 
 class RouteGuidance:
@@ -273,9 +273,6 @@ class RouteGuidance:
         self.route_revision = None
         self.matched_station = None
         corners = [points[i] for i in sorted(keep)]
-        self.corner_offsets = [0.]
-        for a, b in zip(corners, corners[1:]):
-            self.corner_offsets.append(self.corner_offsets[-1] + distance(a, b))
         self.segmented = segmented
         self.points = SampledPolyline(corners, 4.0 if segmented else .5)
         self.bends = set(self.points.indices[1:])
@@ -309,14 +306,33 @@ class RouteGuidance:
                             if self.source_stations[self.points.indices.index(i)] < station-self.checkpoint_tolerance}
             self.skipped.clear()
             self.adjusted.clear()
-        self.route_revision = route.revision
-        self.matched_station = station
-        if relocated:
             boundary = self.pending_boundary()
             self.index = min(index, boundary) if boundary is not None else index
+            self.flat_target = None
+        elif station < self.matched_station and index < self.index:
+            # Follow a retreat within the current gait. Only a confirmed relocation
+            # may reopen an already completed boundary.
+            self.index = max(index, max(self.aligned, default=0) + 1)
+        self.route_revision = route.revision
+        self.matched_station = station
 
     def pending_boundary(self):
         return next((i for i in self.boundary_headings if i not in self.aligned), None)
+
+    def reached_boundary(self, position, boundary, on_stairs):
+        if boundary is None or self.index != boundary:
+            return False
+        target = self.points[boundary]
+        if distance(position, target) <= self.checkpoint_tolerance:
+            return True
+        if self.matched_station is not None:
+            if self.matched_station >= self.source_stations[self.points.indices.index(boundary)]:
+                return True
+            # A tiny reverse tip can point at an approaching robot. Keep the
+            # crossing fallback for stair exits where the robot cannot turn back.
+            if not on_stairs:
+                return False
+        return arrived_at_checkpoint(position, self.target(boundary-1), target, self.checkpoint_tolerance)
 
     def begin_alignment(self, index):
         if index != self.pending_boundary():
@@ -358,64 +374,28 @@ class RouteGuidance:
     def target(self, index):
         return self.adjusted.get(index, self.points[index])
 
-    def station_progress(self, index):
-        """Arc length from the route start to a sampled station index."""
-        if not self.points.corners:
-            return 0.
-        k = bisect_left(self.points.indices, index)
-        if k < len(self.points.indices) and self.points.indices[k] == index:
-            return self.corner_offsets[k]
-        if k == 0:
-            return 0.
-        if k >= len(self.points.corners):
-            return self.corner_offsets[-1]
-        a, b = self.points.indices[k-1:k+1]
-        fraction = (index - a) / (b - a)
-        return self.corner_offsets[k-1] + fraction * distance(
-            self.points.corners[k-1], self.points.corners[k])
+    def current_projection(self, position):
+        """Project onto the active leg, not a spatially adjacent return road."""
+        if len(self.points) == 1:
+            return self.points[0], 0.
+        end = bisect_left(self.points.indices, self.index)
+        hit = projection(position, self.points.corners[end-1:end+1])
+        return hit['point'], self.points.offsets[end-1] + hit['offset_m']
 
-    def point_progress(self, point, hint_m=None):
-        """Project a map point onto the ordered route and return its arc progress.
-
-        Near parallel or crossing legs can project to more than one segment; a
-        previous-path hint keeps a path monotonic instead of jumping legs.
-        """
-        candidates = []
-        for i, (a, b) in enumerate(zip(self.points.corners, self.points.corners[1:])):
-            hit = projection(point, [a, b])
-            candidates.append((hit['distance_m'], self.corner_offsets[i] + hit['offset_m'], i))
-        if not candidates:
-            return {'progress_m': 0., 'distance_m': math.inf, 'segment': 0}
-        minimum = min(item[0] for item in candidates)
-        if hint_m is None:
-            chosen = min(candidates, key=lambda item: (item[0], item[1]))
-        else:
-            near = [item for item in candidates if item[0] <= minimum + 0.3]
-            chosen = min(near, key=lambda item: (abs(item[1] - hint_m), item[0]))
-        return {'progress_m': chosen[1], 'distance_m': minimum, 'segment': chosen[2]}
-
-    def path_progress(self, poses, start_index=None):
-        """Highest ordered route progress reached by map-frame path poses."""
-        hint = self.station_progress(start_index) if start_index is not None else None
-        highest = -math.inf
-        for pose in poses:
-            position = getattr(getattr(pose, 'pose', None), 'position', pose)
-            point = ({'x': position.x, 'y': position.y} if hasattr(position, 'x') else position)
-            hit = self.point_progress(point, hint)
-            highest = max(highest, hit['progress_m'])
-            hint = hit['progress_m']
-        return highest
+    def nearby_progress(self, point, progress, travel):
+        """Match consecutive path samples locally, in either direction."""
+        offsets = self.points.offsets
+        reach = travel + self.cut_tolerance_m
+        lo = max(0, bisect_left(offsets, progress-reach)-1)
+        hi = bisect_right(offsets, progress+reach)+1
+        return offsets[lo] + projection(point, self.points.corners[lo:hi])['offset_m']
 
     def lookahead_index(self, position):
         """Measure chord error on the ordered route, independent of avoidance offset."""
         if self.final_leg or self.index in self.checkpoints:
             return self.index
         stop = min((i for i in self.checkpoints if i > self.index), default=len(self.points)-1)
-        # Progress can lead the projection by the ordinary arrival tolerance.
-        # Project only on the current leg, not a nearby return leg of a U-turn.
-        end = bisect_left(self.points.indices, self.index)
-        a, b = self.points.corners[end-1:end+1]
-        start = projection(position, [a, b])["point"]
+        start, _ = self.current_projection(position)
         previous = start
         ahead = 0.
         bends = []

@@ -79,7 +79,8 @@ def test_effective_nav2_reads_policy_limits(tmp_path):
     config = entries()['outdoor_execution']['config']
     config['params_file'] = str(ROOT / 'config/outdoor_nav2.yaml')
     config['run_dir'] = str(tmp_path)
-    config['policy'].update(max_speed_mps=.83, max_angular_speed_rps=.33, stairs_speed_mps=.18)
+    config['policy'].update(max_speed_mps=.83, max_angular_speed_rps=.33, stairs_speed_mps=.18,
+                            gait_boundary_tolerance_m=.30)
     runtime = tmp_path / 'runtime.json'
     runtime.write_text(json.dumps(validate(config)))
     ctx = launch.LaunchContext()
@@ -89,6 +90,8 @@ def test_effective_nav2_reads_policy_limits(tmp_path):
     controllers = p['controller_server']['ros__parameters']
     flat = controllers['FollowPath']
     assert flat['max_vel_x'] == flat['max_speed_xy'] == .83
-    assert flat['max_vel_theta'] == .33
+    assert flat['max_vel_theta'] == flat['rotate_to_heading_angular_vel'] == .33
+    assert flat['xy_goal_tolerance'] == flat['RotateToGoal.xy_goal_tolerance'] == .15
+    assert controllers['goal_checker']['xy_goal_tolerance'] == .5
     assert controllers['StairsFollowPath']['desired_linear_vel'] == .18
     assert p['velocity_smoother']['ros__parameters']['max_velocity'] == [.83, 0., .33]

@@ -30,7 +30,7 @@ Outdoor programs run in ROS domain 80; robot communication runs in domain 0. Pos
 
 Mapping currently records raw RTK antenna coordinates. Navigation uses `estimator_mode: rtk` to read the same position directly, without inertial position fusion, position extrapolation or the 11 cm compensation. The IMU provides only heading and angular velocity and reuses the saved heading calibration; `antenna_xy_m: [-0.11, 0.0]` retains the mounting information. The position reference point must match between map and navigation.
 
-First-time installation requires ROS, drdds, the lidar driver, Nav2, Rust, uv and this directory's `.venv`. GNSS correction parameters are in `config/gnss.base.yaml`, and the password is in `config/secrets.json` with mode 600; installation parameters and real stair behavior still need on-site verification.
+First-time installation requires ROS, drdds, the lidar driver, Nav2 (including `nav2_rotation_shim_controller` for flat-ground turns), Rust, uv and this directory's `.venv`. GNSS correction parameters are in `config/gnss.base.yaml`, and the password is in `config/secrets.json` with mode 600; installation parameters and real stair behavior still need on-site verification.
 
 ## Robonix Client (optional)
 

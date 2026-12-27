@@ -1,14 +1,69 @@
 """Footprint-safe goal candidates inside a live rolling costmap."""
+from bisect import bisect_left
 from collections import deque
 import math
 
 import numpy as np
 
+from .guidance import distance, projection
 
-def candidates(grid, position, target, previous, radius, now, allow_unknown=True,
-               required=False, limit=4, route=None, target_index=None, progress_index=None,
-               guidance=None):
+
+def _on_preview(x, y, start, guidance, target_index):
+    """Project reachable cells onto this preview, not a later parallel road."""
+    lo = bisect_left(guidance.points.indices, guidance.index)
+    hi = bisect_left(guidance.points.indices, target_index)
+    line = [start, *guidance.points.corners[lo:hi], guidance.points[target_index]]
+    nearest = np.full(x.shape, np.inf)
+    valid = np.zeros(x.shape, dtype=bool)
+    for i, (a, b) in enumerate(zip(line, line[1:])):
+        dx, dy = b['x']-a['x'], b['y']-a['y']
+        if not (dx or dy):
+            continue
+        t = ((x-a['x'])*dx+(y-a['y'])*dy)/(dx*dx+dy*dy)
+        u = np.clip(t, 0., 1.)
+        d = (x-a['x']-u*dx)**2+(y-a['y']-u*dy)**2
+        closer = d < nearest
+        valid[closer] = ((i > 0) | (t[closer] > 0)) & ((i < len(line)-2) | (t[closer] <= 1.))
+        nearest[closer] = d[closer]
+    return valid
+
+
+def _clearance(grid, radius, allow_unknown):
+    m = grid.info
+    res = m.resolution
+    costs = np.asarray(grid.data).reshape(m.height, m.width)
+    blocked = (costs >= 100) | ((costs < 0) & (not allow_unknown))
+    margin = radius + res/math.sqrt(2)
+    cells = math.ceil(margin/res)
+    safe = (costs < 99) & ((costs >= 0) | allow_unknown)
+    padded = np.pad(blocked, cells, constant_values=True)
+    for dy in range(-cells, cells+1):
+        for dx in range(-cells, cells+1):
+            if math.hypot(dx, dy)*res <= margin:
+                safe &= ~padded[cells+dy:cells+dy+m.height, cells+dx:cells+dx+m.width]
+    return safe
+
+
+def _connected(safe, row, col):
+    height, width = safe.shape
+    # Connectivity prevents an enclosed but geometrically nearer goal from
+    # consuming all NavFn retries. The planner still chooses the actual detour.
+    reached = np.zeros(safe.shape, dtype=bool)
+    reached[row, col] = True
+    queue = deque([(row, col)])
+    while queue:
+        y, x = queue.popleft()
+        for dy, dx in ((0,1),(0,-1),(1,0),(-1,0)):
+            yy, xx = y+dy, x+dx
+            if 0 <= yy < height and 0 <= xx < width and safe[yy, xx] and not reached[yy, xx]:
+                reached[yy, xx] = True
+                queue.append((yy, xx))
+    return reached
+
+
+def candidates(grid, position, guidance, target_index, radius, now, allow_unknown=True, limit=4):
     """Return (goal, temporary) pairs; NavFn must still validate every path."""
+    target = guidance.points[target_index]
     if grid is None or grid.header.frame_id != 'map':
         return []
     stamp = grid.header.stamp
@@ -36,20 +91,11 @@ def candidates(grid, position, target, previous, radius, now, allow_unknown=True
         return []
     inside = radius <= tx <= m.width*res-radius and radius <= ty <= m.height*res-radius
     # Required goals stay exact; NavFn applies its configured arrival tolerance.
-    if inside and required:
+    if inside and (target_index in guidance.checkpoints or target_index == len(guidance.points)-1):
         return [(dict(target), False)]
     result = []
     target_safe = False
-    costs = np.asarray(grid.data).reshape(m.height, m.width)
-    blocked = (costs >= 100) | ((costs < 0) & (not allow_unknown))
-    margin = radius + res/math.sqrt(2)
-    cells = math.ceil(margin/res)
-    safe = (costs < 99) & ((costs >= 0) | allow_unknown)
-    padded = np.pad(blocked, cells, constant_values=True)
-    for dy in range(-cells, cells+1):
-        for dx in range(-cells, cells+1):
-            if math.hypot(dx, dy)*res <= margin:
-                safe &= ~padded[cells+dy:cells+dy+m.height, cells+dx:cells+dx+m.width]
+    safe = _clearance(grid, radius, allow_unknown)
     if inside:
         trow, tcol = math.floor(ty/res), math.floor(tx/res)
         target_safe = bool(safe[trow, tcol])
@@ -58,93 +104,37 @@ def candidates(grid, position, target, previous, radius, now, allow_unknown=True
     row, col = math.floor(sy/res), math.floor(sx/res)
     if not (0 <= row < m.height and 0 <= col < m.width and safe[row, col]):
         return result
-    # Connectivity prevents an enclosed but geometrically nearer goal from
-    # consuming all NavFn retries. The planner still chooses the actual detour.
-    reached = np.zeros(safe.shape, dtype=bool)
-    reached[row, col] = True
-    queue = deque([(row, col)])
-    while queue:
-        y, x = queue.popleft()
-        for dy, dx in ((0,1),(0,-1),(1,0),(-1,0)):
-            yy, xx = y+dy, x+dx
-            if 0 <= yy < m.height and 0 <= xx < m.width and safe[yy, xx] and not reached[yy, xx]:
-                reached[yy, xx] = True
-                queue.append((yy, xx))
+    reached = _connected(safe, row, col)
+
+    def add(point):
+        if all(distance(point, other) >= max(radius, 2*res) for other, _ in result):
+            result.append((point, not inside))
+        return len(result) >= limit
+
+    if not inside:
+        for j in range(target_index, guidance.index-1, -1):
+            point = guidance.points[j]
+            px, py = local(point)
+            if not (radius <= px <= m.width*res-radius and radius <= py <= m.height*res-radius):
+                continue
+            if reached[math.floor(py/res), math.floor(px/res)] and add(point):
+                break
+        if result:
+            return result
+
     rows, cols = np.nonzero(reached)
     lx, ly = (cols+.5)*res, (rows+.5)*res
     x, y = ox+co*lx-si*ly, oy+si*lx+co*ly
-    route_points = guidance.points if guidance is not None else route
-    if route_points is not None and target_index is not None and not inside:
-        # The lookahead target can be outside the rolling window. Advance along
-        # the ordered route to its furthest safe station still in the window.
-        route_options = []
-        progress = (0 if progress_index is None
-                    else max(0, min(int(progress_index), int(target_index))))
-        for j in range(int(target_index), progress, -1):
-            point = route_points[j]
-            point_x, point_y = local(point)
-            if not (radius <= point_x <= m.width*res-radius
-                    and radius <= point_y <= m.height*res-radius):
-                continue
-            col, row = math.floor(point_x/res), math.floor(point_y/res)
-            if not (0 <= row < m.height and 0 <= col < m.width
-                    and safe[row, col] and reached[row, col]):
-                continue
-            candidate = {'x': float(point['x']), 'y': float(point['y'])}
-            if all(math.hypot(candidate['x']-v['x'], candidate['y']-v['y'])
-                   >= max(radius, 2*res) for v, _ in route_options):
-                route_options.append((candidate, True))
-                if len(route_options) >= limit:
-                    break
-        if route_options:
-            return route_options
     distance_sq = (x-target['x'])**2+(y-target['y'])**2
-    if guidance is not None and target_index is not None:
-        # Route progress replaces the old local target-prev direction. It is
-        # unaffected by a hook or long backtrack at the end of the route.
-        target_progress = guidance.station_progress(target_index)
-        current_progress = guidance.station_progress(
-            progress_index if progress_index is not None else getattr(guidance, 'index', 0))
-        if inside and not target_safe:
-            bypass = max(2.0, 3.0 * radius)
-            spatial = distance_sq <= bypass*bypass
-        else:
-            spatial = np.ones(distance_sq.shape, dtype=bool)
-        order = np.flatnonzero(spatial)
-        order = order[np.argsort(distance_sq[order], kind='stable')]
-        for i in order:
-            p = {'x':float(x[i]), 'y':float(y[i])}
-            progress = guidance.point_progress(p, hint_m=target_progress)['progress_m']
-            route_ok = (progress > current_progress + 1e-6
-                        and progress <= target_progress + 1e-6)
-            if not route_ok:
-                continue
-            if all(math.hypot(p['x']-v['x'], p['y']-v['y']) >= max(radius, 2*res)
-                   for v, _ in result):
-                result.append((p, not inside))
-                if len(result) >= limit:
-                    break
-        return result
-    dx, dy = target['x']-previous['x'], target['y']-previous['y']
-    norm = math.hypot(dx, dy)
-    if norm < 1e-6:
-        return result
-    forward = (x-position['x'])*dx+(y-position['y'])*dy > 0
-    along_target = (x-target['x'])*dx+(y-target['y'])*dy
+    start, _ = guidance.current_projection(position)
+    valid = _on_preview(x, y, start, guidance, target_index)
     if inside and not target_safe:
-        # The optional shape guide is blocked: look beside it or just beyond it.
-        bypass = max(2.0, 3.0 * radius)
-        valid = forward & (along_target >= -1e-6) & (distance_sq <= bypass*bypass)
-    else:
-        valid = forward & (along_target <= 1e-6)
+        valid &= distance_sq <= max(2., 3.*radius)**2
     order = np.flatnonzero(valid)
     order = order[np.argsort(distance_sq[order], kind='stable')]
     for i in order:
-        p = {'x':float(x[i]), 'y':float(y[i])}
-        if all(math.hypot(p['x']-v['x'], p['y']-v['y']) >= max(radius, 2*res) for v,_ in result):
-            result.append((p, not inside))
-            if len(result) >= limit:
-                break
+        if add({'x': float(x[i]), 'y': float(y[i])}):
+            break
     return result
 
 
@@ -173,18 +163,70 @@ def path_within_window(poses, grid):
     return True
 
 
-def stops_before_guide(poses, previous, target, tolerance, overshoot_m=None,
-                       guidance=None, target_index=None, start_index=None):
-    """Reject a path that advances beyond the target along the ordered route."""
-    if guidance is not None and target_index is not None:
-        target_progress = guidance.station_progress(target_index)
-        allowed = tolerance if overshoot_m is None else max(tolerance, overshoot_m)
-        return guidance.path_progress(poses, start_index) <= target_progress + allowed + 1e-6
-    dx, dy = target['x']-previous['x'], target['y']-previous['y']
-    length = math.hypot(dx, dy)
-    limit = tolerance * length
-    if overshoot_m is not None:
-        limit = max(limit, overshoot_m * length)
-    return all(math.isfinite(p.pose.position.x) and math.isfinite(p.pose.position.y)
-               and (p.pose.position.x-target['x'])*dx+(p.pose.position.y-target['y'])*dy
-               <= limit+1e-6 for p in poses)
+def _crosses_stairs(a, b, stairs, tolerance):
+    # A flat detour can cross a parallel stair line without advancing along it.
+    dx, dy = b['x']-a['x'], b['y']-a['y']
+    for start, end, gate in stairs:
+        sx, sy = end['x']-start['x'], end['y']-start['y']
+        det = dx*sy - dy*sx
+        x, y = start['x']-a['x'], start['y']-a['y']
+        if abs(det) < 1e-9:
+            if (distance(b, gate) > tolerance
+                    and projection(b, (start, end))['distance_m'] < 1e-6):
+                return True
+            continue
+        t, u = (x*sy-y*sx)/det, (x*dy-y*dx)/det
+        if 0 < t <= 1 and 0 <= u <= 1:
+            if math.hypot(a['x']+t*dx-gate['x'], a['y']+t*dy-gate['y']) > tolerance:
+                return True
+    return False
+
+
+def stops_before_guide(poses, guidance, boundary):
+    """Check physical passage at the next gait boundary or destination, not a preview point."""
+    route = guidance.points
+    if len(route) < 2:
+        return True
+    gate = route[boundary]
+    offsets = route.offsets
+    end = bisect_left(route.indices, boundary)
+    stop = offsets[end]
+    tolerance = guidance.checkpoint_tolerance if boundary in guidance.checkpoints else .6
+    last = max(guidance.aligned, default=None)
+    start = bisect_left(route.indices, last) if last is not None else 0
+    entry = offsets[start] if last is not None else None
+    stairs = []
+    for i, step in ((start, -1), (end, 1)):
+        if route.indices[i] not in guidance.checkpoints:
+            continue
+        j = i
+        while 0 <= j+step < len(route.corners):
+            stairs.append((route.corners[j], route.corners[j+step], route.corners[i]))
+            j += step
+            if route.indices[j] in guidance.checkpoints:
+                break
+    if not poses:
+        return False
+    previous = None
+    for pose in poses:
+        pos = pose.pose.position
+        point = {'x': pos.x, 'y': pos.y}
+        if not (math.isfinite(pos.x) and math.isfinite(pos.y)):
+            return False
+        if previous is None:
+            _, progress = guidance.current_projection(point)
+            previous = point
+            continue
+        if _crosses_stairs(previous, point, stairs, guidance.checkpoint_tolerance):
+            return False
+        station = guidance.nearby_progress(point, progress, distance(previous, point))
+        if entry is not None and station < entry-guidance.checkpoint_tolerance and station < progress:
+            return False
+        if station > stop + tolerance + 1e-6:
+            return False
+        # Projection clamps at the endpoint; a segment can run past it and return.
+        if (station >= stop-1e-6 and distance(point, gate) > tolerance + 1e-6
+                and projection(gate, [previous, point])['distance_m'] <= tolerance):
+            return False
+        previous, progress = point, station
+    return True

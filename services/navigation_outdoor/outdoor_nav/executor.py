@@ -1,7 +1,6 @@
 """Reference-route execution, extracted from outdoorNav without road planning."""
 
 import math
-from bisect import bisect_left
 import os
 import threading
 import time
@@ -13,6 +12,7 @@ from action_msgs.msg import GoalStatus
 from action_msgs.srv import CancelGoal
 from geometry_msgs.msg import PoseStamped, Twist
 from lifecycle_msgs.srv import GetState
+from nav2_msgs.srv import ManageLifecycleNodes
 from nav2_msgs.action import ComputePathToPose, FollowPath, NavigateToPose
 from nav_msgs.msg import Odometry, OccupancyGrid, Path
 from rclpy.action import ActionClient, ActionServer, CancelResponse, GoalResponse
@@ -28,7 +28,7 @@ from tf2_ros import Buffer, TransformListener
 from unique_identifier_msgs.msg import UUID
 
 from .http import ApiError, serve
-from .core.guidance import RouteGuidance, arrived_at_checkpoint, leg_goal_tolerance
+from .core.guidance import RouteGuidance, leg_goal_tolerance
 from .core.ranger_planning import plan_segments
 from .core.rolling_goal import candidates as rolling_candidates, path_within_window, stops_before_guide
 from .core.tasks import TaskStore, TERMINAL, ProgressBudget
@@ -260,23 +260,33 @@ class Executor(Node):
         self.raw_command, self.raw_received = msg, time.monotonic()
 
     def poll_lifecycle(self):
+        # Wait for actual replies before Nav2 changes state. During DDS discovery
+        # a request can arrive before the server has a return channel.
         for name, client in self.lifecycle_clients.items():
-            if name in self.lifecycle_pending or not client.service_is_ready():
+            previous = self.lifecycle_pending.pop(name, None)
+            if previous is not None and not previous.done():
+                previous.cancel()
+            if not client.service_is_ready():
                 continue
-            self.lifecycle_pending.add(name)
             future = client.call_async(GetState.Request())
+            self.lifecycle_pending[name] = future
 
             def done(future, name=name):
-                self.lifecycle_pending.discard(name)
-                try:
-                    self.lifecycle[name] = (
-                        future.result().current_state.id == 3,
-                        time.monotonic(),
-                    )
-                except Exception:
-                    self.lifecycle[name] = (False, time.monotonic())
+                if future.cancelled() or future.exception() is not None:
+                    return
+                self.lifecycle[name] = (future.result().current_state.id == 3, time.monotonic())
 
             future.add_done_callback(done)
+
+        if (self.startup_request is None and self.lifecycle.keys() == self.lifecycle_clients.keys()
+                and self.lifecycle_manager.service_is_ready()):
+            request = ManageLifecycleNodes.Request(command=ManageLifecycleNodes.Request.STARTUP)
+            self.startup_request = self.lifecycle_manager.call_async(request)
+            self.startup_request.add_done_callback(self._startup_done)
+
+    def _startup_done(self, future):
+        if future.cancelled() or future.exception() is not None or not future.result().success:
+            self.get_logger().error("Nav2 startup failed; inspect the lifecycle manager log")
 
     def pose(self):
         try:
@@ -469,8 +479,14 @@ class Executor(Node):
                 if abs(diff) <= tolerance:
                     return
                 twist = Twist()
-                twist.angular.z = math.copysign(max(min_w,min(max_w,abs(diff)*1.5)),diff)
-                self.tasks.update(task_id, state="navigating", reason="Turning in place to align with the next route segment")
+                # Damp heading error with measured yaw rate; the chassis keeps
+                # turning after commands stop, so error alone overshoots.
+                rate = self.odom_twist[1]
+                desired = min(max_w, max(-max_w, 1.5*diff - rate))
+                twist.angular.z = (math.copysign(max(min_w, abs(desired)), desired)
+                                   if abs(desired) > 1e-6 else 0.)
+                if self.align_override is None:
+                    self.tasks.update(task_id, state="navigating", reason="Turning in place to align with the next route segment")
                 self.active_controller = self.controller_id()
                 self.align_received = time.monotonic()
                 self.align_override = twist
@@ -594,6 +610,11 @@ class Executor(Node):
             await self.pause()
         return False
 
+    def clear_execution_path(self, task_id, **changes):
+        # Obstacle checks and the Scene overlay read separate copies.
+        self.execution_progress['path'] = []
+        self.tasks.update(task_id, execution_path=[], **changes)
+
     async def release_controller(self, requests, results):
         """Reuse original result futures, canceling only goals still in flight.
 
@@ -691,16 +712,13 @@ class Executor(Node):
 
         index = window[0]
         reference = guidance.points[index]
-        required = index in guidance.checkpoints or index == len(guidance.points)-1
-        previous = guidance.points[max(0, index-1)]
         now_s = self.get_clock().now().nanoseconds / 1e9
         grid = self.global_map
-        choices = rolling_candidates(grid, position, reference, previous,
+        choices = rolling_candidates(grid, position, guidance, index,
             self.config.get('footprint_radius_m', .6), now_s,
-            allow_unknown=getattr(self, 'planner_allow_unknown', True), required=required,
-            guidance=guidance, target_index=index, progress_index=guidance.index)
+            allow_unknown=getattr(self, 'planner_allow_unknown', True))
         self.planner_failure = f"No reachable goal inside the costmap for guide {index}"
-        boundary = min((i for i in guidance.checkpoints if i > index), default=len(guidance.points)-1)
+        boundary = guidance.pending_boundary() or len(guidance.points)-1
         for point, temporary in choices:
             dx, dy = reference['x']-position['x'], reference['y']-position['y']
             heading = math.atan2(dy, dx) if math.hypot(dx, dy) > 1e-6 else 0.
@@ -713,16 +731,7 @@ class Executor(Node):
                 leg = path.poses
                 end = leg[-1].pose.position
                 usable = (math.hypot(end.x-point['x'], end.y-point['y']) <= allowance
-                    and stops_before_guide(leg, previous, reference,
-                        guidance.checkpoint_tolerance if index in guidance.checkpoints else .6,
-                        None if required else 2.5,
-                        guidance=guidance, target_index=index, start_index=guidance.index))
-                if usable and not required and (guidance.points.remaining_length(index)
-                        - guidance.points.remaining_length(boundary) <= 2.5):
-                    usable = stops_before_guide(
-                        leg, guidance.points[max(0, boundary-1)],
-                        guidance.points[boundary], 0.,
-                        guidance=guidance, target_index=boundary, start_index=guidance.index)
+                    and stops_before_guide(leg, guidance, boundary))
                 if not guidance.final_leg or temporary:
                     minimum = .05 if index in guidance.checkpoints else min(
                         self.config.get('controller_goal_tolerance_m', .5),
@@ -822,7 +831,7 @@ class Executor(Node):
                 recovery = (getattr(self, "handled_recovery", 0), getattr(self, "handled_epoch", None), getattr(self, "handled_route_revision", 0))
                 if recovery != recovery_used:
                     current_points, follow_result, sent_window = [], None, None
-                    self.execution_progress['path'] = []
+                    self.clear_execution_path(task_id)
                     recovery_reset = True
                     # Keep ordered progress when localization correction invalidates the controller path.
                     budget = ProgressBudget(planner_patience_s=policy.get("planner_patience_s", 0.0),
@@ -834,18 +843,13 @@ class Executor(Node):
                 controller_id = self.controller_id()
                 window = guidance.window(position, sparse=controller_id != 'StairsFollowPath')
                 boundary = guidance.pending_boundary()
-                if (boundary is not None and guidance.index == boundary
-                        and (math.dist((position['x'],position['y']),
-                                       (guidance.points[boundary]['x'],guidance.points[boundary]['y'])) <= guidance.checkpoint_tolerance
-                             or (guidance.matched_station is not None and guidance.matched_station >=
-                                 guidance.source_stations[guidance.points.indices.index(boundary)])
-                             or arrived_at_checkpoint(position, guidance.target(boundary-1),
-                                                      guidance.points[boundary], guidance.checkpoint_tolerance))):
+                if guidance.reached_boundary(position, boundary, controller_id == 'StairsFollowPath'):
                     self.stopping = True
                     self.execution_progress['phase'] = 'aligning'
                     self.tasks.update(task_id, reason="Reached gait change point; stopping to align with the next route segment")
                     if not await self.release_controller(follow_requests,follow_results) or not await self.confirm_stop():
                         raise RuntimeError("Cannot confirm stop before gait boundary alignment")
+                    self.clear_execution_path(task_id)
                     with self.state_lock:
                         if guidance.pending_boundary() != boundary:
                             continue
@@ -880,6 +884,7 @@ class Executor(Node):
                     if not await self.release_controller(follow_requests, follow_results):
                         raise RuntimeError("Cannot release controller at gait boundary")
                     current_points, follow_result, sent_window = [], None, None
+                    self.clear_execution_path(task_id)
                 controller_used = controller_id
                 now = self.get_clock().now().nanoseconds / 1e9
                 budget.moved(position["x"], position["y"], now)
@@ -956,8 +961,7 @@ class Executor(Node):
                 if follow_result is not None and follow_result.done():
                     ended = follow_result.result().status
                     current_points, follow_result = [], None
-                    self.execution_progress['path'] = []
-                    self.tasks.update(task_id, execution_path=[])
+                    self.clear_execution_path(task_id)
                     # Only the CURRENT action can spend the failure budget. Old
                     # preempted futures are deliberately not polled. Reaching a
                     # temporary horizon is not a controller failure either.
@@ -1002,11 +1006,9 @@ class Executor(Node):
                                 pose={k: position.get(k) for k in ("x", "y", "yaw")},
                             )
                         current_points, follow_result = [], None
-                        self.execution_progress['path'] = []
-                        self.tasks.update(
+                        self.clear_execution_path(
                             task_id,
                             state="planning",
-                            execution_path=[],
                             reason="No feasible path available; stopping to wait and replan: " + getattr(self, "planner_failure", "planner returned no path"),
                         )
                         await self.pause(0.5)

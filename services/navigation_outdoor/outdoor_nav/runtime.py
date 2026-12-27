@@ -16,6 +16,7 @@ import rclpy
 from geometry_msgs.msg import PoseStamped, Twist
 from nav_msgs.msg import Odometry, OccupancyGrid, Path as NavPath
 from nav2_msgs.action import ComputePathToPose, FollowPath, NavigateToPose
+from nav2_msgs.srv import ManageLifecycleNodes
 from action_msgs.srv import CancelGoal
 from lifecycle_msgs.srv import GetState
 from rcl_interfaces.srv import SetParametersAtomically
@@ -77,7 +78,7 @@ class OutdoorExecutor(Executor):
         self.tf_listener = TransformListener(
             self.tf, self.tf_node, spin_thread=True, qos=QoSProfile(depth=1))
         self.tasks = TaskStore(journal=Path(self.runtime["run_dir"]) / "tasks.json")
-        self.stats, self.lifecycle, self.lifecycle_pending = {}, {}, set()
+        self.stats, self.lifecycle, self.lifecycle_pending = {}, {}, {}
         self.clock_value, self.clock_changed = None, 0.0
         self.clock_rewound = False
         self.global_map = self.local_map = None
@@ -118,8 +119,12 @@ class OutdoorExecutor(Executor):
             n: self.create_client(
                 GetState, f"/{n}/get_state", callback_group=self.group
             )
-            for n in ("planner_server", "controller_server")
+            for n in ("planner_server", "controller_server", "velocity_smoother")
         }
+        self.lifecycle_manager = self.create_client(
+            ManageLifecycleNodes, "/outdoor_lifecycle/manage_nodes", callback_group=self.group
+        )
+        self.startup_request = None
         self.command_pub = self.create_publisher(Twist, "/outdoor/safe_command", 10)
         self.scan, self.scan_at = None, -math.inf
         self.obstacles_off = False
@@ -169,7 +174,7 @@ class OutdoorExecutor(Executor):
             (String, "/outdoor/chassis_status", self.on_chassis, 10),
             (LaserScan, "/outdoor/scan", self.on_scan, sensor),
         ):
-            group = MutuallyExclusiveCallbackGroup() if latest else None
+            group = MutuallyExclusiveCallbackGroup()
             self.create_subscription(kind, name, callback, qos, callback_group=group)
         # Keep the preview independent of the high-rate IMU recorder.
         self.create_subscription(
@@ -588,7 +593,8 @@ class OutdoorExecutor(Executor):
 
     def on_chassis(self, msg):
         before = (self.chassis or {}).get("gait")
-        self._state(msg, "chassis")
+        with self.state_lock:
+            self._state(msg, "chassis")
         after = (self.chassis or {}).get("gait")
         if after != before and self.recorder is not None:
             self.recorder.event("gait", gait=after)
@@ -835,10 +841,14 @@ class OutdoorExecutor(Executor):
             return self.speed_limit.update(payload, adjust, self._set_stairs_speed)
 
     def status(self, include_task=True):
+        # Snapshot the feedback and its receive time together, before taking now.
+        with self.state_lock:
+            body, received = self.chassis, self.chassis_at
         now = time.monotonic()
         c = self.config
         g = self.geo
         t = c["sensor_timeout_s"]
+        chassis_fresh = 0 <= now-received < t
         owned = (
             self.tasks.snapshot(self.owner, include_paths=False) if self.owner else None
         )
@@ -863,9 +873,9 @@ class OutdoorExecutor(Executor):
             ),
             motion_enabled=c["motion_enabled"],
             chassis=not c["require_chassis_ready"]
-            or (chassis_prepared(self.chassis, now-self.chassis_at)
+            or (chassis_prepared(body, now-received)
                 if self.runtime.get("gait_switching_enabled", False)
-                else self.chassis.get("ready") is True and now-self.chassis_at < t),
+                else body.get("ready") is True and chassis_fresh),
             production_mode=True,
             sensor_extrinsics=bool(g.get("extrinsics", {}).get("ready")),
             service_active=self.service_active,
@@ -912,7 +922,7 @@ class OutdoorExecutor(Executor):
             "heading_calibration": self.heading_survey.snapshot(),
             "saved_heading_calibration": g.get('heading_calibration'),
             "rtk": g.get("rtk") if now-self.geo_at < c.get("localization_timeout_s", 3.0) else None,
-            "chassis": {**self.chassis, "fresh": 0 <= now-self.chassis_at < t},
+            "chassis": {**body, "fresh": chassis_fresh},
             "feedback": g.get("feedback"),
             "pose": pose,
             "next_waypoint": next_waypoint,
