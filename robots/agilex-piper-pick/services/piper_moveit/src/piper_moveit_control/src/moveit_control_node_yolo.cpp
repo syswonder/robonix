@@ -1,4 +1,5 @@
 #include <memory>
+#include "moveit_error_code_compat.hpp"
 #include <thread>
 #include <chrono>
 #include <rclcpp/rclcpp.hpp>
@@ -859,7 +860,7 @@ private:
 
       if (!success) {
         RCLCPP_ERROR(this->get_logger(), "Planning failed");
-        const auto msg = moveit::core::error_code_to_string(plan_res);
+        const auto msg = moveit_compat::to_string(plan_res);
         RCLCPP_ERROR(this->get_logger(), "Planning failed: %s", msg.c_str());
         move_group_interface_->clearPoseTargets();
         return false;
@@ -1002,7 +1003,7 @@ private:
 
       if (!success) {
         RCLCPP_ERROR(this->get_logger(), "Planning failed");
-        const auto msg = moveit::core::error_code_to_string(plan_res);
+        const auto msg = moveit_compat::to_string(plan_res);
         RCLCPP_ERROR(this->get_logger(), "Planning failed: %s", msg.c_str());
         move_group_interface_->clearPoseTargets();
         return false;
