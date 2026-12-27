@@ -11,8 +11,9 @@ rbnx codegen -p "$PKG" --mcp --ros2
 # The skill consumes map/msg/MapLifecycle on the host. Mapping's x86 service
 # builds its own copy inside Docker, which does not make the Python type
 # importable here, so build and source this package-local canonical overlay.
-[[ -f /opt/ros/humble/setup.bash ]] || {
-  echo "missing /opt/ros/humble/setup.bash for MapLifecycle interface build" >&2
+ROS_SETUP="${RBNX_ROS_SETUP:-/opt/ros/${ROS_DISTRO:-humble}/setup.bash}"
+[[ -f "${ROS_SETUP}" ]] || {
+  echo "missing ${ROS_SETUP} for MapLifecycle interface build" >&2
   exit 2
 }
 command -v colcon >/dev/null 2>&1 || {
@@ -21,7 +22,7 @@ command -v colcon >/dev/null 2>&1 || {
 }
 set +u
 # shellcheck disable=SC1091
-source /opt/ros/humble/setup.bash
+source "${ROS_SETUP}"
 set -u
 IDL="$PKG/rbnx-build/codegen/ros2_idl"
 [[ -d "$IDL/src/map" ]] || {

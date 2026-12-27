@@ -13,8 +13,9 @@ source "$DEPLOY_ROOT/scripts/build_robonix_ros2_overlay.sh"
 echo "[go2/build] generating gRPC stubs and canonical ROS 2 IDL overlay"
 rbnx codegen -p "$PKG" --ros2
 
-if [ ! -f /opt/ros/humble/setup.bash ]; then
-  echo "[go2/build] /opt/ros/humble/setup.bash is required" >&2
+ROS_SETUP="${RBNX_ROS_SETUP:-/opt/ros/${ROS_DISTRO:-humble}/setup.bash}"
+if [ ! -f "${ROS_SETUP}" ]; then
+  echo "[go2/build] ${ROS_SETUP} is required" >&2
   exit 2
 fi
 if [ -z "${UNITREE_ROS2_SETUP:-}" ] || [ ! -f "$UNITREE_ROS2_SETUP" ]; then
@@ -22,7 +23,7 @@ if [ -z "${UNITREE_ROS2_SETUP:-}" ] || [ ! -f "$UNITREE_ROS2_SETUP" ]; then
   exit 2
 fi
 set +u
-source /opt/ros/humble/setup.bash
+source "${ROS_SETUP}"
 set -u
 robonix_build_ros2_overlay "$BUILD_ROOT/codegen/ros2_idl" \
   --packages-select lifecycle \
