@@ -28,4 +28,4 @@ fi
 export ROBONIX_ADVERTISE_HOST="${ROBONIX_ADVERTISE_HOST:-127.0.0.1}"
 export PYTHONPATH="$PKG_ROOT/lib:$(rbnx path robonix-api):$PKG_ROOT:${PYTHONPATH:-}"
 
-exec python3 -m roboarm_grasp.main
+exec "${RBNX_CODEGEN_PYTHON:-python3}" -m roboarm_grasp.main
