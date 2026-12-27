@@ -113,15 +113,26 @@ def download(kind):
         # server may redirect to its official release asset CDN.
         url = asset["url"] + f"?download=1&native_speech={time.time_ns()}"
         print(f"{kind}: downloading official asset {asset['id']} ({asset['size']} bytes)", flush=True)
-        subprocess.run([
+        curl = [
             "curl", "-4", "-L", "--fail", "--show-error", "--silent",
             "--connect-timeout", "10", "--max-time", "1800",
             "--speed-limit", "1024", "--speed-time", "30",
             "--retry", "2", "--retry-delay", "2",
             "-H", "Accept: application/octet-stream",
             "-H", "User-Agent: go2-native-speech-build",
-            "-o", str(partial), url,
-        ], check=True)
+            "-o", str(partial),
+        ]
+        try:
+            subprocess.run([*curl, url], check=True)
+        except subprocess.CalledProcessError as exc:
+            # The REST asset endpoint can reject anonymous downloads (HTTP 403).
+            public_url = asset.get("browser_download_url", "")
+            if exc.returncode != 22 or not public_url.startswith(
+                "https://github.com/k2-fsa/sherpa-onnx/releases/download/"
+            ):
+                raise
+            print(f"{kind}: retrying via the official public release URL", flush=True)
+            subprocess.run([*curl, public_url], check=True)
         if partial.stat().st_size != asset["size"]:
             raise RuntimeError(f"Official asset length mismatch: {partial}")
         partial.replace(archive)
