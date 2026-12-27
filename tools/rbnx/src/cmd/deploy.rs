@@ -556,10 +556,7 @@ service:
             links[1]["upstream_url"].as_str(),
             Some("http://127.0.0.1:8091/")
         );
-        assert_eq!(
-            links[2]["owner_id"].as_str(),
-            Some("robonix.system.scene")
-        );
+        assert_eq!(links[2]["owner_id"].as_str(), Some("robonix.system.scene"));
         assert_eq!(links[2]["name"].as_str(), Some("scene"));
         assert_eq!(links[2]["provider_id"].as_str(), Some("scene"));
         assert_eq!(
