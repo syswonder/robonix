@@ -36,7 +36,7 @@ class ScanGate(Node):
         super().__init__("slam_scan_gate")
         defaults = {"scan_topic": "/scan", "output_topic": "/slam_toolbox/input_scan",
                     "map_file_name": "", "odom_frame": "odom", "base_frame": "base_link",
-                    "map_frame": "map",
+                    "map_frame": "map", "direct_tf": False,
                     "start_x": 0., "start_y": 0., "start_yaw": 0.,
                     "anchor_odom_x": 0., "anchor_odom_y": 0., "anchor_odom_yaw": 0.,
                     "bootstrap_state": "waiting", "sensor_signature": "",
@@ -56,14 +56,16 @@ class ScanGate(Node):
         self.listener = TransformListener(self.buffer, self)
         self.publisher = self.create_publisher(LaserScan, self.p["output_topic"],
             QoSProfile(depth=200, reliability=ReliabilityPolicy.RELIABLE))
-        # The candidate engine computes TF unchanged, on a private bus. Feed
-        # its odom inputs through, but publish map->odom globally only AFTER
-        # the application has verified the loaded graph and initial poses.
-        tf_qos = QoSProfile(depth=100, reliability=ReliabilityPolicy.RELIABLE)
-        self.internal_tf = self.create_publisher(TFMessage,"/slam_toolbox/internal_tf",tf_qos)
-        self.public_tf = self.create_publisher(TFMessage,"/tf",tf_qos)
-        self.tf_input = self.create_subscription(TFMessage,"/tf",self.forward_odometry,tf_qos)
-        self.tf_output = self.create_subscription(TFMessage,"/slam_toolbox/internal_tf",self.forward_map,tf_qos)
+        # Keep TransformListener above for timestamped scan filtering in both
+        # modes. Saved graphs always require a private TF bus until verified.
+        if self.p["direct_tf"] and self.p["map_file_name"]:
+            raise ValueError("direct_tf cannot be used with a saved graph")
+        if not self.p["direct_tf"]:
+            tf_qos = QoSProfile(depth=100, reliability=ReliabilityPolicy.RELIABLE)
+            self.internal_tf = self.create_publisher(TFMessage,"/slam_toolbox/internal_tf",tf_qos)
+            self.public_tf = self.create_publisher(TFMessage,"/tf",tf_qos)
+            self.tf_input = self.create_subscription(TFMessage,"/tf",self.forward_odometry,tf_qos)
+            self.tf_output = self.create_subscription(TFMessage,"/slam_toolbox/internal_tf",self.forward_map,tf_qos)
         self.frame_ready = not self.p["map_file_name"]
         self.held_transform = None
         self.tf_history = deque(maxlen=200)

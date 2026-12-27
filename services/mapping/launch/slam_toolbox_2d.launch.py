@@ -26,7 +26,11 @@ _PKG_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 def slam_toolbox_params(*, scan_topic, base_frame, odom_frame, map_frame, use_sim_time,
                         mode, resolution, max_laser_range, travel_distance,
-                        travel_heading, scan_buffer, loop_distance) -> dict:
+                        travel_heading, scan_buffer, loop_distance,
+                        loop_search_space=None, loop_response_coarse=0.4,
+                        loop_response_fine=0.5, loop_max_variance_coarse=2.0,
+                        use_response_expansion=None, min_distance_penalty=None,
+                        ceres_loss_function=None) -> dict:
     """The deployment's slam_toolbox tuning, shared by both of its launches.
 
     The localization node is a different executable started later, and when it
@@ -35,7 +39,7 @@ def slam_toolbox_params(*, scan_topic, base_frame, odom_frame, map_frame, use_si
     relocalized robot two metres sideways. One dict, two launches.
     """
     common = {"use_sim_time": use_sim_time}
-    return {
+    params = {
         **common,
         "odom_frame": odom_frame,
         "map_frame": map_frame,
@@ -72,9 +76,9 @@ def slam_toolbox_params(*, scan_topic, base_frame, odom_frame, map_frame, use_si
         # means a loop is only closed where the robot has genuinely been before.
         "do_loop_closing": True,
         "loop_search_maximum_distance": loop_distance,
-        "loop_match_minimum_response_fine": 0.5,
-        "loop_match_minimum_response_coarse": 0.4,
-        "loop_match_maximum_variance_coarse": 2.0,
+        "loop_match_minimum_response_fine": loop_response_fine,
+        "loop_match_minimum_response_coarse": loop_response_coarse,
+        "loop_match_maximum_variance_coarse": loop_max_variance_coarse,
         "minimum_time_interval": 0.2,
         # Scan-match acceptance for consecutive nodes; below this the odometry
         # link is kept as-is rather than corrected by a poor match.
@@ -82,6 +86,15 @@ def slam_toolbox_params(*, scan_topic, base_frame, odom_frame, map_frame, use_si
         "link_scan_maximum_distance": 1.5,
         "stack_size_to_use": 40000000,
     }
+    if loop_search_space is not None:
+        params["loop_search_space_dimension"] = loop_search_space
+    if use_response_expansion is not None:
+        params["use_response_expansion"] = use_response_expansion
+    if min_distance_penalty is not None:
+        params["minimum_distance_penalty"] = min_distance_penalty
+    if ceres_loss_function:
+        params["ceres_loss_function"] = ceres_loss_function
+    return params
 
 
 def regional_rebuild_environment(enabled):
@@ -136,12 +149,33 @@ def _launch_setup(context, *args, **kwargs):
     scan_buffer = int(float(LaunchConfiguration("scan_buffer_size").perform(context)))
     loop_distance = float(LaunchConfiguration("loop_search_maximum_distance").perform(context))
 
+    def _opt(name):
+        try:
+            return LaunchConfiguration(name).perform(context).strip()
+        except KeyError:
+            return ""
+
+    raw_space = _opt("loop_search_space_dimension")
+    raw_coarse = _opt("loop_match_minimum_response_coarse")
+    raw_fine = _opt("loop_match_minimum_response_fine")
+    raw_var = _opt("loop_match_maximum_variance_coarse")
+    raw_expand = _opt("use_response_expansion").lower()
+    raw_penalty = _opt("minimum_distance_penalty")
+    raw_loss = _opt("ceres_loss_function")
+
     slam_params = slam_toolbox_params(
         scan_topic=scan_topic, base_frame=base_frame, odom_frame=odom_frame,
         map_frame=map_frame, use_sim_time=use_sim_time, mode=mode,
         resolution=resolution, max_laser_range=max_laser_range,
         travel_distance=travel_distance, travel_heading=travel_heading,
-        scan_buffer=scan_buffer, loop_distance=loop_distance)
+        scan_buffer=scan_buffer, loop_distance=loop_distance,
+        loop_search_space=float(raw_space) if raw_space else None,
+        loop_response_coarse=float(raw_coarse) if raw_coarse else 0.4,
+        loop_response_fine=float(raw_fine) if raw_fine else 0.5,
+        loop_max_variance_coarse=float(raw_var) if raw_var else 2.0,
+        use_response_expansion=(raw_expand == "true") if raw_expand in ("true", "false") else None,
+        min_distance_penalty=float(raw_penalty) if raw_penalty else None,
+        ceres_loss_function=raw_loss or None)
     sim_time = "true" if use_sim_time else "false"
     bootstrap = {name: LaunchConfiguration(name).perform(context) for name in (
         "map_file_name", "start_x", "start_y", "start_yaw",
@@ -152,9 +186,16 @@ def _launch_setup(context, *args, **kwargs):
         if value != "":
             gate_args += ["-p", f"{key}:={value}"]
     slam_params["scan_topic"] = "/slam_toolbox/input_scan"
-    rebuild_env = mapping_process_environment(
-        LaunchConfiguration("regional_rebuild").perform(context).lower() == "true",
-        bootstrap["map_file_name"])
+    regional = LaunchConfiguration("regional_rebuild").perform(context).lower() == "true"
+    rebuild_env = mapping_process_environment(regional, bootstrap["map_file_name"])
+    # A fresh graph has no candidate frame to quarantine. Switch both ends
+    # together so the gate never echoes the mapper's public transform.
+    remappings = [("/map", "/slam_toolbox/map"),
+                  ("/map_metadata", "/slam_toolbox/map_metadata")]
+    if mode == "mapping" and not bootstrap["map_file_name"] and not regional:
+        gate_args += ["-p", "direct_tf:=true"]
+    else:
+        remappings.append(("/tf", "/slam_toolbox/internal_tf"))
     # The two adapters are standalone scripts under scripts/, not ros2
     # entrypoints registered in a setup.py, so they are run the same way
     # rtabmap_2d.launch.py runs tf_to_pose: ExecuteProcess with python3.
@@ -169,9 +210,7 @@ def _launch_setup(context, *args, **kwargs):
         Node(executable=mapping_executable(),
              name="slam_toolbox", output="screen", parameters=[slam_params],
              additional_env=rebuild_env,
-             remappings=[("/map", "/slam_toolbox/map"),
-                         ("/tf", "/slam_toolbox/internal_tf"),
-                         ("/map_metadata", "/slam_toolbox/map_metadata")]),
+             remappings=remappings),
         ExecuteProcess(
             cmd=["python3", os.path.join(_PKG_DIR, "scripts", "map_cover_robot.py"),
                  "--ros-args",
@@ -222,5 +261,12 @@ def generate_launch_description() -> LaunchDescription:
         DeclareLaunchArgument("minimum_travel_heading", default_value="0.1"),
         DeclareLaunchArgument("scan_buffer_size", default_value="30"),
         DeclareLaunchArgument("loop_search_maximum_distance", default_value="2.5"),
+        DeclareLaunchArgument("loop_search_space_dimension", default_value=""),
+        DeclareLaunchArgument("loop_match_minimum_response_coarse", default_value=""),
+        DeclareLaunchArgument("loop_match_minimum_response_fine", default_value=""),
+        DeclareLaunchArgument("loop_match_maximum_variance_coarse", default_value=""),
+        DeclareLaunchArgument("use_response_expansion", default_value=""),
+        DeclareLaunchArgument("minimum_distance_penalty", default_value=""),
+        DeclareLaunchArgument("ceres_loss_function", default_value=""),
         OpaqueFunction(function=_launch_setup),
     ])

@@ -61,6 +61,12 @@ def mapping_health(session, gate, received_at=0., *, now=None):
     def result(level, code, title, detail='', action='', cause=''):
         return dict(level=level, code=code, title=title, detail=detail, action=action, cause=cause)
     review = state == 'suspect' and session.get('review_pending')
+    if review and session.get('paused'):
+        blocker = session.get('review_blocker')
+        return result('warning', 'review_blocked' if blocker else 'pose_review',
+                      'Mapping paused for review', explain_reason(session['error']),
+                      blocker or 'Save the map or open Checkpoints to confirm and resume mapping.',
+                      session['error'])
     if state == 'suspect' and not review:
         return result('error', 'protection_triggered', 'Mapping protection triggered; SLAM stopped',
                       explain_reason(session.get('error') or 'Abnormal odometry or pose correction detected.'),

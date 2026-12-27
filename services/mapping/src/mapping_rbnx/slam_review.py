@@ -33,8 +33,18 @@ class ReviewEvidence:
         self.streams[name] = stamp, time.monotonic()
         return True
 
+    def paused_scan(self, scan, match):
+        # No engine progress during a hold. Check live lidar against the
+        # frozen match and stable odometry instead of expecting a new match.
+        self.paused = True
+        self._sample(scan, match)
+
     def progress(self, scan, match):
-        if not self.record("SLAM engine", scan):
+        if not getattr(self, "paused", False):
+            self._sample(scan, match)
+
+    def _sample(self, scan, match):
+        if not self.record("Paused scan" if getattr(self, "paused", False) else "SLAM engine", scan):
             return
         now = time.monotonic()
         if match != self.match:
@@ -44,7 +54,7 @@ class ReviewEvidence:
 
     def blocker(self, clock, previous, lookup, latest):
         now = time.monotonic()
-        for name in ("Lidar", "Odometry", "SLAM engine"):
+        for name in ("Lidar", "Odometry", "Paused scan" if getattr(self, "paused", False) else "SLAM engine"):
             if name not in self.streams:
                 return f"Waiting for new {name} data after the correction."
             stamp, received = self.streams[name]
@@ -73,7 +83,7 @@ class ReviewEvidence:
         predicted = advance(previous[1], previous[2], current)
         if not near(compose(map_odom, current), predicted, .1, math.radians(5)):
             return "Map TF disagrees with the last verified SLAM pose."
-        if self.match > self.correction and (clock-self.match)/SECOND <= MAX_AGE:
+        if not getattr(self, "paused", False) and self.match > self.correction and (clock-self.match)/SECOND <= MAX_AGE:
             return ""
         # A stopped robot may never produce another /pose. Require distinct
         # motion-filtered scans with stable TF over at least 0.3 s.

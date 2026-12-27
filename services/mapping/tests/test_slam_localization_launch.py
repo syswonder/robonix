@@ -124,3 +124,34 @@ class SavedGraphMappingLaunchTests(unittest.TestCase):
         self.assertEqual(nodes[0]["additional_env"], {"LD_PRELOAD": str(library)})
         for helper in (a for a in actions if a["kind"] == "process"):
             self.assertNotIn("additional_env", helper)
+
+    def test_slam_toolbox_defaults_preserved_and_optional_overrides_applied(self):
+        defaults = self.mapping.slam_toolbox_params(
+            scan_topic="/scan", base_frame="base_link", odom_frame="odom",
+            map_frame="map", use_sim_time=False, mode="mapping",
+            resolution=0.05, max_laser_range=12.0, travel_distance=0.1,
+            travel_heading=0.1, scan_buffer=30, loop_distance=2.5)
+        self.assertEqual(defaults["loop_match_minimum_response_coarse"], 0.4)
+        self.assertEqual(defaults["loop_match_minimum_response_fine"], 0.5)
+        self.assertEqual(defaults["loop_match_maximum_variance_coarse"], 2.0)
+        for opt_key in ("loop_search_space_dimension", "use_response_expansion",
+                        "minimum_distance_penalty", "ceres_loss_function"):
+            self.assertNotIn(opt_key, defaults)
+
+        tuned = self.mapping.slam_toolbox_params(
+            scan_topic="/scan", base_frame="base_link", odom_frame="odom",
+            map_frame="map", use_sim_time=True, mode="mapping",
+            resolution=0.05, max_laser_range=6.0, travel_distance=0.1,
+            travel_heading=0.1, scan_buffer=30, loop_distance=2.5,
+            loop_search_space=2.0, loop_response_coarse=0.65,
+            loop_response_fine=0.65, loop_max_variance_coarse=0.4,
+            use_response_expansion=False, min_distance_penalty=0.5,
+            ceres_loss_function="HuberLoss")
+        self.assertEqual(tuned["max_laser_range"], 6.0)
+        self.assertEqual(tuned["loop_search_space_dimension"], 2.0)
+        self.assertEqual(tuned["loop_match_minimum_response_coarse"], 0.65)
+        self.assertEqual(tuned["loop_match_minimum_response_fine"], 0.65)
+        self.assertEqual(tuned["loop_match_maximum_variance_coarse"], 0.4)
+        self.assertFalse(tuned["use_response_expansion"])
+        self.assertEqual(tuned["minimum_distance_penalty"], 0.5)
+        self.assertEqual(tuned["ceres_loss_function"], "HuberLoss")

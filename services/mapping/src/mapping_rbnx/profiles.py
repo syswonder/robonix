@@ -216,27 +216,52 @@ SLAM_TOOLBOX_KEYS = {
     "min_heading_rad": "slam_toolbox_min_heading_rad",
     "scan_buffer": "slam_toolbox_scan_buffer",
     "loop_search_m": "slam_toolbox_loop_search_m",
+    "max_laser_range_m": "slam_toolbox_max_laser_range_m",
+    "loop_search_space_m": "slam_toolbox_loop_search_space_m",
+    "loop_response_coarse": "slam_toolbox_loop_response_coarse",
+    "loop_response_fine": "slam_toolbox_loop_response_fine",
+    "loop_max_variance_coarse": "slam_toolbox_loop_max_variance_coarse",
+    "min_distance_penalty": "slam_toolbox_min_distance_penalty",
+    "use_response_expansion": "slam_toolbox_use_response_expansion",
+    "ceres_loss_function": "slam_toolbox_ceres_loss_function",
 }
+_SLAM_TOOLBOX_BOOL_KEYS = {"use_response_expansion"}
+_SLAM_TOOLBOX_LOSS_FUNCTIONS = ("None", "HuberLoss", "CauchyLoss")
 
 
 def resolve_slam_toolbox_overrides(raw: object | None) -> dict[str, str]:
     """Validate `slam_toolbox_params` and return the resolved-file entries.
 
-    Raises RuntimeError on a non-mapping value, an unknown key, or a
-    non-numeric one, so a mistyped knob fails at init instead of producing a
-    map that is quietly built with the default.
+    Raises RuntimeError on a non-mapping value, an unknown key, or an invalid
+    value, so a mistyped knob fails at init instead of producing a map that is
+    quietly built with the default.
     """
     if raw is None:
         return {}
     if not isinstance(raw, dict):
         raise RuntimeError("slam_toolbox_params must be a mapping of "
-                           f"{sorted(SLAM_TOOLBOX_KEYS)} to numbers")
+                           f"{sorted(SLAM_TOOLBOX_KEYS)}")
     unknown = sorted(set(raw) - set(SLAM_TOOLBOX_KEYS))
     if unknown:
         raise RuntimeError(f"unknown slam_toolbox_params key(s) {unknown}; "
                            f"known: {sorted(SLAM_TOOLBOX_KEYS)}")
     out: dict[str, str] = {}
     for key, value in raw.items():
+        if key in _SLAM_TOOLBOX_BOOL_KEYS:
+            if not isinstance(value, bool):
+                raise RuntimeError(
+                    f"slam_toolbox_params.{key}={value!r} must be a boolean")
+            out[SLAM_TOOLBOX_KEYS[key]] = "true" if value else "false"
+            continue
+        if key == "ceres_loss_function":
+            if not isinstance(value, str) or value not in _SLAM_TOOLBOX_LOSS_FUNCTIONS:
+                raise RuntimeError(
+                    f"slam_toolbox_params.{key}={value!r} must be one of {_SLAM_TOOLBOX_LOSS_FUNCTIONS}")
+            out[SLAM_TOOLBOX_KEYS[key]] = value
+            continue
+        if isinstance(value, bool):
+            raise RuntimeError(
+                f"slam_toolbox_params.{key}={value!r} is not a number")
         try:
             number = float(value)
         except (TypeError, ValueError):

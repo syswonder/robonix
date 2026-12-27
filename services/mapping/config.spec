@@ -388,6 +388,55 @@ properties:
         default: 2.5
         description: >-
           Radius in metres searched for a loop closure. Must be greater than 0.
+      max_laser_range_m:
+        type: number
+        default: 12.0
+        description: >-
+          Maximum lidar range in metres rasterized and matched by slam_toolbox.
+          Set to match the mounted lidar's range_max (for example 6.0 on a 6 m
+          indoor Hokuyo). Must be greater than 0.
+      loop_search_space_m:
+        type: number
+        description: >-
+          Optional dimension in metres of Karto's loop-closure correlation search
+          grid (slam_toolbox loop_search_space_dimension). Unset keeps the
+          engine default. Tightening this (for example 2.0) prevents cross-room
+          false loop snaps on short-range narrow-FoV lidars. Must be greater than 0.
+      loop_response_coarse:
+        type: number
+        default: 0.4
+        description: >-
+          Minimum coarse correlation response to accept a loop-closure candidate
+          (loop_match_minimum_response_coarse). Must be greater than 0.
+      loop_response_fine:
+        type: number
+        default: 0.5
+        description: >-
+          Minimum fine correlation response to accept a loop-closure candidate
+          (loop_match_minimum_response_fine). Must be greater than 0.
+      loop_max_variance_coarse:
+        type: number
+        default: 2.0
+        description: >-
+          Maximum coarse covariance accepted for a loop-closure candidate
+          (loop_match_maximum_variance_coarse). Must be greater than 0.
+      min_distance_penalty:
+        type: number
+        description: >-
+          Optional minimum distance penalty for scan matching
+          (minimum_distance_penalty). Unset keeps the engine default. Must be
+          greater than 0.
+      use_response_expansion:
+        type: boolean
+        description: >-
+          Optional toggle for Karto response expansion during loop matching
+          (use_response_expansion). Unset keeps the engine default.
+      ceres_loss_function:
+        type: string
+        enum: [None, HuberLoss, CauchyLoss]
+        description: >-
+          Optional Ceres solver loss function for pose-graph optimization. Unset
+          keeps the engine default (None).
 
   editor_max_pixels:
     type: integer

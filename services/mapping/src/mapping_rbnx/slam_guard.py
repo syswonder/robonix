@@ -47,43 +47,71 @@ class PoseJumpGuard:
 
 
 class OdomJumpGuard:
-    def __init__(self,max_speed=2.,max_yaw_rate=3.,min_interval_s=.05):
-        if not all(math.isfinite(v) and v>0 for v in (max_speed,max_yaw_rate,min_interval_s)):
-            raise ValueError("odometry speed limits and interval must be finite and positive")
-        self.max_speed,self.max_yaw_rate=max_speed,max_yaw_rate
-        self.min_interval_s=min_interval_s
-        self.previous=None
-        self.history=deque()
+    """Reject persistent odometry faults, while tolerating one-frame glitches."""
+    def __init__(self, max_speed=2., max_yaw_rate=3., min_interval_s=.05,
+                 window_s=.3, confirmations=2):
+        if not all(math.isfinite(v) and v > 0 for v in
+                   (max_speed, max_yaw_rate, min_interval_s, window_s)):
+            raise ValueError("odometry speed limits and intervals must be finite and positive")
+        if confirmations < 1 or int(confirmations) != confirmations:
+            raise ValueError("confirmations must be a positive integer")
+        self.max_speed, self.max_yaw_rate = max_speed, max_yaw_rate
+        self.min_interval_s, self.window_s = min_interval_s, window_s
+        self.confirmations = int(confirmations)
+        self.previous = None
+        self.history = deque()
+        self._violations = 0
 
-    def update(self,stamp,pose):
-        if not all(math.isfinite(v) for v in (stamp,*pose)):
+    def update(self, stamp, pose, twist=None):
+        if not all(math.isfinite(v) for v in (stamp, *pose)):
             return "nonfinite odometry during mapping"
-        previous=self.previous
-        if previous is not None and stamp==previous[0]:return None
-        if previous is not None and stamp<previous[0]:
-            return "odometry time moved backwards during mapping"
-        self.previous=(stamp,pose)
-        if previous is None:
-            self.history.append(self.previous)
+        if twist is not None and not all(math.isfinite(v) for v in twist):
+            return "nonfinite odometry twist during mapping"
+        previous = self.previous
+        if previous is not None and stamp == previous[0]:
             return None
-        dt=stamp-previous[0]
-        # Observation timestamps can bunch up. Bound single-step jumps without
-        # dividing millimetre-scale motion by a sub-millisecond interval.
-        interval=max(dt,self.min_interval_s)
-        speed=math.hypot(pose[0]-previous[1][0],pose[1]-previous[1][1])/interval
-        yaw=abs(math.atan2(math.sin(pose[2]-previous[1][2]),math.cos(pose[2]-previous[1][2])))/interval
-        while len(self.history)>1 and stamp-self.history[1][0]>=self.min_interval_s:
-            self.history.popleft()
-        anchor_stamp,anchor_pose=self.history[0]
-        if stamp-anchor_stamp>=self.min_interval_s:
-            interval=stamp-anchor_stamp
-            window_speed=math.hypot(pose[0]-anchor_pose[0],pose[1]-anchor_pose[1])/interval
-            yaw_delta=math.atan2(math.sin(pose[2]-anchor_pose[2]),math.cos(pose[2]-anchor_pose[2]))
-            speed=max(speed,window_speed)
-            yaw=max(yaw,abs(yaw_delta)/interval)
+        if previous is not None and stamp < previous[0]:
+            return "odometry time moved backwards during mapping"
+        self.previous = (stamp, pose, twist)
         self.history.append(self.previous)
-        if speed>self.max_speed or yaw>self.max_yaw_rate:
-            return f"odometry reset or implausible motion ({speed:.2f} m/s, {yaw:.2f} rad/s)"
+        if previous is None:
+            return None
+        dt = stamp - previous[0]
+        interval = max(dt, self.min_interval_s)
+        dx, dy = pose[0] - previous[1][0], pose[1] - previous[1][1]
+        step_speed = math.hypot(dx, dy) / interval
+        step_yaw = abs(math.atan2(math.sin(pose[2] - previous[1][2]),
+                                  math.cos(pose[2] - previous[1][2]))) / interval
+        while len(self.history) > 1 and stamp - self.history[1][0] >= self.window_s:
+            self.history.popleft()
+        anchor_stamp, anchor_pose, _ = self.history[0]
+        elapsed = stamp - anchor_stamp
+        window_speed = math.hypot(pose[0] - anchor_pose[0],
+                                  pose[1] - anchor_pose[1]) / max(elapsed, self.min_interval_s)
+        window_yaw = abs(math.atan2(math.sin(pose[2] - anchor_pose[2]),
+                                    math.cos(pose[2] - anchor_pose[2]))) / max(elapsed, self.min_interval_s)
+        measured_speed = max(step_speed if dt >= self.min_interval_s else 0., window_speed)
+        measured_yaw = max(step_yaw if dt >= self.min_interval_s else 0., window_yaw)
+        reported_speed = None
+        reported_yaw = None
+        if twist is not None:
+            reported_speed = math.hypot(twist[0], twist[1])
+            reported_yaw = abs(twist[2])
+        # A large persistent offset is a reset even when the following samples
+        # are stationary. A small isolated spike needs confirmation.
+        displacement = math.hypot(dx, dy)
+        yaw_step = abs(math.atan2(math.sin(pose[2] - previous[1][2]),
+                                  math.cos(pose[2] - previous[1][2])))
+        hard_reset = (displacement >= 2.0 or yaw_step >= 1.0 or (dt < self.min_interval_s * 2 and (displacement >= max(.5, self.max_speed * .25) or yaw_step >= .5)))
+        measured_bad = measured_speed > self.max_speed or measured_yaw > self.max_yaw_rate
+        reported_bad = reported_speed is not None and (reported_speed > self.max_speed or reported_yaw > self.max_yaw_rate)
+        if hard_reset or (measured_bad and (reported_bad or twist is None)):
+            self._violations += 1
+        else:
+            self._violations = 0
+        if hard_reset or self._violations >= self.confirmations:
+            return (f"odometry reset or implausible motion ({measured_speed:.2f} m/s, "
+                    f"{measured_yaw:.2f} rad/s; twist={reported_speed!r})")
         return None
 
 
@@ -153,7 +181,10 @@ class RuntimeGuard:
         with self.session._lock:
             if self.session._state.get("review_pending") and any(
                     math.isfinite(r) and msg.range_min <= r <= msg.range_max for r in msg.ranges):
-                self.review.record("Lidar", stamp_ns(msg.header.stamp))
+                stamp = stamp_ns(msg.header.stamp)
+                self.review.record("Lidar", stamp)
+                if self.session._state.get("paused") and self.guard.previous:
+                    self.review.paused_scan(stamp, self.guard.previous[0])
 
     def observe_progress(self, msg):
         with self.session._lock:
@@ -192,8 +223,12 @@ class RuntimeGuard:
                 return
             p, q = msg.pose.pose.position, msg.pose.pose.orientation
             pose = (p.x, p.y, math.atan2(2*(q.w*q.z+q.x*q.y), 1-2*(q.y*q.y+q.z*q.z)))
+            twist_msg = getattr(msg, "twist", None)
+            twist = None if twist_msg is None else (
+                twist_msg.twist.linear.x, twist_msg.twist.linear.y,
+                twist_msg.twist.angular.z)
             self.odom_fault = self.odom_guard.update(
-                msg.header.stamp.sec + msg.header.stamp.nanosec*1e-9, pose)
+                msg.header.stamp.sec + msg.header.stamp.nanosec*1e-9, pose, twist)
             if self.odom_fault:
                 self.session._wake.set()
             elif self.session._state.get("review_pending"):
@@ -290,10 +325,12 @@ class RuntimeGuard:
                 self.session._wake.set()
 
     def acknowledge_correction(self):
-        # Called under the session lock after the worker rejects the snapshot.
-        if isinstance(self.pose_fault, PoseCorrection):
-            self.review = ReviewEvidence(self.guard.previous[0])
-            self.pose_fault = None
+        # Called under the session lock after a protection is latched. The
+        # fault remains recorded in the session error, while live evidence is
+        # reset so review_blocker can validate fresh data before resume.
+        self.review = ReviewEvidence(self.guard.previous[0] if self.guard.previous else 0)
+        self.pose_fault = None
+        self.odom_fault = None
 
     def review_blocker(self):
         """Called under the session lock. Keep the last valid motion reference."""
