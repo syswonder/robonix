@@ -184,6 +184,9 @@ def _make_nodes(context, *args, **kwargs):
         "odom_frame_id": rtabmap_odom_frame,
         "map_frame_id": "map",
         "publish_tf": True,
+        # Keep publishing fresh grids from incoming scans while the base is
+        # stationary. Without this the Gateway expires the last map sample.
+        "map_always_update": have_scan and not localization and not have_scan_cloud and not have_rgbd,
         # Sensor subscriptions branch on what the deploy actually has.
         # rtabmap accepts EITHER 2D scan OR 3D scan_cloud (or both); the
         # 3D path is what real-robot Mid360 deployments use.

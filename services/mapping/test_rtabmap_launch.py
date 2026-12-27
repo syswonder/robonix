@@ -64,6 +64,7 @@ class RtabmapLaunchTest(unittest.TestCase):
 
     def test_engine_uses_single_threaded_component_with_sensor_remappings(self):
         actions, container, command, params = self.configure()
+        self.assertIs(params["map_always_update"], True)
         self.assertEqual(container.node_executable, "component_container")
         starts = sum(
             isinstance(action, self.module.RegisterEventHandler)
@@ -107,12 +108,13 @@ class RtabmapLaunchTest(unittest.TestCase):
             source = Path(directory) / "overrides.json"
             source.write_text(json.dumps({
                 "delete_db_on_start": False, "qos_scan": 2, "Grid/RayTracing": True,
-                "wait_for_transform": 1e-6,
+                "wait_for_transform": 1e-6, "map_always_update": False,
             }))
             _, _, _, params = self.configure(
                 database_path="/tmp/mapping-test.db", rtabmap_overrides_file=str(source)
             )
         self.assertIs(params["delete_db_on_start"], False)
+        self.assertIs(params["map_always_update"], False)
         self.assertEqual(params["qos_scan"], 2)
         self.assertEqual(params["Grid/RayTracing"], "true")
         self.assertIsInstance(params["wait_for_transform"], float)
