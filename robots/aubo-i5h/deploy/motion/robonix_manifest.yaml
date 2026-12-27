@@ -1,0 +1,72 @@
+manifestVersion: 1
+name: aubo-i5h-motion
+catalog:
+  name: robonix.robot.aubo.i5h
+  version: 0.1.0
+  description: AUBO i5H deployment with an SDK arm primitive and optional wave skill.
+  tags:
+  - robot
+  - deploy
+  - aubo
+  - i5h
+  - arm
+  maintainers:
+  - Yuzheng Gao <2300013159@stu.pku.edu.cn>
+  license: MulanPSL-2.0
+system:
+  atlas:
+    listen: 127.0.0.1:50051
+    log: info
+  soma:
+    robot_yaml: ../../soma.yaml
+    log: info
+  vitals:
+    listen: 127.0.0.1:50093
+    log: info
+primitive:
+- name: aubo_arm
+  path: ${ROBONIX_SOURCE_PATH}/primitives/arm/aubo_arcs
+  config:
+    transport: sdk
+    host: 172.16.26.166
+    robot: rob1
+    expected_model: aubo_i5H
+    motion_enabled: true
+    cartesian_motion: joint
+    required_runtime: ''
+    joint_names:
+    - shoulder_joint
+    - upperArm_joint
+    - foreArm_joint
+    - wrist1_joint
+    - wrist2_joint
+    - wrist3_joint
+    workspace:
+      min:
+      - -0.9
+      - -0.9
+      - 0.05
+      max:
+      - 0.9
+      - 0.9
+      - 1.0
+    poll_hz: 10.0
+    max_sample_age_s: 0.5
+    joint_speed_rad_s: 0.03
+    joint_accel_rad_s2: 0.1
+    stop_accel_rad_s2: 0.5
+    max_joint_step_rad: 0.05
+    max_tcp_step_m: 0.01
+    max_tcp_rotation_rad: 0.1
+    command_timeout_s: 15.0
+    joint_tolerance_rad: 0.001
+service: []
+skill:
+- name: wave
+  path: ${ROBONIX_SOURCE_PATH}/robots/aubo-i5h/skills/wave
+  config:
+    arm_provider_id: aubo_arm
+    delta_deg: 0.3
+    settle_tolerance_rad: 0.001
+    settle_timeout_s: 15.0
+    pause_s: 0.5
