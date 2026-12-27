@@ -29,7 +29,7 @@ rbnx build -f "$PWD/robonix_manifest.yaml"
 rbnx boot -f "$PWD/robonix_manifest.yaml"
 ```
 
-Replace the example wheel path with the downloaded wheel's actual filename. Before fetching, fill the approved Hub URLs in config/assets.json. The installer caches files under ROBONIX_ASSETS_CACHE or ~/.cache/robonix/assets, checks size and SHA-256 on every use, and installs them under the ignored skill model directory. For offline installation, pass --source-dir /path/to/downloaded-assets; filenames must match config/assets.json.
+Replace the example wheel path with the downloaded wheel's actual filename. The approved Hub URLs are recorded in config/assets.json. The installer caches files under ROBONIX_ASSETS_CACHE or ~/.cache/robonix/assets, checks size and SHA-256 on every use, and installs them under the ignored skill model directory. For offline installation, pass --source-dir /path/to/downloaded-assets; filenames must match config/assets.json.
 
 Review the serial_port, arm_offset and camera settings in robonix_manifest.yaml for the actual cell. The preserved deployment moves the arm home on activation. Do not run standalone tools while the deployment owns the serial port. Preserve the robot's own calibration when moving between hosts.
 
