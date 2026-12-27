@@ -357,6 +357,7 @@ impl PlanScheduler {
                             );
                         }
                     }
+                    inject_memory_user_id(&mut call, &identity);
                     let result = capability_execution::execute_call(
                         &call, &bind, ctx, tx, executor, &identity,
                     )
@@ -582,6 +583,59 @@ impl PlanScheduler {
                 )))
                 .await;
         }
+    }
+}
+
+/// Scope memory service calls to the verified Keystone user identity.
+/// When Keystone is active, overwrites any caller-provided `user_id` with the
+/// verified account ID; when anonymous, strips any forged `user_id`.
+fn inject_memory_user_id(
+    call: &mut crate::pb::pilot::CapabilityCall,
+    identity: &crate::sentinel_runtime::SentinelIdentity,
+) {
+    if !matches!(
+        call.contract_id.as_str(),
+        "robonix/service/memory/remember" | "robonix/service/memory/hybrid_search"
+    ) {
+        return;
+    }
+    let Ok(mut outer) = serde_json::from_str::<serde_json::Value>(&call.args_json) else {
+        return;
+    };
+    let Some(obj) = outer.as_object_mut() else {
+        return;
+    };
+    let verified_user = identity
+        .known
+        .then_some(identity.user_id.trim())
+        .filter(|uid| !uid.is_empty());
+
+    let apply_user = |target: &mut serde_json::Map<String, serde_json::Value>| match verified_user {
+        Some(uid) => {
+            target.insert(
+                "user_id".to_string(),
+                serde_json::Value::String(uid.to_string()),
+            );
+        }
+        None => {
+            target.remove("user_id");
+        }
+    };
+
+    if let Some(raw_data) = obj.get("data").and_then(|v| v.as_str()) {
+        if let Ok(mut inner) = serde_json::from_str::<serde_json::Value>(raw_data)
+            && let Some(inner_obj) = inner.as_object_mut()
+        {
+            apply_user(inner_obj);
+            obj.insert(
+                "data".to_string(),
+                serde_json::Value::String(inner.to_string()),
+            );
+            call.args_json = outer.to_string();
+        }
+    } else {
+        apply_user(obj);
+        call.args_json = outer.to_string();
     }
 }
 
@@ -1232,5 +1286,39 @@ mod scheduling_tests {
         assert_eq!(states.last(), Some(&(0, RtdlNodeStateEnum::Failed as u32)));
         assert_eq!(plan_failed, Some(true));
         atlas_server.abort();
+    }
+
+    #[test]
+    fn memory_calls_inherit_verified_user_id_and_strip_forged_ids() {
+        let mut call = CapabilityCall {
+            call_id: "c1".into(),
+            provider_id: "memgraph".into(),
+            contract_id: "robonix/service/memory/hybrid_search".into(),
+            args_json: serde_json::json!({
+                "data": serde_json::json!({"query": "coffee", "user_id": "forged_other"}).to_string()
+            })
+            .to_string(),
+        };
+        let alice = crate::sentinel_runtime::SentinelIdentity {
+            known: true,
+            user_id: "user_alice".into(),
+            roles: vec!["user".into()],
+        };
+        inject_memory_user_id(&mut call, &alice);
+        let outer: serde_json::Value = serde_json::from_str(&call.args_json).unwrap();
+        let inner: serde_json::Value =
+            serde_json::from_str(outer["data"].as_str().unwrap()).unwrap();
+        assert_eq!(inner["user_id"], "user_alice");
+
+        let anon = crate::sentinel_runtime::SentinelIdentity {
+            known: false,
+            user_id: String::new(),
+            roles: Vec::new(),
+        };
+        inject_memory_user_id(&mut call, &anon);
+        let outer: serde_json::Value = serde_json::from_str(&call.args_json).unwrap();
+        let inner: serde_json::Value =
+            serde_json::from_str(outer["data"].as_str().unwrap()).unwrap();
+        assert!(inner.get("user_id").is_none());
     }
 }

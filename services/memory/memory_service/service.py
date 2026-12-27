@@ -377,6 +377,7 @@ if _MCP_AVAILABLE:
             parent_node_id=req_dict.get("parent_node_id"),
             image_base64=req_dict.get("image_base64", ""),
             kv=req_dict.get("kv") if isinstance(req_dict.get("kv"), dict) else {},
+            user_id=str(req_dict.get("user_id") or "").strip(),
         )
         resp = await _remember_pipe.execute(request)
         node = _graph.get_node(resp.node_id)
@@ -491,6 +492,7 @@ if _MCP_AVAILABLE:
             alpha=alpha, time_range=time_range,
             require_executable=bool(req_dict.get("require_executable", False)),
             vlm_qa=bool(req_dict.get("vlm_qa", False)),
+            user_id=str(req_dict.get("user_id") or "").strip(),
         )
         resp = await _retrieve_pipe.execute(request)
         log.info("API search: query=\"%s\" tags=%s top_k=%s alpha=%s vlm_qa=%s → %s results",

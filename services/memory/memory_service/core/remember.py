@@ -205,6 +205,7 @@ class RememberPipeline:
             tags=tags,
             weight=0.5,
             embedding=embedding,
+            user_id=(request.user_id or "").strip(),
             node_type=NodeType.SHORT_TERM,
             created_at=now,
             version=1,
