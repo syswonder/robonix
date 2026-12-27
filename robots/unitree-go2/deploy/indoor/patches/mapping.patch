@@ -25,10 +25,10 @@
      # estimate on `pose`. Keep the service's stable /amcl_pose handover topic
 --- a/launch/slam_toolbox_2d.launch.py
 +++ b/launch/slam_toolbox_2d.launch.py
-@@ -148,13 +148,31 @@
-     rebuild_env = mapping_process_environment(
-         LaunchConfiguration("regional_rebuild").perform(context).lower() == "true",
-         bootstrap["map_file_name"])
+@@ -196,13 +196,30 @@
+         gate_args += ["-p", "direct_tf:=true"]
+     else:
+         remappings.append(("/tf", "/slam_toolbox/internal_tf"))
 +    # Go2 field overlay. Navigation and public scans stay on the original topic.
 +    field = os.path.join(_PKG_DIR, "rbnx-build", "go2-turn")
 +    gate_topic, adapters = scan_topic, []
@@ -37,8 +37,7 @@
 +        slam_params["map_update_interval"] = 0.45
 +        rebuild_env["LD_LIBRARY_PATH"] = os.path.join(field, "lib") + os.pathsep + os.environ.get("LD_LIBRARY_PATH", "")
 +        # Retain upstream's sparse-chain and regional rebuild handling.
-+        ordinary_resume = (bootstrap["map_file_name"] and
-+                           LaunchConfiguration("regional_rebuild").perform(context).lower() != "true")
++        ordinary_resume = bootstrap["map_file_name"] and not regional
 +        rebuild_env["GO2_RESUME_LOCAL_SCANS"] = "1" if ordinary_resume else "0"
 +        gate_topic = "/go2/mapping/aligned_scan"
 +        adapters.append(ExecuteProcess(
@@ -113,7 +112,7 @@
  # Clear stale gate files from a prior aborted boot (rbnx 2026-05-23 patch).
  # Without this, start_native.sh bypasses the bridge-write gate, runs engine
 @@ -97,7 +105,7 @@
- rm -f /tmp/mapping_algo /tmp/*_resolved.yaml
+ rm -f /tmp/mapping_algo "$MAPPING_RESOLVED_DIR"/{rtabmap,slam_toolbox,dlio,fastlio2}_resolved.yaml
 
  # ── 1. atlas_bridge (the cap) ──────────────────────────────────────────
 -"$PYBIN" -u -m mapping_rbnx.atlas_bridge 2>&1 | sed 's/^/[bridge] /' &
