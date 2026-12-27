@@ -238,6 +238,14 @@ PYEOF
         ST_HEADING=$(read_y slam_toolbox_min_heading_rad)
         ST_BUFFER=$(read_y slam_toolbox_scan_buffer)
         ST_LOOP=$(read_y slam_toolbox_loop_search_m)
+        ST_MAX_RANGE=$(read_y slam_toolbox_max_laser_range_m)
+        ST_LOOP_SPACE=$(read_y slam_toolbox_loop_search_space_m)
+        ST_LOOP_COARSE=$(read_y slam_toolbox_loop_response_coarse)
+        ST_LOOP_FINE=$(read_y slam_toolbox_loop_response_fine)
+        ST_LOOP_VAR=$(read_y slam_toolbox_loop_max_variance_coarse)
+        ST_DIST_PENALTY=$(read_y slam_toolbox_min_distance_penalty)
+        ST_EXPAND=$(read_y slam_toolbox_use_response_expansion)
+        ST_LOSS=$(read_y slam_toolbox_ceres_loss_function)
         HEIGHT_GUARD=$(read_y scan_height_guard_enabled)
         HEIGHT_GUARD="${HEIGHT_GUARD:-false}"
         case "$HEIGHT_GUARD" in true|false) ;; *) echo "[start_engine] ERR: invalid scan_height_guard_enabled" >&2; exit 2 ;; esac
@@ -246,6 +254,14 @@ PYEOF
         [ -n "$ST_HEADING" ] && [ "$ST_HEADING" != "<none>" ] && ST_ARGS="$ST_ARGS minimum_travel_heading:=$ST_HEADING"
         [ -n "$ST_BUFFER" ] && [ "$ST_BUFFER" != "<none>" ] && ST_ARGS="$ST_ARGS scan_buffer_size:=$ST_BUFFER"
         [ -n "$ST_LOOP" ] && [ "$ST_LOOP" != "<none>" ] && ST_ARGS="$ST_ARGS loop_search_maximum_distance:=$ST_LOOP"
+        [ -n "$ST_MAX_RANGE" ] && [ "$ST_MAX_RANGE" != "<none>" ] && ST_ARGS="$ST_ARGS max_laser_range:=$ST_MAX_RANGE"
+        [ -n "$ST_LOOP_SPACE" ] && [ "$ST_LOOP_SPACE" != "<none>" ] && ST_ARGS="$ST_ARGS loop_search_space_dimension:=$ST_LOOP_SPACE"
+        [ -n "$ST_LOOP_COARSE" ] && [ "$ST_LOOP_COARSE" != "<none>" ] && ST_ARGS="$ST_ARGS loop_match_minimum_response_coarse:=$ST_LOOP_COARSE"
+        [ -n "$ST_LOOP_FINE" ] && [ "$ST_LOOP_FINE" != "<none>" ] && ST_ARGS="$ST_ARGS loop_match_minimum_response_fine:=$ST_LOOP_FINE"
+        [ -n "$ST_LOOP_VAR" ] && [ "$ST_LOOP_VAR" != "<none>" ] && ST_ARGS="$ST_ARGS loop_match_maximum_variance_coarse:=$ST_LOOP_VAR"
+        [ -n "$ST_DIST_PENALTY" ] && [ "$ST_DIST_PENALTY" != "<none>" ] && ST_ARGS="$ST_ARGS minimum_distance_penalty:=$ST_DIST_PENALTY"
+        [ -n "$ST_EXPAND" ] && [ "$ST_EXPAND" != "<none>" ] && ST_ARGS="$ST_ARGS use_response_expansion:=$ST_EXPAND"
+        [ -n "$ST_LOSS" ] && [ "$ST_LOSS" != "<none>" ] && ST_ARGS="$ST_ARGS ceres_loss_function:=$ST_LOSS"
         if [ -z "$SCAN_TOPIC" ] || [ "$SCAN_TOPIC" = "<none>" ]; then
             echo "[start_engine] ERR: slam_toolbox needs a 2D lidar (scan_topic); none resolved" >&2
             exit 2

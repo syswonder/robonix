@@ -250,9 +250,10 @@ def _slam_session():
                 from rcl_interfaces.srv import GetParameters
                 from rclpy.parameter import parameter_value_to_python
                 names = ["resolution", "max_laser_range", "minimum_travel_distance", "minimum_travel_heading",
-                         "scan_buffer_size", "loop_search_maximum_distance", "do_loop_closing",
+                         "scan_buffer_size", "loop_search_maximum_distance", "loop_search_space_dimension",
+                         "do_loop_closing", "use_response_expansion", "minimum_distance_penalty",
                          "loop_match_minimum_response_fine", "loop_match_minimum_response_coarse",
-                         "ceres_loss_function", "mode"]
+                         "loop_match_maximum_variance_coarse", "ceres_loss_function", "mode"]
                 ok, response = engines._call_service(node, GetParameters, ops._srv("get_parameters"),
                     GetParameters.Request(names=names), 5.)
                 if not ok:

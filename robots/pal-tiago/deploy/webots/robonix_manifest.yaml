@@ -180,8 +180,19 @@ service:
     path: ${ROBONIX_SOURCE_PATH}/services/mapping
     config:
       use_sim_time: true
-      # 2-D lidar scan matching; RTAB-Map's walls drift over a long session.
+      # 2-D lidar scan matching. TIAGo Webots mounts a 6 m, 180-deg Hokuyo in a
+      # symmetric office world; bound loop-closure search and enable HuberLoss
+      # here rather than changing shared service defaults for other robots.
       algo: slam_toolbox
+      slam_toolbox_params:
+        max_laser_range_m: 6.0
+        loop_search_space_m: 2.0
+        use_response_expansion: false
+        min_distance_penalty: 0.5
+        loop_response_coarse: 0.65
+        loop_response_fine: 0.65
+        loop_max_variance_coarse: 0.4
+        ceres_loss_function: HuberLoss
       sensor_providers:
         lidar2d: tiago_lidar
         odom: tiago_chassis
