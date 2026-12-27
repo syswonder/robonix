@@ -73,6 +73,12 @@ jobs:
               set -euo pipefail
               apt-get update -qq
               apt-get install -y -qq --no-install-recommends \
+                ros-humble-nav2-planner \
+                ros-humble-nav2-controller \
+                ros-humble-nav2-regulated-pure-pursuit-controller \
+                ros-humble-nav2-velocity-smoother \
+                ros-humble-nav2-lifecycle-manager \
+                ros-humble-pointcloud-to-laserscan \
                 ros-humble-rmw-cyclonedds-cpp python3-pip python3-venv python3-yaml \
                 python3-colcon-common-extensions git curl unzip libasio-dev
               curl -LsSf https://astral.sh/uv/install.sh | env UV_INSTALL_DIR=/usr/local/bin sh && uv venv /tmp/ci-pkg-venv --system-site-packages --python /usr/bin/python3 && VIRTUAL_ENV=/tmp/ci-pkg-venv uv sync --active --frozen --package robonix-api --extra codegen --no-managed-python --python /usr/bin/python3 && uv pip install --python /tmp/ci-pkg-venv/bin/python -q pytest && export PATH="/tmp/ci-pkg-venv/bin:/usr/local/bin:$PATH"
