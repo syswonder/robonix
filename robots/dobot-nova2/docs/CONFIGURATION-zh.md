@@ -37,27 +37,27 @@ named_poses:
 
 ## 抓取 profile
 
-| 参数                                                         | 作用                                                                                                  |
-| ------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------- |
-| `localization / geometry / approach`                         | 定位来源、抓取几何方法、接近方式                                                                      |
-| `observation_pose`                                           | 检测前要到达的位置；空值表示原位观察                                                                  |
-| `observation_poses`                                          | 可选有序观察位列表，未找到目标时换下一个观察位                                                        |
-| `approach_height_m`                                          | 从抓取点沿反接近方向退开的预抓取距离；当前 0.20 m                                                     |
-| `retreat_distance_m`                                         | 默认撤离距离；未填时使用接近距离                                                                      |
-| `speed_scale`                                                | 运输/预抓取速度，当前 0.15                                                                            |
-| `vertical_speed_scale`                                       | 接近/撤离段速度；对水平段也适用，当前 0.10                                                            |
-| `tool_axis_offset_deg`（兼容 `jaw_axis_offset_deg`）         | 工具轴安装角，当前 YAML 为 135°，平行夹爪的无向轴与 −45° 等效，非对称工具不能套用；更换工具需重新确认 |
-| `tool_alignment_confirmed`（兼容 `jaw_alignment_confirmed`） | 是否完成实际轴向确认                                                                                  |
-| `maximum_calibration_error_m`                                | 接受的标定误差上限                                                                                    |
-| `observation_validity_s`                                     | 候选有效期；接近前再次检查                                                                            |
-| `tool_timeout_s`（兼容 `gripper_timeout_s`）                 | 末端每次动作等待反馈超时；灵巧手也使用此项                                                            |
-| `end_effector`                                               | 工具种类、手型、可选相对设置、预期开度形式及夹持判据                                                  |
-| `verification.mode`                                          | `feedback` 或 `feedback_and_vision`                                                                   |
-| `recovery`                                                   | 最大尝试数与可重试错误；默认只尝试一次                                                                |
-| `minimum_motion_check`                                       | 当前为 `endpoint_only`；完整模型工位可要求 `sampled_collision`                                        |
-| `release_retreat`                                            | 释放后是否撤离                                                                                        |
-| `approach_offsets_m / retreat_offsets_m`                     | 相对抓取位的基座系有序路点，支持先水平退出再抬升                                                      |
-| `tcp_offset_in_grasp_m`                                      | 抓取几何到受控 TCP 的局部偏移，随姿态旋转                                                             |
+| 参数                                                         | 作用                                                                        |
+| ------------------------------------------------------------ | --------------------------------------------------------------------------- |
+| `localization / geometry / approach`                         | 定位来源、抓取几何方法、接近方式                                            |
+| `observation_pose`                                           | 检测前要到达的位置；空值表示原位观察                                        |
+| `observation_poses`                                          | 可选有序观察位列表，未找到目标时换下一个观察位                              |
+| `approach_height_m`                                          | 从抓取点沿反接近方向退开的预抓取距离；当前 0.20 m                           |
+| `retreat_distance_m`                                         | 默认撤离距离；未填时使用接近距离                                            |
+| `speed_scale`                                                | 运输/预抓取速度，当前 0.15                                                  |
+| `vertical_speed_scale`                                       | 接近/撤离段速度；对水平段也适用，当前 0.10                                  |
+| `tool_axis_offset_deg`（兼容 `jaw_axis_offset_deg`）         | 工具轴安装角，当前 YAML 为 +45°，与旧 −45° 不等效；部署前须确认实际工具轴向 |
+| `tool_alignment_confirmed`（兼容 `jaw_alignment_confirmed`） | 是否完成实际轴向确认                                                        |
+| `maximum_calibration_error_m`                                | 接受的标定误差上限                                                          |
+| `observation_validity_s`                                     | 候选有效期；接近前再次检查                                                  |
+| `tool_timeout_s`（兼容 `gripper_timeout_s`）                 | 末端每次动作等待反馈超时；灵巧手也使用此项                                  |
+| `end_effector`                                               | 工具种类、手型、可选相对设置、预期开度形式及夹持判据                        |
+| `verification.mode`                                          | `feedback` 或 `feedback_and_vision`                                         |
+| `recovery`                                                   | 最大尝试数与可重试错误；默认只尝试一次                                      |
+| `minimum_motion_check`                                       | 当前为 `endpoint_only`；完整模型工位可要求 `sampled_collision`              |
+| `release_retreat`                                            | 释放后是否撤离                                                              |
+| `approach_offsets_m / retreat_offsets_m`                     | 相对抓取位的基座系有序路点，支持先水平退出再抬升                            |
+| `tcp_offset_in_grasp_m`                                      | 抓取几何到受控 TCP 的局部偏移，随姿态旋转                                   |
 
 完整水平、深度、灵巧手示例见 [配置模板](../config/manipulation/grasp_profiles.example.yaml)。
 

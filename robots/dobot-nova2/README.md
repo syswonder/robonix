@@ -22,6 +22,8 @@ bash scripts/install_components.sh
 bash scripts/boot.sh
 ```
 
+The installer builds the deployment and installs the ONNX Runtime dependencies required by the default YOLO detector.
+
 The arm SDK is downloaded at build time from official Dobot V3 and V4 commits with SHA-256 checks. Vendor source is installed only under rbnx-build/sdk. Calibration and deployment configuration remain local to this robot. Read the source-specific guides and capability descriptions before commanding motion. Hardware and full integration validation are scheduled after merge as required by the migration plan.
 
 ![Dobot Nova2](assets/robot.jpg)

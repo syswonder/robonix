@@ -34,7 +34,7 @@ Arm manipulation, grasp planning and pick are in the main Robonix checkout. Dete
 
 ## Prerequisites
 
-The installer restores Hub assets and runs `rbnx build` against this deployment manifest.
+The installer restores Hub assets, runs `rbnx build` and installs the default ONNX detector dependencies.
 
 Validated environment: Ubuntu 22.04 x86-64 / WSL2, Robonix `1.1.0-beta.1`, controller firmware `3.5.8.5` using Dobot V3. Install Robonix CLI/system components, code generation tools, `uv` and Python 3.11:
 
@@ -44,9 +44,6 @@ rbnx path robonix-api
 uv python install 3.11
 cd "$ROBONIX_SOURCE_PATH/robots/dobot-nova2"
 bash scripts/install_components.sh
-rbnx build -f robonix_manifest.yaml
-detector=rbnx-boot/cache/object_detect_for_arm
-uv pip install --python "$detector/rbnx-build/venv/bin/python" -r "$detector/requirements-yolo-onnx.txt"
 cp -n .env.example .env  # Do not overwrite an existing .env
 ```
 
@@ -116,7 +113,7 @@ primitives/nova2_arm/rbnx-build/venv/bin/python scripts/check_grasp.py --action 
 | Taught joint positions                                                 | [ready_pose.json](config/grasp/ready_pose.json)                |
 | Destination XY and release heights                                     | [place_locations.json](config/grasp/place_locations.json)      |
 
-Current policy: planar vertical pick, 200 mm approach, 15% travel speed, 10% approach/retreat speed, −45° installation offset, measured tool feedback and no automatic retries. Nova2 keeps the controller-native backend with `endpoint_only` checking; it does not provide obstacle avoidance.
+Confirm the installation offset against the actual tool before deployment. Current policy: planar vertical pick, 200 mm approach, 15% travel speed, 10% approach/retreat speed, +45° installation offset, measured tool feedback and no automatic retries. Nova2 keeps the controller-native backend with `endpoint_only` checking; it does not provide obstacle avoidance.
 
 The shared stack also implements horizontal, RGB-D, wrist-camera and hand-posture policies. These require matching primitives, models and calibration. Do not enable model-based trajectory execution on this robot until its tool/workcell collision model is complete.
 
