@@ -1,10 +1,10 @@
 # Ranger + Piper MuJoCo
 
-Six simulator primitives provide chassis, LiDAR, IMU, front RGB-D, wrist RGB-D and Piper arm feedback. The local pick skill remains simulator-specific. Navigation and exploration use monorepo packages. Mapping points to its planned monorepo directory and must migrate before this deployment is merged. The real Ranger deployment uses CAN devices and hardware drivers. This deployment instead uses MuJoCo physics, simulated odometry and sensors, the WebSocket bridge, and its own camera/arm calibration.
+Six simulator primitives provide chassis, LiDAR, IMU, front RGB-D, wrist RGB-D and Piper arm feedback. The local pick skill remains simulator-specific. Mapping, navigation and exploration use monorepo packages. The real Ranger deployment uses CAN devices and hardware drivers. This deployment instead uses MuJoCo physics, simulated odometry and sensors, the WebSocket bridge, and its own camera/arm calibration.
 
 ## Source and dependencies
 
-Migrated from https://github.com/syswonder/robot-agilex-ranger_with_piper_mujoco at `362c9be37576ca69c1018c087d99f004d881f78d`. Uses services/navigation (#422) and skills/explore (#423). Also requires services/mapping from the service-map-rbnx migration (sheet row 47); that target directory is not present in the current dev branch.
+Migrated from https://github.com/syswonder/robot-agilex-ranger_with_piper_mujoco at `362c9be37576ca69c1018c087d99f004d881f78d`. Uses services/mapping (#481), services/navigation (#422) and skills/explore (#423), all available in dev.
 
 ## Runtime assets
 
