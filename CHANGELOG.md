@@ -4,10 +4,13 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
-## [1.2.0] - 2026-12-28
+## [1.2.0] - 2026-12-29
 
 ### Added
 
+- **Deployments:** Run the Wheeltec R550 navigation stack with its chassis driver, the Dobot Nova2 arm, or the standalone Inspire RH56 hand. Use the MuJoCo deployments for Unitree Go2 and AgileX Ranger with Piper. [#450](https://github.com/syswonder/robonix/pull/450), [#525](https://github.com/syswonder/robonix/pull/525), [#456](https://github.com/syswonder/robonix/pull/456), [#418](https://github.com/syswonder/robonix/pull/418), [#523](https://github.com/syswonder/robonix/pull/523), [#455](https://github.com/syswonder/robonix/pull/455), [#457](https://github.com/syswonder/robonix/pull/457)
+- **AUBO:** Select the iS7 model profile in the ARCS driver. [#524](https://github.com/syswonder/robonix/pull/524)
+- **rbnx:** Keep instance names separate from package identity. `rbnx build` and `rbnx validate -f` fill missing `package_id` values from available package manifests and reject mismatches. Use `--no-fill-pkgid` to leave the deployment file unchanged. [5d3bbabb](https://github.com/syswonder/robonix/commit/5d3bbabbd47aa96bc3bb08526310bc94361705b8)
 - **Robot deployments:** Deploy the AgileX Piper arm on RK3588. [#451](https://github.com/syswonder/robonix/pull/451)
 - **Client:** Preview camera images in chat and RTDL details, expand thumbnails and inspect syntax-highlighted JSON. [Client changes](https://github.com/syswonder/robonix-client/compare/4f09a612...d851f3f)
 - **Installation:** Install on Ubuntu or JetPack, diagnose host dependencies and model configuration with `rbnx doctor`, and download prebuilt container images with `rbnx pull-images`. [f1ceac26](https://github.com/syswonder/robonix/commit/f1ceac266e9de3862e3cdfd0bb5cd6176a62a71d)
@@ -50,6 +53,7 @@ All notable changes to this project will be documented in this file. The format 
 
 ### Fixed
 
+- **Webots:** Use odometry to stop TIAGo after a bounded move. [#520](https://github.com/syswonder/robonix/pull/520)
 - **Ranger:** Load the outdoor Nav2 parameters from the service checkout even when launched from a separate deployment directory. [9e06d4bd](https://github.com/syswonder/robonix/commit/9e06d4bdc4fa8ea67df932813a5ba4a9d8e8970a)
 - **Python SDK:** Release unused synchronous gRPC slots promptly when completion callbacks are delayed. [5e8fd899](https://github.com/syswonder/robonix/commit/5e8fd899478300d4e7276ec627197286fed8d708)
 - **Client:** Keep the active conversation selection separate across independent browser tabs. [e66123f](https://github.com/syswonder/robonix-client/commit/e66123f)
