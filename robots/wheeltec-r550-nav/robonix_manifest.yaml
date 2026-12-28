@@ -102,8 +102,7 @@ primitive:
   #   robonix/primitive/camera/snapshot       → one-shot RGB JPEG (VLM-facing)
   #   robonix/primitive/camera/depth_snapshot → one-shot depth JPEG
   - name: astra_s_camera
-    url: https://github.com/syswonder/primitive-orbbec-camera
-    branch: main
+    path: ${ROBONIX_SOURCE_PATH}/primitives/camera/orbbec
     config:
       camera_name: camera_gemini330
       camera_model: gemini330_series
@@ -143,7 +142,7 @@ service:
   #
   # Web UI at http://<robot-ip>:8091 — live map preview + save/load/pose.
   - name: mapping
-    url: https://github.com/syswonder/service-map-rbnx
+    path: ${ROBONIX_SOURCE_PATH}/services/mapping
     manifest: package_manifest.jetson-native.yaml
     config:
       params_file: ${ROBONIX_SOURCE_PATH}/robots/wheeltec-r550-nav/config/rtabmap_params.yaml
