@@ -8,11 +8,15 @@ is the number of 16-bit registers starting there.
 """
 from __future__ import annotations
 
+import logging
 import struct
 import threading
 import time
 
 import serial
+
+
+log = logging.getLogger("inspire_hand")
 
 
 class ModbusError(IOError):
@@ -71,15 +75,15 @@ class Rh56Modbus:
         with self._lock:
             try:
                 self._ser.close()
-            except Exception:  # noqa: BLE001 — best-effort close
-                pass
+            except Exception:  # noqa: BLE001 — keep shutdown resilient
+                log.warning("failed to close serial port %s", self._ser.port, exc_info=True)
 
     # ── framing ─────────────────────────────────────────────────────────────
-    def _find_frame(self, buf: bytearray, fc: int) -> tuple[bytes | None, str | None]:
+    def _find_frame(self, buf: bytearray, fc: int) -> bytes | None:
         """Extract one CRC-valid response frame for `fc` from `buf`.
 
-        Returns (frame, None) on success, (None, None) if more bytes are needed,
-        or raises ModbusError on a CRC-valid Modbus exception frame.
+        Returns the frame on success, None if more bytes are needed, or raises
+        ModbusError on a CRC-valid Modbus exception frame.
         """
         start = 0
         while True:
@@ -95,27 +99,27 @@ class Rh56Modbus:
             # Normal response.
             i = buf.find(bytes((self.slave_id, fc)), start)
             if i < 0:
-                return None, None
+                return None
             if fc == 0x03:
                 if len(buf) < i + 3:
-                    return None, None
+                    return None
                 byte_count = buf[i + 2]
                 total = i + 3 + byte_count + 2
                 if len(buf) >= total:
                     frame = bytes(buf[i:total])
                     if _crc_ok(frame):
-                        return frame, None
+                        return frame
                     start = i + 1
                     continue
-                return None, None
+                return None
             # FC 0x10: fixed 8-byte echo.
             if len(buf) >= i + 8:
                 frame = bytes(buf[i : i + 8])
                 if _crc_ok(frame):
-                    return frame, None
+                    return frame
                 start = i + 1
                 continue
-            return None, None
+            return None
 
     def _read_frame(self, fc: int) -> bytes:
         deadline = time.monotonic() + self.read_timeout_s
@@ -125,7 +129,7 @@ class Rh56Modbus:
             chunk = self._ser.read(waiting if waiting else 1)
             if chunk:
                 buf.extend(chunk)
-            frame, _ = self._find_frame(buf, fc)
+            frame = self._find_frame(buf, fc)
             if frame is not None:
                 return frame
             if len(buf) > 512:

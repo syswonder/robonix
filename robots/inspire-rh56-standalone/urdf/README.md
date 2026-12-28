@@ -5,13 +5,22 @@ Standalone Inspire Robots RH56DFX right-hand model with full STL mesh geometry, 
 ## What's here
 
 - `inspire_rh56_right.urdf` — `<robot name="inspire_rh56_right">`, rooted at `hand_base_link`. 35 links, 34 joints: 6 actuated revolute joints, 6 mimic revolute joints (distal finger links + thumb 3/4), 22 fixed joints.
-- `meshes/right/visual/*.STL` and `meshes/right/collision/*.STL` — 35 visual
-  - 35 collision meshes (meters), referenced by URDF-local relative paths (`meshes/right/...`) so Soma can index and serve them under `/api/vitals/urdf-assets/...`. Total payload ≈ 25 MB.
-- `LICENSE.rh56dfx_description` — upstream MIT license.
+- `../config/assets.yaml` + `../scripts/fetch_meshes.sh` — Robonix Hub asset pointer and fetcher for the STL meshes.
+- `meshes/right/visual/*.STL` and `meshes/right/collision/*.STL` — 35 visual and 35 collision meshes (meters), referenced by URDF-local relative paths (`meshes/right/...`) so Soma can index and serve them under `/api/vitals/urdf-assets/...`. They are fetched from Robonix Hub into this gitignored directory; total payload ≈ 25 MB.
+
+### Meshes (Robonix Hub)
+
+The STL meshes are not committed to the main repository. `inspire_rh56_right.urdf` is the lightweight text kept in-tree; its `<mesh filename="meshes/...">` paths resolve once the meshes are fetched. The upload archive `inspire-rh56-standalone-meshes-v1.zip` is published as the Robonix Hub asset `inspire-rh56-standalone-meshes` (kind `robot_mesh`, version `v1`, robot `inspire-rh56-standalone`, license `MIT`); its root contains `asset_manifest.yaml` and the 70 STL files live under `urdf/meshes/`. `../config/assets.yaml` holds the public Hub download `url` and `sha256` (empty until the asset is uploaded and approved). Fetch and unpack them with:
+
+```bash
+bash robots/inspire-rh56-standalone/scripts/fetch_meshes.sh
+```
+
+The script reads `url` and `sha256` from `../config/assets.yaml` (and prints the upload instructions while they are empty), caches the zip under `${ROBONIX_ASSETS_CACHE:-$HOME/.cache/robonix/assets}/<sha256>.zip`, verifies its SHA-256, rejects unsafe archive paths, and unpacks `urdf/meshes/` into this directory (idempotent). Missing meshes do not block URDF parsing or `rbnx build`.
 
 ### Source and attribution
 
-The URDF and STL meshes are adapted from [`ookkshirsagar/rh56dfx_description`](https://github.com/ookkshirsagar/rh56dfx_description) (MIT). Its meshes and kinematic parameters are derived from Inspire Robotics RH56DFX CAD / hardware documentation (the STL files remain subject to Inspire Robotics' terms of use).
+The URDF and STL meshes are adapted from [`ookkshirsagar/rh56dfx_description`](https://github.com/ookkshirsagar/rh56dfx_description) (MIT; full notice in [`../THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md)). Its meshes and kinematic parameters are derived from Inspire Robotics RH56DFX CAD / hardware documentation (the STL files remain subject to Inspire Robotics' terms of use).
 
 Adaptations made for this deployment:
 
@@ -20,7 +29,7 @@ Adaptations made for this deployment:
 - `package://` mesh URIs were rewritten to URDF-local relative paths and collision `<material>` tags were stripped; visual meshes use one shared grey material;
 - mesh files not referenced by this URDF (left hand, wrist, csv/config) are not vendored.
 
-The previous lightweight boxes-only 7-link model has been replaced by this mesh model; the six actuated joint names, axis semantics (`0` = open, upper limit = flexed) and `soma.yaml` bindings are unchanged.
+The six actuated joint names, axis semantics (`0` = open, upper limit = flexed) and `../soma.yaml` bindings match the `inspire_hand` primitive.
 
 ## Joint tree
 
@@ -61,4 +70,4 @@ Mesh paths must stay relative and inside `urdf/` (Soma indexes only `<mesh>`/`<t
 
 ## Left hand / other bodies
 
-Upstream ships mirrored left-hand meshes + xacro (`side:=left`), but only the right-hand variant is vendored here. The RH56 protocol is the same for left and right hands; the thumb rotation direction may differ per unit/side. If a left-hand body is deployed, either vendor the left meshes/URDF or adjust `axis_angle_ranges` in the primitive config (swap the two raw ANGLE endpoints for `thumb_rotate`, and limit travel if desired) instead of editing the axis names.
+Upstream ships mirrored left-hand meshes + xacro (`side:=left`), but only the right-hand variant is packaged in this deployment's mesh asset. The RH56 protocol is the same for left and right hands; the thumb rotation direction may differ per unit/side. If a left-hand body is deployed, either package the left meshes/URDF or adjust `axis_angle_ranges` in the primitive config (swap the two raw ANGLE endpoints for `thumb_rotate`, and limit travel if desired) instead of editing the axis names.

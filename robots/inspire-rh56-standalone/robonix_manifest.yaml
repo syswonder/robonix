@@ -77,9 +77,9 @@ primitive:
       # State stream poll rate (state_joint / state_finger).
       publish_rate_hz: 10.0
       # Conservative startup force ceiling applied to FORCE_SET at init (g).
-      # Measured on this unit: 100 g stalled the pinky on large bends from
-      # fully open; 200 g reliably drives the full range (incl. finger dance).
-      # Set to null to leave the hand's current FORCE_SET untouched.
+      # 100 g stalls the pinky on large bends from fully open; 200 g drives
+      # the full range including the finger dance. Set to null to leave the
+      # hand's current FORCE_SET untouched.
       init_force_g: 200
       # Upper bound for torque-limit mapping: normalized 1.0 → max_force_g (g).
       # RH56 protocol maximum is 1000 g; lower it on weaker hand variants or

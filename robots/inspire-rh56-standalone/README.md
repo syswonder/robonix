@@ -2,7 +2,7 @@
 
 Robonix deployment for a **standalone Inspire Robots RH56DFX-2R** five-finger dexterous hand (right hand, six axes, USB serial Modbus RTU) — no arm, no mobile base, no camera. The hand performs a finger "dance" and static gestures on voice or text command through pilot.
 
-This directory is the deployment assembly inside the Robonix monorepo: `robonix_manifest.yaml` lists every package to bring up with its runtime config, `soma.yaml` + `urdf/` are the body description served by `robonix-soma`, and `.env.example` is the LLM credential template. The hand primitive lives in the shared monorepo package [`primitives/hand/inspire_rh56`](../../primitives/hand/inspire_rh56) and is referenced by `path:`. The generic `hand_gesture` and `hand_pose` skills remain independently maintained repositories fetched by `url:`.
+This directory is the deployment assembly inside the Robonix monorepo: `robonix_manifest.yaml` lists every package to bring up with its runtime config, `soma.yaml` + `urdf/` are the body description served by `robonix-soma`, `config/assets.yaml` + `scripts/fetch_meshes.sh` fetch the STL meshes from Robonix Hub, and `.env.example` is the LLM credential template. The hand primitive lives in the shared monorepo package [`primitives/hand/inspire_rh56`](../../primitives/hand/inspire_rh56) and is referenced by `path:`. The generic `hand_gesture` and `hand_pose` skills remain independently maintained repositories fetched by `url:`.
 
 The original standalone deployment repository is [`syswonder/robot-inspire-rh56`](https://github.com/syswonder/robot-inspire-rh56).
 
@@ -16,12 +16,12 @@ ______________________________________________________________________
 
 ## 1. What it can do
 
-| Capability                         | Tool                                   | Example request                               |
-| ---------------------------------- | -------------------------------------- | --------------------------------------------- |
-| Finger dance                       | `gesture_dance`                        | "dance" / "wiggle your fingers for 5 seconds" |
-| Static gestures                    | `show_gesture`                         | "peace" / "fist" / "point" / "open"           |
-| Per-axis position / speed / torque | the hand primitive's contracts         | (programmatic)                                |
-| Read axis state                    | `state_joint` / `state_finger` streams | (programmatic)                                |
+| Capability                         | Tool                                       | Example request                               |
+| ---------------------------------- | ------------------------------------------ | --------------------------------------------- |
+| Finger dance                       | `gesture_dance`                            | "dance" / "wiggle your fingers for 5 seconds" |
+| Static gestures                    | `show_gesture`                             | "peace" / "fist" / "point" / "open"           |
+| Per-axis position / speed / torque | the hand primitive's contracts             | (programmatic)                                |
+| Read measured state                | `get_state`, `state_joint`, `state_finger` | (programmatic)                                |
 
 It cannot reach, lift, move or see anything: there is no arm and no camera in this deployment. `soma.yaml`'s `cannot_do` states this explicitly so pilot does not attempt object manipulation.
 
@@ -37,7 +37,7 @@ Manifest order is boot order. The names below match `- name:` in `robonix_manife
 | `skill`     | `hand_gesture` | [skill-hand-gesture-rbnx](https://github.com/syswonder/skill-hand-gesture-rbnx) |
 | `skill`     | `hand_pose`    | [skill-hand-pose-rbnx](https://github.com/syswonder/skill-hand-pose-rbnx)       |
 
-The primitive owns the USB serial port and serves all nine `robonix/primitive/hand/*` contracts (info, move_finger, move_joint, per-axis / per-finger speed & torque limits, state streams). The RH56 Modbus RTU backend is part of the package, so a build needs no vendor SDK download.
+The primitive owns the USB serial port and serves all ten `robonix/primitive/hand/*` contracts (info, get_state, move_finger, move_joint, per-axis / per-finger speed & torque limits, state streams). The RH56 Modbus RTU backend is part of the package, so a build needs no vendor SDK download.
 
 The skills are **standalone, generic packages** reused from `syswonder/skill-hand-gesture-rbnx` and `syswonder/skill-hand-pose-rbnx` (adapted to current package conventions: `transport: mcp`, self-contained uv build). Nothing in them is tied to a particular robot: each is a pure consumer that discovers the primitive through atlas and reads the axis order from `hand/info` at activation. `hand_gesture` exposes one MCP tool `robonix/skill/hand_gesture/gesture_dance` (`duration_s`, default 3 s, max 30 s), drives a 6-axis dance vector, stays `INACTIVE` after boot, and is activated just-in-time on its first MCP call.
 
@@ -63,6 +63,7 @@ ______________________________________________________________________
 - **`uv`** on `PATH` for the package venvs (deps installed from the TUNA mirror by default; override `UV_INDEX_URL` if needed).
 - **An LLM endpoint** for pilot. Copy `.env.example` → `.env`, fill `VLM_BASE_URL` / `VLM_API_KEY` / `VLM_MODEL`, and export them into the shell that runs `rbnx` (`set -a; source .env; set +a`). No image input is needed — this deployment has no camera, so the model is only a text planner.
 - **Robonix source root**: run commands from the repository root and export `ROBONIX_SOURCE_PATH="$(pwd -P)"` so the manifest's `path: ${ROBONIX_SOURCE_PATH}/primitives/hand/inspire_rh56` resolves.
+- **URDF meshes (optional for build)**: the 70 STL meshes are externalized to Robonix Hub, not committed here. Fetch them into `urdf/meshes/` with `bash robots/inspire-rh56-standalone/scripts/fetch_meshes.sh` (see [urdf/README.md](./urdf/README.md)); missing meshes do not block URDF parsing.
 
 ______________________________________________________________________
 
@@ -154,9 +155,9 @@ ______________________________________________________________________
 
 ## 7. Body model
 
-`soma.yaml` describes a single body part — the hand — rooted at `hand_base_link`, with the six actuated axes and the nine contracts exported by the `inspire_hand` primitive instance. It is served verbatim to pilot as LLM body context.
+`soma.yaml` describes a single body part — the hand — rooted at `hand_base_link`, with the six actuated axes and the ten contracts exported by the `inspire_hand` primitive instance. It is served verbatim to pilot as LLM body context.
 
-`urdf/inspire_rh56_right.urdf` is a standalone right-hand mesh model adapted from [`ookkshirsagar/rh56dfx_description`](https://github.com/ookkshirsagar/rh56dfx_description) (MIT; meshes derived from Inspire Robotics CAD): 6 actuated joints with mechanically coupled `<mimic>` distal links (12 revolute total), renamed to the primitive/soma axis names, with the optional wrist removed. 35 links, 34 joints, 70 STL mesh references (~25 MB). See [urdf/README.md](./urdf/README.md) for the joint tree, ranges and provenance.
+`urdf/inspire_rh56_right.urdf` is a standalone right-hand mesh model adapted from [`ookkshirsagar/rh56dfx_description`](https://github.com/ookkshirsagar/rh56dfx_description) (MIT; meshes derived from Inspire Robotics CAD): 6 actuated joints with mechanically coupled `<mimic>` distal links (12 revolute total), renamed to the primitive/soma axis names, with the optional wrist removed. 35 links, 34 joints, 70 STL mesh references (~25 MB). The STL meshes are externalized to the Robonix Hub asset `inspire-rh56-standalone-meshes` (`kind: robot_mesh`, `version: v1`, `license: MIT`) and fetched with `scripts/fetch_meshes.sh`; `config/assets.yaml` holds the public download URL and SHA-256 once the asset is uploaded and approved. See [urdf/README.md](./urdf/README.md) for the joint tree, ranges and provenance.
 
 No footprint is declared in `soma.yaml`: this is not a mobile body and there is no drivable base. The standalone `hand_base_link` is the only root of the coordinate tree.
 
@@ -173,17 +174,21 @@ robots/inspire-rh56-standalone/
 ├── soma.yaml                        # body model served to pilot
 ├── .env.example                     # LLM endpoint credential template
 ├── README.md                        # this file
-├── config/                          # empty (.gitkeep)
+├── THIRD_PARTY_NOTICES.md           # upstream MIT notice and provenance
+├── .gitignore
+├── config/
+│   └── assets.yaml                  # Robonix Hub mesh asset URL + sha256
+├── scripts/
+│   └── fetch_meshes.sh              # fetch and unpack urdf/meshes/
 ├── urdf/
 │   ├── inspire_rh56_right.urdf      # standalone right hand, root hand_base_link
-│   ├── meshes/right/                # visual/collision STL meshes (70 files)
-│   ├── LICENSE.rh56dfx_description  # upstream MIT license (CAD/mesh provenance)
+│   ├── meshes/right/                # fetched visual/collision STL meshes (gitignored)
 │   └── README.md                    # URDF provenance, joint tree, ranges
 └── assets/
     └── robot.jpg                    # catalog preview image (<= 512 KiB)
 ```
 
-The hand primitive lives at [`primitives/hand/inspire_rh56`](../../primitives/hand/inspire_rh56); `hand_gesture` and `hand_pose` stay in their own repositories and are fetched by `url:`. `rbnx-boot/`, `rbnx-build/`, `logs/` and `processes.json` are git-ignored.
+The hand primitive lives at [`primitives/hand/inspire_rh56`](../../primitives/hand/inspire_rh56); `hand_gesture` and `hand_pose` stay in their own repositories and are fetched by `url:`. `rbnx-boot/`, `rbnx-build/`, `logs/`, `processes.json` and the fetched `urdf/meshes/` are git-ignored.
 
 ______________________________________________________________________
 
@@ -224,5 +229,5 @@ ______________________________________________________________________
 - Repository: **MulanPSL-2.0** (see the repository root [LICENSE](../../LICENSE)).
 - Hand primitive in [`primitives/hand/inspire_rh56`](../../primitives/hand/inspire_rh56): **MulanPSL-2.0** (see the repository root `LICENSE`; original history in `syswonder/primitive-inspire-rh56-hand-rbnx`).
 - Skills `hand_gesture` and `hand_pose`: **MulanPSL-2.0**, from `syswonder/skill-hand-gesture-rbnx` and `syswonder/skill-hand-pose-rbnx` (see their `LICENSE`).
-- URDF and STL meshes: adapted from `ookkshirsagar/rh56dfx_description` (MIT, see `urdf/LICENSE.rh56dfx_description`); the STL meshes remain subject to Inspire Robotics' terms of use.
+- URDF and STL meshes: adapted from `ookkshirsagar/rh56dfx_description` (MIT; full notice in [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md)); the STL meshes remain subject to Inspire Robotics' terms of use and are hosted as the Robonix Hub asset `inspire-rh56-standalone-meshes`.
 - `assets/robot.jpg`: official Inspire Robots RH56DFX series product image (first panel cropped from [RH56DFXbanner04.jpg](https://inspire-robots.com/tu/lqs/RH56DFX/RH56DFXbanner04.jpg)); copyright Inspire Robots, included as a product preview and not covered by MulanPSL-2.0. The demo clip recorded on our RH56DFX-2R unit remains in the standalone repository.

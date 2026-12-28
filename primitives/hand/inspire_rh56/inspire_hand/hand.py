@@ -37,6 +37,8 @@ log = logging.getLogger("inspire_hand")
 NUM_AXES = 6
 RAW_MIN = 0
 RAW_MAX = 1000
+STATE_MOTION_WINDOW_S = 0.10
+STATE_MOTION_EPS_RAW = 0.5
 
 # (name, finger, type, joint_index, hardware slot, default raw_at_0,
 #  default raw_at_1, description)
@@ -96,8 +98,6 @@ class AxisSpec:
     def raw_to_norm(self, raw: int) -> float:
         """Map a raw ANGLE_ACT value back to normalized [0,1] (clamped)."""
         span = self.raw_at_1 - self.raw_at_0
-        if span == 0:
-            return 0.0
         value = (float(raw) - self.raw_at_0) / float(span)
         return min(1.0, max(0.0, value))
 
@@ -466,6 +466,40 @@ class InspireRh56Hand:
         with self._lock:
             return list(self._last_error)
 
+    def decode_error(self, raw: list[int]) -> list[str]:
+        if len(raw) != NUM_AXES:
+            raise ValueError(f"error reply has {len(raw)} values, expected {NUM_AXES}")
+        faults = []
+        for axis in self.axes.values():
+            code = int(raw[axis.slot]) & 0xFFFF
+            if code != 0:
+                faults.append(f"{axis.name}: ERROR register {code} ({code:#06x})")
+        return faults
+
+    def read_state(self) -> tuple[dict[str, float], float, bool, list[str]]:
+        """Read fresh ANGLE_ACT and ERROR samples and detect motion."""
+        sampled_at = time.time()
+        first = self.bus.read_registers(Rh56Modbus.REG_ANGLE_ACT, NUM_AXES)
+        error = self.bus.read_registers(Rh56Modbus.REG_ERROR, NUM_AXES)
+        if len(first) != NUM_AXES or len(error) != NUM_AXES:
+            raise ModbusError(
+                f"unexpected state reply size: positions={len(first)}, "
+                f"errors={len(error)}, expected {NUM_AXES}"
+            )
+        with self._lock:
+            self._last_error = list(error)
+        time.sleep(STATE_MOTION_WINDOW_S)
+        second = self.bus.read_registers(Rh56Modbus.REG_ANGLE_ACT, NUM_AXES)
+        if len(second) != NUM_AXES:
+            raise ModbusError(
+                f"unexpected state reply size: positions={len(second)}, "
+                f"expected {NUM_AXES}"
+            )
+        moving = any(
+            abs(b - a) > STATE_MOTION_EPS_RAW for a, b in zip(first, second)
+        )
+        return self._raw_to_norm(first), sampled_at, moving, self.decode_error(error)
+
     # ── commands ────────────────────────────────────────────────────────────
     def move_joint(self, updates: Mapping[str, float]) -> None:
         """Apply normalized targets by axis name; unlisted axes hold target."""
@@ -481,32 +515,27 @@ class InspireRh56Hand:
         self,
         attr: str,
         updates: Mapping[str, float],
-        encode,
+        ceiling: int,
         register: int,
     ) -> None:
         with self._lock:
             new_raw = list(getattr(self, attr))
             for axis in self.axes.values():
                 if axis.name in updates:
-                    new_raw[axis.slot] = encode(updates[axis.name])
+                    raw = round(float(updates[axis.name]) * ceiling)
+                    new_raw[axis.slot] = min(ceiling, max(0, raw))
             self.bus.write_registers(register, new_raw)
             setattr(self, attr, new_raw)
 
     def set_speed_limits(self, updates: Mapping[str, float]) -> None:
-        ceiling = self.config.max_speed_raw
-
-        def encode(value: float) -> int:
-            return min(ceiling, max(0, round(float(value) * ceiling)))
-
-        self._apply_raw_update("_speed_raw", updates, encode, Rh56Modbus.REG_SPEED_SET)
+        self._apply_raw_update(
+            "_speed_raw", updates, self.config.max_speed_raw, Rh56Modbus.REG_SPEED_SET
+        )
 
     def set_torque_limits(self, updates: Mapping[str, float]) -> None:
-        ceiling = self.config.max_force_g
-
-        def encode(value: float) -> int:
-            return min(ceiling, max(0, round(float(value) * ceiling)))
-
-        self._apply_raw_update("_force_raw", updates, encode, Rh56Modbus.REG_FORCE_SET)
+        self._apply_raw_update(
+            "_force_raw", updates, self.config.max_force_g, Rh56Modbus.REG_FORCE_SET
+        )
 
 
 __all__ = [

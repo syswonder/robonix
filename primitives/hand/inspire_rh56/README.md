@@ -9,6 +9,7 @@ Shared Robonix primitive package in the monorepo; referenced from the deployment
 | Contract                   | Kind               | gRPC method                                      |
 | -------------------------- | ------------------ | ------------------------------------------------ |
 | `info`                     | rpc                | `GetHandInfo(Empty) -> GetHandInfo_Response`     |
+| `get_state`                | rpc                | `GetHandState(Empty) -> GetHandState_Response`   |
 | `move_finger`              | rpc                | `MoveFinger(MoveFinger_Request) -> {ok,message}` |
 | `move_joint`               | rpc                | `MoveJoint(MoveJoint_Request) -> {ok,message}`   |
 | `set_finger_speed_limits`  | rpc                | `SetFingerSpeedLimits(...)`                      |
@@ -58,6 +59,7 @@ The normalized contract stays stable across bodies; raw register limits are conf
 
 - `move_joint` / `move_finger`: overlays requested targets onto the last commanded normalized target vector (seeded from the current pose at init) and writes all six ANGLE_SET registers in one Modbus frame, so unlisted axes hold their current target. `ok=true` means accepted & dispatched (the Modbus write succeeded), not reached — observe `state_joint` / `state_finger`.
 - `set_joint_*_limits` / `set_finger_*_limits`: validates, maps normalized values to raw registers, writes the 6-value register vector and only reports `ok=true` after the hand acknowledges the write. Unlisted axes keep their current raw values via a cached readback taken at init.
+- `get_state`: read two fresh ANGLE_ACT samples ~0.1 s apart and ERROR registers directly from the hand; report normalized positions, `moving`, `faults`, and `contact_forces_valid=false` (this RH56 has no tactile sensors).
 - `state_joint` / `state_finger`: poll ANGLE_ACT at `publish_rate_hz` on a background thread and stream normalized positions; `state_finger` reports the six mapped `(finger, type)` pairs.
 - `on_init`: validates config, opens the serial port, reads ANGLE_ACT / FORCE_SET / SPEED_SET / ERROR (fails init if the hand does not answer), applies `init_force_g` if enabled, seeds targets from the current pose, starts polling. It never writes ANGLE_SET, so init does not move the hand.
 - `on_shutdown`: stops polling and closes the serial port. It deliberately does **not** command any motion.
@@ -81,7 +83,7 @@ rbnx validate primitives/hand/inspire_rh56
 RBNX_INSTANCE_NAME=inspire_hand rbnx start -p primitives/hand/inspire_rh56 --endpoint 127.0.0.1:50051
 
 # Hardware-free unit tests (uses the package venv created by build.sh):
-primitives/hand/inspire_rh56/rbnx-build/venv/bin/python -m unittest discover -s primitives/hand/inspire_rh56/tests -v
+(cd primitives/hand/inspire_rh56 && rbnx-build/venv/bin/python -m unittest discover -s tests -v)
 ```
 
 `scripts/build.sh` creates a self-contained `rbnx-build/venv` with `uv` (`grpcio`, `grpcio-tools`, `protobuf`, `mcp`, `fastmcp`, `pyyaml`, `pyserial`; versions mirror `pylib/robonix-api/pyproject.toml`, TUNA mirror by default), runs `rbnx codegen --mcp -p <pkg>` with that interpreter, and verifies the generated gRPC stubs import. `scripts/start.sh` launches `python -m inspire_hand.main` with that venv and the generated codegen dirs on `PYTHONPATH`.

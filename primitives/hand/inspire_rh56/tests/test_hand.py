@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 import unittest
+from unittest import mock
 
 from inspire_hand.hand import (
     InspireHandConfig,
@@ -235,6 +236,21 @@ def _make_hand(**cfg_kwargs):
     return hand, bus
 
 
+class SequencedAngleBus(FakeBus):
+    """FakeBus returning a sequence of ANGLE_ACT snapshots for read_state."""
+
+    def __init__(self, angles, error):
+        super().__init__(angles[0], INIT_FORCE, [0] * 6, error)
+        self.angle_reads = [list(a) for a in angles]
+
+    def read_registers(self, addr, count=6):
+        if addr == Rh56Modbus.REG_ANGLE_ACT and self.angle_reads:
+            if len(self.angle_reads) > 1:
+                return self.angle_reads.pop(0)
+            return list(self.angle_reads[0])
+        return super().read_registers(addr, count)
+
+
 class TestHandLogic(unittest.TestCase):
     def test_partial_move_holds_unlisted_raw(self):
         # Soft range narrower than the current pose: the unlisted axes must
@@ -286,6 +302,50 @@ class TestHandLogic(unittest.TestCase):
             bus.writes, [(Rh56Modbus.REG_FORCE_SET, [100] * 6)]
         )
         self.assertNotIn(Rh56Modbus.REG_ANGLE_SET, bus.regs)
+
+    def test_decode_error_maps_slots_to_axis_names(self):
+        hand, _ = _make_hand()
+        self.assertEqual(hand.decode_error([0] * 6), [])
+        faults = hand.decode_error([1, 0, 0, 0, 2, 0])
+        self.assertEqual(len(faults), 2)
+        self.assertTrue(faults[0].startswith("thumb_bend: ERROR register 2"))
+        self.assertTrue(faults[1].startswith("pinky_bend: ERROR register 1"))
+
+    def test_read_state_stationary(self):
+        cfg = InspireHandConfig.from_config({"init_force_g": None})
+        bus = SequencedAngleBus([INIT_ANGLE, INIT_ANGLE], [0] * 6)
+        hand = InspireRh56Hand(bus, cfg)
+        with mock.patch("inspire_hand.hand.time.sleep"):
+            values, sampled_at, moving, faults = hand.read_state()
+        self.assertEqual(
+            list(values),
+            [
+                "thumb_bend",
+                "thumb_rotate",
+                "index_bend",
+                "middle_bend",
+                "ring_bend",
+                "pinky_bend",
+            ],
+        )
+        self.assertAlmostEqual(values["thumb_bend"], 0.25)
+        self.assertGreater(sampled_at, 0.0)
+        self.assertFalse(moving)
+        self.assertEqual(faults, [])
+
+    def test_read_state_moving_and_faults(self):
+        cfg = InspireHandConfig.from_config({"init_force_g": None})
+        moved = list(INIT_ANGLE)
+        moved[3] += 5  # index_bend slot
+        bus = SequencedAngleBus([INIT_ANGLE, moved], [0, 0, 0, 0, 1, 0])
+        hand = InspireRh56Hand(bus, cfg)
+        with mock.patch("inspire_hand.hand.time.sleep"):
+            values, _, moving, faults = hand.read_state()
+        self.assertTrue(moving)
+        self.assertAlmostEqual(values["index_bend"], (1000 - 299) / 1000)
+        self.assertEqual(len(faults), 1)
+        self.assertTrue(faults[0].startswith("thumb_bend: ERROR register 1"))
+        self.assertEqual(hand.last_error_raw, [0, 0, 0, 0, 1, 0])
 
 
 class TestStateCache(unittest.TestCase):

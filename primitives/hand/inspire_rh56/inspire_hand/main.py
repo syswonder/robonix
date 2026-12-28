@@ -2,9 +2,10 @@
 # SPDX-License-Identifier: MulanPSL-2.0
 """Inspire Robots RH56 dexterous-hand primitive (Modbus RTU / USB serial).
 
-Serves all nine current robonix/primitive/hand/* contracts over gRPC:
+Serves all ten current robonix/primitive/hand/* contracts over gRPC:
 
   robonix/primitive/hand/info                         rpc    axis layout
+  robonix/primitive/hand/get_state                    rpc    fresh positions/motion/faults
   robonix/primitive/hand/move_finger                  rpc    (finger,type) target
   robonix/primitive/hand/move_joint                   rpc    per-axis target by name
   robonix/primitive/hand/set_finger_speed_limits      rpc    (finger,type) speed limit
@@ -51,14 +52,20 @@ def _fail_move_finger(message: str) -> "hand_pb2.MoveFinger_Response":
     return hand_pb2.MoveFinger_Response(ok=False, message=message)
 
 
+def _expand_finger_updates(
+    hand: InspireRh56Hand, updates: dict[tuple[str, str], float]
+) -> dict[str, float]:
+    axis_updates: dict[str, float] = {}
+    for key, value in updates.items():
+        for name in hand.finger_pairs[key]:
+            axis_updates[name] = value
+    return axis_updates
+
+
 # ── gRPC handlers ───────────────────────────────────────────────────────────
 @inspire_hand.grpc("robonix/primitive/hand/info")
 def get_hand_info(request, context):
-    """Query the RH56 control-axis layout (6 axes, self-describing).
-
-    Axis order matches the standard finger convention (thumb bend, thumb
-    oppose, index, middle, ring, pinky). Contract:
-    robonix/primitive/hand/info."""
+    """Query the six control axes and their (finger, type) mapping."""
     _ = request, context
     hand = _hand
     if hand is None:
@@ -78,10 +85,7 @@ def get_hand_info(request, context):
 
 @inspire_hand.grpc("robonix/primitive/hand/move_joint")
 def move_joint(request, context):
-    """Set control-axis positions by JointInfo.name (normalized [0,1]). Only
-    listed axes move; unlisted axes hold their current target. Rejects (never
-    clamps) empty/unknown/duplicate/out-of-range values. ok=true = accepted &
-    dispatched, NOT reached. Contract: robonix/primitive/hand/move_joint."""
+    """Set axes by name (normalized [0,1]); unlisted axes hold their target."""
     _ = context
     hand = _hand
     if hand is None:
@@ -101,23 +105,14 @@ def move_joint(request, context):
 
 @inspire_hand.grpc("robonix/primitive/hand/move_finger")
 def move_finger(request, context):
-    """Set finger-motion targets by (finger, type) (normalized [0,1]). Only
-    listed pairs move; unlisted pairs hold. Rejects (never clamps) empty
-    requests, finger="", types outside {bend, sway, oppose, other}, pairs this
-    hand does not provide, duplicates and out-of-range values. ok=true =
-    accepted & dispatched, NOT reached. Contract:
-    robonix/primitive/hand/move_finger."""
+    """Set finger pairs (normalized [0,1]); unlisted pairs hold their target."""
     _ = context
     hand = _hand
     if hand is None:
         return _fail_move_finger(_NOT_READY)
     try:
         updates = overlay_finger(request.targets, hand.finger_pairs)
-        axis_updates: dict[str, float] = {}
-        for key, value in updates.items():
-            for name in hand.finger_pairs[key]:
-                axis_updates[name] = value
-        hand.move_joint(axis_updates)
+        hand.move_joint(_expand_finger_updates(hand, updates))
     except ValueError as exc:
         return _fail_move_finger(str(exc))
     except Exception as exc:  # noqa: BLE001 — Modbus/serial failure
@@ -126,48 +121,37 @@ def move_finger(request, context):
     return hand_pb2.MoveFinger_Response(ok=True, message="")
 
 
-@inspire_hand.grpc("robonix/primitive/hand/set_joint_speed_limits")
-def set_joint_speed_limits(request, context):
-    """Set per-axis speed limits by JointInfo.name (normalized [0,1], 1 =
-    max_speed_raw). Only listed axes are updated. Contract:
-    robonix/primitive/hand/set_joint_speed_limits."""
-    _ = context
+def _joint_limit_handler(request, response_cls, method_name: str):
     hand = _hand
     if hand is None:
-        return hand_pb2.SetJointSpeedLimits_Response(ok=False, message=_NOT_READY)
+        return response_cls(ok=False, message=_NOT_READY)
     try:
         updates = overlay_joint(request.limits, hand.axes)
-        hand.set_speed_limits(updates)
+        getattr(hand, method_name)(updates)
     except ValueError as exc:
-        return hand_pb2.SetJointSpeedLimits_Response(ok=False, message=str(exc))
+        return response_cls(ok=False, message=str(exc))
     except Exception as exc:  # noqa: BLE001 — Modbus/serial failure
-        log.exception("set_joint_speed_limits hardware write failed")
-        return hand_pb2.SetJointSpeedLimits_Response(
-            ok=False, message=f"hardware write failed: {exc}"
-        )
-    return hand_pb2.SetJointSpeedLimits_Response(ok=True, message="")
+        log.exception("%s hardware write failed", method_name)
+        return response_cls(ok=False, message=f"hardware write failed: {exc}")
+    return response_cls(ok=True, message="")
+
+
+@inspire_hand.grpc("robonix/primitive/hand/set_joint_speed_limits")
+def set_joint_speed_limits(request, context):
+    """Set per-axis speed limits by name (normalized [0,1], 1 = max)."""
+    _ = context
+    return _joint_limit_handler(
+        request, hand_pb2.SetJointSpeedLimits_Response, "set_speed_limits"
+    )
 
 
 @inspire_hand.grpc("robonix/primitive/hand/set_joint_torque_limits")
 def set_joint_torque_limits(request, context):
-    """Set per-axis torque limits by JointInfo.name (normalized [0,1], 1 =
-    max_force_g). Only listed axes are updated. Contract:
-    robonix/primitive/hand/set_joint_torque_limits."""
+    """Set per-axis torque limits by name (normalized [0,1], 1 = max)."""
     _ = context
-    hand = _hand
-    if hand is None:
-        return hand_pb2.SetJointTorqueLimits_Response(ok=False, message=_NOT_READY)
-    try:
-        updates = overlay_joint(request.limits, hand.axes)
-        hand.set_torque_limits(updates)
-    except ValueError as exc:
-        return hand_pb2.SetJointTorqueLimits_Response(ok=False, message=str(exc))
-    except Exception as exc:  # noqa: BLE001 — Modbus/serial failure
-        log.exception("set_joint_torque_limits hardware write failed")
-        return hand_pb2.SetJointTorqueLimits_Response(
-            ok=False, message=f"hardware write failed: {exc}"
-        )
-    return hand_pb2.SetJointTorqueLimits_Response(ok=True, message="")
+    return _joint_limit_handler(
+        request, hand_pb2.SetJointTorqueLimits_Response, "set_torque_limits"
+    )
 
 
 def _finger_limit_handler(request, response_cls, method_name: str):
@@ -176,11 +160,7 @@ def _finger_limit_handler(request, response_cls, method_name: str):
         return response_cls(ok=False, message=_NOT_READY)
     try:
         updates = overlay_finger(request.limits, hand.finger_pairs)
-        axis_updates: dict[str, float] = {}
-        for key, value in updates.items():
-            for name in hand.finger_pairs[key]:
-                axis_updates[name] = value
-        getattr(hand, method_name)(axis_updates)
+        getattr(hand, method_name)(_expand_finger_updates(hand, updates))
     except ValueError as exc:
         return response_cls(ok=False, message=str(exc))
     except Exception as exc:  # noqa: BLE001 — Modbus/serial failure
@@ -191,9 +171,7 @@ def _finger_limit_handler(request, response_cls, method_name: str):
 
 @inspire_hand.grpc("robonix/primitive/hand/set_finger_speed_limits")
 def set_finger_speed_limits(request, context):
-    """Set per-finger speed limits by (finger, type) (normalized [0,1], 1 =
-    max_speed_raw). Only listed pairs are updated. Contract:
-    robonix/primitive/hand/set_finger_speed_limits."""
+    """Set per-finger speed limits (normalized [0,1], 1 = max)."""
     _ = context
     return _finger_limit_handler(
         request, hand_pb2.SetFingerSpeedLimits_Response, "set_speed_limits"
@@ -202,12 +180,41 @@ def set_finger_speed_limits(request, context):
 
 @inspire_hand.grpc("robonix/primitive/hand/set_finger_torque_limits")
 def set_finger_torque_limits(request, context):
-    """Set per-finger torque limits by (finger, type) (normalized [0,1], 1 =
-    max_force_g). Only listed pairs are updated. Contract:
-    robonix/primitive/hand/set_finger_torque_limits."""
+    """Set per-finger torque limits (normalized [0,1], 1 = max)."""
     _ = context
     return _finger_limit_handler(
         request, hand_pb2.SetFingerTorqueLimits_Response, "set_torque_limits"
+    )
+
+
+@inspire_hand.grpc("robonix/primitive/hand/get_state")
+def get_state(request, context):
+    """Read one fresh measured state (positions, motion, faults)."""
+    _ = request, context
+    hand = _hand
+    if hand is None:
+        return hand_pb2.GetHandState_Response(ok=False, message=_NOT_READY)
+    try:
+        values, sampled_at, moving, faults = hand.read_state()
+    except Exception as exc:  # noqa: BLE001 — Modbus/serial failure
+        log.exception("get_state hardware read failed")
+        return hand_pb2.GetHandState_Response(
+            ok=False, message=f"hardware read failed: {exc}"
+        )
+    return hand_pb2.GetHandState_Response(
+        ok=True,
+        message="",
+        state=hand_pb2.JointState(
+            joints=[
+                hand_pb2.JointValue(name=axis.name, value=values[axis.name])
+                for axis in hand.axes.values()
+            ]
+        ),
+        sampled_at_unix_s=sampled_at,
+        moving=moving,
+        faults=faults,
+        contact_forces_valid=False,
+        contacts=[],
     )
 
 
@@ -217,9 +224,7 @@ def _stream_timeout(hand: InspireRh56Hand) -> float:
 
 @inspire_hand.grpc("robonix/primitive/hand/state_joint")
 def state_joint(request, context):
-    """Stream current per-axis positions (JointState, normalized [0,1]) at the
-    driver poll rate. Each entry carries its axis name. Contract:
-    robonix/primitive/hand/state_joint."""
+    """Stream current per-axis positions at the driver poll rate."""
     _ = request
     hand = _hand
     if hand is None:
@@ -241,9 +246,7 @@ def state_joint(request, context):
 
 @inspire_hand.grpc("robonix/primitive/hand/state_finger")
 def state_finger(request, context):
-    """Stream current per-finger positions (FingerState, normalized [0,1]) at
-    the driver poll rate. Reports the (finger, type) pairs this hand maps.
-    Contract: robonix/primitive/hand/state_finger."""
+    """Stream current per-finger positions at the driver poll rate."""
     _ = request
     hand = _hand
     if hand is None:
@@ -268,10 +271,7 @@ def state_finger(request, context):
 # ── lifecycle ───────────────────────────────────────────────────────────────
 @inspire_hand.on_init
 def init(cfg):
-    """Validate config, open the serial port, read registers, seed caches and
-    start the ANGLE_ACT poller. No ANGLE_SET write (the hand does not move);
-    the only write is the optional conservative `init_force_g` FORCE_SET
-    ceiling."""
+    """Open the hand, seed caches and start polling without writing ANGLE_SET."""
     global _hand
     with _state_lock:
         old, _hand = _hand, None
@@ -307,8 +307,7 @@ def init(cfg):
 
 @inspire_hand.on_shutdown
 def shutdown():
-    """Stop polling and release the serial port. Deliberately does NOT command
-    any motion (the hand stays where it is)."""
+    """Stop polling and release the serial port without commanding motion."""
     global _hand
     with _state_lock:
         hand, _hand = _hand, None

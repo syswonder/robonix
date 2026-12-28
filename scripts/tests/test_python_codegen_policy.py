@@ -15,6 +15,7 @@ VENV_BACKED_BUILDS = (
     "services/memory/scripts/build.sh",
     "primitives/audio/alsa/scripts/build.sh",
     "primitives/audio/client_bridge/scripts/build.sh",
+    "primitives/hand/inspire_rh56/scripts/build.sh",
     "services/verifier/vlm_verifier/scripts/build.sh",
     "services/verifier/scene_verifier/scripts/build.sh",
 )

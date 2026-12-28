@@ -35,6 +35,7 @@ robot:
         - provider_id: inspire_hand
           capabilities:
             - { path: robonix/primitive/hand/info, description: "Query the six control axes and their (finger, type) mapping." }
+            - { path: robonix/primitive/hand/get_state, description: "Read one fresh measured state: positions, motion and faults (no tactile contacts)." }
             - { path: robonix/primitive/hand/move_finger, description: "Move fingers by hardware-independent (finger, type) pairs, normalized [0,1]." }
             - { path: robonix/primitive/hand/move_joint, description: "Move axes by JointInfo.name, normalized [0,1] (0=open/1=closed)." }
             - { path: robonix/primitive/hand/set_finger_speed_limits, description: "Set per-finger speed limits, normalized [0,1]." }
@@ -85,7 +86,7 @@ description:
   summary: "A standalone Inspire Robots RH56 five-finger dexterous hand (six axes) wired over Modbus RTU on a USB serial port. There is no arm, no mobile base and no camera."
   can_do:
     - "Open and close the five fingers, pose the thumb (bend + rotation), and move individual axes through the inspire_hand primitive's hand contracts."
-    - "Report the current position of every axis and finger via the state_joint / state_finger streams."
+    - "Report the current position of every axis and finger via the state_joint / state_finger streams, or read a fresh snapshot with motion and fault flags via get_state."
     - "Set per-axis or per-finger speed and torque (grip force) limits; the deployment starts with a conservative force ceiling."
     - "Perform a rhythmic open/close finger dance for a chosen duration via the hand_gesture skill (MCP tool robonix/skill/hand_gesture/gesture_dance), returning to open."
     - "Hold nine conservative static gestures (open, fist, point, peace, three, thumbs_up, six, claw, relaxed) via the hand_pose skill (MCP tool robonix/skill/hand_pose/show_gesture), always returning to open."
