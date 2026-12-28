@@ -7,7 +7,7 @@ from aubo_arm.controller import Arm
 from aubo_arm.kinematics import quaternion
 from aubo_arm.sim import SimController
 
-from helpers import C3_JOINTS, CELL_JOINTS, Clock, c3_settings, i10h_settings, settings
+from helpers import C3_JOINTS, CELL_JOINTS, Clock, c3_settings, i10h_settings, is7_settings, settings
 
 NAMES = ["shoulder_joint", "upperArm_joint", "foreArm_joint",
          "wrist1_joint", "wrist2_joint", "wrist3_joint"]
@@ -284,8 +284,8 @@ class ArmTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "current TCP is outside"):
             arm.command_pose([t[0], t[1], 0.1], quaternion(t[3:]))
 
-    def test_c3_and_i10h_profiles_run_and_enforce_c3_elbow_limit(self):
-        for cfg in (c3_settings(), i10h_settings()):
+    def test_model_profiles_run_and_enforce_c3_elbow_limit(self):
+        for cfg in (c3_settings(), i10h_settings(), is7_settings()):
             clock = Clock()
             sim = SimController(cfg, clock=clock)
             writer = Recorder(sim)

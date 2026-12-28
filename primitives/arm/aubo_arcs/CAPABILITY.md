@@ -1,5 +1,5 @@
 ---
-description: AUBO ARCS 6-DOF arms (C3, i5H, i10H); joint/TCP feedback, TCP and joint targets, optional digital-output gripper.
+description: AUBO ARCS 6-DOF arms (C3, i5H, i10H, iS7); joint/TCP feedback, TCP and joint targets, optional digital-output gripper.
 ---
 
 # AUBO ARCS arm (aubo_arm)

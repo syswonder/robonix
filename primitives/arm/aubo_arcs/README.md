@@ -1,6 +1,6 @@
 # AUBO ARCS Arm Primitive (`primitives/arm/aubo_arcs`)
 
-Robonix primitive for AUBO 6-DOF collaborative arms (`aubo_C3`, `aubo_i5H`, `aubo_i10H`, and their subtype variants) on an ARCS controller, with an optional two-state gripper on one controller standard digital output. End-effectors on separate buses (such as an RS-485 servo gripper) run as separate primitives alongside this package.
+Robonix primitive for AUBO 6-DOF collaborative arms (`aubo_C3`, `aubo_i5H`, `aubo_i10H`, `aubo_iS7`, and their subtype variants) on an ARCS controller, with an optional two-state gripper on one controller standard digital output. End-effectors on separate buses (such as an RS-485 servo gripper) run as separate primitives alongside this package.
 
 ## Supported models and checked controllers
 
@@ -9,6 +9,7 @@ Robonix primitive for AUBO 6-DOF collaborative arms (`aubo_C3`, `aubo_i5H`, `aub
 | `aubo_C3` / `aubo_C3_*`                   | ARCS                     | sim rehearsal and real-arm runs                                    | `0.4`                    | `""`                       |
 | `aubo_i5H` (subtype `10`) / `aubo_i5H_B0` | `0.32.1-rc.54`, `0.32.3` | real-arm reads, commissioning, `wave`, `pick_place` (DO 5 gripper) | `0.6`                    | `"Running"`                |
 | `aubo_i10H` (subtype `B0`)                | `5.0.0-alpha.17`         | real-arm reads, calibration, and fruit-picking runs                | `0.6`                    | `""`                       |
+| `aubo_iS7` (subtype `B1`)                 | `0.32.3-alpha.44`        | sim rehearsal and real-arm read-only telemetry                     | `0.6`                    | `""`                       |
 
 ## Contracts
 
@@ -23,7 +24,7 @@ Command topics are subscribed only when `motion_enabled: true`.
 
 ## Behaviour
 
-- `INIT` validates configuration only (`expected_model` must match `aubo_C3*`, `aubo_i5H*`, or `aubo_i10H*`). `ACTIVATE` connects, checks robot identity, joint limits, TCP offset, and optional gripper output, logs the controller's kinematics parameters, and starts feedback at `poll_hz`.
+- `INIT` validates configuration only (`expected_model` must match `aubo_C3*`, `aubo_i5H*`, `aubo_i10H*`, or `aubo_iS7*`). `ACTIVATE` connects, checks robot identity, joint limits, TCP offset, and optional gripper output, logs the controller's kinematics parameters, and starts feedback at `poll_hz`.
 - A command runs only when the controller is `Running`/`Normal` with the configured `required_runtime`, payload and collision level meet `min_payload_kg` / `min_collision_level`, the arm is stationary with an empty motion queue, and no fault is latched. A command arriving while the previous motion is settling waits up to 1.5 s before being refused.
 - Targets must stay inside `workspace` and within step limits. Straight lines are checked by IK at `line_check_points` points; joint motions are checked by forward kinematics at 20 points along the interpolation.
 - Completion is measured from feedback (empty queue, stationary joints, target within tolerance). Timeout, mode change, early stop, or lost feedback issues `stopLine` / `stopJoint` and latches a fault.

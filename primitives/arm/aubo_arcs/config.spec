@@ -5,7 +5,7 @@ config:
   host: 192.168.1.10             # controller address; required for sdk
   port: 30004                    # ARCS RPC port
   robot: rob1
-  expected_model: aubo_i10H      # required; RobotConfig.getRobotType must match (aubo_C3*, aubo_i5H*, aubo_i10H*)
+  expected_model: aubo_i10H      # required; RobotConfig.getRobotType must match (aubo_C3*, aubo_i5H*, aubo_i10H*, aubo_iS7*)
   expected_tcp_offset: [0, 0, 0, 0, 0, 0]      # optional; activation fails on mismatch
   joint_names: [shoulder_joint, upperArm_joint, foreArm_joint, wrist1_joint, wrist2_joint, wrist3_joint]
   base_frame: base_link
@@ -22,11 +22,11 @@ config:
   linear_accel_m_s2: 0.2         # cap 1.0
   joint_speed_rad_s: 0.3         # cap 1.0
   joint_accel_rad_s2: 0.5        # cap 2.0
-  max_tcp_step_m: 0.6            # model default: 0.4 for C3, 0.6 for i5H and i10H
+  max_tcp_step_m: 0.6            # model default: 0.4 for C3, 0.6 for i5H, i10H, and iS7
   max_tcp_rotation_rad: 1.6
   max_joint_step_rad: 0.5        # per joint, and the whole joint path must stay in the workspace
   command_timeout_s: 30
-  required_runtime: ""           # model default: Running for i5H, "" for C3 and i10H
+  required_runtime: ""           # model default: Running for i5H, "" for C3, i10H, and iS7
   joint_limits:                  # optional; narrows the controller's limits (rad), e.g. a wrist cable
     min: [-6.28, -6.28, -6.28, -6.28, -6.28, -1.80]
     max: [6.28, 6.28, 6.28, 6.28, 6.28, 6.28]
@@ -41,9 +41,9 @@ config:
 
   sim:                           # only for transport: sim
     initial_joints: [-1.5101, 0.2244, 2.3012, 0.5045, 1.5704, -1.2273]
-    tcp_offset: [0, 0, 0, 0, 0, 0]   # model default: [0,0,0.16,0,0,0] for i5H, zeros for C3 and i10H
-    # Built in per model family (aubo_C3, aubo_i5H, aubo_i10H); override from
-    # RobotConfig.getKinematicsParam when calibrated.
+    tcp_offset: [0, 0, 0, 0, 0, 0]   # model default: [0,0,0.16,0,0,0] for i5H, zeros for C3, i10H, and iS7
+    # Built in per model family (aubo_C3, aubo_i5H, aubo_i10H, aubo_iS7);
+    # override from RobotConfig.getKinematicsParam when calibrated.
     # kinematics: {a: [...], alpha: [...], d: [...], theta: [...]}   # modified DH
 
 # Environment:
