@@ -4,7 +4,7 @@ The deployment combines a Nova2 TCP arm, TG-9801 serial gripper and direct Orbbe
 
 ## Source and dependencies
 
-Migrated from https://github.com/syswonder/robot-dobot-nova2.git at `1fa04c4d0885a00ef0b0258854b7438af8232d2f` with the owner-authorized local standard-interface changes. Requires the arm_manipulation, grasp_planning and pick migration PRs. The object-detection package remains a remote dependency.
+Migrated from https://github.com/syswonder/robot-dobot-nova2.git at `1fa04c4d0885a00ef0b0258854b7438af8232d2f` with the owner-authorized local standard-interface changes. Uses services/arm_manipulation (#452), services/grasp_planning (#453) and skills/pick (#454), all available in dev. The object-detection package remains a remote dependency.
 
 ## Runtime assets
 
