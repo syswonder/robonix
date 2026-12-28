@@ -200,6 +200,7 @@ service:
       max_angular_speed_rps: *angular_ceiling
       flat_speed_mps: 0.8
       stairs_speed_mps: 0.5
+      replan_hz: 2.0
       flat_lookahead_min_m: 2.0
       flat_lookahead_max_m: 20.0
       flat_cut_tolerance_m: 0.5

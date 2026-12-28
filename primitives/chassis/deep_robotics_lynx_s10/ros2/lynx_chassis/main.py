@@ -3,6 +3,7 @@
 import fcntl
 from ipaddress import IPv4Address
 import logging
+import math
 import os
 from pathlib import Path
 import signal
@@ -61,8 +62,7 @@ def init(config):
     try:
         linear = config.get("max_speed_mps", .4)
         angular = config.get("max_angular_speed_rps", .4)
-        if not (type(linear) in (float, int) and 0 < linear <= 1.
-                and type(angular) in (float, int) and 0 < angular <= .4):
+        if not all(type(v) in (float, int) and math.isfinite(v) and v > 0 for v in (linear, angular)):
             raise ValueError("Invalid chassis velocity limits")
         motion = config.get("allow_motion", False)
         gait = config.get("allow_gait", False)

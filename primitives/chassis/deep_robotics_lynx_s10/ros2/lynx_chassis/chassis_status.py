@@ -1,11 +1,9 @@
 """Read-only S10 usage-mode check and motion eligibility (no posture commands)."""
 
-import json
 import math
 import os
-import socket
-import struct
-import time
+
+from .monitor_protocol import basic_status
 
 
 def velocity_limits():
@@ -14,48 +12,8 @@ def velocity_limits():
 
 
 def usage_mode(host, port=30004, timeout=1.5):
-    payload = json.dumps(
-        {
-            "PatrolDevice": {
-                "Type": 0x00100064,
-                "Command": 5,
-                "Time": time.strftime("%Y-%m-%d %H:%M:%S"),
-                "Items": {},
-            }
-        }
-    ).encode()
-    frame = (
-        b"\xeb\x91\xeb\x90"
-        + struct.pack("<HH", len(payload), 0)
-        + bytes([1, 0, 1])
-        + b"\0" * 5
-        + payload
-    )
-    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
-        sock.connect((host, port))
-        sock.settimeout(0.3)
-        sock.send(frame)
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            try:
-                raw = sock.recv(8192)
-            except socket.timeout:
-                continue
-            if len(raw) < 16 or raw[:4] != frame[:4]:
-                continue
-            size = struct.unpack_from("<H", raw, 4)[0]
-            if len(raw) < 16 + size:
-                continue
-            try:
-                pd = json.loads(raw[16 : 16 + size]).get("PatrolDevice", {})
-                mode = (
-                    pd.get("Items", {}).get("BasicStatus", {}).get("ControlUsageMode")
-                )
-            except (ValueError, TypeError, AttributeError):
-                continue
-            if type(mode) is int and mode in (0, 1, 2):
-                return mode
-    return None
+    mode = basic_status(host, port, timeout).get("ControlUsageMode")
+    return mode if mode in (0, 1, 2) else None
 
 
 def chassis_blockers(state, gait, motion_age, mode, mode_age):

@@ -80,13 +80,28 @@ def test_generated_operator_wire_uses_feedback_not_request_acceptance(monkeypatc
 
 def test_status_waits_for_complete_feedback_after_ack(monkeypatch):
     from unittest.mock import MagicMock
-    from lynx_chassis import prepare
+    from lynx_chassis import monitor_protocol, prepare
     socket = MagicMock()
-    monkeypatch.setattr(prepare.socket, 'socket', lambda *args: socket)
+    monkeypatch.setattr(monitor_protocol.socket, 'socket', lambda *args: socket)
     feedback = dict(MotionState=17, Gait=12290, ControlUsageMode=1)
     channel = socket.__enter__.return_value
-    channel.recv.side_effect = [prepare.frame({'PatrolDevice': {'Items': items}}) for items in (
+    channel.recv.side_effect = [monitor_protocol.frame({'PatrolDevice': {'Items': items}}) for items in (
         {'ErrorCode': 0}, {'MotionStatus': {}}, {'BasicStatus': {'Gait': 4097}},
         {'BasicStatus': feedback})]
     assert prepare.status() == feedback
     channel.send.assert_called_once()
+
+
+def test_command_ignores_telemetry_and_unrelated_ack(monkeypatch):
+    from lynx_chassis import prepare
+    ack = dict(Type=0x00100001, Command=0x00300002, Items={'ErrorCode': 0})
+    packets = [{'Items': {'BasicStatus': {}}}, dict(ack, Command=5), ack]
+    monkeypatch.setattr(prepare, 'replies', lambda *args: iter(packets))
+    assert prepare.send('gait', {'GaitParam': 12290}) == ack
+
+
+def test_status_error_is_not_confirmation(monkeypatch):
+    from lynx_chassis import monitor_protocol, prepare
+    packets = [{'Items': {'ErrorCode': 1}}]
+    monkeypatch.setattr(monitor_protocol, 'replies', lambda *args: iter(packets))
+    assert prepare.status() == {}

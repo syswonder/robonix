@@ -25,8 +25,13 @@ def test_safe_configuration_and_no_manufacturer_odom():
     with pytest.raises(ValueError):
         validate(cfg(policy={"max_speed_mps": float("nan")}))
     assert validate(cfg(policy={"max_speed_mps": 1.0}))["policy"]["max_speed_mps"] == 1.0
-    with pytest.raises(ValueError):
-        validate(cfg(policy={"max_speed_mps": 1.01}))
+    policy = validate(cfg(policy={"max_speed_mps": 1.2, "max_angular_speed_rps": .6}))["policy"]
+    assert (policy["max_speed_mps"], policy["max_angular_speed_rps"]) == (1.2, .6)
+    assert policy["replan_hz"] == 1.0
+    for key in ("replan_hz", "max_speed_mps", "max_angular_speed_rps"):
+        for invalid in (0, -1, True, float("inf"), float("nan")):
+            with pytest.raises(ValueError):
+                validate(cfg(policy={key: invalid}))
     for policy in ({"flat_speed_mps": .5}, {"stairs_speed_mps": .5},
                    {"flat_lookahead_min_m": 21}, {"flat_cut_tolerance_m": -1}):
         with pytest.raises(ValueError):

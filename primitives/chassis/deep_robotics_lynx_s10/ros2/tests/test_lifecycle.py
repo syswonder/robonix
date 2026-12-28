@@ -23,6 +23,8 @@ def test_shutdown_reaps_only_owned_helpers_and_lock_rejects_second_owner(
     def spawn(argv, **kwargs):
         assert kwargs["env"]["LYNX_ALLOW_MOTION"] == "0"
         assert kwargs["env"]["LYNX_ALLOW_GAIT"] == "0"
+        assert kwargs["env"]["LYNX_LINEAR_CEILING"] == "1.2"
+        assert kwargs["env"]["LYNX_ANGULAR_CEILING"] == "0.6"
         return actual_spawn(
             [sys.executable, "-c", "import signal; signal.pause()"],
             log_path=kwargs["log_path"],
@@ -32,7 +34,8 @@ def test_shutdown_reaps_only_owned_helpers_and_lock_rejects_second_owner(
     unrelated = SpawnRegistry()
     other = unrelated.spawn([sys.executable, "-c", "import signal; signal.pause()"])
     try:
-        result = main.init({"robot_ip": "127.0.0.1", "robot_domain_id": 230, "run_dir": str(tmp_path)})
+        result = main.init({"robot_ip": "127.0.0.1", "robot_domain_id": 230, "run_dir": str(tmp_path),
+                            "max_speed_mps": 1.2, "max_angular_speed_rps": .6})
         assert isinstance(result, Ok), result
         assert main.processes == []
         assert isinstance(main.activate(), Ok)
@@ -63,6 +66,9 @@ def test_shutdown_reaps_only_owned_helpers_and_lock_rejects_second_owner(
     "config",
     [
         {}, {"robot_ip": ""}, {"robot_ip": None}, {"robot_ip": "not-an-ip"},
+        {"robot_ip": "127.0.0.1", "max_speed_mps": float("inf")},
+        {"robot_ip": "127.0.0.1", "max_angular_speed_rps": 0},
+        {"robot_ip": "127.0.0.1", "max_speed_mps": True},
         {"allow_motion": "false"},
         {"allow_gait": True},
         {"robot_domain_id": 229},

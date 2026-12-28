@@ -37,6 +37,7 @@ DEFAULTS = {
     "low_latency_inputs": False,
     "stairs_disable_obstacle_layer": True,
     "scan_range_min_m": 0.5,
+    "replan_hz": 1.0,
     "planner_patience_s": 60.0,
     "controller_patience_s": 60.0,
     "stopped_linear_mps": 0.10,
@@ -133,6 +134,9 @@ def validate(config, base=None):
         "gait_switch_timeout_s",
         "gait_prepare_timeout_s",
         "footprint_radius_m",
+        "replan_hz",
+        "max_speed_mps",
+        "max_angular_speed_rps",
         "stopped_linear_mps",
         "stopped_angular_rps",
         "transform_tolerance_s",
@@ -141,8 +145,6 @@ def validate(config, base=None):
             raise ValueError(key + " must be positive")
     if not (
         0 < policy['align_yaw_tolerance_rad'] < math.pi
-        and 0 < policy["max_speed_mps"] <= 1.0
-        and 0 < policy["max_angular_speed_rps"] <= 0.4
         and 0 < policy["flat_speed_mps"] <= policy["max_speed_mps"]
         and 0 < policy["stairs_speed_mps"] <= policy["max_speed_mps"]
         and 0 < policy["flat_lookahead_min_m"] <= policy["flat_lookahead_max_m"] <= 100

@@ -42,7 +42,9 @@ def test_deployment_passes_service_validators():
     imu_config(items["wit_imu"]["config"])
     nav = copy.deepcopy(items["outdoor_execution"]["config"])
     nav["params_file"] = str(ROOT / "config/outdoor_nav2.yaml")
-    navigation_config(nav)
+    policy = navigation_config(nav)['policy']
+    assert policy['replan_hz'] == 2.0
+    assert (policy['flat_speed_mps'], policy['stairs_speed_mps']) == (.8, .5)
 
 
 def test_same_chassis_for_mapping_navigation_and_manual_actions():

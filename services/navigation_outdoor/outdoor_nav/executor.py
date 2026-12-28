@@ -815,6 +815,7 @@ class Executor(Node):
             current_points, follow_result = [], None
             blocked_since, recovery_reset = None, False
             sent_window = None
+            replan_period = 1.0 / self.config["replan_hz"]
             last_plan, last_send = -math.inf, -math.inf
             policy = self.config if self.hardware else {}
             budget = ProgressBudget(
@@ -972,7 +973,7 @@ class Executor(Node):
                         raise RuntimeError(
                             "Controller could not make progress on this road"
                         )
-                if not current_points or guidance_changed or now - last_plan >= 1.0:
+                if not current_points or guidance_changed or now - last_plan >= replan_period:
                     last_plan = now
                     path = await self.guided_path(guidance, window, position, task_id)
                     points = (

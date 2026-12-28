@@ -10,82 +10,21 @@ Usage:
   python3 scripts/prepare_chassis.py --apply    # mode + gait + stand, verified
 """
 import argparse
-import os
-from lynx_chassis.chassis_status import NAV_GAITS
 import json
-import socket
-import struct
+import os
 import sys
 import time
 
+from lynx_chassis.chassis_status import NAV_GAITS
+from lynx_chassis.monitor_protocol import basic_status, replies
+
 HOST = os.environ.get("LYNX_ROBOT_IP")
 PORT = int(os.environ.get("LYNX_ROBOT_PORT", "30004"))
-HEAD = b"\xeb\x91\xeb\x90"
 DEADLINE = float("inf")
 
 
-def frame(payload: dict) -> bytes:
-    body = json.dumps(payload).encode()
-    return (
-        HEAD
-        + struct.pack("<HH", len(body), 0)
-        + bytes([1, 0, 1])
-        + b"\0" * 5
-        + body
-    )
-
-
-def request(payload: dict, timeout=5.0, *, expect_status=False):
-    timeout = min(timeout, max(0.0, DEADLINE - time.monotonic()))
-    if timeout <= 0:
-        return {}
-    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
-        sock.connect((HOST, PORT))
-        sock.send(frame(payload))
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            sock.settimeout(min(1.0, max(.001, deadline - time.monotonic())))
-            try:
-                raw = sock.recv(8192)
-            except socket.timeout:
-                continue
-            if len(raw) < 16 or raw[:4] != HEAD:
-                continue
-            size = struct.unpack_from("<H", raw, 4)[0]
-            if len(raw) < 16 + size:
-                continue
-            try:
-                device = json.loads(raw[16 : 16 + size]).get("PatrolDevice", {})
-                if expect_status:
-                    # The ACK and unrelated telemetry can precede BasicStatus.
-                    items = device.get("Items", {})
-                    if items.get("ErrorCode", 0) != 0:
-                        return {}
-                    basic = items.get("BasicStatus")
-                    if not isinstance(basic, dict) or not all(
-                        type(basic.get(k)) is int for k in ("Gait", "MotionState", "ControlUsageMode")
-                    ):
-                        continue
-                return device
-            except (ValueError, TypeError, AttributeError):
-                continue
-    return {}
-
-
-def now():
-    return time.strftime("%Y-%m-%d %H:%M:%S")
-
-
 def status():
-    out = request(
-        {"PatrolDevice": {
-            "Type": 0x00100064,
-            "Command": 5,
-            "Time": now(),
-            "Items": {},
-        }}, timeout=1.5, expect_status=True
-    )
-    return out.get("Items", {}).get("BasicStatus", {})
+    return basic_status(HOST, PORT, min(1.5, DEADLINE - time.monotonic()))
 
 
 def send(kind, items):
@@ -95,14 +34,11 @@ def send(kind, items):
         "motion": (0x00100001, 0x00200002),
     }
     ty, cmd = table[kind]
-    return request(
-        {"PatrolDevice": {
-            "Type": ty,
-            "Command": cmd,
-            "Time": now(),
-            "Items": items,
-        }}, timeout=1.0
-    )
+    timeout = min(1.0, DEADLINE - time.monotonic())
+    for device in replies(HOST, PORT, ty, cmd, items, timeout):
+        if (device.get("Type"), device.get("Command")) == (ty, cmd) and "ErrorCode" in device["Items"]:
+            return device
+    return {}
 
 
 def wait_state(want, key, timeout_s=8.0):
