@@ -35,6 +35,15 @@ I10H_KINEMATICS = {
     "theta": (math.pi, -math.pi / 2, 0.0, -math.pi / 2, 0.0, 0.0),
 }
 
+# AUBO iS7 parameters read from an ARCS 0.32.3 controller, verified against a
+# measured iS7 (subtype B1) joints/TCP pair (residual under 0.2 mm).
+IS7_KINEMATICS = {
+    "a": (0.0, 0.0, 0.408, 0.376, 0.0, 0.0),
+    "alpha": (0.0, -math.pi / 2, math.pi, math.pi, -math.pi / 2, math.pi / 2),
+    "d": (0.122, 0.1215, 0.0, 0.0, 0.1025, 0.116),
+    "theta": (math.pi, -math.pi / 2, 0.0, -math.pi / 2, 0.0, 0.0),
+}
+
 FULL_TURN_LIMITS_RAD = (math.radians(360.0),) * 6
 # Per-joint limits from the AUBO C3 specification (base/wrist3 +/-360 deg,
 # shoulder/wrist1/wrist2 +/-175 deg, elbow +/-156 deg).
@@ -84,6 +93,16 @@ MODEL_PROFILES = {
         kinematics=I10H_KINEMATICS,
         joint_limits_rad=FULL_TURN_LIMITS_RAD,
         sim_payload_kg=1.5,
+        sim_tcp_offset=ZERO_TCP_OFFSET,
+        sim_runtime_status="Stopped",
+        max_tcp_step_m=0.6,
+        required_runtime="",
+    ),
+    "aubo_is7": ModelProfile(
+        family="aubo_iS7",
+        kinematics=IS7_KINEMATICS,
+        joint_limits_rad=FULL_TURN_LIMITS_RAD,
+        sim_payload_kg=1.0,
         sim_tcp_offset=ZERO_TCP_OFFSET,
         sim_runtime_status="Stopped",
         max_tcp_step_m=0.6,

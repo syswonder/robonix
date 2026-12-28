@@ -9,6 +9,7 @@ from aubo_arm.models import (
     C3_KINEMATICS,
     I10H_KINEMATICS,
     I5H_KINEMATICS,
+    IS7_KINEMATICS,
     ZERO_TCP_OFFSET,
 )
 from aubo_arm.sim import SimController, solve_ik, tcp_matrix
@@ -20,9 +21,12 @@ from helpers import (
     I10H_TCP,
     I5H_JOINTS,
     I5H_TCP,
+    IS7_JOINTS,
+    IS7_TCP,
     Clock,
     c3_settings,
     i10h_settings,
+    is7_settings,
     settings,
 )
 
@@ -61,11 +65,17 @@ class SimModelTest(unittest.TestCase):
         self.assertLess(math.dist(tcp[:3], I10H_TCP[:3]), 0.0015)
         self.assertLess(rotation_angle(quaternion(tcp[3:]), quaternion(I10H_TCP[3:])), 0.005)
 
+    def test_is7_model_reproduces_the_measured_cell_tcp(self):
+        tcp = matrix_pose(tcp_matrix(IS7_KINEMATICS, ZERO_TCP_OFFSET, IS7_JOINTS))
+        self.assertLess(math.dist(tcp[:3], IS7_TCP[:3]), 0.001)
+        self.assertLess(rotation_angle(quaternion(tcp[3:]), quaternion(IS7_TCP[3:])), 0.001)
+
     def test_ik_recovers_joints_for_all_models(self):
         cases = (
             (C3_KINEMATICS, ZERO_TCP_OFFSET, C3_JOINTS, C3_JOINT_LIMITS_RAD),
             (I5H_KINEMATICS, I5H_OFFSET, I5H_JOINTS, None),
             (I10H_KINEMATICS, ZERO_TCP_OFFSET, I10H_JOINTS, None),
+            (IS7_KINEMATICS, ZERO_TCP_OFFSET, IS7_JOINTS, None),
         )
         for kin, offset, seed, limits in cases:
             target = matrix_pose(tcp_matrix(kin, offset, [q + 0.05 for q in seed]))
@@ -106,6 +116,11 @@ class SimModelTest(unittest.TestCase):
         self.assertEqual(i10h.required_runtime, "")
         self.assertEqual(i10h.sim.tcp_offset, ZERO_TCP_OFFSET)
 
+        is7 = is7_settings(expected_model="aubo_iS7_B1")
+        self.assertEqual(is7.max_tcp_step_m, 0.6)
+        self.assertEqual(is7.required_runtime, "")
+        self.assertEqual(is7.sim.tcp_offset, ZERO_TCP_OFFSET)
+
         with self.assertRaisesRegex(ValueError, "supported AUBO variant"):
             settings(expected_model="aubo_unknown")
 
@@ -119,7 +134,7 @@ class SimControllerTest(unittest.TestCase):
         return self.sim.call("RobotState.getTcpPose")
 
     def test_move_line_follows_a_straight_line_and_finishes(self):
-        for cfg in (c3_settings(), settings(), i10h_settings()):
+        for cfg in (c3_settings(), settings(), i10h_settings(), is7_settings()):
             clock = Clock()
             sim = SimController(cfg, clock=clock)
             start = sim.call("RobotState.getTcpPose")

@@ -7,7 +7,7 @@ from dataclasses import dataclass, fields
 import math
 
 from .kinematics import vector
-from .models import ZERO_TCP_OFFSET, profile_for
+from .models import SUPPORTED_MODELS, ZERO_TCP_OFFSET, profile_for
 
 # Upper bounds for a supervised demo cell. They are deliberately low; raise
 # them only after the cell has been validated at the current values.
@@ -123,7 +123,7 @@ class Settings:
         """
         cfg = dict(cfg or {})
         if "expected_model" not in cfg:
-            raise ValueError("expected_model is required (e.g. aubo_C3, aubo_i5H, aubo_i10H)")
+            raise ValueError(f"expected_model is required (e.g. {SUPPORTED_MODELS})")
         profile = profile_for(cfg["expected_model"])
         cfg.setdefault("max_tcp_step_m", profile.max_tcp_step_m)
         cfg.setdefault("required_runtime", profile.required_runtime)

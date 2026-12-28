@@ -8,10 +8,10 @@ package:
   name: robonix.primitive.aubo.arcs.arm
   version: 0.1.0
   description: >-
-    AUBO 6-DOF collaborative arms (C3, i5H, i10H) on an ARCS controller behind
-    the standard arm contracts: measured joint and TCP feedback, validated
-    joint and TCP targets, and an optional digital-output gripper. Includes an
-    offline simulator transport.
+    AUBO 6-DOF collaborative arms (C3, i5H, i10H, iS7) on an ARCS controller
+    behind the standard arm contracts: measured joint and TCP feedback,
+    validated joint and TCP targets, and an optional digital-output gripper.
+    Includes an offline simulator transport.
   tags:
     - primitive
     - robonix

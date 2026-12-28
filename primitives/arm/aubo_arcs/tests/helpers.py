@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MulanPSL-2.0
-"""Shared fixtures: a manual clock and simulator configurations for C3, i5H, and i10H."""
+"""Shared fixtures: a manual clock and simulator configurations for C3, i5H, i10H, and iS7."""
 
 from __future__ import annotations
 
@@ -17,6 +17,10 @@ I5H_TCP = [-0.5241, 0.2641, 0.0522, 3.1245, -0.0017, -1.8789]
 # Joints measured on an aubo_i10H (subtype B0) with zero TCP offset.
 I10H_JOINTS = [-1.5100662, 0.2243520, 2.3012281, 0.5044755, 1.5703981, -1.2273453]
 I10H_TCP = [-0.1705413, -0.4942979, 0.4075662, -3.1412470, -0.0004589, 1.2895294]
+
+# Joints measured on an aubo_iS7 (subtype B1) with zero TCP offset.
+IS7_JOINTS = [-0.0763, 0.4084, 1.2494, 0.1294, 1.5077, 1.5848]
+IS7_TCP = [0.2622, -0.1493, 0.7491, 3.0946, -0.8599, -0.0977]
 
 # Default fixture matches the i5H_B0 cell (exercises both arm and DO gripper).
 CELL_JOINTS = I5H_JOINTS
@@ -90,6 +94,21 @@ def i10h_settings(**overrides):
         "motion_enabled": True,
         "linear_speed_m_s": 0.05,
         "sim": {"initial_joints": I10H_JOINTS},
+        "max_sample_age_s": 5.0,
+    }
+    cfg.update(overrides)
+    return Settings.parse(cfg)
+
+
+def is7_settings(**overrides):
+    cfg = {
+        "transport": "sim",
+        "expected_model": "aubo_iS7",
+        "joint_names": list(JOINT_NAMES),
+        "workspace": {"min": [0.0, -0.5, 0.3], "max": [0.6, 0.2, 0.9]},
+        "motion_enabled": True,
+        "linear_speed_m_s": 0.05,
+        "sim": {"initial_joints": IS7_JOINTS},
         "max_sample_age_s": 5.0,
     }
     cfg.update(overrides)
