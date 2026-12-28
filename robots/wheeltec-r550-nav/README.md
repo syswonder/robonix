@@ -114,7 +114,7 @@ base (mobile_base, base_link)
 | `robonix/primitive/chassis/odom`             | r550_chassis      | ROS 2 `/odom_combined`            |
 | `robonix/primitive/chassis/move`             | r550_chassis      | gRPC                              |
 | `robonix/primitive/chassis/twist_in`         | r550_chassis      | ROS 2 `/cmd_vel`                  |
-| `robonix/primitive/imu/imu`                  | r550_chassis      | ROS 2 `/imu_data`                 |
+| `robonix/primitive/imu/imu`                  | r550_chassis      | ROS 2 `/imu/data`                 |
 | `robonix/primitive/lidar/lidar`              | n10p_lslidar      | ROS 2 `/scan`                     |
 | `robonix/primitive/camera/rgb`               | astra_s_camera    | ROS 2 `/camera/color/image_raw`   |
 | `robonix/primitive/camera/depth`             | astra_s_camera    | ROS 2 `/camera/depth/image_raw`   |
@@ -139,7 +139,7 @@ robot_description                     ← no deps, must boot first
     │  /robot_description (URDF) → TF tree
     ▼
 r550_chassis                          ← needs /robot_description for joint states
-    │  /odom_combined  /imu_data  /cmd_vel
+    │  /odom_combined  /imu/data  /cmd_vel
     │  TF: base_footprint → base_link, base_footprint → gyro_link
     │
     ├──► n10p_lslidar                 ← needs base_link TF
@@ -174,7 +174,8 @@ rbnx contracts
 # Sensor health
 ros2 topic hz /scan                    # ~10 Hz
 ros2 topic hz /odom_combined           # ~30 Hz
-ros2 topic hz /imu_data                # ~200 Hz
+ros2 topic info /imu/data --verbose    # Check the Madgwick publisher and sensor_msgs/msg/Imu
+ros2 topic hz /imu/data                # Check the measured rate on Jetson
 ros2 topic hz /camera/color/image_raw  # ~30 Hz
 ros2 topic hz /camera/depth/image_raw  # ~30 Hz
 ros2 topic hz /map                     # ~1 Hz

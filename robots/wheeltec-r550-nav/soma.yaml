@@ -32,7 +32,7 @@ robot:
   exports:
     - provider_id: robot_description
       capabilities:
-        - { path: robonix/primitive/robot_description/driver, description: "Publish the Soma-owned URDF as /robot_description and TF." }
+        - { path: robonix/primitive/robot_description/driver, description: "Publish the robot description and frame transforms." }
     - provider_id: mapping
       capabilities:
         - { path: robonix/service/map/occupancy_grid, description: "Provide the live 2D occupancy grid from rtabmap." }
@@ -56,8 +56,8 @@ robot:
       exports:
         - provider_id: r550_chassis
           capabilities:
-            - { path: robonix/primitive/chassis/move, description: "Command Wheeltec R550 chassis motion via /cmd_vel." }
-            - { path: robonix/primitive/chassis/odom, description: "Read EKF-fused odometry from /odom_combined." }
+            - { path: robonix/primitive/chassis/move, description: "Command Wheeltec R550 chassis motion." }
+            - { path: robonix/primitive/chassis/odom, description: "Provide EKF-fused odometry." }
             - { path: robonix/primitive/chassis/twist_in, description: "Accept velocity commands on the chassis command input." }
       components:
         - id: lidar
@@ -66,7 +66,7 @@ robot:
           exports:
             - provider_id: n10p_lslidar
               capabilities:
-                - { path: robonix/primitive/lidar/lidar, description: "Stream LSLIDAR N10P 2D LaserScan on /scan." }
+                - { path: robonix/primitive/lidar/lidar, description: "Stream 2D laser scans from the LSLIDAR N10P." }
 
         - id: imu
           type: imu
@@ -74,7 +74,7 @@ robot:
           exports:
             - provider_id: r550_chassis
               capabilities:
-                - { path: robonix/primitive/imu/imu, description: "Stream Madgwick-filtered IMU data from /imu_data." }
+                - { path: robonix/primitive/imu/imu, description: "Stream Madgwick-filtered IMU data." }
 
         - id: front_rgbd
           type: rgbd_camera
