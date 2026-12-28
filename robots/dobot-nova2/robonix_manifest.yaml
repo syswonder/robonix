@@ -83,7 +83,7 @@ primitive:
     jpeg_quality: 88
     startup_timeout_s: 30.0
     max_frame_age_s: 10.0
-    expected_camera_key: e6d4e0b7fed362438a82f61c38f66937ed3dbf49feac4a95a3e73f17eee4d120
+    expected_camera_key: "e6d4e0b7fed362438a82f61c38f66937ed3dbf49feac4a95a3e73f17eee4d120"
 service:
 - name: object_detect_for_arm
   config:

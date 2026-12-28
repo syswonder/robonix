@@ -12,8 +12,8 @@ def main():
     destination = package / 'rbnx-build/sdk'
     destination.mkdir(parents=True, exist_ok=True)
     sources = [
-        ('dobot_api.py', 'https://raw.githubusercontent.com/Dobot-Arm/TCP-IP-Python-V4/805247ae5688caeedacd9eb7846c94c76322513e/dobot_api.py', '05b738105acd5f2deb503f0192c294088417f48074391c8feb8934f7bf33be8e'),
-        ('dobot_api_v3.py', 'https://raw.githubusercontent.com/Dobot-Arm/TCP-IP-Python-V3/7fb060c9ad88332ec6fe8e768d72551c65af24f8/dobot_api.py', '50f29612844705deba90889762f044d5b0c62fb13356bd39c27edab3cbebba8b'),
+        ('dobot_api.py', 'https://raw.githubusercontent.com/Dobot-Arm/TCP-IP-Python-V4/805247ae5688caeedacd9eb7846c94c76322513e/dobot_api.py', '05b738105acd5f2deb503f0192c294088417f48074391c8feb8934f7bf33be8e'),  # Public SDK SHA-256 checksum. gitleaks:allow
+        ('dobot_api_v3.py', 'https://raw.githubusercontent.com/Dobot-Arm/TCP-IP-Python-V3/7fb060c9ad88332ec6fe8e768d72551c65af24f8/dobot_api.py', '50f29612844705deba90889762f044d5b0c62fb13356bd39c27edab3cbebba8b'),  # Public SDK SHA-256 checksum. gitleaks:allow
     ]
     for license_file in (package / "licenses").iterdir():
         (destination / license_file.name).write_bytes(license_file.read_bytes())
