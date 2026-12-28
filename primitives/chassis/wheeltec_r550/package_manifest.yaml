@@ -1,0 +1,21 @@
+manifestVersion: 1
+package:
+  name: robonix.primitive.wheeltec.r550_minitank.chassis
+  version: 0.1.0
+  description: Wheeltec R550 mini_tank chassis and onboard IMU for ROS 2.
+  license: Apache-2.0
+  tags: [primitive, chassis, wheeltec, ros2]
+  maintainers: [Xiangrui Cheng <ccc_7020@qq.com>]
+
+build: bash scripts/build.sh
+start: bash scripts/start.sh
+
+capabilities:
+  - name: robonix/primitive/chassis/move
+    transport: grpc
+  - name: robonix/primitive/chassis/twist_in
+    transport: ros2
+  - name: robonix/primitive/chassis/odom
+    transport: ros2
+  - name: robonix/primitive/imu/imu
+    transport: ros2
