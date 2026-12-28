@@ -1,6 +1,6 @@
 # STL meshes for the Inspire RH56 right hand, referenced by
 # urdf/inspire_rh56_right.urdf. They are not committed to this repository:
-# upload the archive below to Robonix Hub, fill in url and sha256, then run
+# fetch them from Robonix Hub with
 #   bash robots/inspire-rh56-standalone/scripts/fetch_meshes.sh
 #
 # Archive: inspire-rh56-standalone-meshes-v1.zip
@@ -17,5 +17,5 @@
 #         https://hub.robonix.cn/download/robot-assets/<kind>/<asset_id>/<version>/<filename>
 # sha256: lowercase hex SHA-256 of that zip, from
 #         `sha256sum inspire-rh56-standalone-meshes-v1.zip`
-url: ""
-sha256: ""
+url: "https://hub.robonix.cn/download/robot-assets/robot_mesh/inspire-rh56-standalone-meshes/v1/inspire-rh56-standalone-meshes-v1.zip"
+sha256: "651c514f7148b57d12c0ce0d923dc26ed363b03bb565071d9c00166566cac516"

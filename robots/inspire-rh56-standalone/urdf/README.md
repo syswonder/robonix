@@ -10,7 +10,7 @@ Standalone Inspire Robots RH56DFX right-hand model with full STL mesh geometry, 
 
 ### Meshes (Robonix Hub)
 
-The STL meshes are not committed to the main repository. `inspire_rh56_right.urdf` is the lightweight text kept in-tree; its `<mesh filename="meshes/...">` paths resolve once the meshes are fetched. The upload archive `inspire-rh56-standalone-meshes-v1.zip` is published as the Robonix Hub asset `inspire-rh56-standalone-meshes` (kind `robot_mesh`, version `v1`, robot `inspire-rh56-standalone`, license `MIT`); its root contains `asset_manifest.yaml` and the 70 STL files live under `urdf/meshes/`. `../config/assets.yaml` holds the public Hub download `url` and `sha256` (empty until the asset is uploaded and approved). Fetch and unpack them with:
+The STL meshes are not committed to the main repository. `inspire_rh56_right.urdf` is the lightweight text kept in-tree; its `<mesh filename="meshes/...">` paths resolve once the meshes are fetched. The upload archive `inspire-rh56-standalone-meshes-v1.zip` is published as the Robonix Hub asset `inspire-rh56-standalone-meshes` (kind `robot_mesh`, version `v1`, robot `inspire-rh56-standalone`, license `MIT`); its root contains `asset_manifest.yaml` and the 70 STL files live under `urdf/meshes/`. `../config/assets.yaml` holds the public Hub download `url` and `sha256`. Fetch and unpack them with:
 
 ```bash
 bash robots/inspire-rh56-standalone/scripts/fetch_meshes.sh
