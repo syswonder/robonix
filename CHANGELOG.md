@@ -4,11 +4,15 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-28
+
 ### Added
 
+- **Robot deployments:** Deploy the AgileX Piper arm on RK3588. [#451](https://github.com/syswonder/robonix/pull/451)
+- **Client:** Preview camera images in chat and RTDL details, expand thumbnails and inspect syntax-highlighted JSON. [Client changes](https://github.com/syswonder/robonix-client/compare/4f09a612...d851f3f)
 - **Installation:** Install on Ubuntu or JetPack, diagnose host dependencies and model configuration with `rbnx doctor`, and download prebuilt container images with `rbnx pull-images`. [f1ceac26](https://github.com/syswonder/robonix/commit/f1ceac266e9de3862e3cdfd0bb5cd6176a62a71d)
 - **Deployment:** Select a package subdirectory with `pkgpath` on a Git URL entry. Packages on the same URL and branch share a checkout. [#417](https://github.com/syswonder/robonix/pull/417)
-- **Pilot and Client:** Select an available OpenAI Chat model and reasoning effort per turn or session. Inspect context usage and response latency, and compact conversation history on demand. [#495](https://github.com/syswonder/robonix/pull/495), [robonix-client#29](https://github.com/syswonder/robonix-client/pull/29)
+- **Pilot and Client:** Switch between models configured in your LLM Catalog and adjust reasoning effort where supported. Inspect token usage, generation speed and response latency, and compact conversation history on demand. [#495](https://github.com/syswonder/robonix/pull/495), [robonix-client#29](https://github.com/syswonder/robonix-client/pull/29)
 - **Keystone and Memory:** Manage accounts with `rbnx user`. Scope memory reads and writes to the user ID verified by Keystone. [d430677d](https://github.com/syswonder/robonix/commit/d430677d031321eb187e9d66d10a383ac1030bb9), [ff33be96](https://github.com/syswonder/robonix/commit/ff33be9602200fdd8ab5c2f333d0a30a3b45cda9)
 - **Hardware integration:** Add shared drivers for RealSense and Orbbec cameras, Livox MID-360 lidar and IMU, the Wheeltec G70 GNSS receiver, and the LinkerHand O6 hand. [#421](https://github.com/syswonder/robonix/pull/421), [#425](https://github.com/syswonder/robonix/pull/425), [#427](https://github.com/syswonder/robonix/pull/427), [#448](https://github.com/syswonder/robonix/pull/448), [#462](https://github.com/syswonder/robonix/pull/462), [#476](https://github.com/syswonder/robonix/pull/476)
 - **Pilot:** Forward the configured reasoning effort to models that support it. [#321](https://github.com/syswonder/robonix/pull/321)
@@ -46,6 +50,9 @@ All notable changes to this project will be documented in this file. The format 
 
 ### Fixed
 
+- **Ranger:** Load the outdoor Nav2 parameters from the service checkout even when launched from a separate deployment directory. [9e06d4bd](https://github.com/syswonder/robonix/commit/9e06d4bdc4fa8ea67df932813a5ba4a9d8e8970a)
+- **Python SDK:** Release unused synchronous gRPC slots promptly when completion callbacks are delayed. [5e8fd899](https://github.com/syswonder/robonix/commit/5e8fd899478300d4e7276ec627197286fed8d708)
+- **Client:** Keep the active conversation selection separate across independent browser tabs. [e66123f](https://github.com/syswonder/robonix-client/commit/e66123f)
 - RTAB-Map now refreshes occupancy grids for laser-only 2D mapping by default while the robot is stationary. Explicit overrides are preserved. ([895c733e](https://github.com/syswonder/robonix/commit/895c733e))
 - Piper MoveIt error strings and the Go2 `cv_bridge` header were updated for Jazzy build compatibility. Build scripts for JAKA body joints, Go2 chassis, and semantic navigation now select the active ROS distribution and fall back to Humble. ([c9493f43](https://github.com/syswonder/robonix/commit/c9493f43), [944a4953](https://github.com/syswonder/robonix/commit/944a4953))
 - Go2W native speech now retries model downloads via the official GitHub public release URL after HTTP errors on the REST asset endpoint. Existing size and checksum checks are preserved. ([ced0f163](https://github.com/syswonder/robonix/commit/ced0f163))
