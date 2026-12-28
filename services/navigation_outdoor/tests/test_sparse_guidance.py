@@ -410,3 +410,16 @@ def test_flat_detour_must_not_cross_the_adjacent_stair_line(y):
     detour = [(0, 0), (2, 0), (2, y), (4, y), (4, 0), (turn['x'], turn['y'])]
     path, _ = run(g, p(0), grid(), path_points=detour)
     assert path is None
+
+
+def test_inside_corner_approach_does_not_jump_onto_outgoing_stairs():
+    route = [p(0, 6), p(0), p(-4)]
+    g = RouteGuidance(route, route[0], route[-1], checkpoints=[route[1]])
+    approach = [(0, 6), (-1.1, .55), (-1., .48), (-.8, .32), (-.38, .12), (0, 0)]
+    assert run(g, route[0], grid(), path_points=approach)[0] is not None
+    # Moving nearer the stair line without touching it is not crossing it.
+    near = approach[:4] + [(-1.2, .15), (0, 0)]
+    assert run(g, route[0], grid(), path_points=near)[0] is not None
+    for beyond in [(-.75, -.1), (-.75, 0)]:
+        unsafe = approach[:4] + [beyond, (0, 0)]
+        assert run(g, route[0], grid(), path_points=unsafe)[0] is None

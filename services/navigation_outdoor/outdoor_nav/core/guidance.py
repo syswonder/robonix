@@ -382,14 +382,6 @@ class RouteGuidance:
         hit = projection(position, self.points.corners[end-1:end+1])
         return hit['point'], self.points.offsets[end-1] + hit['offset_m']
 
-    def nearby_progress(self, point, progress, travel):
-        """Match consecutive path samples locally, in either direction."""
-        offsets = self.points.offsets
-        reach = travel + self.cut_tolerance_m
-        lo = max(0, bisect_left(offsets, progress-reach)-1)
-        hi = bisect_right(offsets, progress+reach)+1
-        return offsets[lo] + projection(point, self.points.corners[lo:hi])['offset_m']
-
     def lookahead_index(self, position):
         """Measure chord error on the ordered route, independent of avoidance offset."""
         if self.final_leg or self.index in self.checkpoints:

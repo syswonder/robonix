@@ -76,3 +76,17 @@ def test_generated_operator_wire_uses_feedback_not_request_acceptance(monkeypatc
             assert run.call_count==3
     finally:
         server.stop(0).wait()
+
+
+def test_status_waits_for_complete_feedback_after_ack(monkeypatch):
+    from unittest.mock import MagicMock
+    from lynx_chassis import prepare
+    socket = MagicMock()
+    monkeypatch.setattr(prepare.socket, 'socket', lambda *args: socket)
+    feedback = dict(MotionState=17, Gait=12290, ControlUsageMode=1)
+    channel = socket.__enter__.return_value
+    channel.recv.side_effect = [prepare.frame({'PatrolDevice': {'Items': items}}) for items in (
+        {'ErrorCode': 0}, {'MotionStatus': {}}, {'BasicStatus': {'Gait': 4097}},
+        {'BasicStatus': feedback})]
+    assert prepare.status() == feedback
+    channel.send.assert_called_once()

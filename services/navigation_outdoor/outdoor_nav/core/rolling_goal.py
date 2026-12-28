@@ -188,13 +188,10 @@ def stops_before_guide(poses, guidance, boundary):
     if len(route) < 2:
         return True
     gate = route[boundary]
-    offsets = route.offsets
     end = bisect_left(route.indices, boundary)
-    stop = offsets[end]
     tolerance = guidance.checkpoint_tolerance if boundary in guidance.checkpoints else .6
     last = max(guidance.aligned, default=None)
     start = bisect_left(route.indices, last) if last is not None else 0
-    entry = offsets[start] if last is not None else None
     stairs = []
     for i, step in ((start, -1), (end, 1)):
         if route.indices[i] not in guidance.checkpoints:
@@ -213,20 +210,14 @@ def stops_before_guide(poses, guidance, boundary):
         point = {'x': pos.x, 'y': pos.y}
         if not (math.isfinite(pos.x) and math.isfinite(pos.y)):
             return False
-        if previous is None:
-            _, progress = guidance.current_projection(point)
-            previous = point
-            continue
-        if _crosses_stairs(previous, point, stairs, guidance.checkpoint_tolerance):
-            return False
-        station = guidance.nearby_progress(point, progress, distance(previous, point))
-        if entry is not None and station < entry-guidance.checkpoint_tolerance and station < progress:
-            return False
-        if station > stop + tolerance + 1e-6:
-            return False
-        # Projection clamps at the endpoint; a segment can run past it and return.
-        if (station >= stop-1e-6 and distance(point, gate) > tolerance + 1e-6
-                and projection(gate, [previous, point])['distance_m'] <= tolerance):
-            return False
-        previous, progress = point, station
+        if previous is not None:
+            if _crosses_stairs(previous, point, stairs, guidance.checkpoint_tolerance):
+                return False
+            # Detect a segment running through the gate and out the far side.
+            # Never infer a path sample's route station from a nearby stair leg.
+            if distance(point, gate) > tolerance + 1e-6:
+                hit = projection(gate, (previous, point))
+                if hit['distance_m'] <= tolerance and hit['offset_m'] > 0:
+                    return False
+        previous = point
     return True

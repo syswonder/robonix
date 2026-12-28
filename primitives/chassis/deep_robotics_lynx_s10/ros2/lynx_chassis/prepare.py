@@ -35,7 +35,7 @@ def frame(payload: dict) -> bytes:
     )
 
 
-def request(payload: dict, timeout=5.0):
+def request(payload: dict, timeout=5.0, *, expect_status=False):
     timeout = min(timeout, max(0.0, DEADLINE - time.monotonic()))
     if timeout <= 0:
         return {}
@@ -55,7 +55,18 @@ def request(payload: dict, timeout=5.0):
             if len(raw) < 16 + size:
                 continue
             try:
-                return json.loads(raw[16 : 16 + size]).get("PatrolDevice", {})
+                device = json.loads(raw[16 : 16 + size]).get("PatrolDevice", {})
+                if expect_status:
+                    # The ACK and unrelated telemetry can precede BasicStatus.
+                    items = device.get("Items", {})
+                    if items.get("ErrorCode", 0) != 0:
+                        return {}
+                    basic = items.get("BasicStatus")
+                    if not isinstance(basic, dict) or not all(
+                        type(basic.get(k)) is int for k in ("Gait", "MotionState", "ControlUsageMode")
+                    ):
+                        continue
+                return device
             except (ValueError, TypeError, AttributeError):
                 continue
     return {}
@@ -72,7 +83,7 @@ def status():
             "Command": 5,
             "Time": now(),
             "Items": {},
-        }}, timeout=1.0
+        }}, timeout=1.5, expect_status=True
     )
     return out.get("Items", {}).get("BasicStatus", {})
 

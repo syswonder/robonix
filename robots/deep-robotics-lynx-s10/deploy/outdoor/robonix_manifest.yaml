@@ -20,8 +20,8 @@ primitive:
   path: ${ROBONIX_SOURCE_PATH}/primitives/chassis/deep_robotics_lynx_s10/ros2
   config:
     allow_motion: &motion_enabled true
-    max_speed_mps: &linear_ceiling 3.0
-    max_angular_speed_rps: &angular_ceiling 1.0
+    max_speed_mps: &linear_ceiling 1.0
+    max_angular_speed_rps: &angular_ceiling 0.4
     allow_gait: true
     allow_manual: true
     robot_domain_id: 0
@@ -198,7 +198,7 @@ service:
       require_chassis_ready: true
       max_speed_mps: *linear_ceiling
       max_angular_speed_rps: *angular_ceiling
-      flat_speed_mps: 1
+      flat_speed_mps: 0.8
       stairs_speed_mps: 0.5
       flat_lookahead_min_m: 2.0
       flat_lookahead_max_m: 20.0

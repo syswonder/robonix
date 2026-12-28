@@ -90,7 +90,8 @@ def test_effective_nav2_reads_policy_limits(tmp_path):
     controllers = p['controller_server']['ros__parameters']
     flat = controllers['FollowPath']
     assert flat['max_vel_x'] == flat['max_speed_xy'] == .83
-    assert flat['max_vel_theta'] == flat['rotate_to_heading_angular_vel'] == .33
+    assert flat['plugin'] == 'dwb_core::DWBLocalPlanner'
+    assert flat['max_vel_theta'] == .33
     assert flat['xy_goal_tolerance'] == flat['RotateToGoal.xy_goal_tolerance'] == .15
     assert controllers['goal_checker']['xy_goal_tolerance'] == .5
     assert controllers['StairsFollowPath']['desired_linear_vel'] == .18
