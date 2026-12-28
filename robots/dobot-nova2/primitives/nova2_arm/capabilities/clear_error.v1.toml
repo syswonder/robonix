@@ -1,0 +1,11 @@
+[contract]
+id = "robonix/primitive/dobot_nova2/clear_error"
+version = "1"
+kind = "primitive"
+idl = "nova2/srv/ClearError.srv"
+
+[mode]
+type = "rpc"
+
+[semantics]
+user_invocable = true

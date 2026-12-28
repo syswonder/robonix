@@ -1,0 +1,9 @@
+[contract]
+id = "robonix/primitive/arm/end_pose_stamped"
+version = "1"
+kind = "primitive"
+idl = "common_interfaces/geometry_msgs/msg/PoseStamped.msg"
+description = "Stream the measured pose of the controlled frame in the base frame at acquisition time."
+
+[mode]
+type = "topic_out"

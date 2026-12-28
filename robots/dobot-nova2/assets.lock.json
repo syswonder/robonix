@@ -1,0 +1,35 @@
+{
+  "schema_version": 1,
+  "assets": [
+    {
+      "kind": "ai_weights",
+      "asset_id": "dobot-nova2-ai-weights",
+      "version": "v1",
+      "filename": "dobot-nova2-ai-weights-v1.zip",
+      "sha256": "9238fdd431b1877a59a8bcf3af4edd58ec37fce02555eef7c6f7f667e6081413",
+      "size_bytes": 9432016,
+      "url": "https://hub.robonix.cn/download/robot-assets/ai_weights/dobot-nova2-ai-weights/v1/dobot-nova2-ai-weights-v1.zip",
+      "files": [
+        "models/yolo/fasteners/best.onnx"
+      ]
+    },
+    {
+      "kind": "robot_mesh",
+      "asset_id": "dobot-nova2-robot-mesh",
+      "version": "v1",
+      "filename": "dobot-nova2-robot-mesh-v1.zip",
+      "sha256": "e382dbb88644f163a268a054bd93b0405d147032bda6922f88547bde6f3023c5",
+      "size_bytes": 1520680,
+      "url": "https://hub.robonix.cn/download/robot-assets/robot_mesh/dobot-nova2-robot-mesh/v1/dobot-nova2-robot-mesh-v1.zip",
+      "files": [
+        "model/meshes/Link1.STL",
+        "model/meshes/Link2.STL",
+        "model/meshes/Link3.STL",
+        "model/meshes/Link4.STL",
+        "model/meshes/Link5.STL",
+        "model/meshes/Link6.STL",
+        "model/meshes/base_link.STL"
+      ]
+    }
+  ]
+}

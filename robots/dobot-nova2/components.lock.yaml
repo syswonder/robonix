@@ -1,0 +1,21 @@
+format: 1
+layout: workspace
+services:
+  object_detect_for_arm:
+    package: robonix.service.object_detect_for_arm
+    version: 0.3.0
+    url: https://github.com/syswonder/service-object-detect-for-arm-rbnx
+  grasp_planning:
+    package: robonix.service.grasp_planning
+    version: 0.3.0
+    path: ../../services/grasp_planning
+  arm_manipulation:
+    package: robonix.service.arm_manipulation
+    version: 0.3.0
+    path: ../../services/arm_manipulation
+skills:
+  pick:
+    package: robonix.skill.pick
+    version: 0.3.0
+    path: ../../skills/pick
+primitives_path: primitives

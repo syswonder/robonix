@@ -1,0 +1,12 @@
+[contract]
+id = "robonix/primitive/arm/move_joints"
+version = "1"
+kind = "primitive"
+idl = "arm/srv/MoveJoints.srv"
+description = "Submit a named joint target and return a run ID for completion checks."
+
+[mode]
+type = "rpc"
+
+[semantics]
+user_invocable = false

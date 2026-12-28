@@ -1,0 +1,10 @@
+# Stop the arm, including queued motion. Acceptance alone is not a stop.
+# stopped requires both stationary_confirmed and queue_cleared.
+# Report false for any unconfirmed condition. This is not an emergency stop.
+---
+bool ok
+string message
+bool accepted
+bool stopped
+bool stationary_confirmed
+bool queue_cleared

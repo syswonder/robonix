@@ -1,0 +1,7 @@
+# Set the requested drive state without toggling, clearing faults or moving.
+# ok reports request handling; confirmed requires measured agreement.
+bool enabled
+---
+bool ok
+string message
+bool confirmed

@@ -1,0 +1,11 @@
+# Solve for the controlled frame reported by GetArmInfo. Supply finite x, y, z
+# in metres and a unit quaternion in frame_id. A solution does not certify
+# path feasibility or collision clearance. Never dispatch motion.
+string frame_id
+float64[] position_m
+float64[] quaternion_xyzw
+---
+bool ok
+string message
+string[] joint_names
+float64[] positions_rad

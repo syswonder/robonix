@@ -1,0 +1,89 @@
+urdf:
+  path: ./model/nova2.urdf
+  root_link: dummy_link
+  model_name: nova2_robot
+robot:
+  id: dobot_nova2_01
+  display_name: Dobot Nova2
+  family: manipulator
+  root_part: arm
+  exports:
+  - provider_id: pick
+    capabilities:
+    - path: robonix/skill/pick/pick
+      description: 先用 destinations 的 profile_execution 读取所选方案的 auto_place。开启时一次 pick 完成抓取、默认地点放置和回位； 关闭时抓取、抬升、保持，不额外追加动作。用户要求与配置冲突时先说明，不能擅自执行。 每次新任务都重新调用 destinations，原样使用 request_ids.pick，不要自行编号。编号冲突时不要使能或自动重试。 Omit profile_id for the deployment default.  # i18n-ok: retained deployment labels and instructions
+    - path: robonix/skill/pick/place
+      description: 放置已确认持有的物体。独立 place 不自动回位，必须指定地点或位姿之一。  # i18n-ok: retained deployment labels and instructions
+    - path: robonix/skill/pick/home
+      description: 空手回示教关节位；持物时禁止回位，不自动松开。  # i18n-ok: retained deployment labels and instructions
+    - path: robonix/skill/pick/destinations
+      description: Get fresh request_ids.pick, request_ids.place and request_ids.home for new actions. Read profile_execution for each profile and invocation_policy for the default profile, automatic_actions, default_profile_id, available_profile_ids, configured destination names and aliases before planning a sequence; no movement and no need to browse deployment files.
+    - path: robonix/skill/pick/status
+      description: Read the current or specified pick operation status.
+    - path: robonix/skill/pick/cancel
+      description: Cancel the current or specified pick operation.
+  components:
+  - id: arm
+    type: manipulator
+    urdf_link: base_link
+    exports:
+    - provider_id: nova2_arm
+      capabilities:
+      - path: robonix/primitive/dobot_nova2/get_state
+        description: Read measured joint degrees, User0/Tool0 TCP mm/degrees, alarms and motion state. Check control_connections too; enabled/idle feedback does not imply usable control/motion TCP channels. Broken channels block new tasks.
+      - path: robonix/primitive/dobot_nova2/enable
+        description: Enable the idle robot on explicit request.
+      - path: robonix/primitive/dobot_nova2/disable
+        description: Stop and disable the robot on explicit request.
+      - path: robonix/primitive/dobot_nova2/stop
+        description: Stop the motion queue and verify idle feedback.
+      - path: robonix/primitive/dobot_nova2/clear_error
+        description: Request clearing resolved alarms; does not enable.
+      - path: robonix/primitive/dobot_nova2/forward_kinematics
+        description: Controller FK from joint degrees, without moving.
+      - path: robonix/primitive/dobot_nova2/inverse_kinematics
+        description: Controller IK for User0/Tool0 mm/degrees, without moving.
+    components:
+    - id: gripper
+      type: gripper
+      urdf_link: Link6
+      exports:
+      - provider_id: tg9801_gripper
+        capabilities:
+        - path: robonix/primitive/gripper/info
+          description: Read TG9801 capabilities and runtime defaults; independent of Nova2.
+        - path: robonix/primitive/tg9801/get_state
+          description: Read measured raw position, moving, holding and available errors; never infer holding from position alone.
+        - path: robonix/primitive/tg9801/wait_for_state
+          description: Poll holding/idle/not_moving, three matching samples, max 10s. Timeout does not stop or reverse.
+        - path: robonix/primitive/gripper/open
+          description: Open the gripper only; relative_speed=0 uses configured defaults. Poll measured state.
+        - path: robonix/primitive/gripper/grip
+          description: Close adaptively without moving the arm. Use relative_effort=0, relative_speed=0, expected_object_width_valid=false, expected_object_width_m=0. Poll holding feedback.
+  - id: camera
+    type: camera
+    exports:
+    - provider_id: orbbec_camera
+      capabilities:
+      - path: robonix/primitive/orbbec_camera/get_state
+        description: Read SDK USB camera freshness, frame ID, calibration fingerprint and metadata. No robot movement.
+      - path: robonix/primitive/orbbec_camera/camera_info
+        description: Read original-resolution undistorted color K/D, serial and image coordinate convention; depth disabled.
+      - path: robonix/primitive/orbbec_camera/snapshot
+        description: Get fresh calibrated JPEG as result_json.jpeg_base64 over MCP. Large image response used by the object detection service.
+description:
+  summary: Six-axis physical Dobot Nova2 with firmware 3.5.8.5 controlled by V3 TCP/IP.
+  can_do:
+  - Read measured state, enable, disable, clear resolved alarms and stop.
+  - Read joint positions, TCP pose and controller FK/IK in User0/Tool0.
+  - Read TG-9801 holding and gripper feedback over host USB-RS485.
+  - Acquire Orbbec color frames directly from the lifecycle-managed USB camera.
+  - Detect objects with VLM or YOLO-OBB and plan fixed-height vertical grasps.
+  - Check auto_place via destinations. Pick either lifts and holds or places at the default destination and returns home.
+  - Query or cancel asynchronous pick operations.
+  cannot_do:
+  - Avoid obstacles or plan a collision-free path; the stored ready pose is a demonstrated pose, not an inferred safe path.
+  - Use camera/world coordinates without the saved calibration, or infer arbitrary grasp depth from a 2D image.
+  - Treat command acceptance as arrival or issue concurrent motions.
+  - Infer gripper contact from jaw position alone, calibrate opening in mm automatically, or stop gripper motors using the arm stop command.
+  - Stop or halt TG9801 jaws through an unverified command; no gripper stop API is exposed.

@@ -1,0 +1,31 @@
+profiles:
+  tabletop:
+    execution:
+      auto_enable_arm: true
+      arm_enable_timeout_s: 10.0
+      auto_place: true
+      default_place_destination: 白盒子  # i18n-ok: retained deployment labels and instructions
+    strategy: planar_top
+    observation_pose: observe
+    approach_height_m: 0.2
+    speed_scale: 0.15
+    vertical_speed_scale: 0.1
+    vertical_tolerance_deg: 2.0
+    maximum_calibration_error_m: 0.02
+    observation_validity_s: 120
+    gripper_timeout_s: 7
+    jaw_axis_offset_deg: 45.0
+    jaw_alignment_confirmed: true
+    release_retreat: false
+    localization: planar
+    geometry: rectangle
+    approach:
+      mode: vertical
+    end_effector:
+      kind: gripper
+    minimum_motion_check: endpoint_only
+    verification:
+      mode: feedback
+    recovery:
+      max_attempts: 1
+      retry_on: []
