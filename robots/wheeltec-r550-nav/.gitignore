@@ -1,0 +1,9 @@
+rbnx-build/
+rbnx-boot/
+.vscode/
+.idea/
+*.swp
+__pycache__/
+*.pyc
+.venv/
+boot_native.sh
