@@ -6,7 +6,7 @@ service:
     path: ${ROBONIX_SOURCE_PATH}/services/navigation_outdoor
     manifest: package_manifest.jetson-native.yaml
     config:
-      params_file: config/nav2_params.ranger.yml
+      params_file: ${ROBONIX_SOURCE_PATH}/services/navigation_outdoor/config/nav2_params.ranger.yml
       provider_ids:
         cloud: mid360_lidar
         localization: localization_outdoor
