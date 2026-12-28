@@ -1,0 +1,11 @@
+string operation_id
+---
+bool ok
+string message
+string error_code
+string operation_id
+string state
+string outcome
+string phase
+string check_level
+Pose pose

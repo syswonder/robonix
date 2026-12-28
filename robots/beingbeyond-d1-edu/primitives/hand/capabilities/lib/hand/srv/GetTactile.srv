@@ -1,0 +1,9 @@
+# Request one new set of five finger matrices; empty request.
+---
+bool ok                   # SDK call and data parsing succeeded, not a quality guarantee
+string message            # failure reason or completeness/freshness warning
+float64 timestamp         # SDK Unix-seconds timestamp; 0/unusable -> fresh=false
+bool complete             # all five matrices contain 40 valid nonnegative cells
+bool fresh                # timestamp advanced, is within this request and max age
+TactileMatrix[] fingers   # thumb,index,middle,ring,pinky; empty on ok=false
+# Require ok && complete && fresh for control; contact does not prove grasp success.

@@ -1,0 +1,13 @@
+# robonix/skill/manipulation/list_skills -- skill list query
+[contract]
+id      = "robonix/skill/manipulation/list_skills"
+version = "1"
+kind    = "skill"
+idl     = "piper_linker/srv/ListSkills.srv"
+description = "List all skills currently callable by this robot (display name + invocation syntax). Call when the user asks \"what skills do you have\" or \"what can you do\"."
+
+[mode]
+type = "rpc"
+
+[semantics]
+user_invocable = true

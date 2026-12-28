@@ -1,0 +1,21 @@
+manifestVersion: 1
+package:
+  name: robonix.skill.unitree.go2.sport_actions
+  version: 0.3.0
+  description: "Unitree Go2 EDU. Enter a handstand, walk forward at 0.06 m/s for five seconds, stop and return to all fours."
+  license: Apache-2.0
+  tags: [skill, unitree, go2, sport, actions]
+  maintainers: [Origamii520 <zxq13204030517@163.com>]
+build: bash build.sh
+start: bash start.sh handstand_walk
+capabilities:
+  - name: robonix/skill/unitree_go2_handstand_walk/execute
+    transport: mcp
+    path: capabilities/handstand_walk_execute.v1.toml
+  - name: robonix/skill/unitree_go2_handstand_walk/status
+    transport: mcp
+    path: capabilities/handstand_walk_status.v1.toml
+  - name: robonix/skill/unitree_go2_handstand_walk/cancel
+    transport: mcp
+    path: capabilities/handstand_walk_cancel.v1.toml
+depends: []

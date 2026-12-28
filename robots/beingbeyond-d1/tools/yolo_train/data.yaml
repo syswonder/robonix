@@ -1,0 +1,31 @@
+# YOLO OBB dataset configuration.
+# path points to dataset/ under this directory (json2label.py output).
+# If dataset/ lives elsewhere, set path to an absolute path.
+# Reference: https://docs.ultralytics.com/datasets/obb/
+
+path: ./dataset
+train: images/train
+val: images/val
+
+# Class names — order is the index and must exactly match CLASS_NAMES in json2label.py.
+names:
+  0: red_cube
+  1: blue_cube
+  2: green_cube
+  3: yellow_cube
+nc: 4
+
+# Augmentation (optional; uncomment to override defaults)
+# hsv_h: 0.15
+# hsv_s: 0.8
+# hsv_v: 0.5
+# degrees: 180.0
+# translate: 0.6
+# scale: 0.5
+# shear: 30.0
+# perspective: 0.005
+# flipud: 0.5
+# fliplr: 0.5
+# mosaic: 1.0
+# mixup: 0.3
+# cutmix: 0.5

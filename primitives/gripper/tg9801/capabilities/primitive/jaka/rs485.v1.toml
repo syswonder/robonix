@@ -1,0 +1,12 @@
+# Internal transport for the JAKA controller end RS485 channel. The arm
+# primitive owns the single jkrc session and serves this contract;
+# end-effector primitives connect as consumers.
+[contract]
+id = "robonix/primitive/jaka/rs485"
+version = "1"
+kind = "primitive"
+idl = "jaka/srv/Rs485.srv"
+description = "Generic JAKA controller end-effector transport: RS485 channel operations plus extended-IO analog input/output and slave status."
+
+[mode]
+type = "rpc"

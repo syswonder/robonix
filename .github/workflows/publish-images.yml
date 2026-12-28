@@ -1,0 +1,230 @@
+# SPDX-License-Identifier: MulanPSL-2.0
+# Build and publish prebuilt Robonix standard Docker images to GHCR
+# (ghcr.io/syswonder/robonix-*), automatically mirrored in China via
+# ghcr.m.daocloud.io and ghcr.nju.edu.cn.
+#
+# Developers pull these via `rbnx pull-images` or automatically inside
+# `rbnx build` / `sim/start.sh` to avoid 20-minute cold local builds.
+
+name: Publish Prebuilt Images
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Image tag suffix (default: dev-amd64)"
+        required: false
+        default: "dev-amd64"
+      only:
+        description: "Comma-separated subset (blank = all: explore,mapping,nav2,webots-sim,scene,scene-dualmap)"
+        required: false
+        default: ""
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: publish-images-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-standard:
+    name: Publish ${{ matrix.name }}
+    runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: explore
+            image: robonix-explore
+            context: skills/explore/docker
+            dockerfile: skills/explore/docker/Dockerfile
+            base_image: ros:humble-ros-base
+            build_args: |
+              ROS_BASE_IMAGE=ros:humble-ros-base
+          - name: mapping
+            image: robonix-mapping
+            context: services/mapping/docker
+            dockerfile: services/mapping/docker/Dockerfile
+            base_image: ros:humble-ros-base
+            build_args: |
+              ROS_BASE_IMAGE=ros:humble-ros-base
+          - name: nav2
+            image: robonix-nav2
+            context: services/navigation/docker
+            dockerfile: services/navigation/docker/Dockerfile
+            base_image: ros:humble-ros-base
+            build_args: |
+              ROS_BASE_IMAGE=ros:humble-ros-base
+          - name: webots-sim
+            image: robonix-webots-sim
+            context: robots/pal-tiago/deploy/webots/sim
+            dockerfile: robots/pal-tiago/deploy/webots/sim/bridge/Dockerfile
+            base_image: osrf/ros:humble-desktop-full
+            build_args: |
+              ROS_BASE_IMAGE=osrf/ros:humble-desktop-full
+              WEBOTS_DEB_URL=https://github.com/cyberbotics/webots/releases/download/R2025a/webots_2025a_amd64.deb
+    steps:
+      - name: Check subset filter
+        id: filter
+        shell: bash
+        run: |
+          only="${{ github.event.inputs.only }}"
+          if [[ -z "$only" || ",${only}," == *",${{ matrix.name }},"* ]]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Free runner disk space
+        if: steps.filter.outputs.run == 'true'
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /usr/local/.ghcup || true
+          df -h /
+
+      - name: Checkout repository
+        if: steps.filter.outputs.run == 'true'
+        uses: actions/checkout@v4
+        with:
+          submodules: false
+
+      - name: Set up Docker Buildx
+        if: steps.filter.outputs.run == 'true'
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        if: steps.filter.outputs.run == 'true'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Compute tags
+        if: steps.filter.outputs.run == 'true'
+        id: meta
+        shell: bash
+        run: |
+          ns="$(echo '${{ github.repository_owner }}' | tr '[:upper:]' '[:lower:]')"
+          if [[ "${{ github.ref_type }}" == "tag" ]]; then
+            tag="${{ github.ref_name }}-amd64"
+            extra=",ghcr.io/${ns}/${{ matrix.image }}:dev-amd64,ghcr.io/${ns}/${{ matrix.image }}:latest"
+          else
+            tag="${{ github.event.inputs.tag || 'dev-amd64' }}"
+            extra=",ghcr.io/${ns}/${{ matrix.image }}:latest"
+          fi
+          echo "tags=ghcr.io/${ns}/${{ matrix.image }}:${tag}${extra}" >> "$GITHUB_OUTPUT"
+
+      - name: Build and push ${{ matrix.image }}
+        if: steps.filter.outputs.run == 'true'
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.dockerfile }}
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          build-args: ${{ matrix.build_args }}
+          cache-from: type=gha,scope=${{ matrix.image }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.image }}
+
+  build-scene:
+    name: Publish scene & scene-dualmap
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Check subset filter
+        id: filter
+        shell: bash
+        run: |
+          only="${{ github.event.inputs.only }}"
+          if [[ -z "$only" || ",${only}," == *",scene,"* || ",${only}," == *",scene-dualmap,"* ]]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Free runner disk space (Scene + DualMap needs ~25 GB)
+        if: steps.filter.outputs.run == 'true'
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /usr/local/.ghcup /usr/share/swift /opt/hostedtoolcache/CodeQL || true
+          df -h /
+
+      - name: Checkout repository
+        if: steps.filter.outputs.run == 'true'
+        uses: actions/checkout@v4
+        with:
+          submodules: false
+
+      - name: Set up Docker Buildx
+        if: steps.filter.outputs.run == 'true'
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        if: steps.filter.outputs.run == 'true'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Prepare Scene assets (weights + full-models + DualMap source)
+        if: steps.filter.outputs.run == 'true'
+        working-directory: system/scene
+        run: |
+          mkdir -p docker/_weights docker/_build/full-models
+          curl -fsSL -o docker/_weights/yolov8l-world.pt https://github.com/ultralytics/assets/releases/download/v8.1.0/yolov8l-world.pt
+          curl -fsSL -o docker/_weights/mobile_sam.pt https://github.com/ChaoningZhang/MobileSAM/raw/master/weights/mobile_sam.pt
+          curl -fsSL -o docker/_weights/open_clip_pytorch_model.bin https://huggingface.co/laion/CLIP-ViT-B-32-laion2B-s34B-b79K/resolve/main/open_clip_pytorch_model.bin
+          python3 scripts/prepare_dualmap.py --root docker/_build/dualmap
+
+      - name: Compute tags
+        if: steps.filter.outputs.run == 'true'
+        id: meta
+        shell: bash
+        run: |
+          ns="$(echo '${{ github.repository_owner }}' | tr '[:upper:]' '[:lower:]')"
+          if [[ "${{ github.ref_type }}" == "tag" ]]; then
+            tag="${{ github.ref_name }}-amd64"
+          else
+            tag="${{ github.event.inputs.tag || 'dev-amd64' }}"
+          fi
+          echo "ns=${ns}" >> "$GITHUB_OUTPUT"
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+
+      - name: Build and push robonix-scene
+        if: steps.filter.outputs.run == 'true'
+        uses: docker/build-push-action@v6
+        with:
+          context: system/scene/docker
+          file: system/scene/docker/Dockerfile
+          push: true
+          load: true
+          tags: |
+            ghcr.io/${{ steps.meta.outputs.ns }}/robonix-scene:${{ steps.meta.outputs.tag }}
+            ghcr.io/${{ steps.meta.outputs.ns }}/robonix-scene:latest
+          build-args: |
+            ROS_BASE_IMAGE=ros:humble-ros-base
+            HF_ENDPOINT=https://huggingface.co
+            GITHUB_PREFIX=
+          cache-from: type=gha,scope=robonix-scene
+          cache-to: type=gha,mode=max,scope=robonix-scene
+
+      - name: Build and push robonix-scene-dualmap
+        if: steps.filter.outputs.run == 'true'
+        uses: docker/build-push-action@v6
+        with:
+          context: system/scene/docker
+          file: system/scene/docker/Dockerfile.dualmap
+          push: true
+          tags: |
+            ghcr.io/${{ steps.meta.outputs.ns }}/robonix-scene-dualmap:${{ steps.meta.outputs.tag }}
+            ghcr.io/${{ steps.meta.outputs.ns }}/robonix-scene-dualmap:latest
+          build-args: |
+            BASE_IMAGE=ghcr.io/${{ steps.meta.outputs.ns }}/robonix-scene:${{ steps.meta.outputs.tag }}
+            HF_ENDPOINT=https://huggingface.co
+            GITHUB_PREFIX=
+          cache-from: type=gha,scope=robonix-scene-dualmap
+          cache-to: type=gha,mode=max,scope=robonix-scene-dualmap

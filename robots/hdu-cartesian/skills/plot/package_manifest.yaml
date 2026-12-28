@@ -1,0 +1,46 @@
+manifestVersion: 1
+
+package:
+  name: robonix.skill.plot
+  version: 0.1.0
+  description: XYZ three-axis pen plotter drawing skill — text writing, direct declarative scene drawing, prompt-based image generation, debug previews, image reading from specified directories, and multi-mode contour drawing.
+  tags: [skill, plot, draw, write, text, image, imagegen, preview, scene, skeleton, xyz]
+  maintainers:
+    - shadosider <1439107161@qq.com>
+    - MuoTT <muott0927@gmail.com>
+  license: MIT
+
+build: bash scripts/build.sh
+start: bash scripts/start.sh
+
+# Package-local contracts: this skill owns the complete plot surface
+# (text writing, scene drawing, image drawing, previews, prompt, discovery).
+# The lifecycle Driver is the shared robonix/lifecycle/driver registered
+# automatically by the framework; it is not listed here.
+# The primitive contracts mirrored under capabilities/primitive/ are
+# consumed but NOT listed here — they exist only so rbnx codegen emits
+# the gRPC stubs this skill calls.
+capabilities:
+  - name: robonix/skill/plot/config
+    path: capabilities/config.v1.toml
+    transport: mcp
+  - name: robonix/skill/plot/render_preview
+    path: capabilities/render_preview.v1.toml
+    transport: mcp
+  - name: robonix/skill/plot/scene
+    path: capabilities/scene.v1.toml
+    transport: mcp
+  - name: robonix/skill/plot/prompt
+    path: capabilities/prompt.v1.toml
+    transport: mcp
+  - name: robonix/skill/plot/image
+    path: capabilities/image.v1.toml
+    transport: mcp
+  - name: robonix/skill/plot/list_images
+    path: capabilities/list_images.v1.toml
+    transport: mcp
+  - name: robonix/skill/plot/write
+    path: capabilities/write.v1.toml
+    transport: mcp
+
+depends: []

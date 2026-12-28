@@ -107,6 +107,271 @@ class GrpcReceiveLimitTest(unittest.TestCase):
                 self.limit(value)
 
 
+class CompanionCleanupTest(unittest.TestCase):
+    def test_timed_out_grpc_status_closes_companion_channel(self):
+        import threading
+        import grpc
+        from google.protobuf.empty_pb2 import Empty
+        from robonix_api.channel import _ChannelClient, _Execution
+        from robonix_api.channel_grpc import _Grpc
+
+        release = threading.Event()
+
+        def slow_status(_request, context):
+            while context.is_active() and not release.wait(0.01):
+                pass
+            return Empty()
+
+        server = grpc.server(concurrent.futures.ThreadPoolExecutor(max_workers=4))
+        server.add_generic_rpc_handlers((grpc.method_handlers_generic_handler("demo.Status", {
+            "Check": grpc.unary_unary_rpc_method_handler(
+                slow_status, request_deserializer=Empty.FromString,
+                response_serializer=Empty.SerializeToString),
+        }),))
+        port = server.add_insecure_port("127.0.0.1:0")
+        server.start()
+        self.addCleanup(lambda: server.stop(grace=1).wait())
+        self.addCleanup(release.set)
+
+        client = _ChannelClient(SimpleNamespace())
+        disconnected = []
+
+        def fake_disconnect(ch):
+            disconnected.append(ch.channel_id)
+            client.channels.pop(ch.channel_id, None)
+
+        client.disconnect = fake_disconnect
+
+        parent = Channel(
+            provider_id="demo", contract_id="robonix/demo/task",
+            transport=Transport.GRPC, endpoint=f"127.0.0.1:{port}", channel_id="ch-parent",
+        )
+        parent_exec = _Execution(
+            client, parent, "consumer", None,
+            {"status": "robonix/demo/task/status", "cancel": "robonix/demo/task/cancel"},
+            SimpleNamespace(mode="rpc"),
+        )
+        parent_exec.started = True
+        parent_exec.accepted = True
+        parent_exec.run_id = ""
+        parent._execution = parent_exec
+        client.channels[parent.channel_id] = parent
+
+        created = []
+
+        def fake_connect(*, consumer_id, provider_id, contract_id, transport, _deadline=None):
+            cid = f"ch-companion-{len(created) + 1}"
+            created.append(cid)
+            comp = Channel(
+                provider_id=provider_id, contract_id=contract_id,
+                transport=transport, endpoint=f"127.0.0.1:{port}", channel_id=cid,
+            )
+            comp_exec = _Execution(
+                client, comp, consumer_id, (Empty, Empty), {}, SimpleNamespace(mode="rpc"),
+            )
+            protocol = _Grpc(comp_exec)
+            protocol.connection = grpc.insecure_channel(f"127.0.0.1:{port}")
+            protocol.method = SimpleNamespace(client_streaming=False, server_streaming=False)
+            protocol.invoke = protocol.connection.unary_unary(
+                "/demo.Status/Check",
+                request_serializer=Empty.SerializeToString,
+                response_deserializer=Empty.FromString,
+            )
+            comp_exec.protocol = protocol
+            comp._execution = comp_exec
+            client.channels[cid] = comp
+            return comp
+
+        client.connect = fake_connect
+
+        for _ in range(3):
+            with self.assertRaisesRegex(RuntimeError, "timed out|DEADLINE_EXCEEDED"):
+                parent.status(timeout=0.05)
+
+        self.assertEqual(disconnected, created)
+        self.assertEqual(set(client.channels), {parent.channel_id})
+
+
+class AtlasLookupTimeoutTest(unittest.TestCase):
+    def _start_slow_grpc_rpc(self):
+        import threading
+        import grpc
+        from google.protobuf.empty_pb2 import Empty
+
+        release = threading.Event()
+
+        def slow_rpc(_request, context):
+            while context.is_active() and not release.wait(0.01):
+                pass
+            return Empty()
+
+        def unavailable_rpc(_request, context):
+            context.abort(grpc.StatusCode.UNAVAILABLE, "atlas unavailable")
+
+        server = grpc.server(concurrent.futures.ThreadPoolExecutor(max_workers=4))
+        server.add_generic_rpc_handlers((grpc.method_handlers_generic_handler("demo.Atlas", {
+            "Slow": grpc.unary_unary_rpc_method_handler(
+                slow_rpc, request_deserializer=Empty.FromString,
+                response_serializer=Empty.SerializeToString),
+            "Unavailable": grpc.unary_unary_rpc_method_handler(
+                unavailable_rpc, request_deserializer=Empty.FromString,
+                response_serializer=Empty.SerializeToString),
+        }),))
+        port = server.add_insecure_port("127.0.0.1:0")
+        server.start()
+        self.addCleanup(lambda: server.stop(grace=1).wait())
+        self.addCleanup(release.set)
+        wire = grpc.insecure_channel(f"127.0.0.1:{port}", options=[("grpc.enable_http_proxy", 0)])
+        self.addCleanup(wire.close)
+        slow_call = wire.unary_unary(
+            "/demo.Atlas/Slow",
+            request_serializer=Empty.SerializeToString,
+            response_deserializer=Empty.FromString,
+        )
+        unavailable_call = wire.unary_unary(
+            "/demo.Atlas/Unavailable",
+            request_serializer=Empty.SerializeToString,
+            response_deserializer=Empty.FromString,
+        )
+        return (
+            lambda _req, *, timeout=None: slow_call(Empty(), timeout=timeout),
+            lambda _req, *, timeout=None: unavailable_call(Empty(), timeout=timeout),
+        )
+
+    @staticmethod
+    def _fake_contract_resp(contract_id):
+        from robonix_api.atlas_types import Kind
+        return SimpleNamespace(
+            found=True,
+            contract=SimpleNamespace(
+                id=contract_id,
+                version="1",
+                kind=int(Kind.SERVICE),
+                mode="rpc",
+                io_msg_type="",
+                io_srv_type="",
+                source_toml_path="",
+                description="",
+                cross_namespace=False,
+                llm_callable=True,
+                msg_fields=(),
+                srv_request_fields=(),
+                srv_response_fields=(),
+            ),
+        )
+
+    def test_real_grpc_deadline_exceeded_raises_timeout_error(self):
+        import grpc
+        from robonix_api.channel import _ChannelClient, _Execution
+
+        slow_rpc, _ = self._start_slow_grpc_rpc()
+        wire_pb = SimpleNamespace(
+            QueryContractRequest=lambda **kw: kw,
+            QueryRequest=lambda **kw: kw,
+        )
+        atlas = SimpleNamespace(
+            _wire_pb=wire_pb,
+            _wire_stub=SimpleNamespace(QueryContract=slow_rpc, Query=slow_rpc),
+            _transport_enum=lambda t: int(t),
+            _allocate_channel=lambda *args, timeout=None: slow_rpc(args, timeout=timeout),
+        )
+        client = _ChannelClient(atlas)
+
+        # 1. Channel.status() hitting DEADLINE_EXCEEDED in Atlas QueryContract.
+        parent = Channel(
+            provider_id="demo", contract_id="robonix/demo/task",
+            transport=Transport.GRPC, endpoint="127.0.0.1:1", channel_id="ch-parent",
+        )
+        parent_exec = _Execution(
+            client, parent, "consumer", None,
+            {"status": "robonix/demo/task/status", "cancel": "robonix/demo/task/cancel"},
+            SimpleNamespace(mode="rpc"),
+        )
+        parent_exec.started = True
+        parent_exec.accepted = True
+        parent_exec.run_id = "run-1"
+        parent._execution = parent_exec
+        client.channels[parent.channel_id] = parent
+
+        with self.assertRaises(TimeoutError) as ctx:
+            parent.status(timeout=0.03)
+        self.assertIsInstance(ctx.exception.__cause__, grpc.RpcError)
+        self.assertEqual(ctx.exception.__cause__.code(), grpc.StatusCode.DEADLINE_EXCEEDED)
+        self.assertEqual(client.connecting, 0)
+        self.assertEqual(set(client.channels), {parent.channel_id})
+
+        # 2. MCP connect hitting DEADLINE_EXCEEDED in Atlas QueryContract.
+        with self.assertRaises(TimeoutError) as ctx:
+            client.connect(
+                consumer_id="consumer", provider_id="demo",
+                contract_id="robonix/demo/task", transport=Transport.MCP,
+                _deadline=time.monotonic() + 0.03,
+            )
+        self.assertIsInstance(ctx.exception.__cause__, grpc.RpcError)
+        self.assertEqual(ctx.exception.__cause__.code(), grpc.StatusCode.DEADLINE_EXCEEDED)
+        self.assertEqual(client.connecting, 0)
+
+        # 3. Companion discovery Query hitting DEADLINE_EXCEEDED.
+        atlas._wire_stub = SimpleNamespace(
+            QueryContract=lambda req, timeout=None: self._fake_contract_resp(req["contract_id"]),
+            Query=slow_rpc,
+        )
+        with self.assertRaises(TimeoutError) as ctx:
+            client.connect(
+                consumer_id="consumer", provider_id="demo",
+                contract_id="robonix/demo/task", transport=Transport.GRPC,
+                _deadline=time.monotonic() + 0.03,
+            )
+        self.assertIsInstance(ctx.exception.__cause__, grpc.RpcError)
+        self.assertEqual(ctx.exception.__cause__.code(), grpc.StatusCode.DEADLINE_EXCEEDED)
+        self.assertEqual(client.connecting, 0)
+
+        # 4. ConnectCapability (_allocate_channel) hitting DEADLINE_EXCEEDED.
+        atlas._wire_stub = SimpleNamespace(
+            QueryContract=lambda req, timeout=None: self._fake_contract_resp(req["contract_id"]),
+            Query=lambda req, timeout=None: SimpleNamespace(providers=[]),
+        )
+        with self.assertRaises(TimeoutError) as ctx:
+            client.connect(
+                consumer_id="consumer", provider_id="demo",
+                contract_id="robonix/demo/task", transport=Transport.GRPC,
+                _deadline=time.monotonic() + 0.03,
+            )
+        self.assertIsInstance(ctx.exception.__cause__, grpc.RpcError)
+        self.assertEqual(ctx.exception.__cause__.code(), grpc.StatusCode.DEADLINE_EXCEEDED)
+        self.assertEqual(client.connecting, 0)
+
+    def test_non_deadline_grpc_errors_propagate_unchanged(self):
+        import grpc
+        from robonix_api.channel import _ChannelClient
+
+        _, unavailable_rpc = self._start_slow_grpc_rpc()
+        wire_pb = SimpleNamespace(QueryContractRequest=lambda **kw: kw)
+        atlas = SimpleNamespace(
+            _wire_pb=wire_pb,
+            _wire_stub=SimpleNamespace(QueryContract=unavailable_rpc),
+        )
+        client = _ChannelClient(atlas)
+
+        with self.assertRaises(grpc.RpcError) as ctx:
+            client.connect(
+                consumer_id="consumer", provider_id="demo",
+                contract_id="robonix/demo/task", transport=Transport.GRPC,
+                _deadline=time.monotonic() + 1.0,
+            )
+        self.assertEqual(ctx.exception.code(), grpc.StatusCode.UNAVAILABLE)
+
+        bare_error = grpc.RpcError("Atlas unavailable")
+        atlas._wire_stub = SimpleNamespace(QueryContract=mock.Mock(side_effect=bare_error))
+        with self.assertRaises(grpc.RpcError) as ctx:
+            client.connect(
+                consumer_id="consumer", provider_id="demo",
+                contract_id="robonix/demo/task", transport=Transport.GRPC,
+                _deadline=time.monotonic() + 1.0,
+            )
+        self.assertIs(ctx.exception, bare_error)
+
+
 @unittest.skipUnless((ROOT / "target/debug/robonix-atlas").exists(), "build Atlas and codegen first")
 class ChannelTest(unittest.TestCase):
     @classmethod
@@ -312,19 +577,26 @@ class ChannelTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "downstream chassis busy"):
             channel.status(timeout=0.2)
         self.assertTrue(self.channel_exists(channel))
+        self.configure(delay=0.3)
+        before_atlas = len(self.atlas.inspect()["channels"])
+        before_client = set(self.atlas._channel_client.channels)
+        with self.assertRaisesRegex(RuntimeError, "timed out|DEADLINE_EXCEEDED"):
+            channel.status(timeout=0.1)
+        self.assertEqual(len(self.atlas.inspect()["channels"]), before_atlas)
+        self.assertEqual(set(self.atlas._channel_client.channels), before_client)
         self.configure(finish=True)
         channel.status()
         channel.close()
         channel = self.grpc_channel()
         self.configure(block_unary=True)
-        with self.assertRaisesRegex(RuntimeError, "timed out"):
-            channel.call({}, timeout=0.01)
-        with self.assertRaisesRegex(RuntimeError, "active call"):
+        with self.assertRaisesRegex(RuntimeError, "timed out|DEADLINE_EXCEEDED"):
             channel.call({}, timeout=0.2)
         self.assertIs(self.atlas.get_channel(channel.channel_id), channel)
-        pending = channel._execution.protocol.active_call
-        self.configure(block_unary=True, release_unary=True)
-        self.assertTrue(pending.done.wait(2))
+        for _ in range(200):
+            if channel._execution.protocol.active_call is None:
+                break
+            time.sleep(0.01)
+        self.configure()
         self.assertEqual(channel.call({}, timeout=2).mode, "mapping")
         channel.close(timeout=2)
         self.assertFalse(self.channel_exists(channel))
@@ -336,6 +608,71 @@ class ChannelTest(unittest.TestCase):
         self.assertEqual(channel.call({}).mode, "mapping")
         channel.close()
         self.assertFalse(self.channel_exists(channel))
+
+    def test_atlas_lookup_deadline_raises_timeout_error(self):
+        import select
+        import threading
+        from socketserver import BaseRequestHandler, ThreadingTCPServer
+
+        self.start_grpc()
+        self.configure()
+        atlas_host, atlas_port = self.atlas_address.rsplit(":", 1)
+        stop = threading.Event()
+
+        class AtlasRelay(BaseRequestHandler):
+            def handle(self):
+                try:
+                    with socket.create_connection((atlas_host, int(atlas_port)), timeout=2) as up:
+                        while not stop.is_set():
+                            ready = select.select([self.request, up], [], [], 0.05)[0]
+                            for src in ready:
+                                data = src.recv(65536)
+                                if not data:
+                                    return
+                                if src is self.request and self.server.delay:
+                                    if stop.wait(self.server.delay):
+                                        return
+                                (up if src is self.request else self.request).sendall(data)
+                except OSError:
+                    pass
+
+        before = set(self.atlas.inspect()["channels"])
+        with ThreadingTCPServer(("127.0.0.1", 0), AtlasRelay) as relay:
+            relay.daemon_threads = True
+            relay.delay = 0.0
+            thread = threading.Thread(target=relay.serve_forever, daemon=True)
+            thread.start()
+            relay_atlas = _Atlas(f"127.0.0.1:{relay.server_address[1]}")
+            try:
+                channel = relay_atlas.connect_channel(
+                    consumer_id="relay-consumer", provider_id="grpc-test",
+                    contract_id=NAV, transport=Transport.GRPC,
+                )
+                channel.call({}, timeout=5.0)
+
+                relay.delay = 0.15
+                with self.assertRaises(TimeoutError):
+                    channel.status(timeout=0.02)
+                with self.assertRaises(TimeoutError):
+                    relay_atlas._channel_client.connect(
+                        consumer_id="relay-mcp-consumer", provider_id="channel-test",
+                        contract_id=NAV, transport=Transport.MCP,
+                        _deadline=time.monotonic() + 0.02,
+                    )
+
+                relay.delay = 0.0
+                self.assertEqual(channel.status(timeout=5.0).state, "RUNNING")
+                self.configure(finish=True)
+                self.assertEqual(channel.status(timeout=5.0).state, "SUCCEEDED")
+                channel.close(timeout=5.0)
+            finally:
+                stop.set()
+                relay_atlas._channel_client.stop_portal()
+                if relay_atlas._channel is not None:
+                    relay_atlas._channel.close()
+                relay.shutdown()
+                thread.join(timeout=5)
+        self.assertEqual(set(self.atlas.inspect()["channels"]), before)
 
     def test_grpc_setup_binding_failure_releases_allocation(self):
         from robonix_api.atlas_types import GrpcParams
@@ -514,8 +851,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             "ROBONIX_TEST_CONTROL": str(self.control)})
 
     def test_scene_verifier_consumer(self):
-        sys.path.insert(0, str(ROOT / "services/verifiers/scene_verifier"))
-        self.addCleanup(sys.path.remove, str(ROOT / "services/verifiers/scene_verifier"))
+        sys.path.insert(0, str(ROOT / "services/verifier/scene_verifier"))
+        self.addCleanup(sys.path.remove, str(ROOT / "services/verifier/scene_verifier"))
         from scene_verifier.scene_client import SCENE_CONTRACT, fetch_robot_context
 
         before = set(self.atlas.inspect()["channels"])
@@ -826,7 +1163,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     @unittest.skipUnless((ROOT / "target/debug/robonix-executor").exists(), "build Executor first")
     def test_executor_cancellation_race_and_uncertain_termination(self):
         import grpc
-        sources = sorted((ROOT / "target/debug/build").glob("robonix-executor-*/out/robonix_contracts.proto"),
+        build_dir = ROOT / "target/debug/build"
+        sources = sorted([*build_dir.glob("robonix-executor-*/out/robonix_contracts.proto"), *build_dir.glob("robonix-executor/*/out/robonix_contracts.proto")],
                          key=lambda path: path.stat().st_mtime, reverse=True)
         proto = sources[0].parent
         subprocess.run([sys.executable, "-m", "grpc_tools.protoc", f"-I{proto}",

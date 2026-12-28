@@ -1,0 +1,8 @@
+[contract]
+id = "robonix/primitive/elite_ls65/native_move_joints"
+version = "1"
+kind = "primitive"
+idl = "pick_pilot/srv/Exchange.srv"
+
+[mode]
+type = "rpc"

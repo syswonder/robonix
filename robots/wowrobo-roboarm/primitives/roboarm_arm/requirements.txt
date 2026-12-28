@@ -1,0 +1,5 @@
+kinpy
+numpy
+scipy
+requests
+lerobot[dynamixel]==0.3.4

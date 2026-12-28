@@ -3357,7 +3357,6 @@ name = "robonix-executor"
 version = "1.1.0"
 dependencies = [
  "anyhow",
- "chrono",
  "clap",
  "nix 0.31.3",
  "prost",
@@ -3365,7 +3364,6 @@ dependencies = [
  "robonix-atlas",
  "robonix-codegen",
  "robonix-scribe",
- "robonix-sentinel",
  "serde",
  "serde_json",
  "serde_yaml",
@@ -3504,9 +3502,23 @@ dependencies = [
 name = "robonix-sentinel"
 version = "1.1.0"
 dependencies = [
+ "anyhow",
+ "chrono",
+ "clap",
+ "prost",
+ "protoc-bin-vendored",
+ "robonix-atlas",
+ "robonix-codegen",
+ "robonix-scribe",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror 2.0.18",
+ "tokio",
+ "tokio-stream",
+ "tonic",
+ "tonic-prost",
+ "tonic-prost-build",
 ]
 
 [[package]]

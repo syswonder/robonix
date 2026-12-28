@@ -1,0 +1,11 @@
+string destination
+string request_id
+string profile_id
+string pose_json
+---
+bool ok
+string message
+string result_json
+string run_id
+string state
+string detail

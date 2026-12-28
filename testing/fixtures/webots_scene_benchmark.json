@@ -4,31 +4,31 @@
   "worlds": [
     {
       "id": "office",
-      "world": "examples/webots/sim/ros_ws/src/eaios_webots/worlds/office.wbt",
+      "world": "robots/pal-tiago/deploy/webots/sim/ros_ws/src/eaios_webots/worlds/office.wbt",
       "robot": {"node_type": "TiagoLite", "name": "my_robot"},
       "map_ground_z_world_m": 0.0
     },
     {
       "id": "break_room",
-      "world": "examples/webots/sim/ros_ws/src/eaios_webots/worlds/break_room.wbt",
+      "world": "robots/pal-tiago/deploy/webots/sim/ros_ws/src/eaios_webots/worlds/break_room.wbt",
       "robot": {"node_type": "TiagoLite", "name": "my_robot"},
       "map_ground_z_world_m": 0.0
     },
     {
       "id": "kitchen",
-      "world": "examples/webots/sim/ros_ws/src/eaios_webots/worlds/kitchen.wbt",
+      "world": "robots/pal-tiago/deploy/webots/sim/ros_ws/src/eaios_webots/worlds/kitchen.wbt",
       "robot": {"node_type": "TiagoLite", "name": "my_robot"},
       "map_ground_z_world_m": 0.0
     },
     {
       "id": "apartment",
-      "world": "examples/webots/sim/ros_ws/src/eaios_webots/worlds/apartment.wbt",
+      "world": "robots/pal-tiago/deploy/webots/sim/ros_ws/src/eaios_webots/worlds/apartment.wbt",
       "robot": {"node_type": "TiagoLite", "name": "my_robot"},
       "map_ground_z_world_m": 0.0
     },
     {
       "id": "complete_apartment",
-      "world": "examples/webots/sim/ros_ws/src/eaios_webots/worlds/complete_apartment.wbt",
+      "world": "robots/pal-tiago/deploy/webots/sim/ros_ws/src/eaios_webots/worlds/complete_apartment.wbt",
       "robot": {"node_type": "TiagoLite", "name": "my_robot"},
       "map_ground_z_world_m": 0.0
     }

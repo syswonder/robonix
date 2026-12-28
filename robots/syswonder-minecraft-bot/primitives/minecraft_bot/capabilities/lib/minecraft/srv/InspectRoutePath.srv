@@ -1,0 +1,10 @@
+# Inspect a navigation path corridor using exact Minecraft client-side blocks.
+string recovery_token
+float64[] navigation_x  # minecraft_odom east coordinates
+float64[] navigation_y  # minecraft_odom north coordinates; native z = -navigation_y
+---
+bool found
+string inspection_handle
+uint32 dirt_count
+uint32 other_count
+string detail

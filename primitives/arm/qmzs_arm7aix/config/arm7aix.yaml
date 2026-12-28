@@ -1,0 +1,332 @@
+version: 1
+
+# Installation orientation of the arm base relative to the world frame, as roll/pitch/yaw (radians).
+# The gravity vector in the base frame is R(base_rpy)^T * [0, 0, -9.81].
+installation:
+  base_rpy: [0.0, 0.0, 0.0]
+
+# Hardware, motion, and solver parameters are all configured in this file.
+transport:
+  # Enter the U2CAN serial port reported by the operating system, for example COM3 or /dev/ttyACM0.
+  port: /dev/ttyACM0
+  serial_baudrate: 921600
+  serial_data_bits: 8
+  serial_parity: N
+  serial_stop_bits: 1
+  # The U2CAN classic CAN bitrate must be configured with the DAMIAO adapter tool.
+  can_bitrate: 1000000
+  read_timeout_s: 0.01
+  # Frequency at which the host sends MIT and POS_VEL trajectory commands to each joint.
+  loop_hz: 200
+  # Allows margin for Windows/USB serial scheduling jitter; feedback is declared lost only after this duration.
+  feedback_timeout_s: 0.5
+  # POS_VEL mode uses a separate feedback freshness window; MIT uses feedback_timeout_s.
+  pos_vel_feedback_timeout_s: 0.5
+  # The status thread queries one stale joint every 10 ms; a full seven-joint poll takes about 70 ms.
+  status_refresh_interval_s: 0.01
+  tx_watchdog_timeout_s: 0.29
+  command_repeat_count: 5
+  command_interval_s: 0.002
+  mode_settle_s: 0.02
+
+# Verify motor names, zero offsets, and safety gains on the real hardware.
+# limits.velocity is the movej joint-space velocity limit; acceleration and jerk also constrain Cartesian IK-solved trajectories.
+# Cartesian linear velocity is limited separately by the motion.* parameters, not by limits.velocity.
+# protocol.dq_max is the velocity range representable by the motor protocol, in rad/s.
+# velocity serves as both the planning speed limit and the feedback overspeed threshold; following_error is the MIT tracking-error threshold.
+# rated_torque_nm and peak_torque_nm are the rated and peak nameplate torques at the joint side.
+# The MIT command limit is the smaller of the peak torque and the firmware protocol encoding range.
+# Measured torque does not warn at the rated value; exceeding peak torque or the feedback protocol range triggers a fault hold.
+# protocol.tau_max is the firmware protocol torque encoding range, not the motor rated or peak torque.
+motors:
+  joint1:
+    can_id: 0x01
+    master_id: 0x11
+    channel: 0
+    model: DM6248P
+    sdk_motor_type: DM6248
+    direction: 1.0
+    zero_offset_rad: 0.0
+    gear_ratio: 1.0
+    limits:
+      q_min: -2.443460952792
+      q_max: 2.443460952792
+      velocity: 5.0
+      acceleration: 16.0
+      jerk: 300.0
+      following_error: 0.45
+      pos_vel_following_error: 0.8
+      rated_torque_nm: 30.0
+      peak_torque_nm: 97.0
+    gains:
+      kp: 180.0
+      kd: 5.0
+      tau_ff: 0.0
+    protocol: {q_max: 12.566, dq_max: 20.0, tau_max: 120.0, kp_max: 500.0, kd_max: 5.0}
+  joint2:
+    can_id: 0x02
+    master_id: 0x12
+    channel: 0
+    model: DM6248P
+    sdk_motor_type: DM6248
+    direction: 1.0
+    zero_offset_rad: 0.0
+    gear_ratio: 1.0
+    limits:
+      q_min: -1.396263401595
+      q_max: 1.396263401595
+      velocity: 5.0
+      acceleration: 16.0
+      jerk: 300.0
+      following_error: 0.45
+      pos_vel_following_error: 0.8
+      rated_torque_nm: 30.0
+      peak_torque_nm: 97.0
+    gains:
+      kp: 180.0
+      kd: 5.0
+      tau_ff: 0.0
+    protocol: {q_max: 12.566, dq_max: 20.0, tau_max: 120.0, kp_max: 500.0, kd_max: 5.0}
+  joint3:
+    can_id: 0x03
+    master_id: 0x13
+    channel: 0
+    model: DM4340P_48V
+    sdk_motor_type: DM4340_48V
+    direction: 1.0
+    zero_offset_rad: 0.0
+    gear_ratio: 1.0
+    limits:
+      q_min: -2.879793265791
+      q_max: 2.879793265791
+      velocity: 5.0
+      acceleration: 14.0
+      jerk: 300.0
+      following_error: 0.45
+      pos_vel_following_error: 0.8
+      rated_torque_nm: 9.0
+      peak_torque_nm: 27.0
+    gains:
+      kp: 120.0
+      kd: 3.0
+      tau_ff: 0.0
+    protocol: {q_max: 12.5, dq_max: 10.0, tau_max: 28.0, kp_max: 500.0, kd_max: 5.0}
+  joint4:
+    can_id: 0x04
+    master_id: 0x14
+    channel: 0
+    model: DM4340P_48V
+    sdk_motor_type: DM4340_48V
+    direction: 1.0
+    zero_offset_rad: 0.0
+    gear_ratio: 1.0
+    limits:
+      q_min: -2.967059728390
+      q_max: 0.900000000000
+      velocity: 5.0
+      acceleration: 14.0
+      jerk: 300.0
+      following_error: 0.45
+      pos_vel_following_error: 0.8
+      rated_torque_nm: 9.0
+      peak_torque_nm: 27.0
+    gains:
+      kp: 140.0
+      kd: 4.5
+      tau_ff: 0.0
+    protocol: {q_max: 12.5, dq_max: 10.0, tau_max: 28.0, kp_max: 500.0, kd_max: 5.0}
+  joint5:
+    can_id: 0x05
+    master_id: 0x15
+    channel: 0
+    model: DM4340P_48V
+    sdk_motor_type: DM4340_48V
+    direction: 1.0
+    zero_offset_rad: 0.0
+    gear_ratio: 1.0
+    limits:
+      q_min: -2.879793265791
+      q_max: 2.879793265791
+      velocity: 5.0
+      acceleration: 18.0
+      jerk: 300.0
+      following_error: 0.5
+      pos_vel_following_error: 0.8
+      rated_torque_nm: 9.0
+      peak_torque_nm: 27.0
+    gains:
+      kp: 95.0
+      kd: 3.0
+      tau_ff: 0.0
+    protocol: {q_max: 12.5, dq_max: 10.0, tau_max: 28.0, kp_max: 500.0, kd_max: 5.0}
+  joint6:
+    can_id: 0x06
+    master_id: 0x16
+    channel: 0
+    model: DM4310P_48V
+    sdk_motor_type: DM4310_48V
+    direction: 1.0
+    zero_offset_rad: 0.0
+    gear_ratio: 1.0
+    limits:
+      q_min: -1.570796326795
+      q_max: 1.570796326795
+      velocity: 5.0
+      acceleration: 18.0
+      jerk: 300.0
+      following_error: 0.5
+      pos_vel_following_error: 0.8
+      rated_torque_nm: 3.5
+      peak_torque_nm: 12.5
+    gains:
+      kp: 60.0
+      kd: 2.5
+      tau_ff: 0.0
+    protocol: {q_max: 12.5, dq_max: 50.0, tau_max: 10.0, kp_max: 500.0, kd_max: 5.0}
+  joint7:
+    can_id: 0x07
+    master_id: 0x17
+    channel: 0
+    model: DM4310P_48V
+    sdk_motor_type: DM4310_48V
+    direction: 1.0
+    zero_offset_rad: 0.0
+    gear_ratio: 1.0
+    limits:
+      q_min: -1.308996938996
+      q_max: 1.308996938996
+      velocity: 5.0
+      acceleration: 18.0
+      jerk: 300.0
+      following_error: 0.5
+      pos_vel_following_error: 0.8
+      rated_torque_nm: 3.5
+      peak_torque_nm: 12.5
+    gains:
+      kp: 60.0
+      kd: 2.5
+      tau_ff: 0.0
+    protocol: {q_max: 12.5, dq_max: 50.0, tau_max: 10.0, kp_max: 500.0, kd_max: 5.0}
+
+kinematics:
+  urdf: models/urdf_description.urdf
+  base_link: base_link
+  tool_link: tool0
+  tool_offset:
+    xyz: [0.0, 0.0, 0.0]
+    rpy: [0.0, 0.0, 0.0]
+  joint_names: [joint1, joint2, joint3, joint4, joint5, joint6, joint7]
+  self_collision:
+    # Self-collision checking switch; when disabled, the planner skips self-collision checks.
+    enabled: false
+    # Maximum sampling interval for self-collision checks along a joint path (rad).
+    sample_step_rad: 0.01
+    # Maximum cell edge length (m) for the 3-D partitioned oriented bounding boxes of URDF collision meshes; smaller values fit the mesh more closely at higher computational cost.
+    mesh_box_segment_length_m: 0.01
+    # Minimum safety margin (m) between collision bounding boxes of non-adjacent links.
+    margin_m: 0.0001
+  ik:
+    finite_difference_rad: 0.0005
+    damping: 0.03
+    max_step_rad: 0.15
+    position_weight: 1.0
+    rotation_weight: 0.35
+    position_tolerance_m: 0.002
+    rotation_tolerance_rad: 0.015
+    max_iterations: 160
+    # Per-step limit for seven-axis nullspace optimization and finite-difference step for the numerical manipulability gradient.
+    nullspace_step_rad: 0.01
+    manipulability_gradient_step_rad: 0.02
+    # The angular-velocity rows of the Jacobian are scaled by this characteristic arm length.
+    singularity_characteristic_length_m: 0.30
+    singularity_warning_ratio: 0.06
+    singularity_minimum_ratio: 0.01
+    singularity_max_damping_scale: 10.0
+    singularity_escape_progress_tolerance: 0.0001
+
+# Joint-side rigid-body dynamics and friction feedforward parameters. safety.torque_ff_enabled
+# controls whether model-computed torque is sent to the motors.
+dynamics:
+  # Dynamics feedforward update rate; the MIT transmit thread reuses the latest result.
+  update_hz: 100.0
+  # If the dynamics thread stops updating, latch a fault and clear the cached feedforward torque.
+  watchdog_timeout_s: 0.15
+  # Scales only the per-joint gravity model of the URDF arm body; payload gravity is compensated 1:1.
+  #Plastic arm gravity parameters
+  # Example plastic arm gravity parameters:
+  #gravity_scale: [2, 2.2, 1.7, 1.8, 0.4, 2.0, 1.1]
+  #Metal arm gravity parameters
+  gravity_scale: [2.5, 3.4, 2.5, 2.8, 0.8, 3.1, 1.3]
+  # Joint-side viscous damping during zero-gravity drag: tau_damp = -B * dq (N·m·s/rad).
+  # The values below are conservative initial values; tune each axis to change the drag feel.
+  zero_gravity_damping_nm_s_per_rad: [0.0, 0.0, 0.0, 0.0, 0.0, 0.2, 0.1]
+  inertia_scale: [2.0, 4.0, 4.0, 2.0, 5.0, 4.0, 3.0]
+  coriolis_enabled: false
+  coriolis_scale: [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]
+  # Rotor inertia reflected to each joint axis, in kg·m², expressed in each joint frame.
+  rotor_inertia_joint_kg_m2: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+  # Configure a point-mass payload in the tool frame; set the mass to zero when no payload is installed.
+  # Payload gravity is compensated 1:1 and is not scaled by gravity_scale.
+  payload_mass_kg: 0.0
+  payload_com_tool_m: [0.0, 0.0, 0.0]
+  # Joint-side torque feedforward slew-rate limit, in Nm/s; total MIT torque is also limited by peak torque and protocol range.
+  torque_slew_nm_s: [2500.0, 2500.0, 700.0, 700.0, 300.0, 300.0, 300.0]
+  friction:
+    enabled: true
+    # MIT friction feedforward torque magnitudes (N·m), in joint1 through joint7 order.
+    torque_nm: [0.2, 0.2, 0.2, 0.2, 0.2, 0.0, 0.0]
+    #torque_nm: [2.0, 2.5, 1.0, 1.2, 0.2, 0.2, 0.2]
+    # Friction compensation is enabled only when position tracking error exceeds this threshold (rad).
+    position_error_deadband_rad: 0.02
+    # Velocity-direction smoothing scale (rad/s) that reduces friction-torque jumps near zero speed.
+    velocity_smoothing_rad_s: 0.1
+
+motion:
+  # Hard upper limit on tool-origin translational speed for Cartesian paths; a specific path may request a lower speed.
+  cartesian_velocity_m_s: 0.5
+  cartesian_acceleration_m_s2: 1.0
+  cartesian_position_step_m: 0.005
+  cartesian_rotation_step_rad: 0.01
+  minimum_duration_s: 0.05
+  movep_blend_radius_m: 0.02
+  maximum_joint_step_rad: 0.08
+  # Maximum number of times a Cartesian sampling interval may be bisected when IK fails locally or a joint jumps.
+  cartesian_ik_max_refinements: 3
+  # Automatic nullspace attitude transition is enabled by default; it optimizes iteratively along the manipulability gradient, checking only limits and singularities, not collisions.
+  singularity_escape_enabled: true
+  singularity_escape_max_joint_delta_rad: 0.8
+  singularity_escape_max_iterations: 9
+  moves_tangent_scale: 0.5
+  singularity_check_step_rad: 0.025
+  settle_position_tolerance_rad: 0.05
+  # Maximum per-joint tracking error allowed when POS_VEL settles in position.
+  pos_vel_settle_position_tolerance_rad: 0.02
+  # Host POS_VEL trajectory speed as a fraction of each joint's configured limit; 1.0 uses the planned speed directly.
+  pos_vel_trajectory_speed_scale: 1.0
+  # Raise the POS_VEL speed limit based on measured tracking error; the joint velocity limit remains a hard limit.
+  pos_vel_tracking_error_gain_per_s: 2.0
+  # Minimum joint-side speed limit used while following POS_VEL setpoints and waiting to settle.
+  pos_vel_tracking_min_speed_rad_s: [0.10, 0.10, 0.10, 0.10, 0.10, 0.10, 0.10]
+  # Duration for which the POS_VEL target and measured feedback must remain within tolerance continuously.
+  pos_vel_settle_stable_duration_s: 0.5
+  settle_velocity_tolerance_rad_s: 0.05
+  settle_timeout_s: 8.0
+  settle_stall_timeout_s: 2.0
+  settle_min_progress_rad: 0.001
+  settle_stable_cycles: 3
+  # After confirming enable, MIT holds the latest measured position for this duration.
+  enable_hold_duration_s: 0.4
+  # Maximum joint-side speed used by firmware POS_VEL mode for parking hold.
+  park_velocity_rad_s: [0.2, 0.2, 0.2, 0.2, 0.2, 0.2, 0.2]
+
+safety:
+  enable_feedback_wait_s: 3.0
+  fault_on_motor_error: true
+  hold_on_fault: true
+  torque_ff_enabled: true
+  motor_temperature_warning_c: 80.0
+  # Per-joint count of consecutive independent status queries with no new feedback; the absolute freshness window is still guarded by the feedback_timeout setting for the mode.
+  feedback_timeout_consecutive_cycles: 3
+  # Critical temperature triggers an over-temperature fault that keeps the drive enabled; temperature telemetry remains readable through the status interface.
+  motor_temperature_critical_c: 100.0
+  log_level: INFO

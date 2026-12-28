@@ -1,0 +1,54 @@
+# Configuration keys, defaults, and value checks. spec/BEHAVIOR.md section 4
+# is the reference for the shared keys; the conformance suite compares them.
+#
+# kind: safety   review before the first real-hardware use; users may lower
+#                these, raising them is at the user's own risk
+#       tuning   performance or resolution only
+#       naming   frame ids
+#       package  keys of this package only
+# check: positive         finite number > 0
+#        positive_or_null positive, or null
+#        percent          finite number in (0, 100]
+#        name             non-empty string
+#        path             string
+#        choice:a,b       one of the listed strings
+
+max_linear_mps:            {default: 0.20,  check: positive, kind: safety}
+max_angular_rps:           {default: 0.30,  check: positive, kind: safety}
+max_forward_m:             {default: 2.0,   check: positive, kind: safety}
+max_rotate_deg:            {default: 360.0, check: positive, kind: safety}
+default_move_duration_sec: {default: 1.0,   check: positive, kind: safety}
+max_move_duration_sec:     {default: 10.0,  check: positive, kind: safety}
+twist_timeout_sec:         {default: 0.5,   check: positive, kind: safety}
+control_period_sec:        {default: 0.05,  check: positive, kind: tuning}
+nav_max_linear_mps:        {default: null,  check: positive_or_null, kind: safety}
+nav_default_percentage:    {default: 50.0,  check: percent, kind: safety}
+nav_min_percentage:        {default: 10.0,  check: percent, kind: safety}
+nav_step_percentage:       {default: 10.0,  check: percent, kind: safety}
+scan_angle_increment_deg:  {default: 1.0,   check: positive, kind: tuning}
+scan_range_min_m:          {default: 0.05,  check: positive, kind: tuning}
+scan_range_max_m:          {default: 25.0,  check: positive, kind: tuning}
+odom_frame:                {default: odom,      check: name, kind: naming}
+base_frame:                {default: base_link, check: name, kind: naming}
+map_frame:                 {default: map,       check: name, kind: naming}
+laser_frame:               {default: laser,     check: name, kind: naming}
+imu_frame:                 {default: imu_link,  check: name, kind: naming}
+
+# Package keys.
+backend:            {default: sdk,  check: "choice:sdk,fake", kind: package}
+maps_dir:           {default: maps, check: path, kind: package}
+sdk_host:           {default: "", check: path, kind: package}  # address of the base; required with backend: sdk
+sdk_port:           {default: 1445, check: positive, kind: package}
+sdk_connect_timeout_sec: {default: 10.0, check: positive, kind: package}
+odom_rate_hz:       {default: 20.0, check: positive, kind: package}
+scan_rate_hz:       {default: 10.0, check: positive, kind: package}
+imu_rate_hz:        {default: 50.0, check: positive, kind: package}
+map_pose_rate_hz:   {default: 5.0,  check: positive, kind: package}
+grid_period_sec:    {default: 2.0,  check: positive, kind: package}
+health_period_sec:  {default: 1.0,  check: positive, kind: package}
+cmd_vel_topic:      {default: /cmd_vel, check: name, kind: package}
+odom_topic:         {default: /odom,    check: name, kind: package}
+scan_topic:         {default: /scan,    check: name, kind: package}
+imu_topic:          {default: /imu,     check: name, kind: package}
+map_pose_topic:     {default: /map_pose, check: name, kind: package}
+grid_topic:         {default: /map,     check: name, kind: package}

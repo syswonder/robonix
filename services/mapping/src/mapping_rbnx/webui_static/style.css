@@ -1,0 +1,787 @@
+/* SPDX-License-Identifier: MulanPSL-2.0
+ *
+ * The mapping view in the same visual language as the scene view: a dark
+ * terminal-weight page where the map is the whole window and everything else
+ * is chrome laid over it. Written out rather than pulled from a UI framework
+ * because the two pages are read side by side and a framework's own idea of
+ * buttons, spacing and type made them look like different products.
+ */
+
+:root {
+  --bg: #08090c;
+  --panel: #0d0f14;
+  --chrome: #14171f;
+  --line: #303542;
+  --line-soft: #23262f;
+  --ink: #d8dde6;
+  --ink-dim: #8b93a3;
+  --blue: #5aa9ff;
+  --green: #5bd66f;
+  --amber: #d6a85b;
+  --red: #e0574a;
+  --pink: #d65b9a;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --r: 5px;
+}
+
+* {
+  box-sizing: border-box;
+}
+html,
+body {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  overflow: hidden;
+  background: var(--bg);
+  color: var(--ink);
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
+}
+.d-none,
+[hidden] {
+  display: none !important;
+}
+
+#mapcv {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  cursor: grab;
+  touch-action: none;
+}
+
+/* ---- top-left chrome -------------------------------------------------- */
+
+/* justify-items:start is what stops the toolbar tracking the width of the
+   status row below it. That row carries the live pose, so it changes width
+   every poll, and a stretched toolbar visibly breathed with it. */
+#chrome {
+  position: fixed;
+  left: 10px;
+  top: 10px;
+  z-index: 6;
+  display: grid;
+  justify-items: start;
+  gap: 6px;
+  max-width: calc(100vw - 20px);
+}
+
+.bar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+  padding: 5px 6px;
+  background: rgba(20, 23, 31, 0.94);
+  border: 1px solid var(--line);
+  border-radius: var(--r);
+  backdrop-filter: blur(6px);
+}
+
+.brand {
+  padding: 0 8px 0 4px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+.brand span {
+  color: var(--ink-dim);
+  font-weight: 400;
+}
+
+.sep {
+  width: 1px;
+  align-self: stretch;
+  margin: 2px 3px;
+  background: var(--line);
+}
+
+button {
+  font: inherit;
+  color: inherit;
+}
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 9px;
+  white-space: nowrap;
+  background: #1b1f29;
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: var(--r);
+  cursor: pointer;
+  transition:
+    background 0.12s,
+    border-color 0.12s;
+}
+.btn:hover {
+  background: #242936;
+  border-color: #3d4354;
+}
+.btn:active {
+  background: #171b23;
+}
+.btn:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 1px;
+}
+.btn[disabled] {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+.btn svg {
+  width: 13px;
+  height: 13px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  flex: 0 0 auto;
+}
+/* A pressed toolbar button means "this panel is the one on screen". */
+.btn.active {
+  background: #23384f;
+  border-color: #3f6b96;
+  color: #cfe4ff;
+}
+.btn.danger {
+  border-color: #5a2a26;
+  color: #f0a79e;
+}
+.btn.danger:hover {
+  background: #3a1e1b;
+  border-color: #7c3a34;
+}
+.btn.primary {
+  background: #1d3a58;
+  border-color: #3f6b96;
+  color: #d6e8ff;
+}
+.btn.primary:hover {
+  background: #24486d;
+}
+.btn.ghost {
+  background: transparent;
+  border-color: transparent;
+  color: var(--ink-dim);
+  padding: 2px 5px;
+}
+.btn.ghost:hover {
+  background: #20242e;
+  color: var(--ink);
+}
+.btn.sm {
+  padding: 2px 7px;
+  font-size: 11px;
+}
+
+/* ---- status chips ------------------------------------------------------ */
+
+.chips {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+  max-width: 100%;
+}
+.chip {
+  padding: 2px 8px;
+  font-size: 11px;
+  color: var(--ink-dim);
+  background: rgba(13, 15, 20, 0.92);
+  border: 1px solid var(--line-soft);
+  border-radius: 999px;
+  white-space: nowrap;
+}
+.chip b {
+  color: var(--ink);
+  font-weight: 600;
+}
+/* The pose chip's digits change every poll; tabular figures and a floor on
+   its width keep the row from shuffling as they do. */
+#posechip {
+  font-variant-numeric: tabular-nums;
+  /* Wide enough for the longest form this ever takes, so a minus sign or an
+     extra digit appearing does not resize the chip mid-poll. */
+  min-width: 42ch;
+}
+#status {
+  max-width: 34ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.chip.ok {
+  color: #bff0c6;
+  border-color: #2f5c38;
+  background: rgba(30, 62, 38, 0.55);
+}
+.chip.warn {
+  color: #f2dfae;
+  border-color: #6b5526;
+  background: rgba(64, 51, 22, 0.55);
+}
+.chip.bad {
+  color: #f6c3bc;
+  border-color: #6b302a;
+  background: rgba(64, 27, 23, 0.55);
+}
+
+/* ---- mode switch ------------------------------------------------------- */
+
+.switch {
+  position: relative;
+  display: inline-flex;
+  padding: 2px;
+  background: rgba(13, 15, 20, 0.94);
+  border: 1px solid var(--line);
+  border-radius: var(--r);
+}
+.switch .knob {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  left: 2px;
+  width: calc(50% - 2px);
+  border-radius: 3px;
+  background: #24486d;
+  transition: transform 0.16s ease;
+}
+.switch.loc .knob {
+  transform: translateX(100%);
+  background: #1e5c3a;
+}
+.swopt {
+  position: relative;
+  z-index: 1;
+  padding: 3px 12px;
+  min-width: 92px;
+  background: none;
+  border: 0;
+  border-radius: 3px;
+  color: var(--ink-dim);
+  cursor: pointer;
+}
+.swopt.on {
+  color: #eaf1fb;
+}
+
+/* ---- warning strip ----------------------------------------------------- */
+
+#modewarn {
+  display: none;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 8px;
+  max-width: 100%;
+  color: #f2dfae;
+  background: rgba(58, 45, 18, 0.94);
+  border: 1px solid #6b5526;
+  border-radius: var(--r);
+}
+#modewarn.on {
+  display: flex;
+}
+#modewarntext {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ---- right dock -------------------------------------------------------- */
+
+/* One dock, one visible panel: panels used to be separate floating cards and
+   opening two of them put one on top of the other. */
+#dock {
+  position: fixed;
+  right: 10px;
+  top: 10px;
+  bottom: 10px;
+  z-index: 7;
+  width: clamp(280px, 26vw, 400px);
+  display: none;
+  flex-direction: column;
+  background: rgba(13, 15, 20, 0.96);
+  border: 1px solid var(--line);
+  border-radius: var(--r);
+  backdrop-filter: blur(6px);
+  overflow: hidden;
+}
+#dock.on {
+  display: flex;
+}
+#docktabs {
+  display: flex;
+  align-items: stretch;
+  flex: 0 0 auto;
+  height: 27px;
+  background: var(--chrome);
+  border-bottom: 1px solid var(--line);
+}
+.tab {
+  padding: 0 12px;
+  background: none;
+  border: 0;
+  border-right: 1px solid var(--line-soft);
+  color: var(--ink-dim);
+  font-size: 11px;
+  cursor: pointer;
+}
+.tab:hover {
+  color: var(--ink);
+  background: #1b1f29;
+}
+.tab.on {
+  color: #cfe4ff;
+  background: var(--panel);
+  box-shadow: inset 0 -2px 0 var(--blue);
+}
+#dockclose {
+  margin-left: auto;
+  border-right: 0;
+  padding: 0 10px;
+}
+.pane {
+  display: none;
+  flex: 1 1 auto;
+  min-height: 0;
+  flex-direction: column;
+  padding: 10px;
+  gap: 8px;
+  overflow: auto;
+}
+.pane.on {
+  display: flex;
+}
+.hint {
+  color: var(--ink-dim);
+  font-size: 11px;
+}
+
+input[type="text"],
+input:not([type]) {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 5px 8px;
+  font: inherit;
+  color: var(--ink);
+  background: #12151c;
+  border: 1px solid var(--line);
+  border-radius: var(--r);
+}
+input:focus {
+  outline: none;
+  border-color: #3f6b96;
+}
+.row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+/* ---- saved maps -------------------------------------------------------- */
+
+.mapitem {
+  display: grid;
+  grid-template-columns: 46px minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+  padding: 6px;
+  background: #12151c;
+  border: 1px solid var(--line-soft);
+  border-radius: var(--r);
+}
+.mapitem img {
+  width: 46px;
+  height: 46px;
+  object-fit: contain;
+  background: #0a0c10;
+  border: 1px solid var(--line-soft);
+  border-radius: 3px;
+}
+.mapitem .mi {
+  min-width: 0;
+}
+.mapitem .mi b {
+  display: block;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.mapitem .mi div {
+  color: var(--ink-dim);
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mapitem .acts {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+/* ---- log --------------------------------------------------------------- */
+
+#logbox {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  font-size: 11px;
+  line-height: 1.5;
+}
+#logbox > div {
+  padding: 2px 0;
+  border-bottom: 1px solid var(--line-soft);
+  word-break: break-word;
+}
+#logbox .t {
+  color: #6b7385;
+}
+
+/* ---- pose hint --------------------------------------------------------- */
+
+#posehint {
+  position: fixed;
+  left: 50%;
+  bottom: 46px;
+  transform: translateX(-50%);
+  z-index: 8;
+  display: none;
+  max-width: min(560px, calc(100vw - 20px));
+  padding: 8px 12px;
+  background: rgba(58, 45, 18, 0.96);
+  border: 1px solid #6b5526;
+  border-radius: var(--r);
+  color: #f5e6bd;
+}
+#posehint.on {
+  display: block;
+}
+#posehint .sub {
+  margin-top: 3px;
+  color: #c9b483;
+  font-size: 11px;
+}
+.phdot {
+  fill: #f5e6bd;
+}
+.phline,
+.phhead {
+  stroke: #f5e6bd;
+  fill: #f5e6bd;
+  stroke-width: 1.5;
+}
+.phreveal {
+  animation: phsweep 1.8s ease-in-out infinite;
+  transform-origin: 7px 8px;
+}
+@keyframes phsweep {
+  0%,
+  15% {
+    transform: scaleX(0);
+    opacity: 0;
+  }
+  45%,
+  80% {
+    transform: scaleX(1);
+    opacity: 1;
+  }
+  100% {
+    transform: scaleX(1);
+    opacity: 0;
+  }
+}
+
+#maphint {
+  position: fixed;
+  left: 10px;
+  bottom: 8px;
+  z-index: 4;
+  color: var(--ink-dim);
+  font-size: 11px;
+  pointer-events: none;
+}
+
+/* ---- overlays ---------------------------------------------------------- */
+
+#busy,
+#modal {
+  position: fixed;
+  inset: 0;
+  z-index: 20;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  background: rgba(4, 5, 7, 0.72);
+  backdrop-filter: blur(2px);
+}
+#busy.on,
+#modal.on {
+  display: flex;
+}
+#busybox,
+#modalbox {
+  width: min(440px, calc(100vw - 32px));
+  padding: 18px 20px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 7px;
+}
+#busybox {
+  text-align: center;
+}
+#modalbox.danger {
+  border-color: #6b302a;
+}
+#modaltitle {
+  margin: 0 0 8px;
+  font-size: 13px;
+  font-weight: 600;
+}
+#busytitle {
+  margin: 12px 0 6px;
+  font-size: 12px;
+  font-weight: 600;
+}
+#modalbody,
+#busybody {
+  color: var(--ink-dim);
+  font-size: 11px;
+  white-space: pre-wrap;
+}
+#modalacts {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-top: 16px;
+}
+.spinner {
+  width: 22px;
+  height: 22px;
+  margin: 0 auto;
+  border: 2px solid #2a303c;
+  border-top-color: var(--blue);
+  border-radius: 50%;
+  animation: spin 0.8s linear infinite;
+}
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* ---- narrow windows ---------------------------------------------------- */
+
+/* Below this the dock would leave no map, so it becomes a bottom sheet and the
+   toolbar is allowed to wrap. */
+@media (max-width: 860px) {
+  #dock {
+    left: 10px;
+    right: 10px;
+    top: auto;
+    bottom: 10px;
+    width: auto;
+    max-height: 52vh;
+  }
+  #maphint {
+    display: none;
+  }
+  #status {
+    max-width: 22ch;
+  }
+}
+@media (max-width: 560px) {
+  .brand span {
+    display: none;
+  }
+  .btn .lbl {
+    display: none;
+  }
+  .swopt {
+    min-width: 68px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .phreveal,
+  .spinner,
+  .switch .knob {
+    animation: none;
+    transition: none;
+  }
+}
+
+/* Relocalization is in flight rather than simply true or false, so the chip
+   that reports it borrows the warning colour while the cloud is still spread
+   and the healthy one once it has settled. */
+.chip.loc-converging {
+  color: #f2dfae;
+  border-color: #6b5526;
+  background: rgba(64, 51, 22, 0.55);
+}
+.chip.loc-converged {
+  color: #bff0c6;
+  border-color: #2f5c38;
+  background: rgba(30, 62, 38, 0.55);
+}
+
+/* ---- localization trust ------------------------------------------------ */
+
+/* Given its own row, at full contrast: this is the difference between a robot
+   that knows where it is and one that will drive somewhere dangerous while
+   reporting centimetres of confidence. */
+#trust {
+  display: none;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 10px;
+  max-width: 100%;
+  border: 1px solid;
+  border-radius: var(--r);
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+#trust.on {
+  display: flex;
+}
+#trusticon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  border: 1px solid currentColor;
+  font-size: 10px;
+  flex: 0 0 auto;
+}
+#trusttext {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 400;
+}
+#trusttext b {
+  font-weight: 600;
+}
+#trust.ok {
+  color: #bff0c6;
+  border-color: #2f5c38;
+  background: rgba(24, 54, 32, 0.94);
+}
+#trust.suspect,
+#trust.stale {
+  color: #ffc9c0;
+  border-color: #8a3a31;
+  background: rgba(74, 26, 21, 0.96);
+  animation: trustpulse 1.6s ease-in-out infinite;
+}
+#trust.unknown {
+  color: #f2dfae;
+  border-color: #6b5526;
+  background: rgba(58, 45, 18, 0.94);
+}
+@keyframes trustpulse {
+  50% {
+    border-color: #d9584a;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  #trust.suspect,
+  #trust.stale {
+    animation: none;
+  }
+}
+.chip.loc-failed {
+  color: #f6c3bc;
+  border-color: #6b302a;
+  background: rgba(64, 27, 23, 0.55);
+}
+
+#candidate-list { display: flex; flex-direction: column; gap: 6px; }
+#loc-progress { width: min(480px, calc(100vw - 20px)); padding: 12px; background: #162333f2; border: 1px solid #5189ba; border-radius: 8px; box-shadow: 0 4px 16px #0005; }
+.loc-progress-heading { display: flex; align-items: center; gap: 9px; font-size: 14px; }
+#loc-progress-time { margin-left: auto; white-space: nowrap; font-size: 12px; color: #bad7ef; }
+#loc-progress-detail { margin-top: 7px; color: #c4d0dd; line-height: 1.6; }
+#loc-progress-action { margin-top: 9px; }
+#loc-progress[data-state="ready"] { border-color: #5bd66f; }
+#loc-progress[data-state="error"] { border-color: #e6a45a; }
+.loc-spinner { flex: 0 0 15px; width: 15px; height: 15px; border: 2px solid #68849c; border-top-color: #def0ff; border-radius: 50%; animation: loc-spin 1s linear infinite; }
+@keyframes loc-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .loc-spinner { animation: none; } }
+.candidate-item { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px; background: #12151c; border: 1px solid var(--line-soft); border-radius: var(--r); font-size: 12px; }
+.candidate-item span { min-width: 0; overflow-wrap: anywhere; }
+
+
+/* Persistent protection notice: independent of the transient status chip. */
+#mapping-alert {
+  max-width: min(76ch, calc(100vw - 24px));
+  padding: 10px 14px;
+  border: 1px solid #ad7b36;
+  border-left-width: 5px;
+  border-radius: 7px;
+  background: #332718;
+  color: #ffe1a6;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+#mapping-alert[hidden] { display: none; }
+#mapping-alert[data-level="error"] { background: #391e25; border-color: #e26d76; color: #ffd5d9; }
+#mapping-alert[data-level="info"] { background: #1c2e40; border-color: #609ed1; color: #d1e9ff; }
+#mapping-alert-title { display: block; font-size: 14px; }
+#mapping-alert-detail, #mapping-alert-action { font-size: 12px; }
+#mapping-alert-action { margin-top: 4px; }
+
+#checkpoint-restore {
+  max-width: min(76ch, calc(100vw - 24px));
+  padding: 12px 14px;
+  color: #dceeff;
+  background: #1c2e40;
+  border: 1px solid #609ed1;
+  border-left-width: 5px;
+  border-radius: 7px;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+#checkpoint-restore[hidden] { display: none; }
+#checkpoint-restore label { display: block; margin: 8px 0; }
+#restore-confirm:disabled { opacity: .5; cursor: not-allowed; }
+
+/* Main-canvas local rebuild uses the existing dock, typography and controls. */
+#local-banner { margin-top: 6px; padding: 8px 10px; border: 1px solid var(--amber); border-radius: var(--r); background: var(--panel); color: var(--amber); max-width: 850px; }
+#localpanel > input, #localpanel > select { width: 100%; margin: 6px 0 10px; }
+#localpanel > button { margin: 5px 0; }
+#local-status { color: var(--amber); overflow-wrap: anywhere; }
+#localpanel input[type=checkbox] { vertical-align: middle; }
+
+#localpanel > input, #localpanel > select { flex: 0 0 auto; height: 32px; }
+#localpanel > * { flex-shrink: 0; }
+#localpanel .row { flex-wrap: nowrap; margin: 0; }
+#localpanel .row > .btn { width: auto; padding: 4px 6px; }
+#docktabs .tab { padding-left: 7px; padding-right: 7px; white-space: nowrap; }
+#docktabs { overflow-x: auto; }
+
+/* Selection has its own unobstructed viewport; controls never cover map pixels. */
+body.local-rebuild #chrome > :not(.bar):not(#local-banner) { display: none !important; }
+body.local-rebuild #chrome > .bar .btn:not([onclick="fitView()"]) { display: none; }
+body.local-rebuild #chrome > .bar .sep { display: none; }
+body.local-rebuild #chrome { max-width: calc(100vw - 20px); }
+body.local-rebuild #local-banner { margin-top: 0; padding: 5px 8px; max-width: 100%; }
+body.local-rebuild #dock { top: var(--local-map-top, 110px); }
+body.local-rebuild #docktabs .tab:not(#tab-localpanel) { display: none; }
+body.local-rebuild #mapcv {
+  top: var(--local-map-top, 110px); right: var(--local-map-right, 0px);
+  bottom: var(--local-map-bottom, 0px); left: 0;
+  width: calc(100% - var(--local-map-right, 0px));
+  height: calc(100% - var(--local-map-top, 110px) - var(--local-map-bottom, 0px));
+}
+body.local-rebuild #maphint { display: none; }
+@media (max-width: 860px) {
+  body.local-rebuild #dock { top: auto; height: min(42vh, 320px); max-height: 42vh; }
+}

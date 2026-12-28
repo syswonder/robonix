@@ -54,8 +54,8 @@ def main() -> None:
     state.mkdir(parents=True, exist_ok=True)
 
     # The TIAGo body, with its URDF found from here.
-    soma = (REPO / "examples/webots/soma.yaml").read_text()
-    urdf = REPO / "examples/webots/sim/ros_ws/src/eaios_webots/resource/tiago_webots.urdf"
+    soma = (REPO / "robots/pal-tiago/deploy/webots/soma.yaml").read_text()
+    urdf = REPO / "robots/pal-tiago/deploy/webots/sim/ros_ws/src/eaios_webots/resource/tiago_webots.urdf"
     (out / "soma.yaml").write_text(re.sub(r"(?m)^(\s*path:\s*)\./sim/.*\.urdf$", rf"\g<1>{urdf}", soma, count=1))
 
     sections: dict[str, list] = {"primitive": [], "service": [], "skill": []}

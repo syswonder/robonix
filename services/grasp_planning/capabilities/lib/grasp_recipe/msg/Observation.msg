@@ -1,0 +1,14 @@
+string observation_id
+string frame_id
+string camera_provider_id
+string camera_key
+string calibration_id
+float64 capture_stamp
+float64 capture_time_uncertainty_s
+int32[] image_size
+bool depth_valid
+float64[] camera_matrix
+float64[] base_from_camera
+string depth_encoding
+string depth_base64
+float64 depth_stamp

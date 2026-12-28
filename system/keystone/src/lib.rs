@@ -551,6 +551,67 @@ impl KeystoneStore {
         user_by_id(&connection, user_id)
     }
 
+    /// Create a user account as an administrator regardless of public signup settings.
+    #[allow(clippy::too_many_arguments)]
+    pub fn admin_create_user(
+        &self,
+        admin_token: &str,
+        username: &str,
+        display_name: &str,
+        email: &str,
+        password: &str,
+        roles: &[String],
+        enabled: bool,
+        password_change_required: bool,
+    ) -> Result<User, KeystoneError> {
+        {
+            let connection = self.connection()?;
+            require_admin_on(&connection, admin_token)?;
+        }
+        validate_profile(username, display_name, email)?;
+        validate_password(password)?;
+        let normalized_roles = normalize_roles(roles)?;
+        let password_hash = hash_password(password)?;
+        let now = now_ms();
+        let user_id = new_user_id();
+        let mut connection = self.connection()?;
+        let transaction = connection.transaction()?;
+        require_admin_on(&transaction, admin_token)?;
+        let inserted = transaction.execute(
+            "INSERT INTO users (
+                user_id, username, display_name, email, password_hash,
+                enabled, voice_guard_enabled, password_change_required,
+                created_at_ms, updated_at_ms
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7, ?8, ?8)",
+            params![
+                user_id,
+                normalize_username(username),
+                display_name.trim(),
+                email.trim(),
+                password_hash,
+                enabled,
+                password_change_required,
+                now
+            ],
+        );
+        match inserted {
+            Ok(_) => {}
+            Err(error) if is_unique_constraint(&error) => {
+                return Err(KeystoneError::UsernameExists);
+            }
+            Err(error) => return Err(error.into()),
+        }
+        for role in normalized_roles {
+            transaction.execute(
+                "INSERT INTO user_roles(user_id, role) VALUES (?1, ?2)",
+                params![user_id, role],
+            )?;
+        }
+        let user = user_by_id(&transaction, &user_id)?;
+        transaction.commit()?;
+        Ok(user)
+    }
+
     /// Apply administrator-owned account controls.
     pub fn admin_update_user(
         &self,
@@ -1693,6 +1754,75 @@ mod tests {
             store.login("admin' OR 1=1 --", ADMIN_PASSWORD),
             Err(KeystoneError::AuthenticationFailed)
         ));
+    }
+
+    #[test]
+    fn admin_can_create_users_while_public_signup_is_disabled() {
+        let (store, admin) = store_with_admin();
+        store
+            .set_signup_enabled(&admin.token, false)
+            .expect("disable public signup");
+        assert!(!store.signup_enabled().expect("signup disabled"));
+
+        let created = store
+            .admin_create_user(
+                &admin.token,
+                "alice",
+                "Alice",
+                "alice@example.com",
+                "alice-pass-1",
+                &["admin".to_string()],
+                true,
+                true,
+            )
+            .expect("admin creates user");
+        assert_eq!(created.username, "alice");
+        assert_eq!(created.display_name, "Alice");
+        assert_eq!(created.email, "alice@example.com");
+        assert!(created.enabled);
+        assert!(created.password_change_required);
+        assert!(created.is_admin());
+        assert_eq!(created.roles, vec!["admin".to_string(), "user".to_string()]);
+
+        let duplicate = store.admin_create_user(
+            &admin.token,
+            "alice",
+            "Alice 2",
+            "",
+            "alice-pass-2",
+            &[],
+            true,
+            false,
+        );
+        assert!(matches!(duplicate, Err(KeystoneError::UsernameExists)));
+
+        let regular = store
+            .admin_create_user(
+                &admin.token,
+                "bob",
+                "Bob",
+                "",
+                "bob-pass-123",
+                &[],
+                true,
+                false,
+            )
+            .expect("admin creates regular user");
+        assert!(!regular.is_admin());
+        assert_eq!(regular.roles, vec!["user".to_string()]);
+
+        let bob_session = store.login("bob", "bob-pass-123").expect("bob login");
+        let denied = store.admin_create_user(
+            &bob_session.token,
+            "charlie",
+            "Charlie",
+            "",
+            "charlie-pass-1",
+            &[],
+            true,
+            false,
+        );
+        assert!(matches!(denied, Err(KeystoneError::AdminRequired)));
     }
 
     #[test]

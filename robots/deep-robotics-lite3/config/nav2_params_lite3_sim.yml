@@ -1,0 +1,298 @@
+# amcl:
+#   ros__parameters:
+#     use_sim_time: true
+#     tf_broadcast: true
+#     scan_topic: /scanner/scan
+#     min_particles: 500
+#     max_particles: 2000
+#     odom_frame_id: "odom"
+#     base_frame_id: "base_link"
+#     global_frame_id: "map"
+#     update_min_d: 0.05
+#     update_min_a: 0.05
+#     resample_interval: 1
+#     set_initial_pose: true
+#     initial_pose:
+#       x: -1.33
+#       y: 0.31
+#       z: 0.0
+#       yaw: 2.91
+
+# map_server:
+#   ros__parameters:
+#     use_sim_time: true
+
+planner_server:
+  ros__parameters:
+    use_sim_time: true
+    expected_planner_frequency: 5.0
+    planner_plugins: ["GridBased"]
+    GridBased:
+      plugin: "nav2_navfn_planner/NavfnPlanner"
+      tolerance: 0.5
+      allow_unknown: true
+    # MID-360 ICP odometry and projected scans are processed asynchronously and
+    # currently arrive about 0.4-0.5 s behind wall time. Keep enough TF history
+    # for costmap message filters to resolve the scan timestamp reliably.
+    tf_buffer_duration: 10.0
+
+
+controller_server:
+  ros__parameters:
+    use_sim_time: true
+    odom_topic: "__ROBONIX_ODOM_TOPIC__"
+    tf_buffer_duration: 10.0
+    # A 5 Hz command loop lets the robot travel about 8 cm between decisions at
+    # 0.4 m/s.  Use a faster loop and a lower navigation speed while the
+    # projected MID-360 scan still has measurable pipeline latency.
+    controller_frequency: 10.0
+    # min_x_velocity_threshold: 0.01
+    # min_y_velocity_threshold: 0.01
+    # min_theta_velocity_threshold: 0.01
+    failure_tolerance: 0.5
+    progress_checker_plugin: "progress_checker"
+    goal_checker_plugins: ["general_goal_checker"] # "precise_goal_checker"
+    controller_plugins: ["FollowPath"]
+
+    # Progress checker parameters
+    progress_checker:
+      plugin: "nav2_controller::SimpleProgressChecker"
+      required_movement_radius: 0.03
+      # Recover promptly if the controller only steps in place at a doorway.
+      movement_time_allowance: 20.0
+    # Goal checker parameters
+    general_goal_checker:
+      stateful: True
+      plugin: "nav2_controller::SimpleGoalChecker"
+      xy_goal_tolerance: 0.25
+      yaw_goal_tolerance: 0.30
+      stateful: true
+    # DWB parameters
+    FollowPath:
+      plugin: "dwb_core::DWBLocalPlanner"
+      debug_trajectory_details: True
+      min_vel_x: 0.0
+      min_vel_y: 0.0
+      # Doorways need enough time for the quadruped to settle and for the
+      # controller to react to a newly observed post. Keep navigation slower
+      # than open-loop manual motion while validating clearance.
+      max_vel_x: 0.35
+      max_vel_y: 0.0
+      max_vel_theta: 0.5
+      # min_vel_theta: 0.05
+      min_speed_xy: 0.0
+      max_speed_xy: 0.35
+      min_speed_theta: 0.05
+      # Add high threshold velocity for turtlebot 3 issue.
+      # https://github.com/ROBOTIS-GIT/turtlebot3_simulations/issues/75
+      acc_lim_x: 0.5
+      acc_lim_y: 0.0
+      acc_lim_theta: 1.0
+      decel_lim_x: -0.5
+      decel_lim_y: -0.0
+      decel_lim_theta: -1.0
+      vx_samples: 20
+      vy_samples: 5
+      # 20 x 120 trajectories over a 3 s horizon repeatedly missed the 10 Hz
+      # control deadline on Jetson during mapping. Forty angular samples still
+      # provide 0.03 rad/s resolution while cutting DWB work substantially.
+      vtheta_samples: 40
+      sim_time: 2.0
+      linear_granularity: 0.05
+      angular_granularity: 0.05
+      transform_tolerance: 0.5
+      xy_goal_tolerance: 0.25
+      yaw_goal_tolerance: 0.30
+      # trans_stopped_velocity: 0.15
+      short_circuit_trajectory_evaluation: True
+      stateful: True
+      critics: ["RotateToGoal", "Oscillation", "BaseObstacle", "GoalAlign", "PathAlign", "PathDist", "GoalDist"]
+      # Keep obstacle cost meaningful without making every trajectory through a
+      # narrow doorway too expensive. Global inflation already biases the plan
+      # toward the doorway center; this critic only refines the local trajectory.
+      BaseObstacle.scale: 0.02
+      PathAlign.scale: 1.0
+      # PathAlign.forward_point_distance: 0.1
+      # PathAlign.forward_preference: true
+      GoalAlign.scale: 0.2
+      # GoalAlign.forward_point_distance: 0.1
+      # GoalAlign.forward_preference: true
+      PathDist.scale: 0.5
+      GoalDist.scale: 2.0
+      RotateToGoal.xy_goal_tolerance: 0.30
+      RotateToGoal.yaw_goal_tolerance: 0.30
+      RotateToGoal.scale: 0.6
+      RotateToGoal.slowing_factor: 1.0
+      RotateToGoal.lookahead_time: 0.5
+
+
+# The navigation launch always inserts nav2_velocity_smoother between DWB and
+# the final /cmd_vel guard.  Keep a second, explicit limit here so no controller
+# or behavior can bypass the Lite3 navigation speed envelope accidentally.
+velocity_smoother:
+  ros__parameters:
+    use_sim_time: true
+    smoothing_frequency: 20.0
+    scale_velocities: false
+    feedback: "OPEN_LOOP"
+    max_velocity: [0.35, 0.0, 0.50]
+    min_velocity: [-0.35, 0.0, -0.50]
+    max_accel: [0.50, 0.0, 1.0]
+    max_decel: [-0.50, 0.0, -1.0]
+    odom_topic: "__ROBONIX_ODOM_TOPIC__"
+    odom_duration: 0.1
+    deadband_velocity: [0.0, 0.0, 0.0]
+    # Fail to zero promptly if the controller stops publishing.  This is not a
+    # substitute for a geometric collision monitor, but prevents stale motion.
+    velocity_timeout: 0.5
+
+
+bt_navigator:
+  ros__parameters:
+    use_sim_time: true
+    odom_topic: "__ROBONIX_ODOM_TOPIC__"
+    default_bt_xml_filename: "__ROBONIX_BT_XML__"
+    # The default 10 ms loop repeatedly exceeded its 100 Hz deadline in the
+    # navigation logs. 20 Hz is sufficient for BT coordination; the local
+    # controller continues running independently at 10 Hz.
+    bt_loop_duration: 50
+    # Allow Zenoh action/service handshakes up to one second under load.
+    default_server_timeout: 1000
+    tf_buffer_duration: 10.0
+
+recoveries_server:
+  ros__parameters:
+    costmap_topic: global_costmap/costmap
+    footprint_topic: global_costmap/published_footprint
+
+local_costmap:
+  local_costmap:
+    ros__parameters:
+      update_frequency: 10.0
+      # Match the legacy Lite3 deployment so RViz receives the rolling map
+      # continuously instead of relying on sparse full-map publications.
+      publish_frequency: 10.0
+      global_frame: odom
+      robot_base_frame: base_link
+      use_sim_time: true
+      rolling_window: true
+      width: 3
+      height: 3
+      resolution: 0.05
+      # Lite3 body envelope; padding supplies clearance for small pose/control errors.
+      # Effective envelope with padding: 0.71 m long x 0.47 m wide.
+      # Doorway centering is handled by inflation costs instead of an oversized body.
+      footprint: "[ [0.305, 0.185], [0.305, -0.185], [-0.305, -0.185], [-0.305, 0.185] ]"
+      footprint_padding: 0.05
+      # robot_radius: 0.32
+
+      plugins: ["obstacle_layer", "inflation_layer"]
+      obstacle_layer:
+        plugin: "nav2_costmap_2d::ObstacleLayer"
+        enabled: true
+        # MID-360 supplies the full-surround scan. The front RGB-D source is
+        # configured below but currently excluded from active observations.
+        # Temporarily disable the Orbbec depth cloud while diagnosing startup
+        # in-place stepping and intermittent USB camera disconnects.
+        observation_sources: scan
+        scan:
+          topic: /scanner/scan
+          data_type: "LaserScan"
+          max_obstacle_height: 2.0
+          obstacle_min_range: 0.0
+          obstacle_max_range: 2.5
+          raytrace_min_range: 0.0
+          raytrace_max_range: 3.0
+          tf_filter_tolerance: 1.0
+          inf_is_valid: true
+          # Leave observation_persistence and expected_update_rate at the Nav2
+          # defaults, matching the legacy Lite3 deployment: use the latest scan
+          # without accumulating stale obstacle observations.
+          marking: true
+          clearing: true
+        depth_cloud:
+          # With depth_registration enabled, the Orbbec driver publishes the
+          # geometry-aligned cloud on this topic.
+          topic: /camera/depth_registered/points
+          data_type: "PointCloud2"
+          # base_link is at the torso centre and the feet/floor are roughly
+          # 0.3 m below it. This accepts obstacle returns down to about 10 cm
+          # above the floor while rejecting the floor itself.
+          min_obstacle_height: -0.20
+          max_obstacle_height: 1.50
+          obstacle_min_range: 0.15
+          obstacle_max_range: 2.50
+          raytrace_min_range: 0.15
+          raytrace_max_range: 3.00
+          tf_filter_tolerance: 0.5
+          marking: true
+          clearing: true
+
+      inflation_layer:
+        plugin: "nav2_costmap_2d::InflationLayer"
+        enabled: true
+        # Keep a wider, slower-decaying preference field around door posts.
+        # This does not enlarge the lethal footprint, so a genuinely passable
+        # doorway remains available when no roomier trajectory exists.
+        inflation_radius: 0.55
+        cost_scaling_factor: 2.5
+
+
+global_costmap:
+  global_costmap:
+    ros__parameters:
+      use_sim_time: true
+      global_frame: map
+      robot_base_frame: base_link
+      # robot_radius: 0.32
+      footprint: "[ [0.305, 0.185], [0.305, -0.185], [-0.305, -0.185], [-0.305, 0.185] ]"
+      footprint_padding: 0.05
+      update_frequency: 1.0
+      publish_frequency: 1.0
+      resolution: 0.05
+
+      rolling_window: false
+      track_unknown_space: true
+      plugins: ["static_layer", "obstacle_layer", "inflation_layer"]
+
+      static_layer:
+        plugin: "nav2_costmap_2d::StaticLayer"
+        map_subscribe_transient_local: true
+        enabled: true
+
+      obstacle_layer:
+        plugin: "nav2_costmap_2d::ObstacleLayer"
+        enabled: true
+        observation_sources: scan
+        scan:
+          topic: /scanner/scan
+          data_type: "LaserScan"
+          max_obstacle_height: 2.0
+          obstacle_min_range: 0.0
+          obstacle_max_range: 2.5
+          raytrace_min_range: 0.0
+          raytrace_max_range: 3.0
+          tf_filter_tolerance: 1.0
+          inf_is_valid: true
+          # Match the legacy Lite3 observation-buffer defaults.
+          marking: true
+          clearing: true
+
+      inflation_layer:
+        plugin: "nav2_costmap_2d::InflationLayer"
+        enabled: true
+        # Bias the global plan toward the center of doorways and corridors.
+        # This is intentionally below the old Lite3 value (2.0 m) for narrow rooms.
+        inflation_radius: 0.9
+        cost_scaling_factor: 2.5
+
+
+lifecycle_manager:
+  ros__parameters:
+    use_sim_time: true
+    autostart: true
+    node_names:
+      - planner_server
+      - controller_server
+      - bt_navigator
+      - recoveries_server

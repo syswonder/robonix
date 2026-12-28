@@ -47,11 +47,17 @@ class RetrievePipeline:
         Returns:
             SearchResponse with ranked MemoryNode list.
         """
-        # ── Stage 1: Tag filter (O(1) inverted index) ──
+        # ── Stage 1: Tag filter (O(1) inverted index) + user scope ──
         tag_filter = request.tags or TagFilter()
         candidate_ids = self._tags.query(tag_filter)
+        req_user = (request.user_id or "").strip()
+        candidate_ids = {
+            nid for nid in candidate_ids
+            if (node := self._graph.get_node(nid)) is not None
+            and (node.user_id or "").strip() == req_user
+        }
         if not candidate_ids:
-            log.debug("search: tag filter returned empty set")
+            log.debug("search: tag/user filter returned empty set (user=%r)", req_user)
             return SearchResponse(nodes=[])
 
         log.debug("search: tag filter → %d candidates", len(candidate_ids))

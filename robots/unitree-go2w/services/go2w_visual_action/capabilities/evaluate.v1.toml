@@ -1,0 +1,9 @@
+[contract]
+id = "robonix/service/go2w_visual_action/evaluate"
+version = "1"
+kind = "service"
+idl = "go2w_visual_action/srv/Evaluate.srv"
+description = "Read one Go2-W color image and return Mini-JEV probabilities for people, prohibitions and obstacles without commanding motion. Leave request_id empty to generate it."
+
+[mode]
+type = "rpc"

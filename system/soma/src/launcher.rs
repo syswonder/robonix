@@ -616,9 +616,9 @@ mod tests {
         let target = PackageLaunchTarget {
             kind: PackageKind::Primitive,
             name: "demo".into(),
-            package_dir: PathBuf::from("/tmp/robonix/examples/test_ci/primitives/demo"),
+            package_dir: PathBuf::from("/tmp/robonix/testing/fixtures/test_ci/primitives/demo"),
             package_manifest_path: PathBuf::from(
-                "/tmp/robonix/examples/test_ci/primitives/demo/package_manifest.yaml",
+                "/tmp/robonix/testing/fixtures/test_ci/primitives/demo/package_manifest.yaml",
             ),
             manifest_override: None,
             config: serde_yaml::Value::Null,
@@ -626,7 +626,7 @@ mod tests {
 
         assert_eq!(
             launcher.command_line(&target),
-            "rbnx start -p /tmp/robonix/examples/test_ci/primitives/demo --endpoint 127.0.0.1:50051"
+            "rbnx start -p /tmp/robonix/testing/fixtures/test_ci/primitives/demo --endpoint 127.0.0.1:50051"
         );
     }
 
@@ -639,9 +639,9 @@ mod tests {
         let target = PackageLaunchTarget {
             kind: PackageKind::Primitive,
             name: "demo".into(),
-            package_dir: PathBuf::from("/tmp/robonix/examples/test_ci/primitives/demo"),
+            package_dir: PathBuf::from("/tmp/robonix/testing/fixtures/test_ci/primitives/demo"),
             package_manifest_path: PathBuf::from(
-                "/tmp/robonix/examples/test_ci/primitives/demo/package_manifest.yaml",
+                "/tmp/robonix/testing/fixtures/test_ci/primitives/demo/package_manifest.yaml",
             ),
             manifest_override: None,
             config: serde_yaml::Value::Null,
@@ -649,7 +649,7 @@ mod tests {
 
         assert_eq!(
             launcher.command_line(&target),
-            "rbnx start -p /tmp/robonix/examples/test_ci/primitives/demo --endpoint 127.0.0.1:50051"
+            "rbnx start -p /tmp/robonix/testing/fixtures/test_ci/primitives/demo --endpoint 127.0.0.1:50051"
         );
     }
 

@@ -1,0 +1,31 @@
+# Standalone tool config — only used by robonix/roboarm/tools/*
+# Does not affect rbnx boot / primitives / skills.
+#
+
+
+grasp_config: ../skills/roboarm_grasp/config/config_zh.yaml
+
+
+arm_port: /dev/serial/by-id/usb-1a86_USB_Single_Serial_5AAF288343-if00
+arm_backend: real
+
+arm_offset:
+  - 0.66
+  - -20.84
+  - -30.42
+  - -79.96
+  - 0.40
+
+
+camera_ip:
+camera_port: 8083
+
+cv2_headless_port:
+
+
+motion_steps: 20
+
+
+arm_comm_retry: 10
+
+arm_comm_retry_delay_s: 0.05

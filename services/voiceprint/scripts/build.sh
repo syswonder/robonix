@@ -11,7 +11,7 @@
 # step, which materialises atlas-managed contract bundles into
 # rbnx-build/codegen/proto_gen/. `rbnx build` itself only runs this
 # manifest's `build:` body — packages call codegen explicitly here,
-# same as services/memsearch and services/speech.
+# same as services/memory and services/speech.
 # The previous version of this script ran grpc_tools.protoc against a
 # bespoke `proto/voiceprint.proto` — that bespoke proto has been
 # removed in favour of the standard capabilities/*.toml flow.

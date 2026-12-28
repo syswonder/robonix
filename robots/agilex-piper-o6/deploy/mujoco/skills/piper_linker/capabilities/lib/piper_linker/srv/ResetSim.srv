@@ -1,0 +1,4 @@
+# robonix/skill/manipulation/sim_reset -- reset the simulation to keyframe home
+---
+bool ok                        # whether the reset succeeded
+string message                 # result description

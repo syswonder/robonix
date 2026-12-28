@@ -1,0 +1,4 @@
+# robonix/skill/manipulation/sim_state -- query simulation state
+---
+string summary                 # human-readable summary: time / end-effector position / contact count
+string state_json              # raw state JSON (qpos/ctrl/ncon/force/eef/...)

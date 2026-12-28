@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: MulanPSL-2.0
+# Attach to an already running WIT driver. Does not control its serial device.
+primitive:
+  - name: wit_imu
+    path: ${ROBONIX_SOURCE_PATH}/primitives/imu/wit
+    config:
+      manage_driver: false

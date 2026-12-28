@@ -1,0 +1,17 @@
+[project]
+name = "robonix-skill-web-search"
+version = "0.1.0"
+description = "Robonix skill: web search for the model, one MCP tool."
+requires-python = ">=3.10"
+license = { text = "Apache-2.0" }
+dependencies = []
+
+[project.optional-dependencies]
+test = ["pytest>=7", "pyyaml>=6", "tomli>=2; python_version < '3.11'"]
+
+[tool.setuptools.packages.find]
+include = ["web_search_skill*"]
+
+[tool.pytest.ini_options]
+pythonpath = [".", "tests"]
+testpaths = ["tests"]

@@ -1,0 +1,33 @@
+# D1 arm — primitive package (6-DOF arm over the HeadArm serial link, direct/non-ROS).
+manifestVersion: 1
+
+package:
+  name: robonix.primitive.beingbeyond.d1.arm
+  version: 0.1.0
+  description: D1 6-DOF arm primitive — absolute joint control (rad) + Cartesian move_pose via the SDK's arm-only IK.
+  tags: [primitive, arm, manipulator, beingbeyond, d1]
+  maintainers:
+    - Felix <xi.lifeng@qq.com>
+  license: MulanPSL-2.0
+
+build: bash scripts/build.sh
+start: bash scripts/start.sh
+
+# Joint-level (rad) and Cartesian (IK) rpc contracts served over gRPC. Only the
+# 6 arm joints are exposed; the 2 head joints share the same serial link and are
+# held at their current pose. get_state is an rpc read (the D1 deploy has no ROS
+# backend, so no state_joint topic_out). Lifecycle uses the shared
+# robonix/lifecycle/driver contract (wired to on_init).
+capabilities:
+  - name: robonix/primitive/arm/info
+    transport: grpc
+  - name: robonix/primitive/arm/move_joint
+    transport: grpc
+  - name: robonix/primitive/arm/get_state
+    transport: grpc
+  - name: robonix/primitive/arm/move_pose
+    transport: grpc
+  - name: robonix/primitive/arm/set_head
+    transport: grpc
+
+depends: []

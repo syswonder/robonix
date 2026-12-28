@@ -1,0 +1,13 @@
+# Move to a target position in ACS or MCS. Blocks until the axis group arrives; no STOP, no speed parameter.
+# The position parameter is variable-length: exactly config.dof values for ACS, and 3 (orientation zero-padded) or 6 for MCS.
+# Joint travel is judged by the PLC; this layer adds a Cartesian workspace box (the
+# workspace section of workcell.yaml, checked only for MCS targets) and rejects out-of-bounds targets before any frame is sent with transport_error=12.
+[contract]
+id      = "robonix/primitive/hdu_cass_plc/move"
+version = "1"
+kind    = "primitive"
+idl     = "hdu_cass_plc/srv/Move.srv"
+description = "Move to a target in ACS (joints, deg) or MCS (x,y,z mm [+ rx,ry,rz deg], base frame). Blocks until arrival. No abort, no speed field. MCS targets outside the configured workspace box (deploy config/workcell.yaml, section workspace) are rejected before any frame is sent, returning transport_error=12 with limit_detail; ACS targets are passed through and judged by the PLC's joint limits. Omitting target_host/target_port uses the TCP target from the same config file."
+
+[mode]
+type = "rpc"

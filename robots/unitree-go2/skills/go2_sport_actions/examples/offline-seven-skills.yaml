@@ -1,0 +1,42 @@
+manifestVersion: 1
+name: go2-seven-skills-offline
+# Discovery and MCP validation only: no physical backend, no SDK connection.
+env:
+  ROBONIX_PROVIDER_BIND_HOST: 127.0.0.1
+  ROBONIX_ADVERTISE_HOST: 127.0.0.1
+system:
+  atlas: {listen: '127.0.0.1:50051', log: info}
+  soma: {listen: '127.0.0.1:50091', robot_yaml: offline-soma.yaml, log: info}
+service:
+  - name: unitree_go2_sport_runtime
+    path: ${ROBONIX_SOURCE_PATH}/robots/unitree-go2/services/runtime_service
+    config: {backend: catalog, dance_variants: [dance_1, dance_2]}
+skill:
+  - name: unitree_go2_hello
+    path: ${ROBONIX_SOURCE_PATH}/robots/unitree-go2/skills/go2_sport_actions
+    manifest: package_manifest.hello.yaml
+    config: {action: hello, runtime_provider_id: unitree_go2_sport_runtime}
+  - name: unitree_go2_stretch
+    path: ${ROBONIX_SOURCE_PATH}/robots/unitree-go2/skills/go2_sport_actions
+    manifest: package_manifest.stretch.yaml
+    config: {action: stretch, runtime_provider_id: unitree_go2_sport_runtime}
+  - name: unitree_go2_new_year_greeting
+    path: ${ROBONIX_SOURCE_PATH}/robots/unitree-go2/skills/go2_sport_actions
+    manifest: package_manifest.new_year_greeting.yaml
+    config: {action: new_year_greeting, runtime_provider_id: unitree_go2_sport_runtime}
+  - name: unitree_go2_crouch
+    path: ${ROBONIX_SOURCE_PATH}/robots/unitree-go2/skills/go2_sport_actions
+    manifest: package_manifest.crouch.yaml
+    config: {action: crouch, runtime_provider_id: unitree_go2_sport_runtime}
+  - name: unitree_go2_dance
+    path: ${ROBONIX_SOURCE_PATH}/robots/unitree-go2/skills/go2_sport_actions
+    manifest: package_manifest.dance.yaml
+    config: {action: dance, runtime_provider_id: unitree_go2_sport_runtime}
+  - name: unitree_go2_handstand
+    path: ${ROBONIX_SOURCE_PATH}/robots/unitree-go2/skills/go2_sport_actions
+    manifest: package_manifest.handstand.yaml
+    config: {action: handstand, runtime_provider_id: unitree_go2_sport_runtime}
+  - name: unitree_go2_handstand_walk
+    path: ${ROBONIX_SOURCE_PATH}/robots/unitree-go2/skills/go2_sport_actions
+    manifest: package_manifest.handstand_walk.yaml
+    config: {action: handstand_walk, runtime_provider_id: unitree_go2_sport_runtime}

@@ -1,0 +1,13 @@
+# Latest speaker bearing, voice flag and voice energy from an XMOS XVF3800
+# microphone array. Read-only: the provider never writes a chip parameter.
+# IDL: `lib/xvf3800_doa/srv/GetDirection.srv` (empty request -> ok + detail + json).
+# The json object's fields are append-only; readers ignore unknown fields.
+[contract]
+id          = "robonix/primitive/xvf3800_doa/get_direction"
+version     = "1"
+kind        = "primitive"
+idl         = "xvf3800_doa/srv/GetDirection.srv"
+description = "Read the latest speaker bearing (deg, left positive), voice flag and energy from the XVF3800."
+
+[mode]
+type = "rpc"

@@ -1,0 +1,92 @@
+# mapping_rbnx — SLAM mapping service.
+#
+# One package, several engines, chosen by the deployment's `algo:`:
+#   rtabmap       — ROS2-native graph SLAM (default). Sensor inputs come from
+#                   the deployment's provider bindings: 2D LaserScan, 3D
+#                   PointCloud2 and RGB-D are each wired in when bound.
+#   slam_toolbox  — 2D lidar only, CPU only; the pose graph is serialized to
+#                   files instead of a database.
+#   dlio          — Direct LiDAR-Inertial Odometry. Pure 3D Livox + IMU path.
+#                   Needs slam_alt_ws colcon ws bind-mounted at /ws/install.
+#   fastlio2      — [BROKEN: drift] kept reachable for repro/debug only.
+#                   Needs FASTLIO2_ROS2 colcon build.
+#
+# Provider bindings drive both Atlas resolution and launch subscriptions.
+#
+# Outputs (FIXED capability surface — same set declared regardless
+# of which algo is selected; consumers care about contracts, not algos):
+#   robonix/service/map/occupancy_grid → nav_msgs/OccupancyGrid
+#   robonix/service/map/pointcloud     → sensor_msgs/PointCloud2
+#   robonix/service/map/pose           → geometry_msgs/PoseWithCovarianceStamped
+#                                        (SLAM-corrected, map frame, can
+#                                         jump on loop closure)
+#   robonix/service/map/odom           → nav_msgs/Odometry
+#                                        (SLAM-corrected, odom frame,
+#                                         continuous between closures)
+#   robonix/service/map/lifecycle      → map/msg/MapLifecycle
+#                                        ({map_id, mode, generation},
+#                                         latched; bridge-owned + algo-
+#                                         independent — published by
+#                                         atlas_bridge itself, not the
+#                                         SLAM engine)
+# Algos that don't natively publish a contract spawn an adapter node
+# in their launch file so the topic still exists at the bound name.
+manifestVersion: 1
+
+package:
+  name: robonix.service.mapping
+  version: 0.5.0
+  description: SLAM mapping service. Algo + sensor inputs config-driven.
+  tags: [service, mapping, slam, rtabmap, ros2]
+  maintainers: [wheatfox <wheatfox17@icloud.com>]
+  license: MulanPSL-2.0
+
+# Deployment target: x86_64 + docker (ROS2 in image). This is the default
+# manifest. Sibling manifests select other targets via the deploy entry's
+# `manifest:` field (rbnx loads that file instead of this one):
+#   package_manifest.jetson-docker.yaml   arm64 Jetson + docker (L4T base)
+#   package_manifest.jetson-native.yaml   arm64 Jetson + host ROS2 (no docker)
+# All three share this package's code + capabilities; only build/start differ.
+build: bash scripts/build.sh
+start: bash scripts/start.sh
+
+# Every key the deployment's `config:` accepts is described in config.spec.
+# Saved maps live under {MAPPING_MAPS_DIR}/{map_id}/.
+
+# List only what atlas_bridge declares at runtime: a capability added here
+# needs its DeclareInterface call in atlas_bridge too.
+stop: bash scripts/stop.sh
+
+panels:
+  - name: map
+    title: Mapping
+    type: http
+    port: 8091
+    host_config: webui_host
+    port_config: webui_port
+    host_env: MAPPING_WEBUI_HOST
+
+capabilities:
+  - name: robonix/service/map/occupancy_grid
+    transport: ros2
+  - name: robonix/service/map/pointcloud
+    transport: ros2
+  - name: robonix/service/map/pose
+    transport: ros2
+  - name: robonix/service/map/odom
+    transport: ros2
+  - name: robonix/service/map/lifecycle
+    transport: ros2
+  - name: robonix/service/map/save_map
+    transport: [mcp, grpc]
+  - name: robonix/service/map/list_maps
+    transport: [mcp, grpc]
+  - name: robonix/service/map/get_pose_candidates
+    transport: [mcp, grpc]
+    path: capabilities/get_pose_candidates.v1.toml
+  - name: robonix/service/map/load_map
+    transport: [mcp, grpc]
+  - name: robonix/service/map/pose_estimate
+    transport: [mcp, grpc]
+  - name: robonix/service/map/switch_mode
+    transport: [mcp, grpc]

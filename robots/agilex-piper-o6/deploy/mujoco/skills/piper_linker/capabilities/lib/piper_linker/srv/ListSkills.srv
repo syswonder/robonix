@@ -1,0 +1,4 @@
+# robonix/skill/manipulation/list_skills -- list all skills currently callable by this body
+---
+string skills_text             # human-readable skill list (for users / direct relay by the VLM)
+string skills_json             # structured skill list (contract id + parameter descriptions)

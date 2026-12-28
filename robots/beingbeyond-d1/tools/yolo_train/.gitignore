@@ -1,0 +1,10 @@
+# Dataset and training outputs (large files, not committed)
+dataset/
+runs/
+
+# Pretrained / downloaded base weights
+*.pt
+
+# Python cache
+__pycache__/
+*.pyc

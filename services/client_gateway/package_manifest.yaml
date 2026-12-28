@@ -5,6 +5,8 @@ package:
   vendor: robonix
   description: HTTP gateway for Robonix Studio, Perception and chassis teleoperation.
   license: MulanPSL-2.0
+  tags: [service, gateway, studio, teleop]
+  maintainers: [Jiahuo Lao <115787699+laojiahuo2003@users.noreply.github.com>]
 build: bash scripts/build.sh
 start: bash scripts/start.sh
 capabilities:

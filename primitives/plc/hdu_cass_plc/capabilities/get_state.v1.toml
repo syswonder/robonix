@@ -1,0 +1,10 @@
+# Read the measured position in ACS or MCS. MCS readings depend on whether the PLC itself implements forward kinematics (FK).
+[contract]
+id      = "robonix/primitive/hdu_cass_plc/get_state"
+version = "1"
+kind    = "primitive"
+idl     = "hdu_cass_plc/srv/GetState.srv"
+description = "Read measured position in ACS (joints, deg, count = config.dof) or MCS (x,y,z mm + rx,ry,rz deg, base frame, always 6)."
+
+[mode]
+type = "rpc"

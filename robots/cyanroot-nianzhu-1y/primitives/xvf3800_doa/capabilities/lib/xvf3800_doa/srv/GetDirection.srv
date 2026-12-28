@@ -1,0 +1,6 @@
+# robonix/primitive/xvf3800_doa/get_direction
+# Empty request: always answers with the latest snapshot; never blocks on the chip.
+---
+bool ok          # true when a reading exists and the source is readable now
+string detail    # why ok is false ("" when ok): the unavailable reason or "no reading yet"
+string json      # snapshot object; missing values are null; fields are append-only (see README)

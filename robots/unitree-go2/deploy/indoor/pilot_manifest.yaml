@@ -1,0 +1,17 @@
+manifestVersion: 1
+package:
+  name: robonix.service.go2.indoor_pilot
+  version: 0.1.0
+  license: Apache-2.0
+  description: Map-scoped navigation tasks for Robonix Client on Go2.
+  maintainers: [Origamii520]
+  tags: [service, navigation, go2]
+
+# Reuse the indoor interpreter and the same generated contracts as Nav2.
+build: test -f "$ROBONIX_DEPLOY_DIR/deploy/indoor/indoor_pilot.py"
+start: exec "$RBNX_RUNTIME_PYTHON" "$ROBONIX_DEPLOY_DIR/deploy/indoor/indoor_pilot.py"
+capabilities:
+  - name: robonix/lifecycle/driver
+    transport: grpc
+  - name: robonix/system/pilot
+    transport: grpc

@@ -1,0 +1,13 @@
+# robonix/skill/manipulation/scene_query -- tabletop scene query
+[contract]
+id      = "robonix/skill/manipulation/scene_query"
+version = "1"
+kind    = "skill"
+idl     = "piper_linker/srv/SceneQuery.srv"
+description = "Query which objects are on the workbench, their positions and colors, and the names of the placement zones. Confirm the target name with it before picking."
+
+[mode]
+type = "rpc"
+
+[semantics]
+user_invocable = true

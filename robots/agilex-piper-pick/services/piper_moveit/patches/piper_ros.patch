@@ -1,0 +1,350 @@
+diff --git a/src/piper_moveit/piper_no_gripper_moveit/config/ros2_controllers.yaml b/src/piper_moveit/piper_no_gripper_moveit/config/ros2_controllers.yaml
+--- a/src/piper_moveit/piper_no_gripper_moveit/config/ros2_controllers.yaml
++++ b/src/piper_moveit/piper_no_gripper_moveit/config/ros2_controllers.yaml
+@@ -1,7 +1,7 @@
+ # This config file is used by ros2_control
+ controller_manager:
+   ros__parameters:
+-    update_rate: 200  # Hz
++    update_rate: 500  # Hz
+ 
+     arm_controller:
+       type: joint_trajectory_controller/JointTrajectoryController
+diff --git a/src/piper_moveit/piper_no_gripper_moveit/launch/demo.launch.py b/src/piper_moveit/piper_no_gripper_moveit/launch/demo.launch.py
+--- a/src/piper_moveit/piper_no_gripper_moveit/launch/demo.launch.py
++++ b/src/piper_moveit/piper_no_gripper_moveit/launch/demo.launch.py
+@@ -1,12 +1,5 @@
+ from moveit_configs_utils import MoveItConfigsBuilder
+ from moveit_configs_utils.launches import generate_demo_launch
+-from launch_ros.actions import Node
+-
+-joint_state_publisher = Node(
+-    package="joint_state_publisher",
+-    executable="joint_state_publisher",
+-    parameters=[{"publish_rate": 200}]  # 修改频率
+-)
+ 
+ 
+ def generate_launch_description():
+diff --git a/src/piper_moveit/piper_with_gripper_moveit/config/moveit.rviz b/src/piper_moveit/piper_with_gripper_moveit/config/moveit.rviz
+--- a/src/piper_moveit/piper_with_gripper_moveit/config/moveit.rviz
++++ b/src/piper_moveit/piper_with_gripper_moveit/config/moveit.rviz
+@@ -27,7 +27,7 @@
+         Robot Alpha: 0.5
+       Value: true
+   Global Options:
+-    Fixed Frame: world
++    Fixed Frame: arm/world
+   Tools:
+     - Class: rviz_default_plugins/Interact
+     - Class: rviz_default_plugins/MoveCamera
+@@ -43,7 +43,7 @@
+         Z: 0.30
+       Name: Current View
+       Pitch: 0.5
+-      Target Frame: world
++      Target Frame: arm/world
+       Yaw: -0.623
+ Window Geometry:
+   Height: 975
+diff --git a/src/piper_moveit/piper_with_gripper_moveit/config/ros2_controllers.yaml b/src/piper_moveit/piper_with_gripper_moveit/config/ros2_controllers.yaml
+--- a/src/piper_moveit/piper_with_gripper_moveit/config/ros2_controllers.yaml
++++ b/src/piper_moveit/piper_with_gripper_moveit/config/ros2_controllers.yaml
+@@ -1,7 +1,7 @@
+ # This config file is used by ros2_control
+ controller_manager:
+   ros__parameters:
+-    update_rate: 200  # Hz
++    update_rate: 500  # Hz
+ 
+     arm_controller:
+       type: joint_trajectory_controller/JointTrajectoryController
+diff --git a/src/piper_moveit/piper_with_gripper_moveit/config/sensors_3d.yaml b/src/piper_moveit/piper_with_gripper_moveit/config/sensors_3d.yaml
+--- a/src/piper_moveit/piper_with_gripper_moveit/config/sensors_3d.yaml
++++ b/src/piper_moveit/piper_with_gripper_moveit/config/sensors_3d.yaml
+@@ -1,25 +1,39 @@
+-sensors:
+-  - default_sensor
+-  - kinect_depthimage
+-default_sensor:
+-  far_clipping_plane_distance: 5.0
+-  filtered_cloud_topic: filtered_cloud
+-  image_topic: /head_mount_kinect/depth_registered/image_raw
+-  max_update_rate: 1.0
+-  near_clipping_plane_distance: 0.3
+-  padding_offset: 0.03
+-  padding_scale: 4.0
+-  queue_size: 5
+-  sensor_plugin: occupancy_map_monitor/DepthImageOctomapUpdater
+-  shadow_threshold: 0.2
+-kinect_depthimage:
+-  far_clipping_plane_distance: 5.0
+-  filtered_cloud_topic: filtered_cloud
+-  image_topic: /head_mount_kinect/depth_registered/image_raw
+-  max_update_rate: 1.0
+-  near_clipping_plane_distance: 0.3
+-  padding_offset: 0.03
+-  padding_scale: 4.0
+-  queue_size: 5
+-  sensor_plugin: occupancy_map_monitor/DepthImageOctomapUpdater
+-  shadow_threshold: 0.2
+\ No newline at end of file
++# rbnx grasp deploy: 3D sensors disabled.
++#
++# Upstream piper_with_gripper_moveit ships a `depth_camera` sensor
++# entry that loads `occupancy_map_monitor/DepthImageOctomapUpdater`
++# inside move_group. That plugin internally uses freeglut/OpenGL to
++# do GPU-side depth-image -> octomap voxelisation, which requires a
++# valid X DISPLAY. On a headless deploy host (DISPLAY="") move_group
++# crashes hard with:
++#
++#   freeglut failed to open display ''
++#   process has died [pid <move_group>, exit code 1]
++#
++# Our grasp pipeline does NOT use the planning scene's octomap:
++#   * yolo_world_rbnx + yolo_grasp_rbnx compute the grasp pose
++#     directly from the RGBD point cloud.
++#   * moveit_control_node_yolo plans + executes the trajectory via
++#     MoveGroupInterface using the URDF + SRDF only — no
++#     occupancy_map_monitor calls.
++#
++# So we ship sensors_3d.yaml with an empty sensors list, which makes
++# MoveItConfigsBuilder skip occupancy_map_monitor altogether. To
++# re-enable upstream behaviour, restore the depth_camera entry below.
++#
++# Restoration recipe:
++#   sensors:
++#     - depth_camera
++#   depth_camera:
++#     sensor_plugin: occupancy_map_monitor/DepthImageOctomapUpdater
++#     image_topic: /camera/no_depth/image_raw
++#     camera_info_topic: /camera/no_depth/camera_info
++#     queue_size: 5
++#     max_update_rate: 5.0
++#     near_clipping_plane_distance: 0.3
++#     far_clipping_plane_distance: 5.0
++#     shadow_threshold: 0.2
++#     padding_scale: 4.0
++#     padding_offset: 0.03
++#     filtered_cloud_topic: filtered_cloud
++sensors: []
+diff --git a/src/piper_moveit/piper_with_gripper_moveit/launch/demo.launch.py b/src/piper_moveit/piper_with_gripper_moveit/launch/demo.launch.py
+--- a/src/piper_moveit/piper_with_gripper_moveit/launch/demo.launch.py
++++ b/src/piper_moveit/piper_with_gripper_moveit/launch/demo.launch.py
+@@ -5,7 +5,7 @@
+ joint_state_publisher = Node(
+     package="joint_state_publisher",
+     executable="joint_state_publisher",
+-    parameters=[{"publish_rate": 200}]  # 修改频率
++    parameters=[{"publish_rate": 500}]  # Set the publish rate
+ )
+ 
+ def generate_launch_description():
+diff --git a/src/piper_moveit/piper_with_gripper_moveit/launch/piper_moveit.launch.py b/src/piper_moveit/piper_with_gripper_moveit/launch/piper_moveit.launch.py
+--- a/src/piper_moveit/piper_with_gripper_moveit/launch/piper_moveit.launch.py
++++ b/src/piper_moveit/piper_with_gripper_moveit/launch/piper_moveit.launch.py
+@@ -1,28 +1,73 @@
+ from moveit_configs_utils import MoveItConfigsBuilder
+-from moveit_configs_utils.launches import generate_moveit_rviz_launch
+ 
+ from launch import LaunchDescription
+ from launch.actions import (
+     DeclareLaunchArgument,
+     IncludeLaunchDescription,
+ )
++from launch.launch_description_sources import PythonLaunchDescriptionSource
+ from moveit_configs_utils.launch_utils import (
+     add_debuggable_node,
+     DeclareBooleanLaunchArg,
+ )
+ from launch.substitutions import LaunchConfiguration
+ from launch_ros.parameter_descriptions import ParameterValue
++from launch_ros.actions import Node
+ 
+ 
+ def generate_launch_description():
+     moveit_config = MoveItConfigsBuilder("piper", package_name="piper_with_gripper_moveit").to_moveit_configs()
++    launch_package_path = moveit_config.package_path
++    ld = LaunchDescription()
++    virtual_joints_launch = (
++        launch_package_path / "launch/static_virtual_joint_tfs.launch.py"
++    )
+ 
+-    ld = LaunchDescription()
++    if virtual_joints_launch.exists():
++        ld.add_action(
++            IncludeLaunchDescription(
++                PythonLaunchDescriptionSource(str(virtual_joints_launch)),
++            )
++        )
++    
++    ld.add_action(
++        IncludeLaunchDescription(
++            PythonLaunchDescriptionSource(
++                str(launch_package_path / "launch/rsp.launch.py")
++            ),
++        )
++    )
+ 
+-    # 启动move_group
++    # Start move_group
+     my_generate_move_group_launch(ld, moveit_config)
+-    # 启动rviz
++    # Start rviz
+     my_generate_moveit_rviz_launch(ld, moveit_config)
++
++    # Add ros2_control node (Fake joint driver for simulation/demo)
++    ld.add_action(
++        Node(
++            package="controller_manager",
++            executable="ros2_control_node",
++            parameters=[
++                moveit_config.robot_description,
++                str(moveit_config.package_path / "config/ros2_controllers.yaml"),
++            ],
++            output="screen",
++            remappings=[
++                # Remap joint_states from controllers into the namespaced topic
++                ("joint_states", "/arm/joint_states"),
++            ],
++        )
++    )
++
++    # Spawn controllers
++    ld.add_action(
++        IncludeLaunchDescription(
++            PythonLaunchDescriptionSource(
++                str(launch_package_path / "launch/spawn_controllers.launch.py")
++            ),
++        )
++    )
+ 
+     return ld
+ 
+@@ -63,25 +108,52 @@
+         "publish_state_updates": should_publish,
+         "publish_transforms_updates": should_publish,
+         "monitor_dynamics": False,
++        # Subscribe to joint_states with /arm/ prefix
++        "joint_states_topic": "/arm/joint_states",
+     }
+ 
++    # Get moveit config dict and override planning_frame
++    moveit_config_dict = moveit_config.to_dict()
++    # Override planning_frame to use arm/world since we use frame_prefix
++    # MoveIt uses planning_scene_monitor.planning_frame parameter
++    if "planning_scene_monitor" in moveit_config_dict:
++        if isinstance(moveit_config_dict["planning_scene_monitor"], dict):
++            moveit_config_dict["planning_scene_monitor"]["planning_frame"] = "arm/world"
++        else:
++            # If it's not a dict, create it
++            moveit_config_dict["planning_scene_monitor"] = {"planning_frame": "arm/world"}
++    else:
++        moveit_config_dict["planning_scene_monitor"] = {"planning_frame": "arm/world"}
++    # Also set at top level (some MoveIt versions use this)
++    moveit_config_dict["planning_frame"] = "arm/world"
++    
++    # Add planning_frame to move_group_configuration as well
++    move_group_configuration["planning_frame"] = "arm/world"
++    move_group_configuration["planning_scene_monitor"] = {"planning_frame": "arm/world"}
++    
+     move_group_params = [
+-        moveit_config.to_dict(),
++        moveit_config_dict,
+         move_group_configuration,
+     ]
+-    move_group_params.append({"use_sim_time": True})
++    move_group_params.append({"use_sim_time": False})
+ 
+-    add_debuggable_node(
+-        ld,
++    # Use remap to add /arm/ prefix to move_group topics
++    # Keep node and services in global namespace so rviz can connect
++    # Only remap topics that need /arm/ prefix
++    move_group_node = Node(
+         package="moveit_ros_move_group",
+         executable="move_group",
+-        commands_file=str(moveit_config.package_path / "launch" / "gdb_settings.gdb"),
++        name="move_group",
+         output="screen",
+         parameters=move_group_params,
+-        extra_debug_args=["--debug"],
+-        # Set the display variable, in case OpenGL code is used internally
+-        additional_env={"DISPLAY": ":0"},
++        remappings=[
++            # Subscribe joint_states from /arm/joint_states
++            ("joint_states", "/arm/joint_states"),
++            # Keep other topics in global namespace for rviz compatibility
++            # Only joint_states needs /arm/ prefix to match the driver
++        ],
+     )
++    ld.add_action(move_group_node)
+     return ld
+ 
+ def my_generate_moveit_rviz_launch(ld, moveit_config):
+@@ -99,7 +171,7 @@
+         moveit_config.planning_pipelines,
+         moveit_config.robot_description_kinematics,
+     ]
+-    rviz_parameters.append({"use_sim_time": True})
++    rviz_parameters.append({"use_sim_time": False})
+ 
+     add_debuggable_node(
+         ld,
+diff --git a/src/piper_moveit/piper_with_gripper_moveit/launch/rsp.launch.py b/src/piper_moveit/piper_with_gripper_moveit/launch/rsp.launch.py
+--- a/src/piper_moveit/piper_with_gripper_moveit/launch/rsp.launch.py
++++ b/src/piper_moveit/piper_with_gripper_moveit/launch/rsp.launch.py
+@@ -1,7 +1,39 @@
+ from moveit_configs_utils import MoveItConfigsBuilder
+-from moveit_configs_utils.launches import generate_rsp_launch
++from launch import LaunchDescription
++from launch_ros.actions import Node
+ 
+ 
+ def generate_launch_description():
+     moveit_config = MoveItConfigsBuilder("piper", package_name="piper_with_gripper_moveit").to_moveit_configs()
+-    return generate_rsp_launch(moveit_config)
++    
++    ld = LaunchDescription()
++    
++    # Robot State Publisher with frame_prefix
++    # Note: frame_prefix should be "arm/" (without leading slash, with trailing slash)
++    # This will make "world" -> "arm/world", "base_link" -> "arm/base_link"
++    robot_state_publisher = Node(
++        package="robot_state_publisher",
++        executable="robot_state_publisher",
++        output="screen",
++        parameters=[
++            moveit_config.robot_description,
++            {"frame_prefix": "arm/"},
++        ],
++        remappings=[
++            # Subscribe joint_states from /arm/joint_states
++            ("joint_states", "/arm/joint_states"),
++        ],
++    )
++    ld.add_action(robot_state_publisher)
++
++    # Provide a global "world" frame so MoveIt lookups succeed when all robot TFs are prefixed with "arm/"
++    static_world_bridge = Node(
++        package="tf2_ros",
++        executable="static_transform_publisher",
++        name="arm_world_to_world_broadcaster",
++        arguments=["0", "0", "0", "0", "0", "0", "world", "arm/world"],
++        output="screen",
++    )
++    ld.add_action(static_world_bridge)
++    
++    return ld
+diff --git a/src/piper_moveit/piper_with_gripper_moveit/package.xml b/src/piper_moveit/piper_with_gripper_moveit/package.xml
+--- a/src/piper_moveit/piper_with_gripper_moveit/package.xml
++++ b/src/piper_moveit/piper_with_gripper_moveit/package.xml
+@@ -44,7 +44,7 @@
+   <exec_depend>tf2_ros</exec_depend>
+   <exec_depend>warehouse_ros_mongo</exec_depend>
+   <exec_depend>xacro</exec_depend>
+-
++  <exec_depend>moveit_ros_perception</exec_depend>
+ 
+   <export>
+       <build_type>ament_cmake</build_type>

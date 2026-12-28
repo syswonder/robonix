@@ -1,0 +1,12 @@
+# robonix/skill/manipulation/arm_pose -- preset arm poses.
+[contract]
+id      = "robonix/skill/manipulation/arm_pose"
+version = "1"
+kind    = "skill"
+idl     = "piper_linker/srv/SetArmPose.srv"
+
+[mode]
+type = "rpc"
+
+[semantics]
+user_invocable = true

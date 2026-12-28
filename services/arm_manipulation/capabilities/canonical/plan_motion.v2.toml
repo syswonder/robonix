@@ -1,0 +1,8 @@
+[contract]
+id = "robonix/service/manipulation/plan_motion"
+version = "2"
+kind = "service"
+idl = "arm_motion/srv/PlanMotion.srv"
+cross_namespace = true
+[mode]
+type = "rpc"

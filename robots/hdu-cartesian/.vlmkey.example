@@ -1,0 +1,3 @@
+export VLM_BASE_URL="https://api.example.com/v1"
+export VLM_API_KEY="sk-replace-me"
+export VLM_MODEL="replace-me"

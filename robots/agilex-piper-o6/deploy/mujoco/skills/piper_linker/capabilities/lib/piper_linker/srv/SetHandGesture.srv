@@ -1,0 +1,5 @@
+# robonix/skill/manipulation/hand_gesture -- set a dexterous-hand gesture
+string gesture                  # gesture name: open/fist/point/peace/ok/thumb
+---
+bool ok                        # whether the command was dispatched successfully
+string message                 # result description

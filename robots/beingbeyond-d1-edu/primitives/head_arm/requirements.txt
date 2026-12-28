@@ -1,0 +1,7 @@
+# grpcio, grpcio-tools and protobuf are the versions the Robonix repo's
+# `rbnx codegen` requires from an interpreter selected with RBNX_CODEGEN_PYTHON;
+# scripts/build.sh hands it this environment. numpy, scipy and everything the
+# SDK needs come from the SDK's own lock file, which scripts/fetch_sdk.sh gets.
+grpcio==1.80.0
+grpcio-tools==1.76.0
+protobuf==6.33.6

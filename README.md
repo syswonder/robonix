@@ -157,7 +157,7 @@ Start the Webots simulator in one terminal:
 
 ```bash
 export DISPLAY=:0
-bash examples/webots/sim/start.sh
+bash robots/pal-tiago/deploy/webots/sim/start.sh
 ```
 
 Boot Robonix in a second terminal with a supported VLM endpoint. Explicit `VLM_*` configuration speaks the OpenAI Chat Completions dialect; a deployment model catalog can also select Responses, Anthropic Messages or Gemini:
@@ -168,7 +168,7 @@ export VLM_BASE_URL=https://api.openai.com/v1
 export VLM_API_KEY=sk-...
 export VLM_MODEL=your-model-name
 
-cd examples/webots
+cd robots/pal-tiago/deploy/webots
 rbnx build
 rbnx boot
 ```
@@ -190,6 +190,27 @@ rbnx boot
 ```
 
 Run `rbnx caps` to inspect the live providers, then try `rbnx chat` and ask the robot to say hello. Each example package keeps its manifest, `config.spec`, build/start scripts, implementation, and optional capability definitions in one directory. Start there, then follow the [package integration guide](https://book.robonix.ai/integration-guide/package-catalog) to publish a reusable package.
+
+### AI-Native Development (DSH · Codex · Claude Code · Antigravity · Qoder · Trae)
+
+Robonix provides two dedicated developer toolchains under `syswonder` for both **physical robots** and **simulators**:
+
+- **Robonix Plugin for DeepSeek Harness (DSH)** — [`syswonder/dsh-robonix-plugin`](https://github.com/syswonder/dsh-robonix-plugin): visual Develop / Robot / Sim / Target workbench inside DeepSeek Harness Desktop.
+- **Universal AI Agent Kit (MCP + Skills)** — [`syswonder/robonix-agent-kit`](https://github.com/syswonder/robonix-agent-kit): zero-dependency stdio MCP server (`robonix-mcp`), `robonix-dev` skill, and one-command setup CLI for **Codex, Claude Code, Antigravity, Qoder, Trae, and Cursor**:
+
+```bash
+git clone https://github.com/syswonder/robonix-agent-kit.git
+cd robonix-agent-kit
+
+# Connect your daily AI coding agent to a real robot or local dev host in one command:
+node bin/robonix-agent.js setup claude      --mode ssh --host <robot-or-dev-host> --project ~/robonix --atlas <robot-ip>:50051
+node bin/robonix-agent.js setup codex       --mode ssh --host <robot-or-dev-host> --project ~/robonix --atlas <robot-ip>:50051
+node bin/robonix-agent.js setup antigravity --mode ssh --host <robot-or-dev-host> --project ~/robonix --atlas <robot-ip>:50051
+node bin/robonix-agent.js setup qoder       --mode ssh --host <robot-or-dev-host> --project ~/robonix --atlas <robot-ip>:50051
+node bin/robonix-agent.js setup trae        --mode ssh --host <robot-or-dev-host> --project ~/robonix --atlas <robot-ip>:50051
+```
+
+This repository also bundles [`.agents/skills/robonix-dev/SKILL.md`](.agents/skills/robonix-dev/SKILL.md) so coding agents automatically know how to run `rbnx doctor`, inspect live Atlas providers & MCP tools (`rbnx inspect` / `rbnx tools`), filter Scribe logs, and hot-attach new skills to a running physical robot or simulator via `ROBONIX_ATLAS`. See the [AI Coding IDE & Agent Toolchain guide](https://book.robonix.ai/getting-started/ai-agent-ide).
 
 ## Supported Robots
 
@@ -308,6 +329,7 @@ Full documentation lives at **[book.robonix.ai](https://book.robonix.ai/)**.
 **Getting started**
 
 - [Quickstart](https://book.robonix.ai/getting-started/quickstart) — the full version of the Webots walkthrough in this README
+- [AI Coding IDE & Agent Toolchain](https://book.robonix.ai/getting-started/ai-agent-ide) — develop & debug real robots or sims from DSH, Codex, Claude Code, Antigravity, Qoder, and Trae
 - [Host Platforms](#host-platforms) — what is tested, and what is not
 
 **Understanding the system**

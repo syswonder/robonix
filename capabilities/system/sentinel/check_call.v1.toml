@@ -1,0 +1,10 @@
+[contract]
+id = "robonix/system/sentinel/check_call"
+version = "1"
+kind = "service"
+llm_callable = false
+idl = "sentinel/srv/CheckCall.srv"
+description = "Check one Executor capability invocation before dispatch and optionally monitor it through completion."
+
+[mode]
+type = "rpc_bidirectional_stream"

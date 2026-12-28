@@ -1,0 +1,268 @@
+# Nav2 parameters for the JAKA Lumi deployment.
+#
+# Derived from service-navigation-rbnx/config/nav2_params.example.yml with two
+# deliberate changes:
+#
+#   1. AMCL is removed. Localization comes from Mapping (RTAB-Map), which owns
+#      map -> odom; a second laser-based localizer would fight it.
+#   2. The obstacle layer is fed from the MID-360 cloud bound as scan_cloud,
+#      not from a 2-D scan: the base's own 240 deg lidar is closed inside the
+#      chassis firmware and no provider publishes LaserScan. An unresolved
+#      ROBONIX token makes Driver(CMD_INIT) fail — the wrapper scans the whole
+#      file, comments included — so the token below only resolves while
+#      navigation's provider_ids binds scan_cloud.
+#
+# Consequence: the costmaps see live obstacles up to 5 m, marked and cleared
+# by the cloud. The chassis firmware still stops on contact, and
+# `lumi_chassis` exposes the vendor's own obstacle-avoiding navigation
+# through chassis/move.
+#
+# Remaining tokens are resolved by the wrapper from the Atlas providers:
+#   __ROBONIX_MAP_TOPIC__  -> the mapping provider's occupancy grid
+#   __ROBONIX_FOOTPRINT__  -> Soma's footprint polygon
+
+map_server:
+  ros__parameters:
+    use_sim_time: false
+    yaml_filename: ""
+
+map_saver:
+  ros__parameters:
+    use_sim_time: false
+    save_map_timeout: 5.0
+    free_thresh_default: 0.25
+    occupied_thresh_default: 0.65
+    map_subscribe_transient_local: true
+
+planner_server:
+  ros__parameters:
+    use_sim_time: false
+    expected_planner_frequency: 5.0
+    planner_plugins: ["GridBased"]
+    GridBased:
+      plugin: "nav2_navfn_planner/NavfnPlanner"
+      tolerance: 0.5
+    tf_buffer_duration: 0.5
+
+controller_server:
+  ros__parameters:
+    use_sim_time: false
+    controller_frequency: 5.0
+    failure_tolerance: 0.5
+    progress_checker_plugin: "progress_checker"
+    goal_checker_plugins: ["general_goal_checker"]
+    controller_plugins: ["FollowPath"]
+
+    progress_checker:
+      plugin: "nav2_controller::SimpleProgressChecker"
+      required_movement_radius: 0.1
+      movement_time_allowance: 30.0
+    general_goal_checker:
+      stateful: True
+      plugin: "nav2_controller::SimpleGoalChecker"
+      xy_goal_tolerance: 0.25
+      yaw_goal_tolerance: 0.25
+    FollowPath:
+      plugin: "dwb_core::DWBLocalPlanner"
+      debug_trajectory_details: True
+      # Matches lumi_chassis max_linear_m_s / max_angular_rad_s; the provider
+      # rejects anything faster anyway.
+      min_vel_x: 0.00
+      min_vel_y: 0.0
+      max_vel_x: 0.30
+      max_vel_y: 0.0
+      max_vel_theta: 0.50
+      min_speed_xy: 0.0
+      max_speed_xy: 0.35
+      min_speed_theta: 0.05
+      acc_lim_x: 0.3
+      acc_lim_y: 0.0
+      acc_lim_theta: 0.8
+      decel_lim_x: -0.3
+      decel_lim_y: -0.0
+      decel_lim_theta: -0.8
+      vx_samples: 20
+      vy_samples: 5
+      vtheta_samples: 240
+      sim_time: 2.5
+      linear_granularity: 0.05
+      angular_granularity: 0.05
+      transform_tolerance: 0.5
+      short_circuit_trajectory_evaluation: True
+      stateful: True
+      critics: ["RotateToGoal", "Oscillation", "BaseObstacle", "GoalAlign", "PathAlign", "PathDist", "GoalDist"]
+      BaseObstacle.scale: 0.015
+      PathAlign.scale: 1.0
+      GoalAlign.scale: 0.2
+      PathDist.scale: 0.5
+      GoalDist.scale: 2.0
+      RotateToGoal.xy_goal_tolerance: 0.20
+      RotateToGoal.scale: 1.0
+      RotateToGoal.slowing_factor: 1.0
+      RotateToGoal.lookahead_time: 0.5
+
+bt_navigator:
+  ros__parameters:
+    use_sim_time: false
+    # No BT override: this Nav2 (humble, nav2_bringup 1.1.20) names the param
+    # `default_nav_to_pose_bt_xml` and an empty string would be invalid, so
+    # leaving it unset uses Nav2's own default tree.
+    tf_buffer_duration: 0.5
+
+# Node names below were checked against the installed nav2_bringup 1.1.20
+# `launch/navigation_launch.py`, which starts exactly: controller_server,
+# smoother_server, planner_server, behavior_server, bt_navigator,
+# waypoint_follower, velocity_smoother and lifecycle_manager_navigation.
+# (The upstream example still says `recoveries_server`, a pre-humble name; a
+# block for a node that never runs is ignored, so it was dropped here.)
+behavior_server:
+  ros__parameters:
+    costmap_topic: global_costmap/costmap
+    footprint_topic: global_costmap/published_footprint
+
+smoother_server:
+  ros__parameters:
+    use_sim_time: false
+    smoother_plugins: ["simple_smoother"]
+    simple_smoother:
+      plugin: "nav2_smoother::SimpleSmoother"
+      tolerance: 1.0e-10
+      max_its: 1000
+      do_refinement: false
+
+waypoint_follower:
+  ros__parameters:
+    use_sim_time: false
+    loop_rate: 20
+    stop_on_failure: false
+    waypoint_task_executor_plugin: "wait_at_waypoint"
+    wait_at_waypoint:
+      plugin: "nav2_waypoint_follower::WaitAtWaypoint"
+      enabled: true
+      waypoint_pause_duration: 0
+
+# The controller publishes cmd_vel_nav; the smoother smooths it into the final
+# command. The service wrapper remaps the smoother's output to its velocity
+# guard, which then publishes /cmd_vel consumed by lumi_chassis. Its stock
+# limits (0.5 m/s, 2.5 rad/s) are well above what the chassis accepts, so they
+# are pinned to the chassis caps here — otherwise the smoother would keep
+# proposing velocities the provider has to clamp, which shows up as jerky
+# motion at the limit.
+velocity_smoother:
+  ros__parameters:
+    use_sim_time: false
+    smoothing_frequency: 10.0
+    scale_velocities: false
+    feedback: "OPEN_LOOP"
+    max_velocity: [0.30, 0.0, 0.50]
+    min_velocity: [-0.30, 0.0, -0.50]
+    max_accel: [0.30, 0.0, 0.80]
+    max_decel: [-0.30, 0.0, -0.80]
+    odom_topic: "/odom"
+    odom_duration: 0.1
+    deadband_velocity: [0.0, 0.0, 0.0]
+    velocity_timeout: 1.0
+
+local_costmap:
+  local_costmap:
+    ros__parameters:
+      update_frequency: 10.0
+      publish_frequency: 10.0
+      global_frame: odom
+      robot_base_frame: base_link
+      use_sim_time: false
+      rolling_window: true
+      width: 3
+      height: 3
+      resolution: 0.05
+      footprint: "__ROBONIX_FOOTPRINT__"
+      footprint_padding: 0.05
+      # Live obstacles from the MID-360 cloud: Nav2's obstacle layer consumes
+      # PointCloud2 directly, so no pointcloud_to_laserscan hop is needed.
+      plugins: ["obstacle_layer", "inflation_layer"]
+      obstacle_layer:
+        plugin: "nav2_costmap_2d::ObstacleLayer"
+        enabled: true
+        observation_sources: scan_cloud
+        scan_cloud:
+          topic: "__ROBONIX_SCAN_CLOUD_TOPIC__"
+          data_type: "PointCloud2"
+          clearing: true
+          marking: true
+          # base_link sits on the wheel axle, 0.29 m above the floor (wheel
+          # centres at z -0.2071, wheel radius 0.0845), and the lidar is 0.19 m
+          # above base_link. The floor therefore projects to z about -0.29 and
+          # a threshold of 0.05 would hide everything shorter than 0.34 m.
+          min_obstacle_height: -0.25
+          max_obstacle_height: 1.7
+          # MID-360 self-hits on the robot body sit at 0.15-0.16 m; marking
+          # them lethal inflates the robot cell to inscribed obstacle and
+          # Navfn returns a degenerate 2-point path at the start.
+          obstacle_min_range: 0.25
+          obstacle_max_range: 5.0
+          raytrace_min_range: 0.25
+          raytrace_max_range: 5.5
+      inflation_layer:
+        plugin: "nav2_costmap_2d::InflationLayer"
+        enabled: true
+        # Half the chassis diagonal is 0.36 m; keep the local window tight so
+        # the controller still has free space in a 0.51 m wide corridor.
+        inflation_radius: 0.35
+
+global_costmap:
+  global_costmap:
+    ros__parameters:
+      use_sim_time: false
+      global_frame: map
+      robot_base_frame: base_link
+      footprint: "__ROBONIX_FOOTPRINT__"
+      footprint_padding: 0.05
+      update_frequency: 1.0
+      publish_frequency: 1.0
+      resolution: 0.05
+      rolling_window: false
+      track_unknown_space: true
+      plugins: ["static_layer", "obstacle_layer", "inflation_layer"]
+      static_layer:
+        plugin: "nav2_costmap_2d::StaticLayer"
+        map_subscribe_transient_local: true
+        enabled: true
+        map_topic: "__ROBONIX_MAP_TOPIC__"
+      obstacle_layer:
+        plugin: "nav2_costmap_2d::ObstacleLayer"
+        enabled: true
+        observation_sources: scan_cloud
+        scan_cloud:
+          topic: "__ROBONIX_SCAN_CLOUD_TOPIC__"
+          data_type: "PointCloud2"
+          clearing: true
+          marking: true
+          min_obstacle_height: -0.25
+          max_obstacle_height: 1.7
+          # Same 0.25 m self-return floor as the local costmap.
+          obstacle_min_range: 0.25
+          obstacle_max_range: 5.0
+          raytrace_min_range: 0.25
+          raytrace_max_range: 5.5
+      inflation_layer:
+        plugin: "nav2_costmap_2d::InflationLayer"
+        enabled: true
+        # Generous margin in the global plan: without a live obstacle layer this
+        # is the only thing keeping the path away from walls.
+        inflation_radius: 0.55
+
+# navigation_launch.py names this node `lifecycle_manager_navigation` and passes
+# `node_names` / `autostart` itself (launch overrides win over this file), so the
+# block below is documentation of the expected set, not the source of truth.
+lifecycle_manager_navigation:
+  ros__parameters:
+    use_sim_time: false
+    autostart: true
+    node_names:
+      - controller_server
+      - smoother_server
+      - planner_server
+      - behavior_server
+      - bt_navigator
+      - waypoint_follower
+      - velocity_smoother

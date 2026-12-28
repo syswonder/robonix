@@ -1,0 +1,6 @@
+float64 height_m
+float64 speed_scale
+bool require_downward_tool
+float64 vertical_tolerance_deg
+bool relative_to_grasp
+string calibration

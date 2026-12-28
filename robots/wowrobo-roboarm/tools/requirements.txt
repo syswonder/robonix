@@ -1,0 +1,12 @@
+# Offline calibration / test tools for robonix/roboarm.
+# These scripts do NOT run via rbnx boot and do not affect primitives/skills.
+
+opencv-python
+numpy
+scipy
+kinpy
+pyorbbecsdk==2.0.13
+ultralytics
+pyyaml
+flask
+lerobot[dynamixel]==0.3.4

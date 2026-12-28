@@ -1,0 +1,9 @@
+# High-height ring collision LaserScan stream for debugging and compatibility.
+[contract]
+id      = "robonix/primitive/lidar/lidar_high"
+version = "1"
+kind    = "primitive"
+idl     = "common_interfaces/sensor_msgs/msg/LaserScan.msg"
+
+[mode]
+type = "topic_out"

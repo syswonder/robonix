@@ -1,0 +1,50 @@
+# mapping_rbnx — FASTLIO2 SLAM nodes + Atlas bridge
+# Works on both x86 and ARM (Jetson Orin) via multi-arch ros:humble-ros-base.
+
+services:
+  fastlio2:
+    build:
+      context: .
+      dockerfile: Dockerfile.fastlio2_full
+    image: mapping_rbnx:latest
+    container_name: mapping_rbnx_slam
+    network_mode: host
+    ipc: host
+    environment:
+      - SLAM_MODE=${SLAM_MODE:-mapping}
+      - MAP_FILE=${MAP_FILE:-}
+      - ROS_DOMAIN_ID=${ROS_DOMAIN_ID:-0}
+      - RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
+    volumes:
+      - ..:/mapping:ro
+      - ${MAP_SAVE_DIR:-./maps}:/maps
+      - ../config:/config:ro
+    entrypoint: ["/bin/bash", "-ec"]
+    command: [". /opt/ros/humble/setup.bash && . /ws/install/setup.bash && exec ros2 launch /mapping/launch/slam_mapping_native.launch.py"]
+    restart: unless-stopped
+
+  atlas-bridge:
+    build:
+      context: .
+      dockerfile: Dockerfile.fastlio2_full
+      target: runtime-bridge
+    image: mapping_rbnx:bridge
+    container_name: mapping_rbnx_bridge
+    network_mode: host
+    environment:
+      - ROBONIX_ATLAS=${ROBONIX_ATLAS:-localhost:50051}
+      - MAPPING_GRPC_PORT=${MAPPING_GRPC_PORT:-50120}
+      - SLAM_MODE=${SLAM_MODE:-mapping}
+      - MAP_FILE=${MAP_FILE:-}
+      - MAPPING_MAPS_DIR=/maps
+      - ROS_DOMAIN_ID=${ROS_DOMAIN_ID:-0}
+      - RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
+    volumes:
+      - ${MAP_SAVE_DIR:-./maps}:/maps
+      - ..:/mapping
+      - ${ROBONIX_SOURCE_PATH}/pylib/robonix-api:/robonix-api:ro
+    entrypoint: ["/bin/bash", "-ec"]
+    command: [". /opt/ros/humble/setup.bash && . /mapping/rbnx-build/codegen/ros2_idl/install/setup.bash && exec python3 -m mapping_rbnx.atlas_bridge"]
+    depends_on:
+      - fastlio2
+    restart: unless-stopped

@@ -1,0 +1,40 @@
+# Build / codegen output produced by `rbnx build`.
+rbnx-build/
+
+# Generated at build time from upstream font data (scripts/build.sh).
+plot/geometry/hanzi_data.py
+plot/geometry/hershey_simplex.py
+licenses/ARPHICPL.TXT
+
+# Runtime logs.
+logs/
+
+# Generated images and other runtime artifacts.
+images/
+
+# Python bytecode and packaging metadata.
+__pycache__/
+*.py[cod]
+*.egg-info/
+
+# Test / lint / type-check caches.
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# Local environments and secrets.
+.venv/
+.env
+.env.*
+!.env.example
+.uv-sync.lock
+*.local.yaml
+
+.DS_Store
+# Local deployment config (copy from config/plotter.example.yaml).
+config/plotter.yaml
+
+# Editor settings.
+.vscode/

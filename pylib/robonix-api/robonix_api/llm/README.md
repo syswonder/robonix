@@ -115,7 +115,7 @@ The Python services call `resolve_first_usable`, which filters unusable keys, gr
 
 ## Rust
 
-The Rust implementation lives in `system/llm-catalog` and reads the same catalog with the same rules. The shared cases in `robonix_api/llm/contract/resolve_cases.json` are run by both test suites.
+The Rust implementation lives in `system/pilot/llm-catalog` and reads the same catalog with the same rules. The shared cases in `robonix_api/llm/contract/resolve_cases.json` are run by both test suites.
 
 ## Model usage records
 
@@ -152,14 +152,13 @@ Records go to `$ROBONIX_LLM_METRICS_DIR/<consumer>-<pid>.jsonl`; `consumer` must
 
 Prompts, replies and keys are never recorded. Prices are not recorded either: cost is token counts times the operator's price list, joined on `host` + `model` against the totals `rbnx llm-usage --json` prints. Whether a consumer writes records depends on `ROBONIX_LLM_METRICS_DIR`: a launcher that filters the environment must pass it through, and the startup log says when it is off. `RBNX_BOOT_ID` only attributes a record to a boot; without it records still appear with `boot_id: null`.
 
-The Rust crate `system/llm-metrics` writes the same record. Both parse usage with the cases in [contract/usage_cases.json](contract/usage_cases.json).
+The Rust crate `system/pilot/llm-metrics` writes the same record. Both parse usage with the cases in [contract/usage_cases.json](contract/usage_cases.json).
 
 | Consumer       | Operations                                              |
 | -------------- | ------------------------------------------------------- |
 | `pilot`        | `plan`, `summary`                                       |
 | `scene`        | `relations`, `image_relations`, `caption`, `perception` |
 | `memory`       | `search`, `observe`, `answer`                           |
-| `memsearch`    | `compact`                                               |
 | `vlm_verifier` | `judge`                                                 |
 
 ## Tests

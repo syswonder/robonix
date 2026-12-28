@@ -1,0 +1,29 @@
+[project]
+name = "robonix-primitive-generic-uvc-camera"
+version = "0.1.0"
+description = "Generic USB (UVC / V4L2) colour camera primitive for Robonix"
+readme = "README.md"
+license = "Apache-2.0"
+# ROS 2 Humble's rclpy is built for the host python3.10; keep that reachable.
+requires-python = ">=3.10"
+dependencies = [
+    # [codegen] brings grpcio-tools, which `rbnx codegen` runs in this venv.
+    "robonix-api[codegen]>=0.1.0rc1",
+    "opencv-python-headless>=4.8,<5",
+]
+
+[dependency-groups]
+# Unit tests use fakes only: no OpenCV, ROS 2 or Robonix runtime needed.
+test = [
+    "pytest>=8",
+    "grpcio>=1.60",
+]
+
+[tool.uv]
+# Run from source (`python -m uvc_camera`); nothing to build or install.
+package = false
+default-groups = []
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = [".", "tests"]

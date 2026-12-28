@@ -1,0 +1,135 @@
+# Indoor Go2. Paths, interface and map selection are filled per session.
+pcld2lscan:
+  scan_frame: base_link
+  scan_rate_hz: 6.0
+  queue_size: 1
+  max_scan_age_s: 0.5
+  transform_tolerance_s: 0.2
+  min_height_m: -0.25
+  max_height_m: 0.5
+  range_min_m: 0.03
+  range_max_m: 12.0
+  angle_min_rad: -3.141592653589793
+  angle_max_rad: 3.141592653589793
+  angle_increment_rad: 0.008726646259971648
+  self_filter_mode: circle
+  self_filter_footprint:
+  - - 0.4
+    - 0.25
+  - - 0.4
+    - -0.25
+  - - -0.4
+    - -0.25
+  - - -0.4
+    - 0.25
+  self_filter_margin_m: 0.02
+  speckle_filter_enabled: true
+  speckle_window_bins: 2
+  speckle_max_range_delta_m: 0.2
+  speckle_min_neighbors: 2
+  deskewing: false
+  topic_remap:
+    cloud_in: /scanner/cloud
+    scan: /scanner/scan
+mapping:
+  algo: slam_toolbox
+  localizer: amcl
+  base_frame: base_link
+  odom_frame: odom
+  use_sim_time: false
+  map_mode: mapping
+  webui_host: 127.0.0.1
+  webui_port: 8091
+  webui_scan_topic: /scanner/scan
+  localizer_particles:
+    min: 500
+    max: 2000
+  slam_toolbox_params:
+    min_travel_m: 0.1
+    min_heading_rad: 0.1
+    scan_buffer: 30
+    loop_search_m: 2.5
+  sensor_providers:
+    scan_converter: pcld2lscan
+  editor_max_pixels: 16000000
+  editor_max_body_bytes: 24000000
+  checkpoint_area_m2: 30
+  checkpoint_min_interval_s: 25
+  checkpoint_max_interval_s: 60
+  checkpoint_keep: 15
+  checkpoint_auto_save: true
+client_gateway:
+  host: 127.0.0.1
+  port: 7870
+  camera_fps: 5
+  command_timeout_s: 0.2
+go2_chassis:
+  state_topic: /robonix/time_corrected/motion/sportmodestate
+  state_fallback_topic: ''
+  twist_in_topic: /go2/staged_nav2/cmd_vel
+  odom_topic: /odom
+  odom_source: external_verified
+  external_odom_topic: /robonix/time_corrected/raw/utlidar/robot_odom
+  publish_odom_tf: true
+  imu_topic: /robonix/staged_nav2/untrusted_chassis_imu
+  odom_frame: odom
+  base_frame: base_link
+  imu_frame: imu
+  velocity_frame: odom
+  allow_motion: false
+  operator_present: false
+  allowed_modes:
+  - 255
+  max_linear_x_mps: 0.25
+  max_linear_y_mps: 0.0
+  max_angular_z_rps: 0.4
+  max_linear_accel_mps2: 0.3
+  max_angular_accel_rps2: 0.8
+  command_timeout_s: 0.2
+  state_timeout_s: 0.2
+  max_source_stamp_age_s: 0.2
+  max_source_stamp_future_skew_s: 0.05
+  zero_preamble_s: 0.6
+  allow_passive_state_marker_transitions: true
+  external_odom_timeout_s: 0.2
+  max_external_odom_yaw_jump_rad: 1.0
+  arm_service: /go2_chassis/arm
+  motion_profile: workstation-staged-nav2-corrected-v1
+  preserve_classic_walk: false
+  allow_motion_state_marker_transitions: false
+  commissioning_max_duration_s: 0.0
+  commissioning_max_distance_m: 0.0
+go2_sensors:
+  source_mode: local
+  lidar_input_topic: /robonix/time_corrected/raw/utlidar/cloud
+  lidar_output_topic: /scanner/cloud
+  imu_input_topic: /robonix/time_corrected/raw/utlidar/imu
+  imu_output_topic: /scanner/imu
+  camera_topic: /camera/color/image_raw
+  camera_info_topic: /camera/color/camera_info
+  camera_status_topic: /go2/sensors/status
+  camera_frame: front_camera
+  camera_fps: 5.0
+  camera_required: false
+  camera_quality_required: false
+nav2:
+  velocity_output_topic: /go2/staged_nav2/cmd_vel
+  use_sim_time: false
+  action_wait_s: 90.0
+  provider_ids:
+    map: mapping
+    odom: go2_chassis
+  scan_projection:
+    enabled: false
+  guard_terminal_xy_m: 0.2
+  guard_terminal_timeout_s: 12.0
+  guard_no_progress_s: 6.0
+  guard_global_spin_timeout_s: 18.0
+  guard_global_spin_limit_rad: 4.2
+  topic_remap:
+    scan: /scanner/scan
+    odom: /odom
+    map: /robonix/map/navigation_grid
+  dynamic_speed:
+    max_linear_speed_mps: 0.3
+    default_percentage: 50.0

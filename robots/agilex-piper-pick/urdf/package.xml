@@ -1,0 +1,11 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>piper_description</name>
+  <version>0.1.0</version>
+  <description>AgileX Piper model resources used by Soma and MoveIt.</description>
+  <maintainer email="lhw2002426@users.noreply.github.com">lhw2002426</maintainer>
+  <license>MIT</license>
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <exec_depend>xacro</exec_depend>
+  <export><build_type>ament_cmake</build_type></export>
+</package>

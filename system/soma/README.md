@@ -17,7 +17,7 @@ uv venv --seed --python /usr/bin/python3 --system-site-packages /tmp/soma-reader
 bash system/soma/scripts/build.sh /tmp/soma-reader-venv/bin/python
 ```
 
-Source ROS and set `system.soma.runtime_reader_command` in the deployment manifest to `["/tmp/soma-reader-venv/bin/python", "-u", "{script}", "{config}"]`. Use the Python version supported by the ROS installation. A container reader needs the binding in its own image. Webots's `sim/start.sh` prepares the wheel before building the simulator image. When running Compose directly, first run `bash examples/webots/sim/build_chronos_wheel.sh` on a host with the image's architecture. Container commands using `docker exec` need `-i` so Soma can signal shutdown by closing the reader's stdin.
+Source ROS and set `system.soma.runtime_reader_command` in the deployment manifest to `["/tmp/soma-reader-venv/bin/python", "-u", "{script}", "{config}"]`. Use the Python version supported by the ROS installation. A container reader needs the binding in its own image. Webots's `sim/start.sh` prepares the wheel before building the simulator image. When running Compose directly, first run `bash robots/pal-tiago/deploy/webots/sim/build_chronos_wheel.sh` on a host with the image's architecture. Container commands using `docker exec` need `-i` so Soma can signal shutdown by closing the reader's stdin.
 
 Soma v2 uses a flat, four-key schema. Every field is required.
 

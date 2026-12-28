@@ -1,0 +1,34 @@
+# Deployment-owned RTAB-Map profile for the Minecraft collision LaserScan,
+# RGB-D camera streams, and exact ENU odometry.
+RGBD/CreateOccupancyGrid: true
+Grid/RangeMax: 16.0
+Grid/CellSize: 0.25
+Grid/RayTracing: true
+Grid/3D: false
+# minecraft_view_base is at eye height, so the floor is consistently around
+# z=-1.62 m. Use the deterministic height passthrough instead of normal-based
+# clustering: after the 0.25 m voxel filter, RTAB-Map's default 0.1 m cluster
+# radius can otherwise discard every surface and publish an empty grid.
+Grid/NormalsSegmentation: false
+Grid/MinGroundHeight: -1.9
+Grid/MaxGroundHeight: -1.3
+# Keep wall/obstacle points above the ground band up to player head height
+# (+0.18 m), while rejecting standard 2-block doorway lintels (+0.38 m) and
+# ceilings before 2D projection.
+Grid/MaxObstacleHeight: 0.30
+Grid/FootprintLength: 0.6
+Grid/FootprintWidth: 0.6
+Reg/Strategy: 0
+Reg/Force3DoF: true
+Optimizer/Strategy: 1
+RGBD/NeighborLinkRefining: false
+RGBD/ProximityBySpace: false
+RGBD/AngularUpdate: 0.1
+RGBD/LinearUpdate: 0.1
+Rtabmap/DetectionRate: 2.0
+Icp/MaxCorrespondenceDistance: 0.25
+Icp/MaxTranslation: 0.5
+Icp/MaxRotation: 0.78
+# Effectively disable global visual loop closure
+Rtabmap/LoopThr: 1.0
+RGBD/AggressiveLoopThr: 1.0

@@ -1,0 +1,10 @@
+# Local definition of the optional pick-stack enable contract.
+[contract]
+id = "robonix/primitive/arm/ensure_enabled"
+version = "1"
+kind = "primitive"
+idl = "pick_pilot/srv/Empty.srv"
+description = "Enable a disabled arm once and report measured enabled state."
+
+[mode]
+type = "rpc"

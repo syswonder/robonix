@@ -1,0 +1,21 @@
+# Deterministic integration test: "What is on the table?" -> piper_linker.scene_query
+name: piper_scene_query
+task: "What is on the table?"
+steps:
+  - content: Let me take a look at the workbench.
+    rtdl_description: Inspect the tabletop
+    status: in_progress
+    rtdl:
+      op: sequence
+      id: scene_query_step
+      children:
+        - op: do
+          id: scene_query
+          cap: piper_linker.manipulation_scene_query
+          args: {}
+          description: Query the objects on the workbench
+          expect:
+            contract: robonix/skill/manipulation/scene_query
+            success: true
+  - content: The workbench objects have been listed.
+    status: done

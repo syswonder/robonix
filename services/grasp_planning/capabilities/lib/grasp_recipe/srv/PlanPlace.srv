@@ -1,0 +1,13 @@
+string profile_id
+string destination
+Pose current_pose
+Pose release_pose
+Observation observation
+Detection detection
+---
+bool ok
+string message
+string error_code
+Pose release_pose
+Phase[] phases
+string workcell_revision

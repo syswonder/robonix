@@ -1,0 +1,30 @@
+manifestVersion: 1
+package:
+  name: robonix.primitive.beingbeyond.d1_edu.arm
+  version: 0.1.0
+  description: D1 EDU head-arm SDK provider for Jetson, with package-local gRPC contracts.
+  maintainers: ["Xhn <xiahaonan@tlaic.ac.cn>"]
+  license: MulanPSL-2.0
+  tags: [primitive, arm, head, beingbeyond, d1-edu, jetson]
+build: bash scripts/build.sh
+start: bash scripts/start.sh
+capabilities:
+  - name: robonix/primitive/beingbeyond/d1_edu/arm/info
+    transport: grpc
+    path: capabilities/primitive/arm/info.v1.toml
+  - name: robonix/primitive/beingbeyond/d1_edu/arm/get_state
+    transport: grpc
+    path: capabilities/primitive/arm/get_state.v1.toml
+  - name: robonix/primitive/beingbeyond/d1_edu/arm/move_joint
+    transport: grpc
+    path: capabilities/primitive/arm/move_joint.v1.toml
+  - name: robonix/primitive/beingbeyond/d1_edu/arm/move_pose
+    transport: grpc
+    path: capabilities/primitive/arm/move_pose.v1.toml
+  - name: robonix/primitive/beingbeyond/d1_edu/arm/get_head_state
+    transport: grpc
+    path: capabilities/primitive/arm/get_head_state.v1.toml
+  - name: robonix/primitive/beingbeyond/d1_edu/arm/set_head
+    transport: grpc
+    path: capabilities/primitive/arm/set_head.v1.toml
+depends: []

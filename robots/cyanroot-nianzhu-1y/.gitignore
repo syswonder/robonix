@@ -1,0 +1,12 @@
+.env
+.env.*
+!.env.example
+.venv/
+rbnx-build/
+rbnx-boot/
+__pycache__/
+*.egg-info/
+.pytest_cache/
+.DS_Store
+*.pyc
+*.log

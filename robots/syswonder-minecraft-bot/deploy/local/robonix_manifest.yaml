@@ -1,0 +1,118 @@
+manifestVersion: 1
+name: robonix-minecraft-bot-local-deploy
+
+catalog:
+  name: robonix.robot.syswonder.minecraft_bot
+  version: 0.2.0
+  description: Robonix deployment for an autonomous Minecraft player.
+  license: MulanPSL-2.0
+  tags: [robot, deploy, minecraft, simulation]
+  maintainers:
+    - ZZJJWarth <jzeng25@stu.pku.edu.cn>
+
+env:
+  # This deployment does not start a Zenoh router. Keep every ROS 2 process,
+  # including the Scene container, on the same peer-to-peer middleware.
+  RMW_IMPLEMENTATION: rmw_fastrtps_cpp
+
+system:
+  atlas:
+    listen: 127.0.0.1:50051
+    log: info
+  executor:
+    listen: 127.0.0.1:50061
+    log: info
+  pilot:
+    listen: 127.0.0.1:50071
+    log: info
+    vlm:
+      upstream: ${VLM_BASE_URL}
+      api_key: ${VLM_API_KEY}
+      model: ${VLM_MODEL}
+      api_format: openai
+  liaison:
+    listen: 127.0.0.1:50081
+    log: info
+  soma:
+    listen: 127.0.0.1:50091
+    robot_yaml: ../../soma.yaml
+  scene:
+    transport: ros2
+    web_port: 50107
+
+primitive:
+  - name: minecraft_mod
+    path: ${ROBONIX_SOURCE_PATH}/robots/syswonder-minecraft-bot/primitives/minecraft_bot
+    config:
+      ready_timeout_ms: 120000
+      use_sim_time: true
+      intrinsics_topic: /minecraft/camera/camera_info
+      lidar_ray_count: 720
+      cmd_vel_topic: /cmd_vel
+      cmd_vel_command_duration_sec: 0.25
+      cmd_vel_timeout_sec: 0.5
+      cmd_vel_max_linear: 4.0
+      cmd_vel_max_angular: 1.0
+
+service:
+  - name: mapping
+    path: ${ROBONIX_SOURCE_PATH}/services/mapping
+    config:
+      algo: rtabmap
+      sensor_providers:
+        lidar2d: minecraft_mod
+        rgb: minecraft_mod
+        depth: minecraft_mod
+        odom: minecraft_mod
+      rtabmap_inputs: [lidar, rgbd, odom]
+      occupancy_sources: [lidar, depth]
+      params_file: config/rtabmap_params.minecraft.yaml
+      rtabmap_params:
+        Reg/Strategy: 0
+      base_frame: minecraft_view_base
+      odom_frame: minecraft_odom
+      use_sim_time: true
+      webui_host: 127.0.0.1
+      webui_port: 8091
+
+  - name: nav2
+    path: ${ROBONIX_SOURCE_PATH}/services/navigation
+    config:
+      params_file: config/nav2_params.minecraft.yaml
+      bt_xml_file: config/navigate_to_pose.minecraft.xml
+      provider_ids:
+        map: mapping
+        odom: minecraft_mod
+        scan: minecraft_mod
+      velocity_output_topic: /cmd_vel
+      use_sim_time: true
+      action_wait_s: 60.0
+      dynamic_speed:
+        max_linear_speed_mps: 4.0
+        default_percentage: 100
+
+  - name: client_gateway
+    path: ${ROBONIX_SOURCE_PATH}/services/client_gateway
+    config:
+      controllers:
+        minecraft_mod:
+          linear_x_max_mps: 0.15
+          linear_y_max_mps: 0.0
+          angular_z_max_rad_s: 0.4
+      move_limits:
+        minecraft_mod:
+          forward_m: 0.1
+          rotate_deg: 10.0
+      fixed_links:
+        - owner_id: minecraft_mod
+          name: viewer
+          provider_id: minecraft_mod
+          title: Minecraft RGB-D
+          kind: http
+          upstream_url: http://127.0.0.1:8765/
+
+skill:
+  - name: explore
+    path: ${ROBONIX_SOURCE_PATH}/skills/explore
+    config:
+      strategy: frontier_greedy

@@ -1,0 +1,77 @@
+urdf:
+  path: ./urdf/robot_right_hand.urdf
+  root_link: link0
+  model_name: bb_d1_edu
+
+robot:
+  id: beingbeyond_d1_edu_minimal
+  display_name: BeingBeyond D1 EDU head-arm, hand and camera
+  family: manipulator
+  root_part: base
+  components:
+    - id: base
+      display_name: Fixed base
+      type: base
+      urdf_link: link0
+      components:
+        - id: arm
+          display_name: Six-axis arm
+          type: arm
+          urdf_link: link1
+          exports:
+            - provider_id: d1_arm
+              capabilities:
+                - path: robonix/primitive/beingbeyond/d1_edu/arm/info
+                - path: robonix/primitive/beingbeyond/d1_edu/arm/get_state
+                - path: robonix/primitive/beingbeyond/d1_edu/arm/move_joint
+                - path: robonix/primitive/beingbeyond/d1_edu/arm/move_pose
+          components:
+            - {id: joint_1, type: joint, urdf_joint: joint_1, exports: []}
+            - {id: joint_2, type: joint, urdf_joint: joint_2, exports: []}
+            - {id: joint_3, type: joint, urdf_joint: joint_3, exports: []}
+            - {id: joint_4, type: joint, urdf_joint: joint_4, exports: []}
+            - {id: joint_5, type: joint, urdf_joint: joint_5, exports: []}
+            - {id: joint_6, type: joint, urdf_joint: joint_6, exports: []}
+            - id: hand
+              display_name: D1 EDU dexterous hand
+              type: hand
+              urdf_link: hand_base_link
+              exports:
+                - provider_id: d1_hand
+                  capabilities:
+                    - path: robonix/primitive/hand/info
+                    - path: robonix/primitive/beingbeyond/d1_edu/hand/get_state
+                    - path: robonix/primitive/hand/move_joint
+                    - path: robonix/primitive/hand/set_joint_speed_limits
+                    - path: robonix/primitive/hand/set_joint_torque_limits
+                    - path: robonix/primitive/beingbeyond/d1_edu/hand/get_tactile
+        - id: head
+          display_name: Head yaw and pitch
+          type: head
+          urdf_link: neck
+          exports:
+            - provider_id: d1_arm
+              capabilities:
+                - path: robonix/primitive/beingbeyond/d1_edu/arm/set_head
+                - path: robonix/primitive/beingbeyond/d1_edu/arm/get_head_state
+          components:
+            - {id: yaw, type: joint, urdf_joint: joint_7_head_yaw, exports: []}
+            - {id: pitch, type: joint, urdf_joint: joint_8_head_pitch, exports: []}
+            - id: camera
+              type: camera
+              urdf_link: camera
+              exports:
+                - provider_id: d1_camera
+                  capabilities:
+                    - path: robonix/primitive/camera/snapshot
+
+description:
+  summary: D1 EDU head-arm, standard hand and single-eye camera providers.
+  can_do:
+    - Expose EDU head-arm and standard hand gRPC capabilities.
+    - Capture a single-eye colour JPEG snapshot.
+  cannot_do:
+    - No collision planner, depth reconstruction or navigation; grasp skill is not hardware-validated.
+  notes:
+    - Camera link is a model reference, not a calibrated left-eye optical frame.
+    - The arm and Soma use the same copied EDU SDK URDF.

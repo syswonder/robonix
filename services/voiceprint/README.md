@@ -2,6 +2,22 @@
 
 CAM++ speaker-identification service using sherpa-onnx, with CPU inference by default. It serves `robonix/service/voiceprint/identify`, which Liaison's voice-gating path calls, and the enrollment contracts `enroll`, `list`, and `delete`, which `rbnx chat` uses to manage enrolled speakers.
 
+## Deployment configuration
+
+Add the service to your robot deployment manifest (`robonix_manifest.yaml`):
+
+```yaml
+service:
+  - name: voiceprint
+    path: ${ROBONIX_SOURCE_PATH}/services/voiceprint
+    config:
+      data_dir: rbnx-build/data
+      threshold: 0.55
+      provider: cpu
+```
+
+Each key in `config:` takes priority over its environment fallback. All accepted fields, types, defaults, and bounds are defined in [`config.spec`](config.spec).
+
 ## Layout
 
 ```

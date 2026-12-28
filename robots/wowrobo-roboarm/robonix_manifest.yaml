@@ -1,0 +1,108 @@
+catalog:
+  name: robonix.robot.wowrobo.roboarm
+  version: 0.1.0
+  description: Robonix deployment for the WowRobo five-joint LeRobot Koch arm.
+  tags:
+  - robot
+  - deploy
+  - robonix
+  - manipulator
+  - lerobo
+  maintainers:
+  - Yuzheng Gao <2300013159@stu.pku.edu.cn>
+  license: Apache-2.0
+name: roboarm
+env:
+  LOG: INFO
+  ROBONIX_ADVERTISE_HOST: 127.0.0.1
+system:
+  atlas:
+    listen: 127.0.0.1:50051
+    log: info
+  executor:
+    listen: 127.0.0.1:50061
+    log: info
+  soma:
+    robot_yaml: ./soma.yaml
+  pilot:
+    listen: 127.0.0.1:50071
+    log: info
+    vlm:
+      upstream: ${VLM_BASE_URL}
+      api_key: ${VLM_API_KEY}
+      model: ${VLM_MODEL}
+      api_format: openai
+  liaison:
+    listen: 0.0.0.0:50081
+    log: info
+  memory: []
+primitive:
+- name: roboarm_arm
+  path: primitives/roboarm_arm
+  config:
+    serial_port: /dev/serial/by-id/usb-1a86_USB_Single_Serial_5AAF288343-if00
+    arm_backend: real
+    arm_offset:
+    - -2.51
+    - -20.88
+    - -22.77
+    - -79.47
+    - -1.8
+    joint_names:
+    - joint1
+    - joint2
+    - joint3
+    - joint4
+    - joint5
+    - gripper
+    joint_states_topic: /roboarm/joint_states
+    end_pose_topic: /roboarm/end_pose
+    joint_command_topic: /roboarm/joint_command
+    gripper_open_width_m: 0.08
+    move_to_home_on_activate: true
+    allow_missing_hardware: false
+- name: orbbec_camera_roboarm
+  path: primitives/orbbec_camera_roboarm
+  config:
+    camera_ip: ''
+    camera_port: 8083
+    enable_color: true
+    enable_depth: true
+    publish_rate_hz: 15
+    intrinsics_rate_hz: 1.0
+    rgb_topic: /roboarm/camera/rgb
+    depth_topic: /roboarm/camera/depth
+    intrinsics_topic: /roboarm/camera/camera_info
+    extrinsics_topic: /roboarm/camera/extrinsics
+    optical_frame: camera_color_optical_frame
+    base_frame: base_link
+    frame_timeout_ms: 100
+    allow_missing_hardware: false
+- name: audio_driver
+  config:
+    mic_device: default
+    speaker_device: default
+  path: ${ROBONIX_SOURCE_PATH}/primitives/audio/alsa
+service: []
+skill:
+- name: roboarm_grasp
+  path: skills/roboarm_grasp
+  config:
+    arm_provider_id: roboarm_arm
+    camera_provider_id: orbbec_camera_roboarm
+    arm_offset:
+    - -2.51
+    - -20.88
+    - -22.77
+    - -79.47
+    - -1.8
+    joint_names:
+    - joint1
+    - joint2
+    - joint3
+    - joint4
+    - joint5
+    - gripper
+    gripper_open_width_m: 0.08
+    motion_steps: 20
+manifestVersion: 1

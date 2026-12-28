@@ -1,0 +1,62 @@
+manifestVersion: 1
+package:
+  name: robonix.skill.pick
+  version: 0.3.0
+  description: Hardware-independent pick, place and home orchestration.
+  tags:
+  - skill
+  - manipulation
+  maintainers:
+  - Chenyantt <101006730+Chenyantt@users.noreply.github.com>
+  license: MIT
+build: bash scripts/build.sh
+start: bash scripts/start.sh
+capabilities:
+- name: robonix/skill/pick/pick
+  path: capabilities/pick.pick.v1.toml
+  transport: mcp
+- name: robonix/skill/pick/place
+  path: capabilities/place.pick.v1.toml
+  transport: mcp
+- name: robonix/skill/pick/home
+  path: capabilities/home.pick.v1.toml
+  transport: mcp
+- name: robonix/skill/pick/status
+  path: capabilities/status.pick.v1.toml
+  transport: mcp
+- name: robonix/skill/pick/cancel
+  path: capabilities/cancel.pick.v1.toml
+  transport: mcp
+- name: robonix/skill/pick/pick/status
+  path: capabilities/pick_status.pick.v1.toml
+  transport: mcp
+- name: robonix/skill/pick/pick/cancel
+  path: capabilities/pick_cancel.pick.v1.toml
+  transport: mcp
+- name: robonix/skill/pick/place/status
+  path: capabilities/place_status.pick.v1.toml
+  transport: mcp
+- name: robonix/skill/pick/place/cancel
+  path: capabilities/place_cancel.pick.v1.toml
+  transport: mcp
+- name: robonix/skill/pick/home/status
+  path: capabilities/home_status.pick.v1.toml
+  transport: mcp
+- name: robonix/skill/pick/home/cancel
+  path: capabilities/home_cancel.pick.v1.toml
+  transport: mcp
+- name: robonix/skill/pick/destinations
+  path: capabilities/destinations.pick.v1.toml
+  transport: mcp
+depends:
+- name: robonix/service/perception/grasp_pose/plan_place
+- name: robonix/service/manipulation/ensure_ready
+- name: robonix/service/perception/object_detect/detect_object
+- name: robonix/service/perception/grasp_pose/grasp_request
+- name: robonix/service/manipulation/inspect
+- name: robonix/service/manipulation/plan_motion
+- name: robonix/service/manipulation/move_to_pose
+- name: robonix/service/manipulation/move_to_named
+- name: robonix/service/manipulation/status
+- name: robonix/service/manipulation/cancel
+- name: robonix/service/manipulation/stop

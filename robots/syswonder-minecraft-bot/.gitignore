@@ -1,0 +1,6 @@
+.env
+rbnx-boot/
+rbnx-build/
+logs/
+__pycache__/
+*.py[cod]

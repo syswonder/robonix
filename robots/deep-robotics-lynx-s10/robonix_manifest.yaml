@@ -1,0 +1,637 @@
+# Machine-local variant for this NX. 2026-11-11: wrist-mounted D435i + Piper arm attached to the NX,
+# added realsense_camera / piper_ctl, plus the mobile + grasp integration
+# grasp_geometry (service) + depth_grasp (skill).
+# Generated from robonix_manifest.yaml (kept untouched). mapping runs in mapping
+# mode because the saved map 261028 does not exist on this machine.
+#   ROBONIX_MANIFEST=$PWD/robonix_manifest.nx.yaml ./start.sh
+#
+# Prerequisites for starting the grasp stack (a missing matching package makes INIT fail and boot fails the whole stack):
+#   1. D435i in a USB3 port (lsusb should show 8086:0b3a, UVC at 5000M).
+#   2. Piper's CAN bus must work (arm feedback frames must arrive). The arm is on the supplied USB-CAN dongle
+#      (gs_usb 1d50:606f), but this kernel lacks CONFIG_CAN_GS_USB, so we rely on
+#      the driver + udev rules installed by scripts/setup_grasp_hw.sh to make it can_piper @1Mbps.
+#      sudo here needs a password and piper_ctl has auto_can_setup=false, so run once before boot:
+#        sudo bash scripts/setup_grasp_hw.sh        # install driver/udev rules and bring the interface up immediately
+#      Status only, no changes: bash scripts/setup_grasp_hw.sh --check
+#      Or just load the driver to probe it: sudo bash scripts/try_gs_usb.sh
+#   3. start.sh exports VLM_* from .env; grasp_geometry uses it for boxless detection.
+#   4. depth_grasp's URDF forward/inverse kinematics use kinpy (the package does not declare it):
+#      installed here with `pip3 install --user kinpy` (0.6.2, pure-Python wheel). Remember to install it on another machine.
+manifestVersion: 1
+catalog:
+  name: robonix.robot.deep_robotics.lynx_s10
+  version: 0.1.0
+  description: DeepRobotics Lynx S10 wheeled-quadruped deployment — native ROS 2 (drdds) chassis control.
+  license: Apache-2.0
+  tags: [robot, deploy, deep_robotics, lynx_s10, rgbd, vln]
+  maintainers:
+    - ZLC(mujue) <mujue155@gmail.com>
+
+name: robot-deep_robotics-lynx_s10
+env:
+  LOG: "INFO"
+  # No .pyc files: the codegen directory (rbnx-build/codegen/**) is one of rbnx's build inputs;
+  # once a running provider imports those generated modules, it writes __pycache__/*.pyc there,
+  # making the build input newer than the .rbnx-built marker, so every ./start.sh misjudges it as
+  # "not built — building inline". With this variable set, the codegen directory stays read-only.
+  PYTHONDONTWRITEBYTECODE: "1"
+  # Grasp dry-run: with no object on site you can still watch the whole action chain (plan → hover → descend →
+  # close → lift → return), with nothing in the gripper. To disable: delete the next three lines or set the first to "0".
+  # Currently (2026-11-20) off: real grasp tests have begun. Set back to "1" to watch the dry-run again.
+  ROBONIX_GRASP_DRY_RUN: "0"
+  # Virtual box: table z (m), size mm (length,width,height) — top face = table + height
+  ROBONIX_GRASP_DRY_RUN_SURFACE: "-0.0657"
+  ROBONIX_GRASP_DRY_RUN_SIZE: "40,40,30"
+  # The S10 publishes its native ROS 2 topics (drdds) over the default RMW
+  # (Fast DDS). Do NOT set RMW_IMPLEMENTATION here: rmw_zenoh_cpp (used by the
+  # Lite3 deploy) would make the S10's topics invisible to this host.
+  #
+  # Keep THIS stack on a private domain. The robot's native graph on domain 0
+  # includes a TF tree (map -> base_link, base_link -> base_gravity) stamped
+  # with the robot's own clock, which drifts tens of seconds ahead of this
+  # host. Sharing the domain makes tf2 reject our odom -> base_link updates as
+  # TF_OLD_DATA and prune them from the buffer, so every RTAB-Map lookup fails
+  # ("extrapolation into the past ... earliest data is at <future time>") and
+  # no node is ever added — the web UI still previews the live cloud, so it
+  # looks like "point cloud but no map". Other machines in the lab also
+  # publish map/odom/base_link TF on domain 0 over Wi-Fi.
+  # lynx_quadruped bridges the chassis topics it needs across the split
+  # (the chassis primitive's domain bridge).
+  # Debug this deployment with `export ROS_DOMAIN_ID=43`.
+  # Domain 42 has DDS participants from another machine/stack in the lab (/laser_mapping, /robonix_capability),
+  # and identical topic names make the rslidar driver unicast big point clouds to remote subscribers (WiFi backpressure -> blocked publishing,
+  # timestamps stalling older and older -> FAST-LIO/rtabmap fails). Isolate with a private domain.
+  ROS_DOMAIN_ID: "43"
+  LYNX_ROBOT_DOMAIN_ID: "0"
+  # Angular-velocity deadband has two tiers (nav2_wrapper/velocity_guard):
+  #   While moving (linear speed ≥0.05): |ω| < 0.35 -> zero, ≥0.35 unchanged.
+  #     2026-11-25: lowered to 0.28 to let DWB make continuous small corrections, but field feedback said "too much correcting while moving";
+  #     2026-11-26: raised back to 0.35: small deviations are ignored to keep a straight line, at the cost of heading drifting until
+  #     30° triggers an in-place turn (the turn → move → drift → turn cycle may return; trigger threshold 0.52 rad).
+  #   Near target (linear speed <0.05): |ω| < 0.10 -> zero, 0.10-0.30 raised to 0.30, ≥0.30 unchanged.
+  ROBONIX_NAV_MOVING_ANGULAR_DEADBAND: "0.35"
+  ROBONIX_NAV_TERMINAL_ANGULAR_DEADBAND: "0.10"
+  ROBONIX_NAV_TERMINAL_MIN_ANGULAR_SPEED: "0.30"
+  # Rotation-stuck criterion: commanded ≥0.10 rad/s for 3 s while odometry yaw changes <0.05 rad
+  # -> cancel the goal (nav2's progress checker only looks at x/y and misses spinning in place).
+  # 2026-11-24 15:45: the chassis primitive runs an arm-home guard before each navigation (up to
+  # ~6 s during which /cmd_vel is forced to 0); the 3 s stuck-rotation window fired before it let go and
+  # cancelled the goal. The window was raised to 10 s to cover this startup period.
+  ROBONIX_NAV_ROT_STUCK_S: "10.0"
+  ROBONIX_NAV_ROT_STUCK_RAD: "0.05"
+  ROBONIX_NAV_ROT_STUCK_MIN_CMD: "0.10"
+  ROBONIX_NAV_ROT_STUCK_COOLDOWN_S: "10.0"
+  # Prebuilt drdds message package used by lynx_quadruped. On this Orin it is
+  # the dog user's colcon workspace; on an nvidia-user robot install it is
+  # /home/nvidia/drdds_build_ws/install.
+  LYNX_DRDDS_INSTALL: ${HOME}/ros2_ws/drdds_humble_ws/install
+  RBNX_BUILD_TARGET: jetson-native
+  ROBONIX_SCENE_FORCE: native
+  ROBONIX_SCENE_PLATFORM: jetson_nx
+  ROBONIX_SCENE_ROS_DISTRO: humble
+  SCENE_NATIVE_PYTHON: python3
+  SCENE_WEB_PORT: "50107"
+  SCENE_WEB_HOST: "0.0.0.0"
+  ROBONIX_MAPPING_FORCE: native
+  ROBONIX_MAPPING_PLATFORM: jetson_nx
+  MAPPING_WEBUI_PORT: "8091"
+  # 2D scan fallback for the mapping service's static relocalization / trust
+  # check. lynx_lidar declares the merger's /scanner/scan_nav as lidar2d, which
+  # takes precedence when scan_topic is configured; this fallback is used when
+  # scan_topic is unset (e.g. LYNX_LIO_MERGE=0). nav2's scan_projection
+  # publishes the 360-degree /scanner/scan named here.
+  MAPPING_SCAN_TOPIC: /scanner/scan
+  ROBONIX_NAV2_FORCE: native
+  ROBONIX_NAV2_PLATFORM: jetson_nx
+  SCENE_MAP_ID: rtabmap_27f_aiit
+  SCENE_RESTORE_ON_START: "true"
+  MAPPING_MAPS_DIR: ${HOME}/.robonix/maps
+  SCENE_OBJECT_MEMORY_DB: ${HOME}/.robonix/scene/objects.db
+  SCENE_GRAPH_CACHE_DIR: ${HOME}/.robonix/scene/graph
+  SCENE_ANNOTATIONS_DIR: ${HOME}/.robonix/scene/annotations
+  SPEECH_BACKEND: tencent
+
+system:
+  # Atlas, Executor, and Liaison must be reachable by robonix-client. Keep
+  # Pilot and Soma private to the robot host.
+  atlas: {listen: 0.0.0.0:50051, log: info}
+  soma:
+    listen: 0.0.0.0:50091
+    # Relative to this manifest's directory; rbnx pins it to an absolute path.
+    # This keeps the same file working on the robot (/home/nvidia/...) and on
+    # this bench (/home/dog/...).
+    robot_yaml: soma.yaml
+  executor: {listen: 0.0.0.0:50061, log: info}
+  pilot:
+    listen: 0.0.0.0:50071
+    log: info
+    vlm:
+      upstream: ${VLM_BASE_URL}
+      api_key: ${VLM_API_KEY}
+      model: ${VLM_MODEL}
+      api_format: openai
+      # DeepSeek does not return model context metadata (pilot log context_window_source=unavailable),
+      # and without an explicit window auto-compaction is not enabled. deepseek-chat's actual window is 128k; this leaves headroom.
+      context_window_tokens: 96000
+  liaison: {listen: 0.0.0.0:50081, log: info}
+  scene:
+    log: info
+    # camera_provider_id: realsense_camera
+  # vitals:
+  #   listen: 0.0.0.0:50093
+  #   log: info
+    
+primitive:
+  - name: lynx_quadruped
+    path: ${ROBONIX_SOURCE_PATH}/primitives/chassis/deep_robotics_lynx_s10/ros2
+    config:
+      motion_state_topic: /MOTION_STATE
+      motion_info_topic: /MOTION_INFO
+      nav_cmd_topic: /NAV_CMD
+      gait_topic: /GAIT
+      twist_in_topic: /cmd_vel
+      # Odometry comes from FAST-LIO on the NX (lynx_fastlio): it computes odom→base_link from the front Airy + built-in IMU
+      # LIO pose and publishes /fastlio/odom. Here we restamp frame/stamp
+      # and forward to /odom for nav2. No longer subscribing to the robot dog's /ODOM or using rtabmap ICP.
+      odom_topic: /odom
+      odom_source_topic: /fastlio/odom
+      odom_frame: odom
+      base_frame: base_link
+      sentinel_timeout_s: 30.0
+      speed_mps: 0.20
+      ang_speed_rps: 0.60
+      default_duration_sec: 1.0
+      rotate_tolerance_deg: 3.0
+      posture_wait_s: 8.0
+      nav_gait: 12290   # 0x3002 flat-ground agile gait, recommended for navigation
+      # Navigation-mode self-healing: after a stack restart / manual teach / soft e-stop the chassis returns to standby(0) (legs folded,
+      # lying on the ground, /MOTION_INFO height≈0.07 m). Then /NAV_CMD does not drive the wheels at all;
+      # Nav2 only reports "Failed to make progress" and cancels the goal, hiding the real cause.
+      # true = when twist_in sees state != 17 it automatically does stand(1) → rl(17) → navigation gait.
+      # Set false when the robot is under a table/cabinet and cannot stand conveniently; the operator postures it first.
+      auto_nav_mode: true
+      # Usage-mode switching over the onboard monitoring protocol. Does not work here in practice: 30003 is TLS1.3 + mTLS
+      # (heartbeat replies "certificate required"), and 30004 plaintext UDP never answers. Without a client
+      # certificate we can neither read nor set the usage mode, so the primitive treats it as a **best-effort** check: failures only warn,
+      # and no longer block move (Nav2 uses the same /NAV_CMD and never checked usage mode anyway; when not in
+      # navigation mode the robot ignores velocity commands itself and will not wander). To restore "reject when the check fails", set
+      # usage_mode_strict: true.
+      usage_mode_ip: 10.21.33.103
+      usage_mode_port: 30004   # 30003=TLS+mTLS, 30004=DTLS; neither works on this machine (no certificate)
+      usage_mode_transport: udp
+      usage_mode: 1            # 1 = navigation mode (required for /NAV_CMD)
+      usage_mode_strict: false # true = move/posture error when usage mode cannot be confirmed
+      usage_mode_retry_s: 300.0 # no retry within 5min after failure, avoiding ~4s extra per command (reset on restart)
+      # Before any chassis motion (posture stand/lie/RL/zero, move, nav2's /cmd_vel),
+      # first retract the arm to home: with the arm extended, moving the chassis shifts the center of mass and the robot tips over.
+      # Refuse chassis motion if it cannot be retracted (except damping soft e-stop, which must take effect immediately).
+      # This machine has a Piper arm: before any chassis motion (stand/lie/RL/zero/move/nav2 cmd_vel),
+      # the arm must first be retracted to all-zero home; refuse chassis motion if it cannot.
+      arm_joint_command_topic: /arm/joint_command
+      arm_joint_states_topic: /arm/joint_states_single
+      arm_home_deg: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+
+      # Arm-home guard before chassis motion: prefers calling robonix/primitive/arm/home; on this machine,
+      # when piper_ctl lacks that contract it falls back to sending all-zero home to /arm/joint_command and waiting for
+      # /arm/joint_states_single feedback. With required=true, failed homing refuses chassis actions.
+      guard_arm_home: true
+      guard_arm_home_required: true
+      guard_arm_home_tol_deg: 2.0
+      guard_arm_home_timeout_s: 20.0
+      guard_arm_home_speed_percent: 30
+      guard_arm_home_fresh_s: 60.0
+      guard_arm_home_joints_topic: /arm/joint_states_single
+  - name: lynx_lidar
+    # Use the in-tree copy (same code as the syswonder remote package) so its
+    # start.sh can reap a stale rslidar_sdk_node before binding the Airy's UDP
+    # ports. The cached remote package is not modified by this repo.
+    path: ./primitives/lidar
+    config:
+      # Dual-lidar mapping input: scripts/lio_cloud_merge.py is the single
+      # merger started by start.sh before `rbnx boot`. It merges the front
+      # (/airy_201/points) and rear (/airy_202/points) Airy clouds once and
+      # publishes /scanner/cloud_merged (base_link) for mapping/Nav2 and
+      # /scanner/cloud_lio (front frame) for FAST-LIO. It replaced
+      # lynx_scan_nav.py, which performed the same merge a second time.
+      #
+      # Side effect: every consumer bound to lynx_lidar now gets the merged
+      # cloud. That includes nav2's scan_projection (scan_cloud: lynx_lidar),
+      # so /scanner/scan becomes a 360-degree projection instead of front-only.
+      points_topic: /scanner/cloud_merged
+      # BEST_EFFORT: no DDS reliable back-pressure on a ~0.36 MB/frame merged
+      # stream; the merger publishes sensor-data QoS and consumers subscribe
+      # best-effort (same reasoning as the raw clouds).
+      qos: best_effort
+      # 2D LaserScan contract for engines that cannot consume a 3D cloud
+      # (slam_toolbox). lio_cloud_merge.py publishes it from the same merged
+      # base_link points at 10 Hz, before `rbnx boot`. Unset keeps the
+      # primitive 3D-only; with LYNX_LIO_MERGE=0 this must be unset too, or
+      # the primitive waits for a scan that will never arrive.
+      scan_topic: /scanner/scan_nav
+      scan_qos: best_effort
+      sentinel_timeout_s: 30.0          # rslidar startup + first merged frame
+
+  # lynx_fastlio / lynx_imu were removed from main with the 2026-12-01 whole-robot simplification;
+  # they are no longer declared here; localization now comes from G70 GNSS + WIT IMU + the outdoor localization service.
+  # ---- Wrist camera: Intel RealSense D435i (manual-AE, switched back 2026-12-03) ------
+  # Uses the same pyrealsense2 direct-connect + manual AE package as the console deployment; depth is published as
+  # /camera_435i/aligned_depth_to_color/image_raw (aligned to color 1280x720 after align_depth).
+  - name: realsense_camera
+    path: ${ROBONIX_SOURCE_PATH}/primitives/camera/realsense
+    config:
+      camera_name: camera_435i
+      width: 1280
+      height: 720
+      fps: 30
+      depth_profile: 848x480x30
+      align_depth: true
+      exposure_mode: manual
+      color_exposure: 350.0
+      depth_exposure: 10000.0
+      depth_gain: 16.0
+      laser_power: 150.0
+      sentinel_timeout_s: 30.0
+
+  # ---- Grasp hardware: wrist Gemini + Piper 6-axis arm -----------------------------
+  # soma starts primitives in manifest order: the camera comes before the arm/service. In INIT, grasp_geometry
+  # must resolve camera/rgb + camera/depth providers from atlas; if unavailable it returns Err (boot fails).
+  # Color 1280x720, depth aligned to the color resolution via align_depth — grasp_geometry's
+  # camera_matrix is exactly the value at 1280x720.
+  # - name: realsense_camera
+  #   url: https://github.com/syswonder/primitive-intel-realsense_d435i-camera-rbnx
+  #   branch: main
+  #   config:
+  #     camera_name: camera_435i
+  # D435i 1280x720 has no 10fps mode (only 6/15/30), so use 15
+  # 848x480 has no 10fps mode, so use 15; after alignment publishes /camera_435i/aligned_depth_to_color 1280x720
+  #     align_depth: true
+  #     enable_sync: true
+  # Disable post-processing filters: spatial/temporal filtering at 848x480 is CPU-heavy on Jetson
+  # Target framerate ~10Hz, prioritize throughput; depth noise is covered by the 9x9 median
+  # No hole filling: filled-in depth feeds straight into grasp geometry
+  # This machine uses lynx_imu for IMU; the camera IMU is neither published nor registered
+  #     sentinel_timeout_s: 30.0
+
+  # Piper arm (ROS 2 backend): provides depth_grasp with the arm/joint_states, joint_command,
+  # end_pose contracts. The arm is on the supplied USB-CAN dongle (gs_usb 1d50:606f), which
+  # has no driver in this kernel (CONFIG_CAN_GS_USB=n); we built it from the official 5.15.148 source as
+  # ~/gsusb-build/gs_usb.ko and installed it into /lib/modules (auto-loads on plug), then a udev rule
+  # renames it to can_piper and brings it up at 1Mbps — see scripts/setup_grasp_hw.sh.
+  - name: piper_ctl
+    path: ${ROBONIX_SOURCE_PATH}/primitives/arm/agilex_piper
+    config:
+      backend: ros2
+      can_port: can_piper
+      can_bitrate: 1000000
+      can_usb_address: ''
+      # sudo here needs a password: auto_can_setup would hang on the sudo prompt and time out after 15s, so keep false.
+      # scripts/setup_grasp_hw.sh sets up the interface (can_piper @1Mbps).
+      auto_can_setup: false
+      # The skill uses ROS joint_command; the arm does not move unless enabled. Bench tests show auto_enable=true works.
+      auto_enable: true
+      gripper_exist: true
+      gripper_val_mutiple: 1  # 2026-11-16: the old value 2 amplified an 80 mm opening command to 160 mm (then clamped to 100 mm); the ros2 backend's joint_command is in meters
+      # The gripper SDK clamps stroke to 70 mm by default (piper_param_manager's gripper_range),
+      # but this machine's upper layer/mechanical stop is 100 mm; the primitive disables the SDK clamp and uses this value as the soft limit.
+      gripper_stroke_m: 0.10
+      # Gripper torque (N·m): 2.0 (on 2026-11-12 19:45 the user asked to raise it from 1.0 to 2.0;
+      # 0.2 is the piper launch default and 0.5/1.0 were the previous two versions. The node allows 0.1-3.0;
+      # higher grips better but shakes more). piper_ctl passes this value as a ROS
+      # parameter when starting the driver node; changing it takes effect only after restarting piper_ctl (or the whole stack).
+      gripper_effort: 2.0
+      # Which posture "home" means: three places must agree (piper_ctl home, lynx_quadruped's
+      # arm-home guard, and the grasp skill's post-grasp return). **All zeros** (arm straight out) is the only reachable
+      # target in tests: 25° was tried on 2026-11-20 and hit the table in front (J5 stopped at 31.6°, residual 6.6°).
+      home_joints_deg: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+      sentinel_timeout_s: 30.0
+
+  # Deliberate: do **not** add piper_description. Its URDF uses bare base_link/link1..6, while this machine's
+  # soma already publishes the chassis TF on the same base_link; if both packages attach base_link to /tf, the arm's
+  # link1 hangs at the chassis origin (not the arm mount), so the TF tree is wrong and rviz/nav2 are misled.
+  # The grasp stack does not need it: piper_ctl publishes arm/{joint_states,end_pose} directly, and depth_grasp
+  # computes kinematics from its bundled piper URDF + hand-eye calibration without reading TF.
+  # To view the arm in RViz later, add tf_prefix to the URDF links and start it separately (the bench deployment has not solved this either).
+
+  # - name: lynx_camera
+  #   url: https://github.com/syswonder/primitive-deep_robotics-lynx_s10-camera-rbnx
+  #   branch: main
+  #   config:
+  #     # The S10's depth topic (/DEPTH_IMAGE) is registered but not flowing, so
+  #     # we pull RGB directly from the onboard MediaMTX RTSP server instead.
+  #     # Four wide-angle channels, H.264 1024x576@30. Set `enabled: false` on all
+  #     # but one to save decode + DDS resources.
+  #     channels:
+  #       - {name: video4, url: "rtsp://10.21.33.103:8554/video4", enabled: true, primary: true}
+  #       - {name: video0, url: "rtsp://10.21.33.103:8554/video0", enabled: false}
+  #       - {name: video2, url: "rtsp://10.21.33.103:8554/video2", enabled: false}
+  #       - {name: video6, url: "rtsp://10.21.33.103:8554/video6", enabled: false}
+  #     qos: best_effort
+  #     publish_hz: 10.0        # per-channel DDS publish cap (4x30Hz would saturate the bus)
+  #     jpeg_quality: 85
+  #     sentinel_timeout_s: 20.0
+
+  # - name: lynx_health
+  #   path: ./primitives/primitive-lynx_health
+  #   config:
+  #     battery_topic: /BATTERY_DATA
+  #     cpu_topic: /cpu_status
+  #     interval_s: 1.0
+  #     sentinel_timeout_s: 15.0
+
+service:
+  # Switched back to D435i on 2026-12-03; intrinsics use the D435i 1280x720 calibration (same as console).
+  # Depth uses the primitive's align_depth output aligned_depth_to_color/image_raw (1280x720 16UC1).
+  - name: grasp_geometry
+    url: https://github.com/syswonder/service-grasp-geometry-rbnx
+    branch: main
+    config:
+      camera_provider_id: realsense_camera
+      rgb_topic: /camera_435i/color/image_raw
+      depth_topic: /camera_435i/aligned_depth_to_color/image_raw
+      camera_matrix:
+        - [902.218237, 0.000000000, 657.762980]
+        - [0.000000000, 901.975088, 365.019295]
+        - [0.000000000, 0.000000000, 1.000000000]
+      dist_coeffs: [0.120308878, -0.348117232, 0.00191494011, -0.000446665883, 0.245309989]
+      frame_id: camera_435i_color_optical_frame
+      depth_units_mm: 1.0
+      top_point_source: topface
+      max_range_m: 1.5
+      detector: auto
+      yolo_weights: ${HOME}/grasp_labels/runs/finetune/weights/best.pt
+      yolo_endpoint: http://127.0.0.1:8899
+      yolo_python: ${HOME}/yolo_env/bin/python
+      yolo_server_script: ${HOME}/robot-deep_robotics-lynx_s10/scripts/yolo_server.py
+      yolo_conf: 0.35
+      yolo_imgsz: 640
+      yolo_autolabel_dir: ${HOME}/grasp_labels/autolabel
+  - name: mapping
+    path: ${ROBONIX_SOURCE_PATH}/services/mapping
+    manifest: package_manifest.jetson-native.yaml
+    config:
+      webui_host: 0.0.0.0
+      algo: rtabmap
+      base_frame: base_link
+      # External odometry is provided by lynx_fastlio: FAST-LIO (front Airy + built-in IMU) computes
+      # odom→base_link and broadcasts TF with the same pose. rtabmap only consumes this TF for mapping/
+      # loop closure and no longer starts icp_odometry; map→odom is still published solely by rtabmap.
+      odom_frame: odom
+      use_sim_time: false
+      # 2026-12-04: the saved map that actually exists on this NX. (The old
+      # "aiit_27f" entry pointed at a two-week-old grid; "rtabmap_27f_aiit"
+      # was never saved.) In mapping mode this value is ignored.
+      map_id: 27f_aiit_1204
+      map_mode: localization          # fresh map: this NX has no saved map yet (localization needs an existing rtabmap.db)
+      # WebUI overlay: the merged front+rear 2D scan from lio_cloud_merge.py.
+      # The persisted RTAB-Map grid now uses the merged 3D cloud
+      # (/scanner/cloud_merged) as lidar3d, so both Airy lidars contribute;
+      # MAPPING_SCAN_TOPIC remains nav2's /scanner/scan.
+      webui_scan_topic: /scanner/scan_nav
+      # Keep navigation_odom_bridge OFF: in external-odometry mode enabling it conflicts with
+      # sensor_providers.odom and the launch fails directly.
+      navigation_odom_bridge: false
+      # FAST-LIO consumes the merged front+rear XYZIRT cloud (front frame) and
+      # uses its per-point timestamps for motion undistortion. RTAB-Map now
+      # consumes the merged XYZ cloud (no per-point time), so lidar-side
+      # deskewing is not possible; keep this off. (The old deskew node also
+      # published RELIABLE while rtabmap subscribed BEST_EFFORT, which dropped
+      # the whole cloud.)
+      deskew_lidar: false
+      # The full stack keeps the original loop-closure params. The mapping-only
+      # profile uses config/rtabmap_params_mapping.yaml for the proximity/ICP
+      # experiment (ProximityPathMaxNeighbors 5, Icp/MaxCorrespondenceDistance
+      # 0.4). Switch it here too if that experiment proves out.
+      params_file: config/rtabmap_params.yaml
+      sensor_providers:
+        # lynx_lidar declares /scanner/cloud_merged from the merger, so the
+        # full stack maps with both Airy lidars (360-degree coverage).
+        lidar3d: lynx_lidar
+        # FAST-LIO provides external odometry (TF odom→base_link); once bound, rtabmap no longer runs
+        # its own ICP odometry. No need to bind the IMU: FAST-LIO subscribes to /airy_201/imu directly.
+        odom: lynx_fastlio
+        # rgb: realsense_camera
+        # depth: realsense_camera
+
+  - name: nav2
+    # url: https://github.com/syswonder/service-navigation-rbnx
+    path: ${ROBONIX_SOURCE_PATH}/services/navigation
+    # branch: main
+    manifest: package_manifest.jetson-native.yaml
+    config:
+
+      # [Old mode] fixed 5Hz + turn while moving (commented out, switch back anytime)
+      #params_file: config/nav2_params_lite3.yml
+      #bt_xml_file: config/navigate.xml
+      # [New mode] event-driven + turn first then go straight
+      params_file: config/nav2_params_lite3_new.yml
+      bt_xml_file: config/navigate_new.xml
+
+      use_sim_time: false
+      action_wait_s: 90.0
+      # Terminal-rotation guard (nav2_wrapper/rotation_guard_core.py, default 0.45 m / 3 s).
+      # Measured 2026-11-16 10:01: at 0.20 m from the goal with ~23° of yaw still to go it was
+      # cancelled with "terminal yaw made no progress" (the RL gait turns in place slowly; in 3 s it could not turn
+      # 0.04 rad). Loosened to 0.25 m / 8 s, with a 20 s timeout fallback.
+      guard_terminal_xy_m: 0.2
+      guard_terminal_timeout_s: 20.0
+      guard_no_progress_s: 8.0
+      # Navigation's final velocity goes straight to /cmd_vel (chassis twist_in).
+      # The former /cmd_vel_service detour existed only for
+      # scripts/odom_guard.py, which start.sh no longer launches. With this set
+      # to anything but /cmd_vel, nothing would forward nav2's velocity and the
+      # robot would silently never move.
+      velocity_output_topic: /cmd_vel
+      dynamic_speed:
+        # Match the effective DWB and velocity-smoother planar ceiling.
+        # The 75% startup limit is 0.2625 m/s.
+        max_linear_speed_mps: 0.35
+        default_percentage: 75
+        step_percentage: 20
+        min_percentage: 20
+      # Project the lidar cloud in base_link, remove returns inside the Soma
+      # footprint, reject isolated scan speckles, and publish the canonical
+      # /scanner/scan consumed by both Nav2 costmaps and the velocity guard.
+      # Since lynx_lidar declares the merged front+rear cloud, this projection
+      # is now 360-degree (it used to see only the front Airy).
+      # Keeping this conversion inside navigation avoids the incompatible QoS
+      # and duplicate scan publishers seen with the legacy pcld2lscan service.
+      scan_projection:
+        enabled: true
+        target_frame: base_link
+        # base_link is at the torso centre; URDF places the lidar 4.5 cm
+        # forward and 0.10 m above it.
+        # This band excludes the floor while retaining human legs and torso.
+        min_height_m: 0.10
+        max_height_m: 1.50
+        range_max_m: 12.0
+        # Upstream navigation uses Soma's physical footprint to derive its
+        # circular projection self-filter (about 0.36 m for Lite3).
+        self_filter_margin_m: 0.0
+      provider_ids:
+        map: mapping
+        # nav2 still consumes the chassis odom contract (/odom); lynx_quadruped restamps
+        # lynx_fastlio's /fastlio/odom and forwards it to /odom. map→odom corrections are still published by mapping.
+        odom: lynx_quadruped
+        # Now the merged front+rear cloud, so nav2's /scanner/scan projection
+        # covers 360 degrees. If front-only is ever needed again, bind a
+        # separate provider for /airy_201/points.
+        scan_cloud: lynx_lidar
+
+  # ---- Grasp geometry service (all vision lives here) ---------------------------------------
+  # depth_grasp does not subscribe to cameras or run detection itself: it calls this service's gRPC Locate to get a 3D
+  # grasp pose in the camera frame, then transforms it to the arm base via the hand-eye extrinsics. The camera goes through atlas (camera_provider_id is the instance name
+  # realsense_camera); intrinsics must be given here — the service does not derive intrinsics from ROS CameraInfo.
+  # Intrinsics and distortion: recalibrated on the NX on 2026-11-11 with the on-site ChArUco board (12x9 squares / 15mm /
+  # DICT_5X5_100) leaned at 30~45°, 11 views, reprojection 0.215px (per view
+  # 0.18~0.33px). Key validation: PnP with the known board size gave depth agreeing with RealSense's measured depth
+  # by 2.7mm on average (old fx 897.6 differed by 12.0mm, initial 902.2 by 9.2mm) — the old fx was low
+  # by ~1.8%, a fixed grasp offset once depth is transformed to the arm base. Old values in .bak-20261111_1802.
+  # - name: grasp_geometry
+  #   url: https://github.com/syswonder/service-grasp-geometry-rbnx
+  #   branch: main
+  #   config:
+  #     camera_provider_id: realsense_camera
+  #     camera_matrix:
+  #       - [914.172100, 0.0, 649.597100]
+  #       - [0.0, 912.848600, 372.894400]
+  #       - [0.0, 0.0, 1.0]
+  #     dist_coeffs: [0.169988, -0.567318, -0.002353, -0.001068, 0.609630]
+  #     frame_id: camera_435i_color_optical_frame
+  # RealSense aligned depth is uint16 millimeters
+  #     top_point_source: topface
+  # ---- Detector: YOLO first, fall back to VLM when nothing is detected (2026-11-20) ----
+  # Fine-tuned weights come from on-machine labeling (~/grasp_labels), an OBB model with three classes: carrot/potato/tomato.
+  # ~50–200 ms per frame, 1–2 orders of magnitude faster than VLM's seconds; missed frames are saved to
+  # yolo_autolabel_dir for more fine-tuning once enough accumulate. Setting vlm goes fully back to the large model.
+  #     detector: auto
+  #     yolo_weights: ${HOME}/grasp_labels/runs/finetune/weights/best.pt
+  #     yolo_endpoint: http://127.0.0.1:8899
+  # YOLO must run in a numpy<2 venv (this machine's torch was compiled for numpy1.x);
+  # when the service is not up, grasp_geometry lazily starts the sidecar with this interpreter.
+  #     yolo_python: ${HOME}/yolo_env/bin/python
+  #     yolo_server_script: ${HOME}/robot-deep_robotics-lynx_s10/scripts/yolo_server.py
+  #     yolo_conf: 0.35
+  #     yolo_imgsz: 640
+  #     yolo_autolabel_dir: ${HOME}/grasp_labels/autolabel
+  # When the caller provides no bbox the service detects itself (credentials exported from .env by start.sh).
+  #     vlm_base_url: ${VLM_BASE_URL}
+  #     vlm_api_key: ${VLM_API_KEY}
+  #     vlm_model: ${VLM_MODEL_VISION}
+  #     vlm_timeout_s: 120.0
+  #     frame_stale_s: 2.0
+  #     locate_timeout_s: 120.0
+  #     log_dir: ${HOME}/.robonix/grasp_geometry/logs
+  #     log_keep: 50
+
+# ---- Grasp skill -------------------------------------------------------------
+# Lazy activation: INACTIVE after boot; the first pick/put_down/observe resolves the arm capability and waits for
+# grasp_geometry to become ACTIVE (up to 60s). gripper_camera is the on-site hand-eye
+# recalibration from 2026-11-11 (11 views with the ChArUco board tilted; board pose spread in base 7.9mm / 1.5°, point-normal
+# residual 4.1mm; bench old value spread 9.9mm / 3.5°); recalibrate whenever the arm/camera mount changes
+# gripper_camera / tip_in_flange.
+# A deployment can have only one pick implementation — do not also add vertical_grasp (contract ids collide).
+skill:
+  - name: depth_grasp
+    url: https://github.com/syswonder/skill-pick-depth-grasp-rbnx
+    branch: main
+    config:
+      calib_source: inline
+      calib:
+        gripper_camera:               # T_flange_camera, 4x4 row-major
+          - [0.031193393, 0.940579958, 0.338136534, -0.067032396]
+          - [-0.999501591, 0.027711599, 0.015120728, 0.010721972]
+          - [0.004851950, -0.338439670, 0.940975583, 0.049181719]
+          - [0.000000000, 0.000000000, 0.000000000, 1.000000000]
+        tip_in_flange: [0.0, 0.0, 0.14287]
+        observe_joints_deg: [-9.33, 105.68, -106.75, 22.7, 67.92, -24.45]   # Set by scanning poses on 2026-11-27: at J1 -16° the carrot is centered (offset 0.11, margin 234 px, conf 0.88); the original 6.67° left it only in the bottom-right corner
+        gripper_size: {clamp_length_mm: 72.0, opening_mm: 102.0, closed_gap_mm: 0.0}
+        correction:                   # Arm geometry correction (joint zeros + per-joint offsets)
+          zeros_deg: [0.038437504, -0.131735700, 0.918632969, -4.664753270, 1.674362426, 0.000000000]
+          offsets_m:
+            - [0.000000000, 0.000000000, 0.000000000]
+            - [-0.003096059, 0.000423297, 0.000227045]
+            - [0.002821083, -0.001849168, 0.000227106]
+            - [0.002188897, 0.000227036, 0.000360282]
+            - [-0.000948082, -0.000360262, -0.000764686]
+            - [0.000000000, 0.000000000, 0.000000000]
+      table_height_m: -0.0656918955   # Fallback only for diagnostics / when scan cannot estimate the support surface
+      # Object dimensions (hand-measured, millimeters): used to compute "how wide the opening should be while holding"; not used by grasp geometry.
+      object_size_mm: {length_mm: 40.0, width_mm: 40.0, height_mm: 30.0}
+      vision_timeout_s: 180.0        # Must be >= the service's locate_timeout_s
+      # Posture to return the arm to after grasping (step 8). Must match `lynx_quadruped.arm_home_deg`
+      # and `piper_ctl.home_joints_deg` exactly, or after grasping the chassis guard does another
+      # arm/home and the arm moves for nothing. Empty = all zeros.
+      home_joints_deg: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+      # When observe and pick are independent calls, pick reuses the result observe just measured
+      # (same target, arm unmoved, within 45 s), skipping another trip to the observation pose + another VLM query.
+      reuse_look:
+        enabled: true
+        max_age_s: 45.0
+        max_joint_delta_deg: 4.0
+      observe_scan:
+        enabled: true
+        # Disable "backup observation poses": only shoot the nominal pose and every pose in anchors_deg, no longer planning extra
+        # scan views around them (the planned poses were removed to avoid walking through poses that cannot see the target).
+        plan_views: false
+        max_views: 4
+        # When planning is rejected (unreachable / too steep / lateral error over limit), try at most a few more observation poses and re-plan;
+        # 0 = disable this fallback path (default 4). Separate from the "move if the view is unclear" path above.
+        plan_retry_views: 4
+        anchors_deg:                  # Nominal pose + 3 manual observation poses (home / rec1 / rec2), 4 images total
+          # Rearranged on 2026-11-13 16:00 for "grasp band centering" (pose_aim_optimize.py, band r=0.40–0.70 m):
+          # central_ratio 0.53→0.58 / 0.50→0.56 / 0.63 / 0.23→0.68
+          # Order is by **camera height low to high** (pipeline._sort_poses_by_height sorts automatically; the manual
+          # order here is just for readability): home pose lowest → rec2 → nominal pose → rec1.
+          - [0.0, 0.0, 0.0, 0.0, 25.0, 0.0]               # Folded-arm observation pose (camera 0.232 m, lowest; **not** arm home)
+          - [7.45, 62.86, -87.57, 4.53, 69.86, 7.80]      # rec1 unchanged: camera 0.664 m, view angle 27.2°, looking mid-to-far
+          - [7.45, 32.60, -53.59, 0.0, 59.35, 7.69]       # rec2 (J2 52.6→32.6): closest top-down pose; the old J2 pushed the grasp band to the image edge
+      # Geometric pre-gate: before moving to a pose / calling the VLM, use FK to turn each observation pose's joint angles into a camera pose, then see how much of the workspace
+      # (annulus r=0.08–0.72 m in front of the base, support-surface height) projects into the image. No cell projected →
+      # that view cannot see the object, so skip it: no motion (15–25 s) and no VLM call (measured median 6.7 s,
+      # p90 32 s). Re-looking at an already-seen table is skipped the same way. Only saves money/time; changes no grasp
+      # criterion; when calibration is incomplete or computation fails, always allow (fail-open). See grasp_skill/look_gate.py.
+      look_gate:
+        enabled: true
+        image_size: [1280, 720]
+        fov_deg: [69.0, 42.5]        # D435i color field of view; if calibration has camera_matrix, use that instead
+        margin_px: 24                # Inset the image plane to avoid edge distortion and missed edge-touching detections
+        radius_m: [0.08, 0.72]       # Workspace annulus (base frame, meters)
+        grid_m: 0.04                 # Coverage grid 4 cm
+        min_new_ratio: 0.15          # New-cell ratio < 15% → overlaps seen area heavily, skip
+        min_cells: 3                 # Fewer than 3 sample points visible → "cannot see"
+        order_by_coverage: true      # Higher coverage first (biggest gain from early stop)
+        # Grasp-band prediction: if the band actually being grasped (r=0.40–0.70 m, yaw ±45°) is pushed to the image edge,
+        # even if the "workspace is visible" the VLM mostly cannot give a box (all 8/8 edge failures today had this cause).
+        # Here we separately compute its fraction in the central 70% of the image; below 35% skips this pose.
+        band_radius_m: [0.40, 0.70]
+        band_yaw_deg: [-45.0, 45.0]
+        band_center_frac: 0.70
+        min_band_center_ratio: 0.35
+      # Batch observation: shoot candidate observation poses (nominal + anchors in the list) in one sweep, pin frames only in the vision
+      # service (capture, no tokens), then ask the large model in **one request** with N images which is clearest;
+      # then use the camera pose at capture time of the selected frame to transform to the base frame. On failure/disabled it falls back to one look per call.
+      look_batch:
+        enabled: true
+        # Observation order by camera height low to high (home is lowest, naturally first); false follows list order.
+        order_by_height: true
+        max_images: 6                 # Max images per batch (server default 6, hard cap 8)
+        # When a batch yields nothing (most often "box touching the image edge"), re-aim on the spot and ask again:
+        # take the nominal pose's J2, subtract reaim_deg (lower the view, pull distant objects toward the image center), then add it if that fails.
+        # Each round captures only one frame and asks about a single frame, at most twice; only if both fail fall back to one look per call.
+        reaim_enabled: true
+        reaim_deg: 8.0
+      put_down_joints_deg: null      # Empty = release at the current pose
+      teach_safe_joints_deg: null    # Empty = return to all-zero home
+      out_dir: ${HOME}/.robonix/grasp_skill
+      backoff:                       # Out of reach: return home → stand → move chassis forward → lie down → grasp again
+        # The measured root cause of being out of reach is the target being too far from the arm base (0.68 m, reach ~0.45 m), so descend IK
+        # has no solution and without moving the whole round is wasted. So the chassis must actually move forward (see backoff.py).
+        # Order: arm home (so the arm does not hit the table while standing) → stand → forward forward_m → sit →
+        # observe and grasp again, up to max_attempts times; return home on final failure.
+        # pilot_soul.md is updated to allow this: the skill's own backoff may stand/forward, but the pilot must not
+        # stand up on its own.
+        enabled: true
+        max_attempts: 2
+        forward_m: 0.20
+        settle_s: 0.8
+        home_on_failure: true

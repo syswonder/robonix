@@ -1,0 +1,10 @@
+# Local definition of the standard pick-stack emergency stop contract.
+[contract]
+id = "robonix/primitive/arm/stop_motion"
+version = "1"
+kind = "primitive"
+idl = "pick_pilot/srv/Empty.srv"
+description = "Abort controller motion and report whether the arm is measured stationary."
+
+[mode]
+type = "rpc"

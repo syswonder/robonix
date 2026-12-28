@@ -1,0 +1,11 @@
+# Local definition of the standard gripper on-demand state contract used by
+# the pick stack when gripper_feedback_transport=snapshot.
+[contract]
+id = "robonix/primitive/gripper/state_snapshot"
+version = "1"
+kind = "primitive"
+idl = "pick_pilot/srv/Empty.srv"
+description = "On-demand measured jaw opening, holding state and motion state."
+
+[mode]
+type = "rpc"

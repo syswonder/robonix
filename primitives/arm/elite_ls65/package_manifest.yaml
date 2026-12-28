@@ -1,0 +1,48 @@
+manifestVersion: 1
+package:
+  name: robonix.primitive.elite.ls65.arm
+  version: 0.1.0
+  description: Elite CS controller adapter for the LS65 arm, with joint and TCP feedback
+    and movej/movel commands.
+  license: Apache-2.0
+  tags:
+  - primitive
+  - arm
+  - elite
+  - ls65
+  - manipulator
+  maintainers:
+  - Yuzheng Gao <2300013159@stu.pku.edu.cn>
+build: bash scripts/build.sh
+start: bash scripts/start.sh
+capabilities:
+- name: robonix/primitive/elite_ls65/state
+  path: capabilities/state.pick.v1.toml
+  transport: mcp
+- name: robonix/primitive/elite_ls65/arm_capabilities
+  path: capabilities/arm_capabilities.pick.v1.toml
+  transport: mcp
+- name: robonix/primitive/elite_ls65/check_pose
+  path: capabilities/check_pose.pick.v1.toml
+  transport: mcp
+- name: robonix/primitive/elite_ls65/native_move_pose
+  path: capabilities/native_move_pose.pick.v1.toml
+  transport: mcp
+- name: robonix/primitive/elite_ls65/native_move_joints
+  path: capabilities/native_move_joints.pick.v1.toml
+  transport: mcp
+- name: robonix/primitive/elite_ls65/native_motion_status
+  path: capabilities/native_motion_status.pick.v1.toml
+  transport: mcp
+- name: robonix/primitive/elite_ls65/stop_motion
+  path: capabilities/stop_motion.pick.v1.toml
+  transport: mcp
+- name: robonix/primitive/arm/joint_states
+  transport: ros2
+- name: robonix/primitive/arm/end_pose
+  transport: ros2
+- name: robonix/primitive/arm/joint_command
+  transport: ros2
+- name: robonix/primitive/arm/pos_command
+  transport: ros2
+depends: []

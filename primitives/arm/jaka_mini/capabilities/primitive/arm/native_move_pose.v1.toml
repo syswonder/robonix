@@ -1,0 +1,10 @@
+# Local definition of the standard pick-stack Cartesian motion contract.
+[contract]
+id = "robonix/primitive/arm/native_move_pose"
+version = "1"
+kind = "primitive"
+idl = "pick_pilot/srv/Exchange.srv"
+description = "Start a controller Cartesian move to an SI pose; poll native_motion_status."
+
+[mode]
+type = "rpc"

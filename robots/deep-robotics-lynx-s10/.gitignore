@@ -1,0 +1,13 @@
+rbnx-build/
+rbnx-boot/
+__pycache__/
+*.pyc
+.venv/
+.env
+logs/
+.cache/
+.run/
+d.py
+.sdk/
+frames*
+docs/

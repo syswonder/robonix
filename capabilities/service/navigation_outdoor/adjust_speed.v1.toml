@@ -1,0 +1,10 @@
+# Adjust the outdoor navigation speed limit for one terrain by one step.
+[contract]
+id          = "robonix/service/navigation_outdoor/adjust_speed"
+version     = "1"
+kind        = "service"
+idl         = "outdoor_execution/srv/AdjustOutdoorSpeed.srv"
+description = "Adjust flat or stairs outdoor navigation speed faster, slower, or normal."
+
+[mode]
+type = "rpc"

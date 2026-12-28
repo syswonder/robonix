@@ -1,0 +1,12 @@
+[contract]
+id = "robonix/primitive/minecraft/search_area_for_object"
+version = "1"
+kind = "primitive"
+idl = "minecraft/srv/SearchAreaForObject.srv"
+description = "Search a known horizontal polygon in minecraft_odom for line-of-sight visible blocks with exact registry labels, without moving the player. Supply points_xy as flat planar east/north polygon vertices in minecraft_odom (native z = -north). Only loaded chunks are scanned, and only blocks visible from the player's eye within max_distance_m are returned. Matches whose labels are semantic objects (chest, trapped_chest, crafting_table, furnace, cauldron, water_cauldron, iron_door) are registered in the primitive's semantic object snapshot and return registered=true with a stable object_id. Other labels are returned as native coordinates with registered=false. A timeout returns the visible matches found so far."
+
+[mode]
+type = "rpc"
+
+[semantics]
+user_invocable = true

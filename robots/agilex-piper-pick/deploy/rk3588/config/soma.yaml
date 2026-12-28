@@ -1,0 +1,5 @@
+# Soma process configuration for the RK3588 deployment.
+atlas_endpoint: 127.0.0.1:50051
+listen:         127.0.0.1:50091
+provider_id:    soma
+robot_yaml:     ${ROBONIX_DEPLOY_DIR}/soma.yaml

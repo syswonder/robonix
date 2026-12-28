@@ -1,0 +1,8 @@
+[contract]
+id      = "robonix/primitive/camera/camera_info"
+version = "1"
+kind    = "primitive"
+idl     = "common_interfaces/sensor_msgs/msg/CameraInfo.msg"
+
+[mode]
+type = "topic_out"

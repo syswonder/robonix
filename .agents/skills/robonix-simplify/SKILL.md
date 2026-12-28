@@ -12,7 +12,7 @@ A working change is usually larger than it needs to be. This pass makes it small
 1. **Measure.** `git diff --stat <base>...HEAD`, excluding generated files. Note the size.
 2. **Find the fat**, in this order, because the first items are the cheapest and safest:
    - comments and docstrings that restate the code, tell the history of a bug, or quote measurements (`comments-explain-why`, `no-history-in-code`);
-   - code nothing calls, reads or configures (`delete-dead-code`) — search the whole repository, including `testing/` and `examples/`, before deleting;
+   - code nothing calls, reads or configures (`delete-dead-code`) — search the whole repository, including `testing/` and `robots/`, before deleting;
    - options, parameters and environment variables nobody sets (`minimal-change`);
    - the same logic in two places (`dry`), and new helpers that duplicate existing ones (`reuse-first`);
    - wrappers, layers and classes with one caller (`no-single-use-abstraction`);

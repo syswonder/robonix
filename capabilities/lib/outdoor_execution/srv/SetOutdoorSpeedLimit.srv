@@ -1,0 +1,14 @@
+# robonix/service/navigation_outdoor/set_speed_limit — set an explicit session
+# speed limit for one terrain ("flat" or "stairs").
+# Target terrain: "flat" or "stairs".
+string terrain
+# Requested linear speed limit in metres per second (m/s).
+float64 speed_mps
+---
+bool ok
+string detail
+float64 flat_speed_mps
+float64 stairs_speed_mps
+float64 max_linear_speed_mps
+float64 min_linear_speed_mps
+float64 step_mps

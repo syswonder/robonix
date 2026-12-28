@@ -1,0 +1,11 @@
+[contract]
+id = "robonix/skill/pick/cancel"
+version = "1"
+kind = "skill"
+idl = "pick_pilot/srv/Operation.srv"
+
+[mode]
+type = "rpc"
+
+[semantics]
+user_invocable = true

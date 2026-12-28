@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: MulanPSL-2.0
+# Merge into an existing deployment. Adjust package path and stable device path.
+primitive:
+  - name: wit_imu
+    path: ${ROBONIX_SOURCE_PATH}/primitives/imu/wit
+    config:
+      serial:
+        port: /dev/serial/by-id/YOUR_WIT_DEVICE
+        baud: 9600
+      frame_id: wit_10axis_link

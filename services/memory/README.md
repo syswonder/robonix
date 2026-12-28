@@ -2,7 +2,7 @@
 
 Memgraph is Robonix's **structured CKG memory system** (formerly Scribe Mem): it consumes `LogRecord` entries from Scribe Log and builds a causal knowledge graph (CKG) with tag-indexed, vector-searchable memory nodes.
 
-Runs in parallel with **memsearch** under the shared `robonix/service/memory/` namespace — Pilot discovers both backends and the LLM chooses between them.
+Provides the `robonix/service/memory/` namespace for Pilot long-term memory.
 
 ## Capability surface
 
@@ -32,6 +32,20 @@ svc = MemoryService()
 asyncio.run(svc.init())
 print(f'Nodes: {svc.graph.count()}')
 "
+```
+
+## Deployment configuration
+
+Add the memory service to your robot deployment manifest (`robonix_manifest.yaml`). As documented in [`config.spec`](config.spec), `services/memory` ignores instance `config:` keys and reads runtime settings from `env:`:
+
+```yaml
+service:
+  - name: memory
+    path: ${ROBONIX_SOURCE_PATH}/services/memory
+    env:
+      AGENT_MEMORY_DIR: ${ROBONIX_SOURCE_PATH}/services/memory/memory
+      MEMGRAPH_KEEP_DATA: "false"
+      MEMGRAPH_ENABLE_EMBEDDING: "false"
 ```
 
 ## Configuration

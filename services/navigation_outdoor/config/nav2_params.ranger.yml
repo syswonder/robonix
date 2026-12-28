@@ -1,0 +1,89 @@
+# Ranger Mini V3 flat-ground profile with delay-aware DWB.
+# The service sets speed limits, stop thresholds, stairs and costmaps at launch.
+planner_server:
+  ros__parameters:
+    use_sim_time: false
+    planner_plugins: [GridBased]
+    GridBased:
+      plugin: nav2_navfn_planner/NavfnPlanner
+      tolerance: 0.20
+      allow_unknown: true
+controller_server:
+  ros__parameters:
+    use_sim_time: false
+    odom_topic: /outdoor/odom
+    controller_frequency: 10.0
+    progress_checker_plugin: progress_checker
+    goal_checker_plugins: [goal_checker]
+    controller_plugins: [FollowPath]
+    progress_checker:
+      plugin: nav2_controller::SimpleProgressChecker
+      required_movement_radius: 0.10
+      # Stairs-entry rotations switch gait twice and rotate in place without
+      # displacement; 20 s aborts them before the flat gait is confirmed.
+      movement_time_allowance: 90.0
+    goal_checker:
+      plugin: nav2_controller::SimpleGoalChecker
+      xy_goal_tolerance: 0.50
+      yaw_goal_tolerance: 0.20
+      stateful: true
+    FollowPath:
+      plugin: outdoor_dwb_critics::DelayAwareDWBController
+      trajectory_generator_name: outdoor_dwb_critics::DelayTrajectoryGenerator
+      # Paired with policy.low_latency_inputs. Recheck timing before driving.
+      steering_delay_s: 0.14
+      steering_response_time_s: 0.2
+      steering_gain: 0.953631217
+      steering_command_history_topic: /navigation/controller_command
+      min_vel_x: 0.0
+      min_vel_y: 0.0
+      max_vel_x: 0.3
+      max_vel_y: 0.0
+      max_vel_theta: 0.4
+      min_speed_xy: 0.0
+      max_speed_xy: 0.3
+      min_speed_theta: 0.0
+      acc_lim_x: 0.3
+      acc_lim_y: 0.0
+      acc_lim_theta: 0.6
+      decel_lim_x: -0.3
+      decel_lim_y: 0.0
+      decel_lim_theta: -0.6
+      vx_samples: 12
+      vy_samples: 1
+      vtheta_samples: 120
+      sim_time: 3.0
+      linear_granularity: 0.05
+      angular_granularity: 0.05
+      transform_tolerance: 0.2
+      trans_stopped_velocity: 0.03
+      xy_goal_tolerance: 0.50
+      short_circuit_trajectory_evaluation: true
+      critics: [RotateToGoal, Oscillation, BaseObstacle, GoalAlign, PathAlign, PathDist, GoalDist, StraightPreview]
+      BaseObstacle.scale: 0.02
+      PathAlign.scale: 1.0
+      GoalAlign.scale: 0.2
+      PathDist.scale: 0.5
+      GoalDist.scale: 2.0
+      RotateToGoal.scale: 1.5
+      RotateToGoal.xy_goal_tolerance: 0.50
+      RotateToGoal.slowing_factor: 1.0
+      RotateToGoal.lookahead_time: 0.5
+      StraightPreview.class: outdoor_dwb_critics::StraightPreviewCritic
+      StraightPreview.scale: 0.75
+      StraightPreview.prediction_fade_curvature_per_m: 0.15
+      StraightPreview.lookahead_m: 1.8
+      StraightPreview.october_tracking: true
+      StraightPreview.corridor_half_width_m: 0.85
+      StraightPreview.angular_velocity_weight: 0.25
+velocity_smoother:
+  ros__parameters:
+    use_sim_time: false
+    smoothing_frequency: 20.0
+    feedback: OPEN_LOOP
+    max_velocity: [0.3, 0.0, 0.4]
+    min_velocity: [0.0, 0.0, -0.4]
+    max_accel: [0.3, 0.0, 0.6]
+    max_decel: [-0.3, 0.0, -0.6]
+    velocity_timeout: 0.5
+    odom_topic: /outdoor/odom

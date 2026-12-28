@@ -1,0 +1,21 @@
+# Standalone entry copied into the robot deployment manifest, not a robot activation script.
+service:
+  - name: outdoor_execution
+    path: ${ROBONIX_SOURCE_PATH}/services/navigation_outdoor
+    manifest: package_manifest.jetson-native.yaml
+    config:
+      params_file: config/outdoor_nav2.yaml
+      provider_ids:
+        cloud: front_lidar
+        chassis: chassis
+        localization: localization_outdoor
+      topic_remap:
+        tf: /localization/tf
+        tf_static: /tf_static
+      velocity_output_topic: /robonix/nomotion/outdoor_cmd_vel
+      record:
+        enabled: true
+      policy:
+        motion_enabled: false
+        # Set calibration/feedback confirmations only after measuring them.
+        require_chassis_ready: true

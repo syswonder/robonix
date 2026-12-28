@@ -1,0 +1,6 @@
+# robonix/skill/manipulation/place_object -- place the object in hand at the specified location (async)
+string location                # placement zone: left / center / right
+---
+bool accepted                  # whether the request was accepted (does not mean completed)
+string run_id                  # task ID; the executor polls /status automatically
+string message                 # acceptance note or rejection reason

@@ -1,0 +1,284 @@
+manifestVersion: 1
+name: robonix-jaka-mini_with_linker_hand_o6
+
+catalog:
+  name: robonix.robot.jaka.mini_with_linker_hand_o6
+  version: 0.1.0
+  description: Robonix deployment for the JAKA Mini arm with a LinkerHand O6 dexterous hand.
+  license: Apache-2.0
+  tags: [robot, deploy, arm, jaka, linkerhand, o6, dexterous-hand]
+  maintainers:
+    - Felix <xi.lifeng@qq.com>
+
+env:
+  ROS_DOMAIN_ID: "0"
+  RMW_IMPLEMENTATION: rmw_zenoh_cpp
+  ROBONIX_ZENOH_MODE: client
+  ROBONIX_ZENOH_ROUTER: tcp/0.0.0.0:7447
+  # Speech backend for build + boot: tencent skips the local model set
+  # (the local backend downloads a ~1 GB Paraformer archive).
+  SPEECH_BACKEND: "tencent"
+  # Host-side package code (robot_description provider) runs on `python3`;
+  # its generated gRPC bindings require grpcio>=1.76, which only the
+  # deployment venv has (system python3 pins grpcio 1.73 for JetPack).
+  # The venv lives next to this manifest under robots/jaka-mini-o6;
+  # start.sh/build.sh export ROBONIX_SOURCE_PATH (the main repo root), so
+  # ${ROBONIX_SOURCE_PATH} expands at boot. The venv itself is created by
+  # build.sh.
+  PATH: "${ROBONIX_SOURCE_PATH}/robots/jaka-mini-o6/.venv/bin:${PATH}"
+
+system:
+  atlas:
+    listen: 0.0.0.0:50051
+  soma:
+    listen: 0.0.0.0:50091
+    # The ROS 2 runtime reader (soma_runtime_ros.py) imports rclpy +
+    # sensor_msgs + nav_msgs; the boot shell may not have ROS sourced, so
+    # source the system ROS install in a bash wrapper. Message modules come
+    # from /opt/ros/humble packages (README prerequisites; no build-tree
+    # path involved). No $VAR here: rbnx expands $VAR/${VAR} at boot.
+    runtime_reader_command:
+      - bash
+      - -c
+      - "source /opt/ros/humble/setup.bash && exec python3 -u {script} {config}"
+  # execution layer — Pilot sends RTDL plans here
+  executor:
+    listen: 0.0.0.0:50061
+  # interaction layer — VLM planner; env vars come from .vlmkey (see start.sh)
+  pilot:
+    listen: 0.0.0.0:50071
+    vlm:
+      upstream: ${VLM_BASE_URL}
+      api_key: ${VLM_API_KEY}
+      model: ${VLM_MODEL}
+  vitals:
+    listen: 0.0.0.0:50093
+  # user-input gateway (rbnx chat) in front of Pilot
+  liaison:
+    listen: 0.0.0.0:50081
+
+# Arm and hand are separate primitives from the main repo: jaka_arm owns the
+# single jkrc session and exposes the internal RS485 transport, o6_hand consumes
+# that transport. o6_hand must be listed AFTER jaka_arm (Soma activates in
+# manifest order and stops in reverse order).
+primitive:
+  - name: robot_description
+    path: ${ROBONIX_SOURCE_PATH}/primitives/description/robot_description
+    # Native mode: robot_state_publisher runs on the host (needs
+    # ros-humble-robot-state-publisher, installed by setup-native-boot.sh).
+    # Keeps the whole deployment docker-free.
+    manifest: package_manifest.native.yaml
+
+  # jaka_arm instance: provider id = name; config is delivered through
+  # Driver(CMD_INIT, config_json). The package lives in the main repo under
+  # primitives/arm/jaka_mini (see its config.spec). It owns the single jkrc
+  # session and the end RS485 transport; it carries no hand contracts.
+  - name: jaka_arm
+    path: ${ROBONIX_SOURCE_PATH}/primitives/arm/jaka_mini
+    config:
+      ip: 10.5.5.100
+      # SAFETY GATE: gates arm motion. Commands are rejected while false.
+      motion_enabled: true
+      joint_speed_rad_s: 0.5
+      linear_speed_mm_s: 50.0
+      state_publish_hz: 50.0
+      base_frame: world
+      # Exit homing: on boot teardown the hand opens first (reverse manifest
+      # stop order, releasing any held object), then the arm returns here
+      # before power-off. All-zeros = JAKA reference pose, matching the skill's
+      # jaka_home default. Only honored while motion_enabled is true. Absent
+      # key = no motion on exit.
+      shutdown_home_joints: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+
+  # o6_hand instance: LinkerHand O6 dexterous hand on the controller end RS485L
+  # channel (slave 0x27 = right). Must be listed AFTER jaka_arm: Soma activates
+  # primitives in manifest order (the arm powers on the controller first) and
+  # stops them in reverse order (the hand opens/releases before arm homing). It
+  # uses jaka_arm's internal RS485 transport instead of opening a second jkrc
+  # session, which the controller does not permit.
+  - name: o6_hand
+    path: ${ROBONIX_SOURCE_PATH}/primitives/hand/linker_o6
+    config:
+      transport: jaka_rs485
+      arm_provider_id: jaka_arm
+      hand_type: right
+      rs485_chn: 1
+      baudrate: 115200
+      # Direct USB-RS485 (CH340 adapter plugged into the NX) alternative: swap
+      # the transport block above for the two keys below (see
+      # docs/hand-usb-migration-zh.md and setup-native-boot.sh's udev rule):
+      # transport: rs485
+      # modbus_port: /dev/serial/by-id/usb-1a86_USB_Serial-if00-port0
+
+  # Orbbec Gemini 336L (USB 2bc5:0807) — same hardware agilex drives, so the
+  # 330-series launch file applies. Provides camera/rgb|depth|camera_info; the
+  # pick skill resolves camera/rgb through atlas. Depth is unused by the 2D
+  # homography pick path but left enabled (cheap; useful for future work).
+  # 1280x720 to match the hand-eye homography image plane — DO NOT drop the
+  # resolution without re-calibrating homography_matrix.
+  - name: orbbec_camera
+    path: ${ROBONIX_SOURCE_PATH}/primitives/camera/orbbec
+    config:
+      camera_model: gemini330_series
+      camera_name: camera
+      depth_registration: true
+      enable_d2c_viewer: false
+      color_width: 1280
+      color_height: 720
+      color_fps: 30
+      color_format: MJPG
+      depth_width: 0
+      depth_height: 0
+      depth_fps: 0
+      sentinel_timeout_s: 30.0
+
+  # Robot-side USB sound card (UGREEN CM564, ALSA short name `Audio`, card 2).
+  # ALSA reports 48 kHz only in both directions, so both go through `plughw`
+  # and are pinned to 16 kHz: liaison's ASR/voiceprint requests are 16 kHz
+  # pcm_s16le and the TTS contract returns 16 kHz PCM. Capture is mono, playback
+  # is stereo (plughw upmixes). The microphone is verified end to end on
+  # 2026-11-16: 16 kHz capture through this primitive (speech rms ~2600 against
+  # a noise floor of ~40) transcribed by Tencent ASR.
+  # The card's headphone jack has no speaker attached yet, so TTS still defaults
+  # to the client bridge below; point default_speaker_provider_id at
+  # audio_driver once speakers are plugged in.
+  - name: audio_driver
+    path: ${ROBONIX_SOURCE_PATH}/primitives/audio/alsa
+    config:
+      mic_device: "plughw:CARD=Audio,DEV=0"
+      mic_sample_rate: 16000
+      speaker_device: "plughw:CARD=Audio,DEV=0"
+      speaker_sample_rate: 16000
+
+  # Client-side audio: exposes the operator PC's microphone and speaker through
+  # the standard audio contracts. `reverse` makes the robot listen on 60002 and
+  # robonix-client dial out, so no client IP goes in this file. No TLS/auth —
+  # keep it on a trusted LAN or Tailscale. Also the current TTS sink, since the
+  # robot has no speaker of its own yet.
+  - name: audio_client_bridge
+    path: ${ROBONIX_SOURCE_PATH}/primitives/audio/client_bridge
+    config:
+      transport: reverse
+      listen_host: 0.0.0.0
+      listen_port: 60002
+
+service:
+  # Speech uses the Tencent Cloud backend (realtime ASR + TTS). No local model
+  # download: the local backend pulls a ~1 GB Paraformer archive, and Whisper's
+  # one-shot weights are 20 GB. Secrets stay in the operator environment
+  # (TENCENTCLOUD_SECRET_ID / TENCENTCLOUD_SECRET_KEY, sourced from .vlmkey by
+  # start.sh); only the non-secret AppID goes in the manifest. Liaison
+  # (system.liaison) drives the voice loop
+  # mic -> asr_stream -> voiceprint(absent -> degraded) -> pilot -> tts.
+  # TTS plays through the client bridge (the robot still has no speaker);
+  # Liaison's ASR/voiceprint requests are 16 kHz pcm_s16le and the TTS
+  # contract returns 16 kHz PCM, so audio runs at 16 kHz in both directions.
+  - name: speech
+    path: ${ROBONIX_SOURCE_PATH}/services/speech
+    config:
+      speech_backend: tencent
+      tencent_asr_appid: "${TENCENT_ASR_APPID}"
+      tencent_asr_engine: 16k_zh
+      tencent_tts_voice_type: 402000
+      tencent_tts_region: ap-guangzhou
+      default_speaker_provider_id: audio_client_bridge
+
+skill:
+  # The same five capabilities as the TG-9801 deployment (grab/release/home/
+  # place/pick): the hand swap changes the body and the primitive, not the
+  # skill surface. The skill still drives its gripper via
+  # `gripper_joint`; jaka_arm's hand mode maps that onto the O6 open/full-grasp
+  # poses. `gripper_settle_s` is shortened from the TG-9801 default: the O6
+  # three-frame write is ~1 s and the width verdict that follows already waits
+  # for a settled reading (see the hand-compatibility block below). See the
+  # skill repo's config.spec for every key.
+  - name: jaka
+    url: https://github.com/syswonder/skill-jaka-grasp-rbnx
+    branch: main
+    config:
+      arm_provider_id: jaka_arm
+      # REQUIRED by the skill: this body is the O6 hand. The skill reads the
+      # six hand joints from joint_states and reconstructs the gripper-width
+      # verdict scale; `gripper` would expect a real gripper_joint.
+      end_effector: hand
+      # grab/release poses ([x,y,z,rx,ry,rz], metres + radians, base frame).
+      # 2026-10-16 O6 swap: desktop z = 0.14 (the 0.125 TG-9801 figure put
+      # the longer O6 palm into the table), hover = desktop + 0.15 (AIIT's
+      # catch_raise_height on the same arm + hand).
+      hover_pose: [0.20, 0.00, 0.29, 3.14159265, 0.0, 0.0]
+      grasp_pose: [0.20, 0.00, 0.135, 3.14159265, 0.0, 0.0]
+      # ── pick (perception) ──
+      camera_provider_id: orbbec_camera
+      # Desktop z as in grab: 0.14 (AIIT-calibrated for the same hand).
+      desktop_height: 0.135007
+      # AIIT's catch_raise_height=0.15 is unreachable over the pick camera
+      # field: hover = 0.14 + 0.15 = 0.29, while controller IK caps hover z at
+      # ~0.23 at radial ~0.368 m (2026-10-16 kine_inverse probe: 0.225 has a
+      # solution, 0.24 does not). 0.08 -> hover 0.22, ~10 mm margin; farther
+      # objects allow less.
+      travel_offset: 0.08
+      grasp_rpy: [3.14159265, 0.0, 0.0]
+      # ── hand compatibility (the O6 has no metre width) ──
+      # One publish is enough: jaka_arm's hand mode maps gripper_joint
+      # (0.098 = open, 0 = grip) to the O6 open/grasp pose, and each command
+      # already writes speed -> torque -> angle itself. The former 5 repeats
+      # only queued ~5 x 1 s of three-frame writes on the single command
+      # worker, which holds the driver lock, so hand feedback froze for the
+      # whole drain — inside the grasp-verification wait before lift
+      # (2026-11-17). 1.0 s still covers the ~1 s write plus most of the
+      # finger travel; the width verdict that follows waits for a settled
+      # reading anyway. If a close is ever missed on the RS485 link, raise
+      # gripper_repeats to 3 first, not the settle.
+      gripper_settle_s: 1.0
+      gripper_repeats: 1
+      # ── detection backend ──
+      # auto = per-request routing: a name the yolo weights cover
+      # (carrot/potato/tomato, plus the aliases below) takes the in-process
+      # yolo11-obb path — two-frame consistency + gripper-yaw alignment to
+      # the object's long edge; any other name takes the open-vocabulary VLM
+      # path (keys below, no rotation -> fixed grasp_rpy). A yolo miss is
+      # not retried through the VLM, and unloadable weights fall back to the
+      # VLM. `yolo` / `vlm` still pin one backend.
+      detect_scheme: auto
+      # Machine-local weights file (yolo11-obb, e.g. the agilex fruit
+      # best.pt): export YOLO_MODEL_PATH (see .vlmkey). Unset -> pick
+      # reports "unavailable" (yolo_model_path missing).
+      yolo_model_path: ${YOLO_MODEL_PATH}
+      # User phrasing (incl. Chinese) -> yolo class name; substring match
+      # already covers the English names.
+      yolo_class_aliases:
+        "\u80e1\u841d\u535c": carrot
+        "\u571f\u8c46": potato
+        "\u897f\u7ea2\u67ff": tomato
+      # rz = radians(grasp_yaw_offset_deg - deg(yaw)). -90 = AIIT's tuned
+      # JAKA value (jaka_catch_rot_offset_deg) translated to this skill's
+      # euler family. If the fingers land 90/180 deg off the long edge,
+      # tune by ±90 and reboot.
+      grasp_yaw_offset_deg: -90
+      # VLM locator (the open-vocabulary path; under detect_scheme: auto it
+      # serves every name the weights do not cover). Reuses the deploy
+      # VLM key (start.sh sources .vlmkey; rbnx expands ${VAR}). The model
+      # MUST accept image input. Measured 2026-11-12 on api.deepseek.com:
+      # deepseek-v4-flash (the VLM_MODEL in .vlmkey) locates a known
+      # 1280x720 target within ~2 px in ~1.3 s; deepseek-v4-pro REJECTS
+      # image input ("can't see the image") — never point vlm_model there.
+      vlm_base_url: ${VLM_BASE_URL}
+      vlm_api_key: ${VLM_API_KEY}
+      vlm_model: ${VLM_MODEL}
+      # 2D hand-eye homography (pixel -> arm base_link XY), solved by the
+      # in-tree bench at tools/calibration/ (ported from AIIT-Roboarm).
+      # Solved on UNDISTORTED 1280x720 frames — matches camera.py (undistort
+      # before projecting) and the camera config below. Re-run the bench if
+      # the camera mount / workspace changes.
+      homography_matrix:
+        - [-0.0012014607200399041, 1.2334616258158349e-05, 0.9363192319869995]
+        - [-1.7852291421149857e-05, 0.0010392841650173068, 0.10209435969591141]
+        - [0.0001262559526367113, -0.0004248072800692171, 1.0]
+      # Intrinsics (AIIT data, shipped in tools/calibration/intrinsics-data/;
+      # for undistortion — the homography was solved on these undistorted
+      # pixels). Not produced by the bench.
+      camera_matrix:
+        - [606.7899169921875, 0.0, 639.11328125]
+        - [0.0, 606.9068603515625, 358.1773681640625]
+        - [0.0, 0.0, 1.0]
+      dist_coeffs: [-0.03052361309528351, 0.03451476991176605, 0.00041998623055405915, 0.0002993865346070379, -0.01212006900459528, 0.0, 0.0, 0.0]

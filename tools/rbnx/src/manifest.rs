@@ -151,7 +151,7 @@ pub fn ensure_one_source_per_clone<'a>(
 /// Single source of truth for which `system:` keys are shipped binaries
 /// rather than packages under `<robonix_source>/system/<key>/`.
 pub const SYSTEM_BUILTINS: &[&str] = &[
-    "atlas", "chronos", "executor", "keystone", "pilot", "liaison", "soma", "vitals",
+    "atlas", "chronos", "sentinel", "executor", "keystone", "pilot", "liaison", "soma", "vitals",
 ];
 
 pub fn is_builtin_system(name: &str) -> bool {
@@ -1314,7 +1314,7 @@ mod tests {
             r#"
 manifestVersion: 1
 package:
-  name: com.robonix.system.scene
+  name: robonix.system.scene
   version: 0.1.0
   vendor: robonix
   description: Legacy package metadata example.

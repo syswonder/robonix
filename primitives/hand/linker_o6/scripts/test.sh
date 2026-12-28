@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MulanPSL-2.0
+# No-hardware tests: protocol, CAN/RS485/JAKA backends, config resolution,
+# gRPC handlers and get_state lock behaviour.
+set -euo pipefail
+PKG="${RBNX_PACKAGE_ROOT:-$(cd "$(dirname "$0")/.." && pwd)}"
+cd "$PKG"
+
+PY="$PKG/rbnx-build/venv/bin/python"
+if [[ ! -x "$PY" ]]; then
+    PY="${LINKER_O6_PYTHON:-$(command -v python3)}"
+fi
+
+if [[ ! -f "$PKG/rbnx-build/codegen/proto_gen/hand_pb2.py" ]]; then
+    echo "[linker_o6/test] generated stubs missing; run bash scripts/build.sh first" >&2
+    exit 1
+fi
+
+ROBONIX_API="$(rbnx path robonix-api)"
+export PYTHONPATH="$ROBONIX_API:$PKG:$PKG/rbnx-build/codegen/proto_gen:${PYTHONPATH:-}"
+
+exec "$PY" -m unittest discover -s tests -v

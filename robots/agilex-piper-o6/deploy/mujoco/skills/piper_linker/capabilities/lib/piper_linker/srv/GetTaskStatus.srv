@@ -1,0 +1,6 @@
+# Pick/place task status (the executor polls every 2s)
+string run_id                  # task ID; empty = the most recent task
+---
+bool known                     # whether the task ID exists
+string state                   # PENDING/RUNNING/SUCCEEDED/FAILED/CANCELED
+string detail                  # human-readable result description

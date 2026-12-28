@@ -1,0 +1,20 @@
+rbnx-boot/
+logs/
+.venv/
+.vlmkey*
+!.vlmkey.example
+
+# URDF STL meshes are hosted on Robonix Hub (see config/assets.yaml) and
+# unpacked into urdf/meshes/ by scripts/fetch_meshes.sh; not committed.
+urdf/meshes/
+
+# tools/calibration/: calibration tool outputs, intrinsics and logs (.venv/ is covered above)
+#   artifacts/*.npy        - calibration results and intermediate sample points; re-run calibration to regenerate
+#   intrinsics-data/*.npy  - camera intrinsics/distortion, values match camera_matrix/dist_coeffs in the manifest,
+#                             rebuilt from manifest values on first clone or after changing the camera (see tool README)
+#   Log/OrbbecSDK.log.txt  - Orbbec SDK runtime log (default ./Log, 100 MB x 3 rotated)
+tools/calibration/artifacts/
+tools/calibration/intrinsics-data/
+tools/calibration/Log/
+__pycache__/
+*.pyc

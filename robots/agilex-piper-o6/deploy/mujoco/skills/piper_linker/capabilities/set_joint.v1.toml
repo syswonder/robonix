@@ -1,0 +1,12 @@
+# robonix/skill/manipulation/set_joint -- set a single joint target (radians).
+[contract]
+id      = "robonix/skill/manipulation/set_joint"
+version = "1"
+kind    = "skill"
+idl     = "piper_linker/srv/SetJoint.srv"
+
+[mode]
+type = "rpc"
+
+[semantics]
+user_invocable = true

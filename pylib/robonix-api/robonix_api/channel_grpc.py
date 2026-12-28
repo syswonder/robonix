@@ -119,14 +119,17 @@ class _Grpc:
                         if not call.rpc.add_callback(call.finished):
                             call.finished()
                         return call.responses()
-                    call.rpc = self.invoke.future(
-                        args, timeout=timeout if self.method.client_streaming else None,
-                    )
+                    # A late reply to an async start still carries the run_id needed to
+                    # cancel the work, so only calls without companions get a deadline.
+                    detached = bool(execution.companions) and not self.method.client_streaming
+                    call.rpc = self.invoke.future(args, timeout=None if detached else timeout)
                     call.rpc.add_done_callback(call.finished)
                 except Exception:
                     call.retire(finished=True)
                     raise
             if not call.done.wait(timeout):
+                if not execution.companions:
+                    call.stop()
                 raise TimeoutError("gRPC response timed out")
             if call.error is not None:
                 raise call.error

@@ -1,0 +1,13 @@
+Phase[] segments
+float64[] attached_box_m
+string tool_revision
+string workcell_revision
+float64 valid_until
+---
+bool ok
+string message
+string error_code
+string plan_id
+string check_level
+int32 poses_checked
+CheckEvidence[] evidence

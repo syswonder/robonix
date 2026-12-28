@@ -1,0 +1,431 @@
+<?xml version="1.0"?>
+<!--
+  ╔══════════════════════════════════════════════════════════════════════╗
+  ║  ⚠⚠  This is a placeholder model, not a measured URDF. Do not use for collision, TF, or grasp planning.  ⚠⚠  ║
+  ╚══════════════════════════════════════════════════════════════════════╝
+
+  This machine (LTG1000-B) currently has **no vendor CAD-exported URDF**. The link/joint
+  chain, DH parameters, masses, and inertias in this file were reverse-engineered from
+  PLC-side constants and a few site probing points, not from calibration. It only
+  guarantees two things:
+    1. Soma can read this file (store.rs reads urdf.path unconditionally; a missing file
+       prevents startup);
+    2. RViz can show a roughly plausible six-axis chain.
+
+  The runtime motion path **does not read this file at all**: get_state / move go through
+  ACS and MCS, and FK/IK are done inside the PLC. So "this URDF is inaccurate" does not
+  affect the correctness of the primitive; it only makes any geometric judgment based on
+  it wrong.
+
+  Once a real URDF is available:
+    * Replace this file and update urdf.path in soma.yaml accordingly;
+    * Re-check components[].urdf_link / urdf_joint in soma.yaml —
+      Soma does no cross-validation; a wrong link name only appears later as a "frame
+      does not exist" error when querying TF.
+
+  ──────────────────────────────────────────────────────────────────────
+  The following is a record of the reconstruction process, kept as an explanation of
+  "where the numbers come from" (read before changing).
+
+  6-axis arm URDF — strictly equivalent to the PLC kinematic chain (rebuilt 2026-12-11).
+
+  ════════════════════════════════════════════════════════════════════════
+  ★ This version is rebuilt "with the PLC as the reference". The previous version's a
+    array was shifted by one position, causing FK to differ from the PLC's MCS by 200 mm
+    and rotate with the pose. The shift is as follows:
+
+        PLC/PUMA's a1=90 is the horizontal offset "J1 axis -> J2 axis";
+        in standard DH this is a_1, not a_2.
+        The old version wrote a=[0, 90, 518, 0, 0, 0], pushing 90 to a_2 and 518 to a_3,
+        shifting the entire chain by one position, losing a1 and adding a fake a_3.
+
+    This error could not be discovered in the old version because the two paths in
+    tools/check_urdf_fk.py (parse XML / compute DH directly) **shared the same DH
+    constants** — they confirmed each other, but were wrong together. So from this
+    version on, that check adds a third item: comparison with site-measured MCS.
+
+  ════════════════════════════════════════════════════════════════════════
+  ── Why split into two joints ───────────────────────────────────────────
+  The single-link transform of standard DH is:
+
+      T_i = Rz(θ_i) · Tz(d_i) · Tx(a_i) · Rx(α_i)          ← rotation on the left
+
+  A single URDF joint only has "fixed origin + rotation about axis":
+
+      T   = Trans(origin.xyz) · R(origin.rpy) · Rot(axis, q)
+
+  The two cannot be equal when a ≠ 0: DH's Tx(a) comes after Rz(θ), so that 518 mm
+  rotates with the joint; URDF's origin translation is fixed. So each link is split into
+  two segments:
+
+      J{i}      revolute, origin = identity, axis = (0,0,1)          ← rotate first
+      J{i}_off  fixed,    origin = (a_i, 0, d_i) + rpy(α_i,0,0)  ← then translate + twist
+
+  Chained together this is exactly Rz(θ) · [Tz(d) Tx(a) Rx(α)] = T_i.
+
+  ── DH parameters (PLC-side PUMA_A6) ───────────────────────────────────
+      a      = [90, 518, 0, 0, 0, 0]        mm
+      d      = [0, 0, 0, 545, 0, 0]         mm
+      TCP    = 109                          mm   (Dh_h 7th value, flange → tool point)
+      alpha  = [-90, 0, -90, -90, +90, 0]   deg
+      Axis_dir  = [1, 1, 1, 1, -1, -1]
+      Zero_array= [0, 0, 0, 0, 0, 0]        deg (PLC reading is the physical angle)
+
+  ── How alpha and the signs were determined (not guessed) ──────────────
+  Solved inversely from five (ACS, MCS) measurements, with three hard constraints on
+  the candidates:
+
+    1. Position residual — 0.01 mm total across five sets (check_urdf_fk.py item [5])
+    2. r33 formula — checked against the PLC source
+         r33 = cos(s4)·sin(s5)·sin(s2+s3) − cos(s5)·cos(s2+s3)
+    3. J6 rotation must not move the tip — the physical definition of flange spin
+
+  Constraint 3 is the only decisive one: 8 alpha sets satisfy the first two, and 7 of
+  them move the tip by 56.4 mm when J6 turns 30°. Only [-90, 0, -90, -90, +90, 0] stays
+  at 0.
+
+  Three measured baselines (the first two from the 2026-12-06 site acceptance, the third
+  and later from the 12-11 re-test):
+      J=(0,-90,0,0,0,0)      → (744, 0, 518)   upper arm vertical, forearm extended forward
+      J=(0,-90,0,0,90,0)     → (635, 0, 409)   tool pointing vertically down
+      J=(90,-90,0,0,90,0)    → (0, 635, 409)   same shape as above, rotated 90° about J1
+
+  ── Joint value q and the PLC's ACS reading ────────────────────────────
+  q_i of this model is exactly DH's θ_i:
+
+      q_i [rad] = radians( Axis_dir_i · (ACS_i − Zero_i) )
+
+  Zero is all 0, so q_i = ±ACS_i (J5, J6 take the negative sign). The primitive only
+  passes ACS through and does not do this conversion; when comparing FK against
+  get_state(MCS), apply this formula yourself.
+
+  ── Items to be confirmed ───────────────────────────────────────────────
+  1. d1 = 0: the base_link origin is at the intersection height of the J1 and J2 axes.
+     This is the PLC's own coordinate definition (the measured z=409 already includes this
+     assumption), not "forgot to fill in the base height".
+     If base_link is moved to the mounting surface in the future, shift d1 overall rather
+     than changing a single link.
+  2. Mass/inertia are placeholder values; they only affect dynamics, not TF or FK.
+  3. The base mounting pose is not in this file: three arms share a frame, and that is a
+     world→base_link fixed joint.
+-->
+<robot name="ltg1000_b_6">
+
+  <!-- ══════════════════════════════════════════════════════════════════════
+       Base: origin = DH frame 0 = intersection of the J1 and J2 axes. d1 = 0,
+       so the column is drawn below the origin.
+       ══════════════════════════════════════════════════════════════════════ -->
+  <link name="base_link">
+    <inertial>
+      <origin xyz="0 0 -0.075" rpy="0 0 0"/>
+      <mass value="25.0"/>
+      <inertia ixx="0.1586" ixy="0" ixz="0" iyy="0.1586" iyz="0" izz="0.1800"/>
+    </inertial>
+    <visual>
+      <origin xyz="0 0 -0.075" rpy="0 0 0"/>
+      <geometry><cylinder radius="0.120" length="0.150"/></geometry>
+      <material name="base_gray"><color rgba="0.42 0.44 0.47 1.0"/></material>
+    </visual>
+    <collision>
+      <origin xyz="0 0 -0.075" rpy="0 0 0"/>
+      <geometry><cylinder radius="0.120" length="0.150"/></geometry>
+    </collision>
+  </link>
+
+  <!-- ── J1: waist rotation. Rotate θ1 about z0. ───────────────────────── -->
+  <joint name="J1" type="revolute">
+    <parent link="base_link"/>
+    <child link="link1_rot"/>
+    <origin xyz="0 0 0" rpy="0 0 0"/>
+    <axis xyz="0 0 1"/>
+    <!-- Soft limit = PLC's Limit_array[0] = [-60, 120] deg.
+         The authoritative copy is in the PLC; this is only for RViz and upper-layer
+         pre-checks, not used for rejection. -->
+    <limit lower="-1.0471976" upper="2.0943951" effort="300.0" velocity="1.5708"/>
+    <dynamics damping="1.0" friction="0.5"/>
+  </joint>
+
+  <link name="link1_rot">
+    <inertial>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <mass value="0.01"/>
+      <inertia ixx="1e-6" ixy="0" ixz="0" iyy="1e-6" iyz="0" izz="1e-6"/>
+    </inertial>
+  </link>
+
+  <!-- α1 = -90°: turns the whole arm's reference so "z1 is horizontal", so J2 pitches
+       about a horizontal axis.
+       The a1 = 90 mm shoulder offset is written here — it rotates with θ1, so it is
+       placed after the revolute joint. -->
+  <joint name="J1_off" type="fixed">
+    <parent link="link1_rot"/>
+    <child link="link1"/>
+    <origin xyz="0.090 0 0" rpy="-1.5707963268 0 0"/>
+  </joint>
+
+  <!-- link1's origin is already on the J2 axis, so it carries both shapes:
+       the 90 mm shoulder offset behind, and the 518 mm upper arm in front. -->
+  <link name="link1">
+    <inertial>
+      <origin xyz="0.259 0 0" rpy="0 0 0"/>
+      <mass value="6.0"/>
+      <inertia ixx="0.0048" ixy="0" ixz="0" iyy="0.1340" iyz="0" izz="0.1340"/>
+    </inertial>
+    <!-- Shoulder offset: from J1 axis to J2 axis, retreating 90 mm along -x. -->
+    <visual>
+      <origin xyz="-0.045 0 0" rpy="0 1.5707963268 0"/>
+      <geometry><cylinder radius="0.085" length="0.090"/></geometry>
+      <material name="shoulder_blue"><color rgba="0.20 0.42 0.68 1.0"/></material>
+    </visual>
+    <collision>
+      <origin xyz="-0.045 0 0" rpy="0 1.5707963268 0"/>
+      <geometry><cylinder radius="0.085" length="0.090"/></geometry>
+    </collision>
+    <!-- Upper arm: from J2 along x1 to J3, length a2 = 518 mm. -->
+    <visual>
+      <origin xyz="0.259 0 0" rpy="0 1.5707963268 0"/>
+      <geometry><cylinder radius="0.062" length="0.518"/></geometry>
+      <material name="upper_arm_gray"><color rgba="0.62 0.64 0.67 1.0"/></material>
+    </visual>
+    <collision>
+      <origin xyz="0.259 0 0" rpy="0 1.5707963268 0"/>
+      <geometry><cylinder radius="0.062" length="0.518"/></geometry>
+    </collision>
+  </link>
+
+  <!-- ── J2: shoulder joint, pitch about z1. α2 = 0, J3 axis parallel to J2 axis. ─── -->
+  <joint name="J2" type="revolute">
+    <parent link="link1"/>
+    <child link="link2_rot"/>
+    <origin xyz="0 0 0" rpy="0 0 0"/>
+    <axis xyz="0 0 1"/>
+    <!-- Limit_array[1] = [-150, -30] deg -->
+    <limit lower="-2.6179939" upper="-0.5235988" effort="300.0" velocity="1.5708"/>
+    <dynamics damping="1.2" friction="0.6"/>
+  </joint>
+
+  <link name="link2_rot">
+    <inertial>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <mass value="0.01"/>
+      <inertia ixx="1e-6" ixy="0" ixz="0" iyy="1e-6" iyz="0" izz="1e-6"/>
+    </inertial>
+  </link>
+
+  <!-- Upper arm 518 mm = a2. This link has only translation, no twist. -->
+  <joint name="J2_off" type="fixed">
+    <parent link="link2_rot"/>
+    <child link="link2"/>
+    <origin xyz="0.518 0 0" rpy="0 0 0"/>
+  </joint>
+
+  <!-- link2's origin is already at the elbow; only the joint housing remains. -->
+  <link name="link2">
+    <inertial>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <mass value="1.5"/>
+      <inertia ixx="0.0012" ixy="0" ixz="0" iyy="0.0012" iyz="0" izz="0.0009"/>
+    </inertial>
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry><cylinder radius="0.058" length="0.100"/></geometry>
+      <material name="upper_arm_gray"><color rgba="0.62 0.64 0.67 1.0"/></material>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry><cylinder radius="0.058" length="0.100"/></geometry>
+    </collision>
+  </link>
+
+  <!-- ── J3: elbow joint, axis parallel to J2. ──────────────────────────── -->
+  <joint name="J3" type="revolute">
+    <parent link="link2"/>
+    <child link="link3_rot"/>
+    <origin xyz="0 0 0" rpy="0 0 0"/>
+    <axis xyz="0 0 1"/>
+    <!-- Limit_array[2] = [-50, 60] deg -->
+    <limit lower="-0.8726646" upper="1.0471976" effort="200.0" velocity="1.5708"/>
+    <dynamics damping="0.9" friction="0.4"/>
+  </joint>
+
+  <link name="link3_rot">
+    <inertial>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <mass value="0.01"/>
+      <inertia ixx="1e-6" ixy="0" ixz="0" iyy="1e-6" iyz="0" izz="1e-6"/>
+    </inertial>
+  </link>
+
+  <!-- α3 = -90°: turns z3 to point along the forearm, so J4 spins about the forearm. a3 = 0, only twist. -->
+  <joint name="J3_off" type="fixed">
+    <parent link="link3_rot"/>
+    <child link="link3"/>
+    <origin xyz="0 0 0" rpy="-1.5707963268 0 0"/>
+  </joint>
+
+  <link name="link3">
+    <inertial>
+      <origin xyz="0 0 0.2725" rpy="0 0 0"/>
+      <mass value="4.0"/>
+      <inertia ixx="0.0990" ixy="0" ixz="0" iyy="0.0990" iyz="0" izz="0.0032"/>
+    </inertial>
+    <!-- Forearm: from the elbow along z3 to the wrist center, length d4 = 545 mm. -->
+    <visual>
+      <origin xyz="0 0 0.2725" rpy="0 0 0"/>
+      <geometry><cylinder radius="0.048" length="0.545"/></geometry>
+      <material name="fore_arm_gray"><color rgba="0.70 0.71 0.74 1.0"/></material>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0.2725" rpy="0 0 0"/>
+      <geometry><cylinder radius="0.048" length="0.545"/></geometry>
+    </collision>
+  </link>
+
+  <!-- ── Spherical wrist: J4 / J5 / J6. a4 = a5 = a6 = 0, d5 = d6 = 0,
+       the three axes intersect at the wrist center. link4/5/6 are all zero-length
+       frames, so being invisible in RViz is normal — FK relies on transforms, not
+       shapes. ────────────────────────────────────────────────────────────── -->
+  <joint name="J4" type="revolute">
+    <parent link="link3"/>
+    <child link="link4_rot"/>
+    <origin xyz="0 0 0" rpy="0 0 0"/>
+    <axis xyz="0 0 1"/>
+    <!-- Limit_array[3] = [-150, 120] deg -->
+    <limit lower="-2.6179939" upper="2.0943951" effort="50.0" velocity="3.1416"/>
+    <dynamics damping="0.4" friction="0.2"/>
+  </joint>
+
+  <link name="link4_rot">
+    <inertial>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <mass value="0.01"/>
+      <inertia ixx="1e-6" ixy="0" ixz="0" iyy="1e-6" iyz="0" izz="1e-6"/>
+    </inertial>
+  </link>
+
+  <!-- Forearm 545 mm = d4: translation along z3 (i.e., along the forearm's own axis).
+       Because the translation direction coincides with J4's rotation axis, placing it
+       after or before the revolute joint is equivalent — this is exactly why standard
+       DH works. -->
+  <joint name="J4_off" type="fixed">
+    <parent link="link4_rot"/>
+    <child link="link4"/>
+    <origin xyz="0 0 0.545" rpy="-1.5707963268 0 0"/>
+  </joint>
+
+  <link name="link4">
+    <inertial>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <mass value="1.2"/>
+      <inertia ixx="0.0008" ixy="0" ixz="0" iyy="0.0008" iyz="0" izz="0.0004"/>
+    </inertial>
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry><sphere radius="0.040"/></geometry>
+      <material name="wrist_dark"><color rgba="0.30 0.31 0.33 1.0"/></material>
+    </visual>
+  </link>
+
+  <joint name="J5" type="revolute">
+    <parent link="link4"/>
+    <child link="link5_rot"/>
+    <origin xyz="0 0 0" rpy="0 0 0"/>
+    <axis xyz="0 0 1"/>
+    <!-- Limit_array[4] = [-130, 140] deg -->
+    <limit lower="-2.2689280" upper="2.4434610" effort="50.0" velocity="3.1416"/>
+    <dynamics damping="0.3" friction="0.15"/>
+  </joint>
+
+  <link name="link5_rot">
+    <inertial>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <mass value="0.01"/>
+      <inertia ixx="1e-6" ixy="0" ixz="0" iyy="1e-6" iyz="0" izz="1e-6"/>
+    </inertial>
+  </link>
+
+  <!-- α5 = +90°: makes the J6 axis parallel to J4 and perpendicular to J5. -->
+  <joint name="J5_off" type="fixed">
+    <parent link="link5_rot"/>
+    <child link="link5"/>
+    <origin xyz="0 0 0" rpy="1.5707963268 0 0"/>
+  </joint>
+
+  <link name="link5">
+    <inertial>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <mass value="0.8"/>
+      <inertia ixx="0.0004" ixy="0" ixz="0" iyy="0.0004" iyz="0" izz="0.0002"/>
+    </inertial>
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry><sphere radius="0.032"/></geometry>
+      <material name="wrist_dark"><color rgba="0.30 0.31 0.33 1.0"/></material>
+    </visual>
+  </link>
+
+  <joint name="J6" type="revolute">
+    <parent link="link5"/>
+    <child link="link6_rot"/>
+    <origin xyz="0 0 0" rpy="0 0 0"/>
+    <axis xyz="0 0 1"/>
+    <!-- Limit_array[5] = [-360, 360] deg; URDF revolute must be bounded, so take one turn. -->
+    <limit lower="-6.2831853" upper="6.2831853" effort="30.0" velocity="3.1416"/>
+    <dynamics damping="0.2" friction="0.1"/>
+  </joint>
+
+  <link name="link6_rot">
+    <inertial>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <mass value="0.01"/>
+      <inertia ixx="1e-6" ixy="0" ixz="0" iyy="1e-6" iyz="0" izz="1e-6"/>
+    </inertial>
+  </link>
+
+  <!-- α6 = 0: J6 is coaxial with the flange. -->
+  <joint name="J6_off" type="fixed">
+    <parent link="link6_rot"/>
+    <child link="link6"/>
+    <origin xyz="0 0 0" rpy="0 0 0"/>
+  </joint>
+
+  <link name="link6">
+    <inertial>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <mass value="0.3"/>
+      <inertia ixx="0.0001" ixy="0" ixz="0" iyy="0.0001" iyz="0" izz="0.0001"/>
+    </inertial>
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry><cylinder radius="0.038" length="0.012"/></geometry>
+      <material name="flange_steel"><color rgba="0.55 0.57 0.60 1.0"/></material>
+    </visual>
+  </link>
+
+  <!-- ══════════════════════════════════════════════════════════════════════
+       tool0 — the real TCP. Dh_h's 7th value 109 mm is "flange -> tool point",
+       confirmed on site.
+       Omitting this segment makes FK 109 mm shorter than the PLC's get_state(MCS)
+       overall, and that deviation looks like a calibration error and is very hard
+       to track down.
+       ══════════════════════════════════════════════════════════════════════ -->
+  <joint name="tool0_joint" type="fixed">
+    <parent link="link6"/>
+    <child link="tool0"/>
+    <origin xyz="0 0 0.109" rpy="0 0 0"/>
+  </joint>
+
+  <link name="tool0">
+    <inertial>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <mass value="0.10"/>
+      <inertia ixx="1e-5" ixy="0" ixz="0" iyy="1e-5" iyz="0" izz="1e-5"/>
+    </inertial>
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry><sphere radius="0.006"/></geometry>
+      <material name="tcp_red"><color rgba="0.80 0.20 0.20 1.0"/></material>
+    </visual>
+  </link>
+
+</robot>

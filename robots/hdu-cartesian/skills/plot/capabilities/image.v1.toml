@@ -1,0 +1,8 @@
+[contract]
+id      = "robonix/skill/plot/image"
+version = "1"
+kind    = "skill"
+idl     = "plot/srv/DrawImage.srv"
+
+[mode]
+type = "rpc"

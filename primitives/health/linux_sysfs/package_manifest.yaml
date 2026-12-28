@@ -1,0 +1,20 @@
+manifestVersion: 1
+
+package:
+  name: robonix.primitive.health.linux
+  version: 0.1.0
+  description: Read-only Linux compute-node health telemetry from sysfs.
+  tags: [primitive, health, linux, sysfs, hwmon]
+  license: MulanPSL-2.0
+  maintainers: [Xu Jinyang <72930776+AuYang261@users.noreply.github.com>]
+
+build: bash scripts/build.sh
+start: bash scripts/start.sh
+
+capabilities:
+  - name: robonix/primitive/health/state
+    transport: grpc
+  - name: robonix/primitive/health/stream
+    transport: grpc
+
+depends: []

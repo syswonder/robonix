@@ -1,0 +1,10 @@
+# Status polling endpoint for pick_object (the executor detects async tasks by <contract_id>/status)
+[contract]
+id      = "robonix/skill/manipulation/pick_object/status"
+version = "1"
+kind    = "skill"
+idl     = "piper_linker/srv/GetTaskStatus.srv"
+description = "Pick task status: {known, state, detail}"
+
+[mode]
+type = "rpc"

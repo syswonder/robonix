@@ -1,0 +1,117 @@
+manifestVersion: 1
+name: robonix-hdu-cartesian-deploy
+
+catalog:
+  name: robonix.robot.hdu.cartesian
+  version: 0.1.2
+  description: 3-axis XYZ Cartesian pen plotter for Hangzhou Dianzi University, controlled by an external PLC via TCP.
+  license: MIT
+  tags: [robot, deploy, plotter, gantry, plc]
+  maintainers:
+    - shadosider <1439107161@qq.com>
+    - MuoTT <muott0927@gmail.com>
+
+# Robonix system services. atlas / executor / pilot / liaison ship with
+# robonix-cli; rbnx boot spawns them in this order before any user package.
+# atlas/executor/liaison bind 0.0.0.0 so a remote robonix-client on the trusted
+# LAN can connect; keep this host on a trusted network (or restore 127.0.0.1
+# for local-only use). pilot stays loopback-only.
+system:
+  atlas:    { listen: 0.0.0.0:50051, log: info }
+  executor: { listen: 0.0.0.0:50061, log: info }
+  soma:
+    robot_yaml: ./soma.yaml
+  pilot:
+    listen: 127.0.0.1:50071
+    log: info
+    vlm:
+      upstream: ${VLM_BASE_URL}
+      api_key: ${VLM_API_KEY}
+      model: ${VLM_MODEL}
+      api_format: openai
+  liaison:  { listen: 0.0.0.0:50081, log: info }
+
+primitive:
+  - name: hdu_cass_plc
+    path: ${ROBONIX_SOURCE_PATH}/primitives/plc/hdu_cass_plc
+    config:
+      dof: 3
+      supports_mcs: true
+      reject_zero_target: true
+      shutdown_power_off: true
+      workcell_file: "${ROBONIX_SOURCE_PATH}/robots/hdu-cartesian/config/workcell.yaml"
+
+
+skill:
+  # Merged skill: write / scene / render_preview / prompt / image /
+  # list_images / config. Speed and pen heights are NOT configurable here:
+  # the hdu_cass_plc primitive has no speed parameter, and pen heights come
+  # from config/plotter.yaml (template: config/plotter.example.yaml).
+  # Homing is done by this skill itself (auto_home / home_before_draw), or
+  # by the primitive's MCP ``home`` tool (pass skip_home=true when already
+  # homed). Relative paths resolve to images/ under the deployment root (the
+  # directory containing robonix_manifest.yaml), or under ROBONIX_WORKSPACE
+  # when that is set.
+  - name: plot
+    path: ./skills/plot
+    config:
+      # Text writing (write tool).
+      font_size_mm: 10.0
+      line_spacing: 1.5
+      letter_spacing_mm: 0.5
+      origin_x: 5.0
+      origin_y: -1.0
+      auto_home: true
+      # Home before sending a trajectory. The primitive's ``home`` is still
+      # a separate MCP tool; pass skip_home=true when it was already called.
+      home_before_draw: true
+      image_dir: images
+      # Empty -> same as image_dir. Generated files are always readable
+      # by the image tool, whether or not the two directories differ.
+      output_dir: ""
+      # If true, render_preview is enabled and scene writes
+      # output_dir/last_preview.png before moving (skip_preview=true skips
+      # it). Preview failures warn but never block drawing. If false, no
+      # preview is written.
+      debug: false
+      # Text-to-image for prompt. Set enabled=true and fill base_url,
+      # model and api_key to turn "draw a cat" into imagegen -> lineart.
+      # The service must speak the OpenAI /images/generations API.
+      imagegen_enabled: false
+      imagegen_base_url: ""            # e.g. http://127.0.0.1:8000/v1
+      imagegen_model: ""               # e.g. dall-e-3 / flux-1.1-pro
+      imagegen_api_key: ""             # or IMAGE_GEN_API_KEY / OPENAI_API_KEY
+      imagegen_size: "1024x768"
+      imagegen_timeout_s: 120.0
+      # Optional suffix appended to every prompt, e.g.
+      # "high contrast, clean white background, black line art, no text".
+      imagegen_prompt_suffix: ""
+      allowed_image_suffixes: [".png", ".jpg", ".jpeg", ".bmp", ".webp"]
+      max_list_images: 200
+      simplify_px: 1.5
+      image_margin_mm: 5.0
+      image_fill: 0.8
+      # image tracing. auto = skeleton for preview PNGs, outline
+      # otherwise; use lineart for photos and grey artwork.
+      trace: auto
+      trace_lineart_sigma: 1.2
+      trace_lineart_detail: 1.0
+      trace_spur_px: 2.0
+      trace_min_length_mm: 1.0
+      # Join fragments whose endpoints are within this many pixels, so
+      # lineart/skeleton strokes stay continuous (0 disables).
+      trace_bridge_px: 3.0
+      # Default canvas size is NOT configured here: it follows the
+      # drawable area in config/plotter.yaml (x_max - x_min, y_max - y_min),
+      # refreshed on activation. Omit generate_default_width_mm/height_mm.
+      # Millimetres per pixel: 0.25 = 4 px/mm -> 720 x 600 for the paper.
+      generate_pixel_to_mm: 0.25
+      generate_line_width_mm: 0.5
+      generate_supersample: 2
+      generate_max_pixels: 4096
+      generate_max_spec_bytes: 1048576
+      generate_max_strokes: 20000
+      generate_max_points: 200000
+      resolve_timeout_s: 60.0
+      max_points: 50000
+      trajectory_timeout_s: 600.0

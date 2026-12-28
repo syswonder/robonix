@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "robonix-skill-plot"
+version = "0.1.0"
+description = "Robonix skill for writing text, drawing declarative scenes, traced images, and prompt-to-image artwork on a 3-axis pen plotter."
+requires-python = ">=3.10"
+license = { text = "MIT" }
+dependencies = [
+    "grpcio==1.80.0",
+    "protobuf==6.33.6",
+    "mcp>=1.27,<2",
+    "fastmcp>=3,<4",
+    "pyyaml>=6",
+    "numpy>=1.24",
+    "Pillow>=10.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "grpcio-tools==1.76.0",
+    "pytest>=8",
+]
+
+[tool.setuptools.packages.find]
+include = ["plot*"]

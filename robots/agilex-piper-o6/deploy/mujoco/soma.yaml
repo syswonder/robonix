@@ -1,0 +1,91 @@
+# Soma body description - Piper arm + LinkerHand O6 dexterous hand (right), MuJoCo simulation
+#
+# References:
+#   my_arm_deploy/soma.yaml - arm-only soma layout
+#   robot-agilex-ranger_mini_v3/soma.yaml - mounting a sub-device on an arm
+#
+# Soma v2 principle: only urdf.path and robot.id are parsed;
+# all other fields are returned verbatim to Pilot through get_yaml() gRPC.
+
+urdf:
+  # Canonical combined model supplied by the shared robot model in robots/agilex-piper-o6/urdf
+  # (resolved relative to this yaml at robots/agilex-piper-o6/deploy/mujoco).
+  path: ../../urdf/roboarm.urdf
+  root_link: base_link
+  model_name: piper_linkerhand_o6_right
+
+robot:
+  id: piper_linker_sim_01
+  display_name: "AgileX Piper 6-DOF arm + LinkerHand O6 dexterous hand (right, MuJoCo sim)"
+  family: manipulator
+  root_part: arm
+  dimensions:
+    # Piper arm span 0.626 m + palm/finger extension (~0.20 m)
+    length_m: 0.83
+    width_m: 0.20
+    height_m: 0.45                        # maximum height with the hand raised (desktop mount)
+  mass_kg: 4.5                            # Piper 4.2 kg + adapter/hand ~0.3 kg
+
+  # -- robot-level exports -----------------------------------------------------
+  # provider_id must exactly match skill[].name in robonix_manifest.yaml!
+  exports:
+    - provider_id: piper_linker
+      capabilities:
+        - { path: robonix/skill/manipulation/list_skills, description: "List all skills currently callable on this robot (names + how to invoke them). Use when the user asks what skills you have or what you can do." }
+        - { path: robonix/skill/manipulation/scene_query, description: "See what is on the workbench: each object's name, colour, shape and world coordinates, plus the place zones (left/center/right). Call before picking to confirm the target name." }
+        - { path: robonix/skill/manipulation/pick_object, description: "Pick up the named object on the workbench. Pass the object name as target (English or Chinese, e.g. red cube / blue cylinder / green box). Async task: returns run_id immediately and reports back when done." }
+        - { path: robonix/skill/manipulation/place_object, description: "Place the held object in the named place zone. Parameter location: left/center/right. Only valid after an object has been picked. Async task." }
+        - { path: robonix/skill/manipulation/hand_gesture, description: "Set the dexterous hand gesture: open, fist, point (index finger), peace, ok, thumb (thumbs-up)." }
+        - { path: robonix/skill/manipulation/arm_pose, description: "Arm pose presets: home (initial), forward, side, low." }
+        - { path: robonix/skill/manipulation/set_joint, description: "Set a single joint target angle in radians. Supports joint1..joint6 and the 6 driven hand joints." }
+        - { path: robonix/skill/manipulation/sim_state, description: "Query the simulation state: time, joint angles, contacts, end-effector position, current task." }
+        - { path: robonix/skill/manipulation/sim_reset, description: "Reset the simulation to its initial state: arm back to home, objects back to their initial workbench positions." }
+
+  components:
+    - id: arm
+      type: manipulator
+      urdf_link: base_link
+      # provider_id matches primitive[].name in robonix_manifest.yaml
+      exports:
+        - provider_id: piper_linker_arm
+          capabilities:
+            - { path: robonix/primitive/arm/joint_states, description: "Feedback for all 17 joints (6 arm + 11 hand, including coupled joints) with simulation timestamps." }
+            - { path: robonix/primitive/arm/joint_command, description: "Named joint targets in rad; 12 driven joints, coupled joints follow automatically." }
+            - { path: robonix/primitive/arm/end_pose, description: "Dexterous-hand base pose feedback (base_link frame)." }
+            - { path: robonix/primitive/arm/pos_command, description: "Cartesian target (no on-board IK; upper layers must decompose it)." }
+      components:
+        # LinkerHand O6 right hand: 11 joints = 6 independently driven + 5 coupled,
+        # coaxially mounted through a 39 mm diameter adapter, 17.5 mm in front of the link6 flange
+        - id: hand
+          type: dexterous_hand
+          urdf_link: rh_hand_base_link
+          exports: []
+
+description:
+  summary: >-
+    AgileX Piper 6-DOF desktop arm with LinkerHand O6 right dexterous hand
+    (11 joints: 6 driven + 5 coupled), mounted via a 17.5mm coaxial adapter.
+    MuJoCo simulation of a workbench cell: three task objects (red cube,
+    green box, blue cylinder) and three marked place zones (left/center/right)
+    sit on the bench, and two cameras observe the workspace. Driven through
+    the sim process HTTP API; no mobile base.
+  can_do:
+    - "Report what is on the workbench, with each object's colour, shape and position"
+    - "Pick up a named object from the workbench and lift it clear"
+    - "Place the held object in a named zone (left / centre / right)"
+    - "Set hand gestures (open/fist/point/peace/ok/thumbs-up)"
+    - "Move arm to named poses (home/forward/side/low)"
+    - "Command individual joint targets in radians"
+    - "Query live sim state and reset the simulation"
+  cannot_do:
+    - "Mobile navigation - no mobile base"
+    - "Objects other than the three task objects on the workbench"
+    - "Arbitrary place coordinates - only the three marked zones"
+  notes:
+    - "Pick/place run inside the sim process (IK + grasp state machine in piper_linker_sim/manipulation.py); the skill only translates MCP <-> HTTP"
+    - "Grasp is real finger friction: the fingers close on the object and the joint torque limit (0.1Nm ~ 2.5N per finger) produces the normal force. No attachment or constraint is used, so an ungraspable pose fails the task just like on the real robot"
+    - "Skill piper_linker drives the sim via HTTP (POST /control, GET /state, POST /sim, POST /manipulation/*), not ROS primitives"
+    - "Cameras: table_cam (workbench overview) and front_cam; snapshot at GET /camera/<name>/frame.jpg with intrinsics at /camera/<name>/info"
+    - "Sim source: piper_linker_sim/ (scene.xml), provenance in piper_linker_sim/PROVENANCE.md"
+    - "Hand ctrl mapping: [thumb_cmc_yaw, thumb_cmc_pitch, index_mcp, middle_mcp, ring_mcp, pinky_mcp], 0=open, max=full bend"
+    - "URDF: canonical combined model in robots/agilex-piper-o6/urdf/roboarm.urdf, published as TF by the shared robot_description primitive"

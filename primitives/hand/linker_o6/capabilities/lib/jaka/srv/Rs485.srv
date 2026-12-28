@@ -1,0 +1,5 @@
+string request_json
+---
+bool ok
+string message
+string result_json

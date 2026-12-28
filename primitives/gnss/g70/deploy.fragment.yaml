@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: MulanPSL-2.0
+# Merge this entry into the existing deployment's primitive list.
+primitive:
+  - name: g70_gnss
+    path: ${ROBONIX_SOURCE_PATH}/primitives/gnss/g70
+    config:
+      manage_driver: false
+      sentinel_timeout_s: 10.0

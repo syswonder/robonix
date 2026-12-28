@@ -1,0 +1,12 @@
+# Query arm metadata: the ordered joint names of THIS arm, their count, and a
+# model tag. Consumers call info first to learn how many joints move_joint /
+# get_state operate on and in what order. Joint values elsewhere are absolute
+# radians (unlike the hand's normalized [0,1]).
+[contract]
+id      = "robonix/primitive/beingbeyond/d1_edu/arm/info"
+version = "1"
+kind    = "primitive"
+idl     = "d1_edu_arm/srv/GetArmInfo.srv"
+
+[mode]
+type = "rpc"

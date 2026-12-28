@@ -1,0 +1,67 @@
+{
+  "original_g70_commit": "81115f1441ea429f4f0d0f44f731ab63a031a639",
+  "original_wit_commit": "2a4a5574c8c7ae0e6445fb5a82d968baa6b10922",
+  "framework_commit": "d9459885b5f3ea90a3d4b4765e699b4253f52d5f",
+  "tested_report_sha256": "bfdf6c7d3709caa73003b23e15930f62cece74f897493b428c2f38ae4cc1b016",
+  "files_sha256": {
+    "service-localization-outdoor-rbnx/localization_outdoor/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "service-localization-outdoor-rbnx/localization_outdoor/atlas_bridge.py": "b4d20398cd182c049cba0e40aa1de767606650ec7510a9a96445a920b52a43e3",
+    "service-localization-outdoor-rbnx/localization_outdoor/configuration.py": "90d2627649723bd6e10bcc9c3eaea01df8a7c479d71905d37bbc24bf5bb3f372",
+    "service-localization-outdoor-rbnx/localization_outdoor/estimator.py": "d18fbde64a3eacef33616ff8cdd56f8eef2b1ea4e5a20ae9e7e7b22db76d6f73",
+    "service-localization-outdoor-rbnx/localization_outdoor/geometry.py": "64fc8486939a19a40412120cbc9b2ab28dd45620c6675bd63ad63dcaf8c7a1f5",
+    "service-localization-outdoor-rbnx/localization_outdoor/inputs.py": "752938b16b71c37d4f5427123cd4f03dc683e6e502fdcfe8c1a34f06ec69ba1c",
+    "service-localization-outdoor-rbnx/localization_outdoor/node.py": "0d20ca2bdfc39a743664e3d66eb4337b02b35abecca6ef6e2fa6653c9dde1750",
+    "service-localization-outdoor-rbnx/localization_outdoor/quality.py": "5ed7f11052920304a05cdd6631c953bb382796c470c55387632dcc5682c99b14",
+    "service-localization-outdoor-rbnx/scripts/build.sh": "1df9ca378381fe8b2548500b64490da47eec5519e15a7c6c9685a37490d4bd71",
+    "service-localization-outdoor-rbnx/scripts/start.sh": "af859a1db22eb5cba12cfb0afd6aaf4fdaaf87c8ef0265be4636337087ea4d9c",
+    "service-localization-outdoor-rbnx/scripts/stop.sh": "37e992ccb25cfce1d7f9099c8708c75e379e2ed64b89888ebcab6cb4a96646b9",
+    "service-localization-outdoor-rbnx/capabilities/driver.v1.toml": "49f1c4e71ae9cf32e6a0f87586e79fa346c2ac205dfa63d8ae9183901ac77e66",
+    "service-localization-outdoor-rbnx/capabilities/service/localization/odom.v1.toml": "ae3c9cd5917551de373109354449adc8a38631fe68c55ce6ec72977fd768540d",
+    "service-localization-outdoor-rbnx/capabilities/service/localization/pose.v1.toml": "f004a41cccc6bfd439202fc8a8d94b091a120b86d0d0882efbedc2a1946d1ad0",
+    "service-localization-outdoor-rbnx/capabilities/service/localization/status.v1.toml": "1f2960136dbb37f5161fbe505d6f8823d65cf091858317094472978e5240ed24",
+    "service-localization-outdoor-rbnx/tests/full_stack.py": "b2df3e5ccc7665c01c75c5134e31e497b2c24232c57bd8bb13d4cdfda9151b7e",
+    "service-localization-outdoor-rbnx/tests/test_estimator.py": "25eba9c19170e8e76f39049ef46437181ece3a998e84f6e0bfadb15744cbacfe",
+    "service-localization-outdoor-rbnx/tests/test_inputs.py": "0ab560c66235f97dc758b14b6732d7f555769520eacc925550b18673c2bf5113",
+    "service-localization-outdoor-rbnx/tests/virtual_inputs/build.sh": "5b04f92228b4e08477adf409b3a96b788cd19a410a1abb8a0de03f91a2e6d564",
+    "service-localization-outdoor-rbnx/tests/virtual_inputs/fixture.py": "379345bf29af99926191468ae01a21e8da0b3846169ff298276e5470c13fa36b",
+    "service-localization-outdoor-rbnx/tests/virtual_inputs/package_manifest.yaml": "262bc98cc2499c1d49b83faf67f30c5b283f2c8cdbbab6fe746cdd79d641cd32",
+    "service-localization-outdoor-rbnx/tests/virtual_inputs/start.sh": "3abe0138aa3bae5379358bd1a7a415546651f4f4f3f4f680a704acad7f01e4c4",
+    "primitive-g70-gnss-rbnx/g70_gnss/__init__.py": "c430cd15d523dd5db5640795beb1dd16cefc52d66b1186475b67ff75815562c8",
+    "primitive-g70-gnss-rbnx/g70_gnss/atlas_bridge.py": "0d968f270c3acc61f5aaa7396fdd02a5820d30f0ff69552534cba19e6a9cb59c",
+    "primitive-g70-gnss-rbnx/g70_gnss/driver.py": "53036bbf79e11be60baba4a5b23f89626d3f27496d9eaf6cb818683ec617681d",
+    "primitive-g70-gnss-rbnx/vendor/g70_bridge/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "primitive-g70-gnss-rbnx/vendor/g70_bridge/node.py": "db99cf19665b597ee1cbb65032b9206d61ac93a2c8681c44dd93199c6c3085a5",
+    "primitive-g70-gnss-rbnx/vendor/g70_bridge/ntrip.py": "655a1e36972996599eb62f7254ace78f86452c224458f39db97dea695ad1171b",
+    "primitive-g70-gnss-rbnx/vendor/g70_bridge/protocol.py": "8a4c987b44c352429be90d9fac604a05e9cdd0f47d9a5d17cc5769954da995e2",
+    "primitive-g70-gnss-rbnx/capabilities/driver.v1.toml": "618b80c7355fe8c0fd154e4fcb4f63067c282c2f05b695fa6b202c235ac71902",
+    "primitive-g70-gnss-rbnx/capabilities/fix.v1.toml": "64f66555426a533dffd844575f2a30de8214b3d8443e74695295f1b6412a2f86",
+    "primitive-g70-gnss-rbnx/capabilities/rtk_status.v1.toml": "2ede57da02b3982ef90a680884323315e4773e3f40e7fd13c200a9f38536ef7d",
+    "primitive-g70-gnss-rbnx/capabilities/velocity.v1.toml": "6d0e5a95f41119d21a57f7dd91528db3e2cda1a931f34882ffada10899f9a129",
+    "primitive-wit-imu-rbnx/wit_imu/__init__.py": "e29391db01f53100935726c328bd40c6b91c92d6ce0e76b5725d981b22bef06e",
+    "primitive-wit-imu-rbnx/wit_imu/atlas_bridge.py": "15c73c704a10b6d722229e9da146f4e2587ec7c0a7ba399ecb9fa95eb9df26cd",
+    "primitive-wit-imu-rbnx/wit_imu/driver.py": "9fe163838f9fc5ce2c7d99d82b609fca578791923281e757be37e829365faeeb",
+    "primitive-wit-imu-rbnx/vendor/wit_ros2_imu/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "primitive-wit-imu-rbnx/vendor/wit_ros2_imu/node.py": "d405881bf22564fb6ece56c2be8e92dec331f8a471434ba307d7747ef6b5936c",
+    "primitive-wit-imu-rbnx/vendor/wit_ros2_imu/protocol.py": "1bbe405b07d81c7b5deb709f712ac55da7a1c99a6db07248ba5a1251cad116fd",
+    "primitive-wit-imu-rbnx/capabilities/angular_velocity.v1.toml": "2968c59b92862498cb041470646f7e90d97f72f64dbf772a89ae5247e00f4b6e",
+    "primitive-wit-imu-rbnx/capabilities/barometric_altitude.v1.toml": "2a8683dd07c45f9c2b6ba33673fbbd9170c56ad948b642c373738f35596809bd",
+    "primitive-wit-imu-rbnx/capabilities/driver.v1.toml": "b5de7660f6ec69a11ea81b09e6bba3e5440fb9dae72e949a4e0e03c6e10e9942",
+    "primitive-wit-imu-rbnx/capabilities/magnetic_raw.v1.toml": "6a814670652bc35446790b67dcdf8e91ca45c3d2ad6eaff89e7dc395c24534e5",
+    "primitive-wit-imu-rbnx/capabilities/pressure.v1.toml": "ae110ac5f1aaa5990e81ca6b07b3995d1deaa5872119ad1400b074ed1e6ca451",
+    "primitive-wit-imu-rbnx/capabilities/status.v1.toml": "8af10253617243f23b0bfc46e51f89d0e6d17f56273327d3509343ffd746064c"
+  },
+  "companion_revisions": {
+    "service-navigation-outdoor-rbnx": {
+      "commit": "18c14136774eaf091080662eae0bcbf7728a2f33",
+      "published": true
+    },
+    "primitive-g70-gnss-rbnx": {
+      "commit": "1bc5c5d38e8cb2b55c2fc95bee87b860550e3de9",
+      "published": true
+    },
+    "primitive-wit-imu-rbnx": {
+      "commit": "2df8f8537a17ac86366009b74076c19c9471707c",
+      "published": true
+    }
+  }
+}

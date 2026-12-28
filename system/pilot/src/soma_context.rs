@@ -281,7 +281,7 @@ mod tests {
 
     #[test]
     fn representative_soma_context_is_smaller_without_dropping_body_facts() {
-        let yaml = include_str!("../../../examples/webots/soma.yaml");
+        let yaml = include_str!("../../../robots/pal-tiago/deploy/webots/soma.yaml");
         let compact = compact_yaml(yaml);
         let before = yaml.len();
         let after = compact.len();

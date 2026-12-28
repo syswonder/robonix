@@ -1,0 +1,5 @@
+config:
+  arm_provider_id: arm
+  arm_state_max_age_s: 2.0  # (0, 10] seconds; standard arm acquisition time
+  motion_state_path: rbnx-boot/motion/requests.json
+  workcell_path: config/manipulation/workcell.yaml

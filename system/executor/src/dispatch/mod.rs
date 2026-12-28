@@ -20,7 +20,7 @@ use robonix_atlas::pb as atlas_pb;
 
 const CMD_ACTIVATE: u32 = 1;
 const DRIVER_ACTIVATE_TIMEOUT: Duration = Duration::from_secs(60);
-const DEPLOY_CONSUMER_ID: &str = "com.robonix.executor.skill_activate";
+const DEPLOY_CONSUMER_ID: &str = "robonix.executor.skill_activate";
 
 type ActivationSlot = Arc<tokio::sync::Mutex<Option<(String, Channel<LifecycleDriver>)>>>;
 static ACTIVATIONS: LazyLock<Mutex<HashMap<String, ActivationSlot>>> =

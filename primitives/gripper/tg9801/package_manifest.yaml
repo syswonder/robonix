@@ -1,0 +1,40 @@
+manifestVersion: 1
+
+build: bash scripts/build.sh
+
+start: bash scripts/start.sh
+
+package:
+  name: "robonix.primitive.jaka.tg9801.gripper"
+  version: 0.1.0
+  description: "TG-9801 adaptive gripper primitive over the JAKA controller end RS485 channel."
+  tags:
+    - primitive
+    - gripper
+    - jaka
+    - tg9801
+    - robonix
+  maintainers:
+    - Felix <xi.lifeng@qq.com>
+  license: Apache-2.0
+
+capabilities:
+  # Standard gripper contracts; state/get_state/info/grip/open come from the
+  # Robonix global contract tree. move/stop are deliberately absent: the TG-9801 has
+  # no verified absolute-width command and no halt command. info/grip/open are
+  # served as ROS 2 services (legacy) and as MCP tools (pick stack).
+  - name: robonix/primitive/gripper/state
+    transport: ros2
+  - name: robonix/primitive/gripper/state_snapshot
+    transport: mcp
+    path: capabilities/primitive/gripper/state_snapshot.v1.toml
+  - name: robonix/primitive/gripper/get_state
+    transport: grpc
+  - name: robonix/primitive/gripper/info
+    transport: [ros2, mcp]
+  - name: robonix/primitive/gripper/grip
+    transport: [ros2, mcp]
+  - name: robonix/primitive/gripper/open
+    transport: [ros2, mcp]
+
+depends: []

@@ -3,18 +3,49 @@
 
 use crate::pb::pilot::rtdl_node_state::RtdlNodeStateEnum;
 use crate::pb::pilot::{CapabilityCall, CapabilityCallResult};
+use crate::pb::sentinel::dispatch_state::DispatchStateEnum;
 use crate::plan_runtime::{PlanRuntime, RunningAsyncCall};
 use crate::rtdl_wire::NodeEventContext;
 use robonix_atlas::client::channel::Channel;
+use std::pin::Pin;
 use std::time::Duration;
+
+/// Keep one status request across the handoff from execution to termination checks.
+pub(crate) struct AsyncPoll {
+    /// The execution whose terminal state is tracked by Atlas.
+    pub channel: Channel,
+    /// Atlas runs status in a separate task that outlives a timed-out waiter.
+    pending: Option<Pin<Box<dyn Future<Output = anyhow::Result<serde_json::Value>> + Send>>>,
+}
+
+impl AsyncPoll {
+    pub fn new(channel: Channel) -> Self {
+        Self {
+            channel,
+            pending: None,
+        }
+    }
+
+    pub async fn status(&mut self) -> anyhow::Result<serde_json::Value> {
+        let request = self.pending.get_or_insert_with(|| {
+            let channel = self.channel.clone();
+            Box::pin(async move { channel.status().await })
+        });
+        let result = tokio::time::timeout(Duration::from_secs(30), request).await?;
+        self.pending = None;
+        result
+    }
+}
 
 /// The channel owns protocol and execution lifetime; Executor owns RTDL events.
 pub async fn run_until_terminal(
     call: &CapabilityCall,
-    channel: &Channel,
+    poll: &mut AsyncPoll,
     node: &NodeEventContext,
     runtime: &PlanRuntime,
+    dispatch_state: &mut DispatchStateEnum,
 ) -> (CapabilityCallResult, u32) {
+    let channel = poll.channel.clone();
     let execution = async {
         let args = serde_json::from_str(&call.args_json)?;
         if channel.is_async() {
@@ -39,6 +70,8 @@ pub async fn run_until_terminal(
                 ));
             }
         }
+        // The provider may start even if the initial response never arrives.
+        *dispatch_state = DispatchStateEnum::TerminationUnconfirmed;
         let initial = channel.call(args).await?;
         if channel.is_terminal() {
             channel.close().await?;
@@ -59,7 +92,7 @@ pub async fn run_until_terminal(
                     RtdlNodeStateEnum::Canceled as u32,
                 ));
             }
-            let status = tokio::time::timeout(Duration::from_secs(30), channel.status()).await??;
+            let status = poll.status().await?;
             let state = parse_state_name(status["state"].as_str().unwrap_or_default())
                 .ok_or_else(|| anyhow::anyhow!("invalid status response: {status}"))?;
             if crate::rtdl_wire::is_terminal_state(state) {

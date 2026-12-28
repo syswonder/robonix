@@ -18,7 +18,7 @@ use crate::pb::module_health::{
 use crate::pb::pilot::Plan;
 use crate::plan_input::PlanInput;
 use crate::plan_scheduler::PlanScheduler;
-use crate::sentinel_runtime::{SentinelIdentity, SentinelRuntime, resolve_session_identity};
+use crate::sentinel_runtime::{SentinelClient, SentinelIdentity, resolve_session_identity};
 use crate::verification::VerificationPolicy;
 use robonix_atlas::client::AtlasClient;
 use std::sync::Arc;
@@ -41,8 +41,8 @@ pub struct ExecutorServiceImpl {
     pub(crate) provider_id: String,
     /// Shared plan progress and cancellation state used by all RPC handlers.
     pub(crate) runtime: PlanRuntime,
-    /// Active policy shared with the Sentinel rule-management service.
-    pub(crate) sentinel: SentinelRuntime,
+    /// Connection to the configured implementation of the check contract.
+    pub(crate) sentinel: Option<SentinelClient>,
     /// Whether execution and cancellation require a live Keystone session.
     require_keystone: bool,
     /// Immutable verification timing and routing rules applied to submitted plans.
@@ -54,7 +54,7 @@ impl ExecutorServiceImpl {
     pub fn new(
         atlas: AtlasClient,
         provider_id: String,
-        sentinel: SentinelRuntime,
+        sentinel: Option<SentinelClient>,
         require_keystone: bool,
         verification: Arc<VerificationPolicy>,
     ) -> Self {

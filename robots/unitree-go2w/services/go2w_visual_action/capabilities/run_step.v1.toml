@@ -1,0 +1,9 @@
+[contract]
+id = "robonix/service/go2w_visual_action/run_step"
+version = "1"
+kind = "service"
+idl = "go2w_visual_action/srv/RunStep.srv"
+description = "Read fresh images until cancellation. Each cycle may request one bounded forward step in an enabled chassis session. An obstacle holds the task until cancellation. An empty request_id generates an ID. Use the returned run_id for status or cancel."
+
+[mode]
+type = "rpc"

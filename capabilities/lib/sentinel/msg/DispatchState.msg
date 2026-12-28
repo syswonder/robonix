@@ -1,0 +1,5 @@
+# A local RTDL failure can leave a provider running.
+uint32 UNSPECIFIED=0
+uint32 NOT_DISPATCHED=1
+uint32 TERMINATION_UNCONFIRMED=2
+uint32 TERMINATION_CONFIRMED=3

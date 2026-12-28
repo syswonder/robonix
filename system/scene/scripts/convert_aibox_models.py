@@ -3,7 +3,7 @@
 """Convert Scene's DualMap perception models for the AIBOX RKNPU3 (RK1828).
 
 The deployed bundle (``model/npu``, see the `Scene NPU models` section in
-examples/webots-aibox/README.md) runs the YOLO-World detector, the MobileSAM
+robots/pal-tiago/deploy/webots-aibox/README.md) runs the YOLO-World detector, the MobileSAM
 encoder + its decoder, and the CLIP ViT-B/32 image tower. This tool exports
 and builds the YOLO-World detector and both MobileSAM stages; the CLIP
 graph comes from the zoo pipeline (``fetch_zoo_aibox_models.py``).

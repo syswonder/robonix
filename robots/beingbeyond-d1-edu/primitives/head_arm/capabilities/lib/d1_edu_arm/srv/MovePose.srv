@@ -1,0 +1,14 @@
+# Cartesian end-effector target in the arm base frame, solved by the driver's
+# built-in IK (arm joints only). Position in metres; orientation as roll/pitch/
+# yaw radians (fixed-axis xyz euler, applied to the base frame).
+float64 x               # base-frame target position (m)
+float64 y
+float64 z
+float64 roll            # end-effector orientation (rad), XYZ-euler
+float64 pitch
+float64 yaw
+---
+bool ok                 # true = IK solution within tolerance found & dispatched
+string message          # non-empty on failure: IK error / out of reach / not ready
+float64 position_error  # achieved IK position error (m); valid when ok=true
+float64[] arm_solution  # solved joint angles (rad), in info.joint_names order

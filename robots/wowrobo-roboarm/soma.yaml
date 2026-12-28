@@ -1,0 +1,69 @@
+urdf:
+  path: ./primitives/roboarm_arm/src/assets/urdf/lerobo/low_cost_robot.urdf
+  root_link: base_link
+  model_name: koch_follower
+robot:
+  id: roboarm_lerobo
+  display_name: WowRobo LeRobot Koch arm with Orbbec RGB-D camera
+  family: fixed_manipulator
+  root_part: arm
+  dimensions:
+    length_m: 0.45
+    width_m: 0.45
+    height_m: 0.55
+  mass_kg: 3.0
+  exports: []
+  components:
+  - id: arm
+    type: manipulator
+    urdf_link: base_link
+    exports:
+    - provider_id: roboarm_arm
+      capabilities:
+      - path: robonix/primitive/arm/joint_states
+        description: Continuous joint positions for the 5-DOF arm and gripper.
+      - path: robonix/primitive/arm/end_pose
+        description: End-effector pose in the arm base frame.
+      - path: robonix/primitive/arm/joint_command
+        description: Joint position commands for the arm and gripper.
+    components:
+    - id: gripper
+      type: parallel_jaw_gripper
+      state:
+        joint_name: gripper
+        open_position_m: 0.08
+        open_tolerance_m: 0.003
+      exports: []
+  - id: workspace_camera
+    type: rgbd_camera
+    urdf_link: base_link
+    exports:
+    - provider_id: orbbec_camera_roboarm
+      capabilities:
+      - path: robonix/primitive/camera/rgb
+        description: Continuous RGB image stream from the Orbbec camera.
+      - path: robonix/primitive/camera/depth
+        description: Continuous depth image stream from the Orbbec camera.
+      - path: robonix/primitive/camera/intrinsics
+        description: Camera calibration used for projection.
+      - path: robonix/primitive/camera/extrinsics
+        description: Static transform from base_link to the camera optical frame.
+      - path: robonix/primitive/camera/snapshot
+        description: Capture one RGB frame on demand.
+      - path: robonix/primitive/camera/depth_snapshot
+        description: Capture one depth frame on demand.
+description:
+  summary: Five-joint LeRobot Koch arm with Orbbec RGB-D vision, joint commands and
+    feedback.
+  can_do:
+  - Measured feedback for five joints and the gripper
+  - Forward-kinematics end pose
+  - Joint and gripper commands
+  - RGB and depth acquisition
+  - Camera intrinsics and extrinsics
+  cannot_do:
+  - Autonomous motion planning without a higher-level skill or service
+  - Mobile navigation
+  notes:
+  - roboarm_arm drives the arm; orbbec_camera_roboarm provides camera data.
+  - USB uses pyorbbecsdk; remote mode uses an HTTP MJPEG stream.

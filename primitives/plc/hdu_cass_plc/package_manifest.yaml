@@ -1,0 +1,48 @@
+manifestVersion: 1
+
+build: bash scripts/build.sh
+start: bash scripts/start.sh
+# CMD_SHUTDOWN handles the actual session close (0x0A handshake → wait for FIN), and
+# before closing the session sends one POWER_OFF to each connected target
+# (shutdown_power_off, enabled by default); stop only does idempotent cleanup.
+stop: bash scripts/stop.sh
+
+package:
+  name: robonix.primitive.hdu.cass.plc
+  version: 0.1.0
+  description: >-
+    RPC primitive for the control cabinet (HDU / CASS) axis group: read pose/state, power on, power off, MCS/ACS motion, and homing.
+  tags:
+    - primitive
+    - motion
+    - plc
+  maintainers:
+    - shadosider <1439107161@qq.com>
+    - MuoTT <muott0927@gmail.com>
+    - dongfeng114 <475602519@qq.com>
+  license: Apache-2.0
+
+# Five semantic contracts. get_state wraps read_pos (with extra inferred state);
+# power/move/home each have a corresponding implementation. No static description
+# contract is provided; callers read the deployment repo's config/workcell.yaml directly.
+#
+# Only contract ids are listed here, without distinguishing transports — transports
+# are declared at runtime by decorators:
+#   get_state / move / home  → @arm.grpc + @arm.mcp
+#   power_on  / power_off    → @arm.mcp only
+capabilities:
+  - name: robonix/primitive/hdu_cass_plc/get_state
+    path: capabilities/get_state.v1.toml
+    transport: [grpc, mcp]
+  - name: robonix/primitive/hdu_cass_plc/move
+    path: capabilities/move.v1.toml
+    transport: [grpc, mcp]
+  - name: robonix/primitive/hdu_cass_plc/home
+    path: capabilities/home.v1.toml
+    transport: [grpc, mcp]
+  - name: robonix/primitive/hdu_cass_plc/power_on
+    path: capabilities/power_on.v1.toml
+    transport: [mcp]
+  - name: robonix/primitive/hdu_cass_plc/power_off
+    path: capabilities/power_off.v1.toml
+    transport: [mcp]

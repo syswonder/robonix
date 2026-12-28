@@ -1,0 +1,11 @@
+rbnx-boot/
+logs/
+.venv/
+robonix_manifest.local.yaml
+robonix_manifest.control.yaml
+__pycache__/
+*.pyc
+
+# URDF STL meshes are hosted on Robonix Hub (see config/assets.yaml) and
+# unpacked into urdf/meshes/ by scripts/fetch_meshes.sh; not committed.
+urdf/meshes/

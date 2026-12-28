@@ -1,0 +1,84 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: MulanPSL-2.0 -->
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Robonix Grid Editor</title>
+<link rel="stylesheet" href="/static/editor.css">
+<header>
+<div>
+<h1>Robonix Grid Editor</h1>
+<small id="mapname">Loading saved map…</small>
+</div>
+<div class="legend">
+<span>
+<i id="legend-wall" style="background:#000">
+</i>Occupied</span>
+<span>
+<i id="legend-free" style="background:#fff">
+</i>Free</span>
+<span>
+<i id="legend-unknown" style="background:#cdcdcd">
+</i>Unknown</span>
+</div>
+<a class="action" href="/" target="_blank">View localization ↗</a>
+</header>
+<main>
+<aside>
+<div class="edit-scroll">
+<section>
+<h2>Tools</h2>
+<div class="tools" id="tools">
+<button data-tool="wall" class="active">Add obstacle</button>
+<button data-tool="free">Clear area</button>
+<button data-tool="line">Draw wall</button>
+<button data-tool="rect">Block area</button>
+<button data-tool="unknown">Mark unknown</button>
+<button data-tool="pan">Pan</button>
+</div>
+</section>
+<section>
+<h2>Brush / wall width <span id="widthlabel">0.20 m</span>
+</h2>
+<input id="width" aria-label="Brush width" type="range" min="0.05" max="1.0" step="0.05" value="0.20">
+</section>
+<div class="row">
+<button id="undo">Undo</button>
+<button id="redo">Redo</button>
+</div>
+<div class="row">
+<button id="fit">Fit to view</button>
+<button id="revert">Discard edits</button>
+</div>
+<div class="note">
+<p>Scroll to zoom. Hold Space and drag to pan. Drag and release to draw a wall or block an area.</p>
+</div>
+<div class="note">
+<p id="usage">Navigation and the next initial localization use the edited grid. Live lidar still detects obstacles you erase. Saving preserves the original grid and pose graph and does not start the robot or trigger relocalization.</p>
+</div>
+
+</div>
+<div class="edit-actions">
+<p class="muted" id="version">
+</p>
+<button id="save" class="primary">Save and apply grid</button>
+<button id="restore">Restore original grid</button>
+<div class="links">
+<a id="export-pgm" href="#" download="occupancy.pgm">Export PGM</a>
+<a id="export-yaml" href="#" download="occupancy.yaml">Export YAML</a>
+</div>
+</div>
+</aside>
+<div id="viewport">
+<canvas id="map" aria-label="Editable navigation grid">
+</canvas>
+</div>
+</main>
+<footer>
+<span id="status">Loading map…</span>
+<span id="coords" style="float:right">
+</span>
+</footer>
+<script src="/static/editor.js">
+</script>
+</html>

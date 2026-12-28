@@ -235,6 +235,15 @@ struct Candidate {
     closed: bool,
 }
 
+/// Optional outer markdown code-fence state (e.g. ```json ... ```).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FenceState {
+    Leading { ticks: u8 },
+    OpenInfo { len: usize },
+    Body,
+    Trailing { ticks: u8 },
+}
+
 /// One model response, with a single immutable-identity arena and pending wire messages.
 pub(crate) struct RtdlIncrementalParser {
     /// Model output retained for prefix validation and failure diagnostics.
@@ -269,6 +278,12 @@ pub(crate) struct RtdlIncrementalParser {
     string_start: usize,
     /// Whether the preceding string identifies an opaque value.
     args_key: bool,
+    /// Optional outer markdown fence state.
+    fence: FenceState,
+    /// Whether the response opened with a markdown code fence.
+    fenced: bool,
+    /// Byte offset in `text` where the JSON body begins (after any opening fence line).
+    json_start: usize,
 }
 
 impl RtdlIncrementalParser {
@@ -300,6 +315,9 @@ impl RtdlIncrementalParser {
             args_depth: None,
             string_start: 0,
             args_key: false,
+            fence: FenceState::Leading { ticks: 0 },
+            fenced: false,
+            json_start: 0,
         }
     }
 
@@ -309,6 +327,14 @@ impl RtdlIncrementalParser {
     }
     pub(crate) fn text(&self) -> &str {
         &self.text
+    }
+    /// Whether the JSON body (after any opening markdown code fence) begins with `{`.
+    pub(crate) fn starts_with_json_object(&self) -> bool {
+        matches!(self.fence, FenceState::Body | FenceState::Trailing { .. })
+            && self
+                .text
+                .get(self.json_start..)
+                .is_some_and(|s| s.trim_start().starts_with('{'))
     }
     pub(crate) fn take_messages(&mut self) -> Vec<ExecuteStreamInput> {
         std::mem::take(&mut self.pending)
@@ -333,14 +359,72 @@ impl RtdlIncrementalParser {
     fn push_inner(&mut self, delta: &str) -> Result<()> {
         for ch in delta.chars() {
             ensure!(
-                !self.complete || matches!(ch, ' ' | '\t' | '\r' | '\n'),
-                "invalid JSON tail"
-            );
-            ensure!(
                 self.text.len() + ch.len_utf8() <= MAX_BYTES,
                 "response exceeds 1 MiB"
             );
-            self.text.push(ch);
+            match self.fence {
+                FenceState::Leading { ticks } => {
+                    self.text.push(ch);
+                    if ticks == 0 && matches!(ch, ' ' | '\t' | '\r' | '\n') {
+                        continue;
+                    }
+                    if ch == '`' && ticks < 3 {
+                        self.fence = if ticks + 1 == 3 {
+                            FenceState::OpenInfo { len: 0 }
+                        } else {
+                            FenceState::Leading { ticks: ticks + 1 }
+                        };
+                        continue;
+                    }
+                    self.fence = FenceState::Body;
+                    // Fall through to process `ch` as part of the JSON body.
+                }
+                FenceState::OpenInfo { len } => {
+                    self.text.push(ch);
+                    if ch == '\n' {
+                        self.fenced = true;
+                        self.json_start = self.text.len();
+                        self.fence = FenceState::Body;
+                        continue;
+                    }
+                    ensure!(
+                        len < 32
+                            && (ch.is_ascii_alphanumeric()
+                                || matches!(ch, '_' | '-' | ' ' | '\t' | '\r')),
+                        "invalid markdown code fence"
+                    );
+                    self.fence = FenceState::OpenInfo { len: len + 1 };
+                    continue;
+                }
+                FenceState::Trailing { ticks } => match ticks {
+                    0 if matches!(ch, ' ' | '\t' | '\r' | '\n') => {
+                        self.text.push(ch);
+                        continue;
+                    }
+                    0 if ch == '`' => {
+                        self.text.push(ch);
+                        self.fence = FenceState::Trailing { ticks: 1 };
+                        continue;
+                    }
+                    1 | 2 if ch == '`' => {
+                        self.text.push(ch);
+                        self.fence = FenceState::Trailing { ticks: ticks + 1 };
+                        continue;
+                    }
+                    3 if matches!(ch, ' ' | '\t' | '\r' | '\n') => {
+                        self.text.push(ch);
+                        continue;
+                    }
+                    _ => bail!("invalid JSON tail"),
+                },
+                FenceState::Body => {
+                    ensure!(
+                        !self.complete || matches!(ch, ' ' | '\t' | '\r' | '\n'),
+                        "invalid JSON tail"
+                    );
+                    self.text.push(ch);
+                }
+            }
             if self.in_string {
                 if self.escaped {
                     self.escaped = false;
@@ -407,6 +491,10 @@ impl RtdlIncrementalParser {
     pub(crate) fn finish(&mut self) -> Result<(RtdlEnvelope, Option<MetaPlanOp>)> {
         ensure!(!self.failed, "response already failed");
         ensure!(self.complete, "truncated JSON response");
+        ensure!(
+            !matches!(self.fence, FenceState::Trailing { ticks: 1 | 2 }),
+            "incomplete closing markdown code fence"
+        );
         let envelope = self
             .envelope
             .take()
@@ -421,15 +509,13 @@ impl RtdlIncrementalParser {
         if self.complete {
             return Ok(());
         }
-        let mut reader = Reader {
-            text: &self.text,
-            pos: 0,
-        };
+        let body = &self.text[self.json_start..];
+        let mut reader = Reader { text: body, pos: 0 };
         let Some(root) = reader.read(0)? else {
             return Ok(());
         };
         reader.whitespace();
-        ensure!(reader.pos == self.text.len(), "invalid JSON tail");
+        ensure!(reader.pos == body.len(), "invalid JSON tail");
         let Partial::Object(fields, complete) = root else {
             bail!("assistant response must be an object")
         };
@@ -477,6 +563,9 @@ impl RtdlIncrementalParser {
                 task_fields: self.task_fields.clone(),
             });
             self.complete = true;
+            if self.fenced {
+                self.fence = FenceState::Trailing { ticks: 0 };
+            }
         }
         let submit = candidates.iter().any(|c| c.node.node_kind == RTDL_DO);
         if !complete
@@ -1376,5 +1465,55 @@ mod tests {
             node = format!(r#"{{"op":"sequence","description":"nested","children":[{node}]}}"#);
         }
         assert!(parser().push(&format!(r#"{{"rtdl":{node}}}"#)).is_err());
+    }
+
+    /// Markdown code fences (```json ... ``` and ``` ... ```) are stripped incrementally
+    /// without breaking arbitrary chunk boundaries or relaxing rejection of prose/bad tails.
+    #[test]
+    fn markdown_fenced_json_streams_and_rejects_invalid_fences() {
+        let json = r#"{"content":"ok","rtdl_description":"check","message_updates":[],"rtdl_parent_task_id":"T1","rtdl":{"op":"do","description":"run","cap":"run","args":{}},"task_updates":[]}"#;
+        for wrapped in [
+            format!("```json\n{json}\n```\n"),
+            format!("  ```JSON\r\n{json}\r\n```  "),
+            format!("```\n{json}\n```"),
+            format!("```json\n{json}"),
+        ] {
+            for step in [1usize, 3, 7, wrapped.len()] {
+                let mut p = parser();
+                let mut i = 0;
+                while i < wrapped.len() {
+                    let end = (i + step).min(wrapped.len());
+                    p.push(&wrapped[i..end]).unwrap();
+                    i = end;
+                }
+                assert!(p.starts_with_json_object());
+                let (env, meta) = p.finish().unwrap();
+                assert_eq!(env.content, "ok");
+                assert!(meta.is_none());
+                assert_eq!(p.plan.nodes.len(), 1);
+            }
+        }
+        // Invalid fence info string, partial closing fence, and trailing garbage remain rejected.
+        let mut bad_info = parser();
+        assert!(
+            bad_info
+                .push(&format!("```json extra!\n{json}\n```"))
+                .is_err()
+        );
+
+        let mut partial_close = parser();
+        partial_close.push(&format!("```json\n{json}\n``")).unwrap();
+        assert!(partial_close.finish().is_err());
+
+        let mut bad_tail = parser();
+        assert!(
+            bad_tail
+                .push(&format!("```json\n{json}\n``` trailing"))
+                .is_err()
+        );
+
+        let mut prose = parser();
+        assert!(prose.push(&format!("Here is the plan:\n{json}")).is_err());
+        assert!(!prose.starts_with_json_object());
     }
 }

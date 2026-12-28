@@ -1,0 +1,33 @@
+manifestVersion: 1
+
+# Dexterous hand pose service: wraps the o6_hand primitive's hand/move_joint gRPC contract
+# as MCP tools (fist / open) callable from Pilot / `rbnx chat`.
+#
+# Hardware concerns (CAN bus, motor protocol, joint limits) remain owned by the o6_hand
+# primitive; this package only converts "preset pose -> normalized move_joint targets".
+
+package:
+  name: robonix.service.linker_hand_control
+  version: 0.1.0
+  description: "LinkerHand O6 MCP pose service: fist and open presets through the o6_hand primitive."
+  tags:
+    - service
+    - hand
+    - dexterous
+    - linkerhand
+    - o6
+    - mcp
+  maintainers:
+    - "Joker.Yun <2353493891@qq.com>"
+  license: MulanPSL-2.0
+
+build: bash scripts/build.sh
+start: bash scripts/start.sh
+
+capabilities:
+  - name: robonix/service/linker_hand_control/fist
+    path: capabilities/fist.v1.toml
+  - name: robonix/service/linker_hand_control/open
+    path: capabilities/open.v1.toml
+
+depends: []

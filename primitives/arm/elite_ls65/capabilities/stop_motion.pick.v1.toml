@@ -1,0 +1,8 @@
+[contract]
+id = "robonix/primitive/elite_ls65/stop_motion"
+version = "1"
+kind = "primitive"
+idl = "pick_pilot/srv/Empty.srv"
+
+[mode]
+type = "rpc"

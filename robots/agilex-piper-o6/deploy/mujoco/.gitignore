@@ -1,0 +1,54 @@
+# ==============================================================================
+# This repository commits "the minimal runnable set", not the complete development working tree.
+# The excluded files below still stay on local disk; they simply do not go into Git.
+# See piper_linker_sim/PROVENANCE.md and the root UPSTREAM.md for the rationale.
+# ==============================================================================
+
+# -- Python --------------------------------------------------------------------
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+
+# -- Virtual environments ------------------------------------------------------
+.venv/
+
+# -- Secrets: never commit (template: .env.example) ----------------------------
+.env
+.env.local
+
+# -- Robonix build / runtime artifacts -----------------------------------------
+rbnx-boot/
+rbnx-build/
+sim.log
+.sim.pid
+logs/
+
+# -- MuJoCo / rendering runtime artifacts --------------------------------------
+.render/
+MJDATA.TXT
+MUJOCO_LOG.TXT
+*.log
+
+# -- Upstream source clones: not needed at runtime -----------------------------
+# The meshes actually referenced by the models are already copied into piper_linker_sim/ (byte-identical, see UPSTREAM.md):
+#   agx_arm_sim      (AgileX, MIT)              -> piper_linker_sim/piper/
+#   linkerhand-urdf  (LinkerHand, Apache-2.0)   -> piper_linker_sim/linkerhand_o6_right/meshes/
+# Fetch them again at the commit recorded in UPSTREAM.md when the models need to be regenerated.
+agx_arm_sim/
+linkerhand-urdf/
+
+# -- Redundant mesh copies: not referenced by any MJCF (PROVENANCE.md section 1 marks them deletable) --
+piper_linker_sim/assets/
+piper_linker_sim/piper/assets/
+
+# -- Stale copies / unreferenced assets ----------------------------------------
+piper_linker_sim.bak/
+media/
+demo.mp4
+*.mp4
+
+# -- Third-party reference copies: upstream licenses and attribution not settled; not distributed with this repository --
+reference/

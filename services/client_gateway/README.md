@@ -2,6 +2,22 @@
 
 Client Gateway runs beside a Robonix deployment and provides its Link directory, HTTP panel proxy, capability samples and control forwarding. Robonix Client renders these in Studio, Perception and Control. Atlas supplies provider lifecycle, contract metadata and channels; Gateway owns Links.
 
+## Deployment configuration
+
+Add Client Gateway to your robot deployment manifest (`robonix_manifest.yaml`):
+
+```yaml
+service:
+  - name: client_gateway
+    path: ${ROBONIX_SOURCE_PATH}/services/client_gateway
+    config:
+      host: 0.0.0.0
+      port: 7870
+      command_timeout_s: 0.5
+```
+
+All accepted fields, types, defaults, and bounds (including `controllers`, `move_limits`, `fixed_links`, `field_display`, and `read_only_contracts`) are defined in [`config.spec`](config.spec).
+
 ## Run
 
 Gateway is a regular Robonix service package. Build and start it in a Linux runtime environment that has the deployment's ROS 2 distribution sourced and can reach Atlas and the providers:

@@ -1,0 +1,8 @@
+# robonix/skill/web_search/search: search the web for `query` (keywords,
+# at most 128 characters after whitespace is collapsed). `text` starts with
+# a guard line, then one "title | site | date | snippet" line per result.
+# On any failure `success` is false and `text` is one fixed word.
+string query
+---
+bool success
+string text

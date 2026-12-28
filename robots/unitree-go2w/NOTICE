@@ -1,0 +1,25 @@
+Robonix Unitree Go2-W deployment
+Copyright 2026 the contributors
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+
+The Go2-W native deployment derives from syswonder/robot-unitree-go2w.
+It uses an external Unitree SDK2 and ROS 2 checkout. The SDK-only chassis
+and camera daemon install images include Unitree SDK2's bundled CycloneDDS
+and CycloneDDS-CXX runtimes (EPL-2.0 OR EDL-1.0), RapidJSON (MIT plus its
+bundled notices) and Iceoryx (Apache-2.0). CMake copies the upstream
+notices into each installed image under share/licenses/unitree_sdk2/.
+
+The build downloads the official Go2-W model from unitreerobotics/unitree_ros
+at 5994d4faef0a9cadd3287f8de0199a67eeb2a259 with its BSD-3-Clause license.
+The generated model directory keeps LICENSE.unitree next to its meshes.

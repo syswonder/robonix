@@ -1,0 +1,92 @@
+# RoboSense Airy driver config for the Lynx S10 front and rear lidars.
+#
+# Installed as <ws>/src/rslidar_sdk/config/config.yaml by scripts/install.sh.
+# `__LIDAR_HOST_IP__` is replaced with LIDAR_HOST_IP (default 10.21.33.100),
+# the interface address the Airy's multicast group must be joined on.
+#
+# Matches the topics/frames the Robonix primitives expect:
+#   /airy_201/points  (PointCloud2, XYZIRT)  front, vertical facing forward
+#   /airy_201/imu     (sensor_msgs/Imu)
+#   /airy_202/points  (PointCloud2, XYZIRT)  rear,  vertical facing backward
+#   /airy_202/imu     (sensor_msgs/Imu)
+#
+# use_lidar_clock=false is what puts every stamp on the HOST clock: rs_driver
+# discards the lidar's internal UTC time and generates the cloud header,
+# per-point timestamps and IMU stamps with getTimeHost() in the decoder. The
+# lidars' own clocks are free-running here (measured ~765 ppm fast vs the
+# NTP-disciplined NX), which is exactly why they must not be used.
+# ts_first_point=true stamps the cloud header with its FIRST point; the
+# per-point timestamps stay absolute host seconds, so FAST-LIO's head_time
+# (points[0].timestamp) matches the header.
+common:
+  msg_source: 1
+  send_packet_ros: false
+  send_point_cloud_ros: true
+lidar:
+  - driver:
+      lidar_type: RSAIRY
+      msop_port: 6691
+      difop_port: 7781
+      imu_port: 6681
+      # Per-socket UDP receive buffer (MSOP/DIFOP/IMU). The driver raises
+      # anything below 4 MB to 4 MB, but the kernel caps SO_RCVBUF at
+      # net.core.rmem_max; with the stock ~208 KB it clamped to 426 KB and
+      # MSOP bursts overflowed the socket queue (Udp RcvbufErrors), which
+      # surfaces as multi-second /Odometry gaps. Raise rmem_max first, e.g.:
+      #   sudo sysctl -w net.core.rmem_max=16777216
+      # then this 8 MB request is honoured (kernel doubles it to ~16 MB).
+      socket_recv_buf: 8388608
+      # The S10's Airy sends MSOP/DIFOP/IMU to this multicast group.
+      # host_address must be the interface IP so IP_ADD_MEMBERSHIP joins on
+      # the right interface (0.0.0.0 would use the default route).
+      host_address: __LIDAR_HOST_IP__
+      group_address: 224.10.10.201
+      user_layer_bytes: 0
+      tail_layer_bytes: 0
+      min_distance: 0.2
+      max_distance: 60
+      use_lidar_clock: false
+      dense_points: true
+      ts_first_point: true
+      start_angle: 0
+      end_angle: 360
+      pcap_repeat: true
+      pcap_rate: 1.0
+    ros:
+      ros_frame_id: airy_201
+      ros_recv_packet_topic: /rslidar_packets
+      ros_send_packet_topic: /rslidar_packets
+      ros_send_imu_data_topic: /airy_201/imu
+      ros_send_point_cloud_topic: /airy_201/points
+      ros_queue_length: 100
+
+  # Rear Airy: same model, mounted vertically facing backward. Its UDP
+  # endpoints are the front's +1 (lidar IP .202, group .202, 6692/7782/6682).
+  # Only the navigation scan merger consumes this cloud; RTAB-Map keeps using
+  # the front lidar through lynx_lidar.
+  - driver:
+      lidar_type: RSAIRY
+      msop_port: 6692
+      difop_port: 7782
+      imu_port: 6682
+      socket_recv_buf: 8388608
+      host_address: __LIDAR_HOST_IP__
+      group_address: 224.10.10.202
+      user_layer_bytes: 0
+      tail_layer_bytes: 0
+      min_distance: 0.2
+      max_distance: 60
+      use_lidar_clock: false
+      dense_points: true
+      ts_first_point: true
+      start_angle: 0
+      end_angle: 360
+      pcap_repeat: true
+      pcap_rate: 1.0
+    ros:
+      ros_frame_id: airy_202
+      ros_recv_packet_topic: /rslidar_packets_rear
+      ros_send_packet_topic: /rslidar_packets_rear
+      ros_send_imu_data_topic: /airy_202/imu
+      ros_send_point_cloud_topic: /airy_202/points
+      ros_queue_length: 100

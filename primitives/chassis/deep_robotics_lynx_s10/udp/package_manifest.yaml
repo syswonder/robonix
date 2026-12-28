@@ -1,0 +1,27 @@
+manifestVersion: 1
+
+build: bash scripts/build.sh
+
+start: bash scripts/start.sh
+
+package:
+  name: "robonix.primitive.lynx_chassis"
+  version: 0.0.2
+  description: >-
+    DeepRobotics Lynx S10 chassis primitive over the vendor UDP protocol,
+    with configurable ratio-based or direct motion control.
+  tags:
+    - primitive
+    - chassis
+    - deep-robotics
+    - lynx-s10
+    - udp
+  maintainers:
+    - ZLC(mujue) <mujue155@gmail.com>
+  license: Apache-2.0
+
+capabilities:
+  - name: robonix/primitive/chassis/move
+    transport: grpc
+
+depends: []

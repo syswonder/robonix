@@ -1,0 +1,7 @@
+[contract]
+id = "robonix/primitive/beingbeyond/d1_edu/arm/get_head_state"
+version = "1"
+kind = "primitive"
+idl = "d1_edu_arm/srv/GetHeadState.srv"
+[mode]
+type = "rpc"

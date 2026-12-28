@@ -129,7 +129,7 @@ Terminal 1, from the repository root:
 ```bash
 export RMW_IMPLEMENTATION="${RMW_IMPLEMENTATION:-rmw_zenoh_cpp}"
 unset ROBONIX_SIM_STREAM WEBOTS_HEADLESS_MODE
-bash examples/webots/sim/start.sh
+bash robots/pal-tiago/deploy/webots/sim/start.sh
 ```
 
 Terminal 2, from the repository root, start the deterministic VLM. Port `18421` is used here to avoid common local proxy ports; any free localhost port is fine as long as `VLM_BASE_URL` below matches it.
@@ -143,7 +143,7 @@ The fake VLM logs deterministic prompt byte/four-byte-token estimates for every 
 Terminal 3, boot Robonix against that fake VLM:
 
 ```bash
-cd examples/webots
+cd robots/pal-tiago/deploy/webots
 export RMW_IMPLEMENTATION="${RMW_IMPLEMENTATION:-rmw_zenoh_cpp}"
 export VLM_BASE_URL=http://127.0.0.1:18421/v1
 export VLM_API_KEY=fake
@@ -161,7 +161,7 @@ python3 testing/run.py --server "$ROBONIX_ATLAS" \
   --summary-json /tmp/robonix-local-summary.json
 ```
 
-The Executor and audio probes use the checkout's Python SDK and generated gRPC bindings. Interface proto discovery defaults to the Webots deployment at `examples/webots`. For another booted deployment, set `ROBONIX_DEPLOYMENT_DIR` to its directory (absolute, or relative to `GITHUB_WORKSPACE`). The harness resolves the selected manifest's audio package under `<deployment>/rbnx-boot/cache/<repository>/rbnx-build/codegen/proto_gen` first, while retaining the historical in-tree `primitives/audio_driver` layouts as compatibility fallbacks.
+The Executor and audio probes use the checkout's Python SDK and generated gRPC bindings. Interface proto discovery defaults to the Webots deployment at `robots/pal-tiago/deploy/webots`. For another booted deployment, set `ROBONIX_DEPLOYMENT_DIR` to its directory (absolute, or relative to `GITHUB_WORKSPACE`). The harness resolves the selected manifest's audio package under `<deployment>/rbnx-boot/cache/<repository>/rbnx-build/codegen/proto_gen` first, while retaining the historical in-tree `primitives/audio_driver` layouts as compatibility fallbacks.
 
 For a targeted live run:
 

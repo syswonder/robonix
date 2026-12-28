@@ -1,0 +1,9 @@
+string profile_id
+Observation observation
+Detection detection
+ToolDescriptor tool
+---
+bool ok
+string message
+string error_code
+Candidate[] candidates

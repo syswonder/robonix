@@ -34,7 +34,7 @@ use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
 use tonic::{Request, Response, Status, Streaming};
 
-const CAPABILITY_ID: &str = "com.robonix.demo.mock_audio";
+const CAPABILITY_ID: &str = "robonix.demo.mock_audio";
 const NAMESPACE: &str = "robonix/primitive/audio";
 const SAMPLE_RATE: u32 = 16_000;
 const CHANNELS: u16 = 1;

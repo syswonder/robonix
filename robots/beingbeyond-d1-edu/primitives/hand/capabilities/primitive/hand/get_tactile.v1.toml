@@ -1,0 +1,11 @@
+# Package-local extension, not an upstream Robonix standard contract.
+# Empty request. Successful parsing is separate from data quality: consumers
+# should require ok && complete && fresh for control decisions.
+[contract]
+id = "robonix/primitive/beingbeyond/d1_edu/hand/get_tactile"
+version = "1"
+kind = "primitive"
+idl = "hand/srv/GetTactile.srv"
+
+[mode]
+type = "rpc"

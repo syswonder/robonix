@@ -179,6 +179,7 @@ class MemoryNode:
     image_refs: List[str] = field(default_factory=list)  # paths relative to data/
 
     # Metadata
+    user_id: str = ""               # empty = unscoped/anonymous; non-empty = Keystone user_id
     node_type: NodeType = NodeType.SHORT_TERM
     created_at: int = 0
     last_access: int = 0
@@ -202,6 +203,8 @@ class MemoryNode:
         d["access_count"] = self.access_count
         d["version"] = self.version
         d["image_refs"] = list(self.image_refs)
+        if self.user_id:
+            d["user_id"] = self.user_id
         return d
 
     @classmethod
@@ -226,6 +229,7 @@ class MemoryNode:
             access_count=d.get("access_count", 0),
             version=d.get("version", 1),
             image_refs=d.get("image_refs", []),
+            user_id=str(d.get("user_id") or "").strip(),
         )
 
 
@@ -337,9 +341,10 @@ class RememberRequest:
     parent_node_id: Optional[int] = None
     image_base64: str = ""           # top-level: camera frame as base64
     kv: Dict[str, str] = field(default_factory=dict)
+    user_id: str = ""                # Keystone user_id injected by Executor when enabled
 
     def to_dict(self) -> Dict[str, Any]:
-        return {
+        d = {
             "session_id": self.session_id,
             "plan_id": self.plan_id,
             "log_record": self.log_record.to_dict(),
@@ -348,6 +353,9 @@ class RememberRequest:
             "image_base64": self.image_base64,
             "kv": self.kv,
         }
+        if self.user_id:
+            d["user_id"] = self.user_id
+        return d
 
     @classmethod
     def from_dict(cls, d: Dict[str, Any]) -> "RememberRequest":
@@ -358,7 +366,9 @@ class RememberRequest:
             log_record=LogRecord.from_dict(d.get("log_record", {})),
             spatial=spatial,
             parent_node_id=d.get("parent_node_id"),
+            image_base64=d.get("image_base64", ""),
             kv=d.get("kv", {}),
+            user_id=str(d.get("user_id") or "").strip(),
         )
 
 
@@ -379,6 +389,7 @@ class SearchRequest:
     time_range: Optional[TimeRange] = None
     require_executable: bool = False
     vlm_qa: bool = False            # if True, include VLM answer from node images
+    user_id: str = ""               # Keystone user_id injected by Executor when enabled
 
     def to_dict(self) -> Dict[str, Any]:
         d: Dict[str, Any] = {"query": self.query, "top_k": self.top_k}
@@ -392,6 +403,8 @@ class SearchRequest:
         d["require_executable"] = self.require_executable
         if self.vlm_qa:
             d["vlm_qa"] = self.vlm_qa
+        if self.user_id:
+            d["user_id"] = self.user_id
         return d
 
     @classmethod
@@ -409,6 +422,7 @@ class SearchRequest:
             time_range=tr,
             require_executable=d.get("require_executable", False),
             vlm_qa=d.get("vlm_qa", False),
+            user_id=str(d.get("user_id") or "").strip(),
         )
 
 

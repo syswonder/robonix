@@ -1,1 +1,0 @@
-"""Memsearch MCP Service package."""

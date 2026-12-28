@@ -103,8 +103,8 @@ def main() -> int:
     log_roots: list[str] = []
     for label, suffix in [
         ("testing/logs", "testing/logs"),
-        ("boot_logs", "examples/webots/rbnx-boot/logs"),
-        ("provider_logs", "examples/webots/logs"),
+        ("boot_logs", "robots/pal-tiago/deploy/webots/rbnx-boot/logs"),
+        ("provider_logs", "robots/pal-tiago/deploy/webots/logs"),
         ("scene_logs", "system/scene/logs"),
         ("cache_provider_logs", "cache-provider-logs"),
         ("sim_logs", "sim-logs"),

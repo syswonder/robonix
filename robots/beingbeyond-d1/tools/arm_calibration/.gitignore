@@ -1,0 +1,6 @@
+# Python cache
+__pycache__/
+*.pyc
+
+# Timestamped backups auto-generated when relabeling (local artifacts, not committed);
+handeye_calib.*.npz

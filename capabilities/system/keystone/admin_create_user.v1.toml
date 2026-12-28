@@ -1,0 +1,10 @@
+[contract]
+id = "robonix/system/keystone/admin_create_user"
+version = "1"
+kind = "service"
+llm_callable = false
+idl = "keystone/srv/AdminCreateUser.srv"
+description = "Create a user account as an administrator without enabling public signup."
+
+[mode]
+type = "rpc"

@@ -1,0 +1,10 @@
+# Local definition of the standard pick-stack pose feasibility check.
+[contract]
+id = "robonix/primitive/arm/check_pose"
+version = "1"
+kind = "primitive"
+idl = "pick_pilot/srv/Exchange.srv"
+description = "Check controller IK and joint limits for a target pose without moving."
+
+[mode]
+type = "rpc"

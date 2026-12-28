@@ -46,6 +46,8 @@ class _SyncContext:
         self.active.clear()
         with self._lock:
             callbacks, self._callbacks = self._callbacks, None
+        if callbacks is None:
+            return
         if not callbacks:
             self._completion_slots.release()
             return
@@ -61,6 +63,14 @@ class _SyncContext:
                 self._completion_slots.release()
 
         self._callback_pool.submit(finish)
+
+    def release_if_empty(self):
+        """Return unused completion capacity once, even if aio finishes later."""
+        with self._lock:
+            if self._callbacks is None or self._callbacks:
+                return
+            self._callbacks = None
+        self._completion_slots.release()
 
     def cancel(self):
         self.portal.call(self.task.cancel)
@@ -113,6 +123,7 @@ class _SyncWorkers:
                 return await self.run(invoke, context=context)
             finally:
                 sync.active.clear()
+                sync.release_if_empty()
                 await portal.stop(cancel_remaining=True)
 
 

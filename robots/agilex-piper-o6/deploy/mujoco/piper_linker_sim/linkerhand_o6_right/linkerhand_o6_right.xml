@@ -1,0 +1,127 @@
+<mujoco model="linkerhand_o6_right">
+  <compiler angle="radian" meshdir="meshes"/>
+  <option integrator="implicitfast" cone="elliptic"/>
+
+  <default>
+    <default class="hand">
+      <joint damping="0.05" frictionloss="0.15" armature="0.001"/>
+      <position kp="30" kv="2" forcerange="-100 100"/>
+      <default class="visual">
+        <geom group="2" type="mesh" contype="0" conaffinity="0" density="0"/>
+      </default>
+      <default class="collision">
+        <geom group="3" type="mesh"/>
+      </default>
+    </default>
+  </default>
+
+  <asset>
+    <material name="silver" rgba="0.5 0.5 0.52 1.0"/>
+    <material name="BlackAccent" rgba="0.15 0.15 0.15 1.0"/>
+    <mesh name="hand_base_link" file="hand_base_link.STL"/>
+    <mesh name="thumb_metacarpals_base2" file="thumb_metacarpals_base2.STL"/>
+    <mesh name="thumb_metacarpals" file="thumb_metacarpals.STL"/>
+    <mesh name="thumb_distal" file="thumb_distal.STL"/>
+    <mesh name="index_proximal" file="index_proximal.STL"/>
+    <mesh name="index_distal" file="index_distal.STL"/>
+    <mesh name="middle_proximal" file="middle_proximal.STL"/>
+    <mesh name="middle_distal" file="middle_distal.STL"/>
+    <mesh name="ring_proximal" file="ring_proximal.STL"/>
+    <mesh name="ring_distal" file="ring_distal.STL"/>
+    <mesh name="pinky_proximal" file="pinky_proximal.STL"/>
+    <mesh name="pinky_distal" file="pinky_distal.STL"/>
+  </asset>
+
+  <worldbody>
+    <body name="rh_hand_base_link" childclass="hand">
+      <freejoint/>
+      <inertial pos="-0.0016032077 0.0003584627 0.05380027" quat="-0.0075349278 -0.006677831 0.036934188 0.99926698" mass="0.06740078" diaginertia="5.2245689e-05 3.3400502e-05 2.2771376e-05"/>
+      <geom class="visual" pos="0 0 0" quat="1 0 0 0" mesh="hand_base_link" material="silver"/>
+      <geom class="collision" pos="0 0 0" quat="1 0 0 0" mesh="hand_base_link"/>
+      <body name="rh_thumb_metacarpals_base2" pos="0.011508 0.022975 0.032794" quat="1 0 0 0">
+        <inertial pos="0.0016279574 0.0027667198 -0.0018422773" quat="0.95865913 0.11418076 -0.035458829 -0.25822101" mass="0.0013859107" diaginertia="5.4942674e-08 4.7035692e-08 2.7769021e-08"/>
+        <geom class="visual" pos="0 0 0" quat="1 0 0 0" mesh="thumb_metacarpals_base2" material="BlackAccent"/>
+        <geom class="collision" pos="0 0 0" quat="1 0 0 0" mesh="thumb_metacarpals_base2"/>
+        <joint name="rh_thumb_cmc_yaw" axis="0 0 -1" range="0 1.36" actuatorfrcrange="-100 100"/>
+        <body name="rh_thumb_metacarpals" pos="0.0061649 0.010678 -0.004891" quat="-0.41919965 0.47202872 0.27252437 0.7260792">
+          <inertial pos="4.2492061e-05 -1.6788567e-05 0.022834152" quat="0.16492145 0.68722828 0.6880486 0.16464306" mass="0.012338161" diaginertia="1.7675775e-06 1.161008e-06 8.782641e-07"/>
+          <geom class="visual" pos="0 0 0" quat="1 0 0 0" mesh="thumb_metacarpals" material="silver"/>
+          <geom class="collision" pos="0 0 0" quat="1 0 0 0" mesh="thumb_metacarpals"/>
+          <joint name="rh_thumb_cmc_pitch" axis="0 1 0" range="0 0.58" actuatorfrcrange="-100 100"/>
+          <body name="rh_thumb_distal" pos="0.0037776 0 0.045368" quat="1 0 0 0">
+            <inertial pos="-0.0041369073 -4.5484279e-07 0.023009718" quat="0.034734186 8.1332496e-06 0.99939659 9.1270633e-06" mass="0.007633026" diaginertia="1.3104725e-06 1.2245721e-06 2.7229493e-07"/>
+            <geom class="visual" pos="0 0 0" quat="1 0 0 0" mesh="thumb_distal" material="silver"/>
+            <geom class="collision" pos="0 0 0" quat="1 0 0 0" mesh="thumb_distal"/>
+            <joint name="rh_thumb_ip" axis="0 1 0" range="0 1.0788" actuatorfrcrange="-100 100"/>
+          </body>
+        </body>
+      </body>
+      <body name="rh_index_proximal" pos="0.0024758 0.02419 0.098779" quat="0.99965732 -0.02617701 0 0">
+        <inertial pos="-0.002086656 -4.8964991e-06 0.017273672" quat="0.11122496 -0.00079389988 0.99379487 0.00036921339" mass="0.0025317853" diaginertia="2.7576102e-07 2.7291562e-07 7.5831615e-08"/>
+        <geom class="visual" pos="0 0 0" quat="1 0 0 0" mesh="index_proximal" material="silver"/>
+        <geom class="collision" pos="0 0 0" quat="1 0 0 0" mesh="index_proximal"/>
+        <joint name="rh_index_mcp_pitch" axis="0 1 0" range="0 1.6" actuatorfrcrange="-100 100"/>
+        <body name="rh_index_distal" pos="-0.0052516 0 0.036625" quat="1 0 0 0">
+          <inertial pos="0.0065894001 -4.5997656e-06 0.019443414" quat="-0.21276754 -0.0048798609 0.97709037 0.00075695172" mass="0.0037678713" diaginertia="3.7440316e-07 3.6513105e-07 7.1971143e-08"/>
+          <geom class="visual" pos="0 0 0" quat="1 0 0 0" mesh="index_distal" material="silver"/>
+          <geom class="collision" pos="0 0 0" quat="1 0 0 0" mesh="index_distal"/>
+          <joint name="rh_index_dip" axis="0 1 0" range="0 1.424" actuatorfrcrange="-100 100"/>
+        </body>
+      </body>
+      <body name="rh_middle_proximal" pos="0.00052576 0.00634 0.1027" quat="1 0 0 0">
+        <inertial pos="-0.0020866108 -4.9345184e-06 0.017273681" quat="0.11122539 -0.00073132677 0.99379487 0.00037585244" mass="0.002531755" diaginertia="2.7576063e-07 2.7291516e-07 7.5830939e-08"/>
+        <geom class="visual" pos="0 0 0" quat="1 0 0 0" mesh="middle_proximal" material="silver"/>
+        <geom class="collision" pos="0 0 0" quat="1 0 0 0" mesh="middle_proximal"/>
+        <joint name="rh_middle_mcp_pitch" axis="0 1 0" range="0 1.6" actuatorfrcrange="-100 100"/>
+        <body name="rh_middle_distal" pos="-0.0052516 0 0.036625" quat="1 0 0 0">
+          <inertial pos="0.006589403 -4.5885744e-06 0.019443452" quat="-0.21276829 -0.0048693906 0.97709026 0.0007552077" mass="0.0037678626" diaginertia="3.7440214e-07 3.6512993e-07 7.1970811e-08"/>
+          <geom class="visual" pos="0 0 0" quat="1 0 0 0" mesh="middle_distal" material="silver"/>
+          <geom class="collision" pos="0 0 0" quat="1 0 0 0" mesh="middle_distal"/>
+          <joint name="rh_middle_dip" axis="0 1 0" range="0 1.424" actuatorfrcrange="-100 100"/>
+        </body>
+      </body>
+      <body name="rh_ring_proximal" pos="0.0010258 -0.011135 0.098767" quat="0.99965732 0.02617701 0 0">
+        <inertial pos="-0.0020865431 -4.9853856e-06 0.017273674" quat="0.11122567 -0.0006498515 0.99379489 0.00038481342" mass="0.0025317096" diaginertia="2.7576016e-07 2.7291458e-07 7.5830064e-08"/>
+        <geom class="visual" pos="0 0 0" quat="1 0 0 0" mesh="ring_proximal" material="silver"/>
+        <geom class="collision" pos="0 0 0" quat="1 0 0 0" mesh="ring_proximal"/>
+        <joint name="rh_ring_mcp_pitch" axis="0 1 0" range="0 1.6" actuatorfrcrange="-100 100"/>
+        <body name="rh_ring_distal" pos="-0.0052516 0 0.036625" quat="1 0 0 0">
+          <inertial pos="0.0065894027 -4.5662886e-06 0.019443501" quat="-0.2127696 -0.0048487244 0.97709008 0.00075186035" mass="0.0037678395" diaginertia="3.7439974e-07 3.6512748e-07 7.1969967e-08"/>
+          <geom class="visual" pos="0 0 0" quat="1 0 0 0" mesh="ring_distal" material="silver"/>
+          <geom class="collision" pos="0 0 0" quat="1 0 0 0" mesh="ring_distal"/>
+          <joint name="rh_ring_dip" axis="0 1 0" range="0 1.424" actuatorfrcrange="-100 100"/>
+        </body>
+      </body>
+      <body name="rh_pinky_proximal" pos="0.0024758 -0.028372 0.092741" quat="0.99904823 0.043619156 0 0">
+        <inertial pos="-0.0020864903 -5.0231458e-06 0.017273668" quat="0.11122591 -0.0005902468 0.9937949 0.00039139966" mass="0.002531674" diaginertia="2.757598e-07 2.729141e-07 7.58294e-08"/>
+        <geom class="visual" pos="0 0 0" quat="1 0 0 0" mesh="pinky_proximal" material="silver"/>
+        <geom class="collision" pos="0 0 0" quat="1 0 0 0" mesh="pinky_proximal"/>
+        <joint name="rh_pinky_mcp_pitch" axis="0 1 0" range="0 1.6" actuatorfrcrange="-100 100"/>
+        <body name="rh_pinky_distal" pos="-0.0052516 0 0.036625" quat="1 0 0 0">
+          <inertial pos="0.0065894043 -4.5526831e-06 0.019443534" quat="-0.2127704 -0.0048356625 0.97708997 0.0007498926" mass="0.0037678267" diaginertia="3.7439845e-07 3.6512613e-07 7.1969446e-08"/>
+          <geom class="visual" pos="0 0 0" quat="1 0 0 0" mesh="pinky_distal" material="silver"/>
+          <geom class="collision" pos="0 0 0" quat="1 0 0 0" mesh="pinky_distal"/>
+          <joint name="rh_pinky_dip" axis="0 1 0" range="0 1.424" actuatorfrcrange="-100 100"/>
+        </body>
+      </body>
+    </body>
+  </worldbody>
+
+  <equality>
+    <joint joint1="rh_thumb_ip" joint2="rh_thumb_cmc_pitch" polycoef="0 1.86 0 0 0"/>
+    <joint joint1="rh_index_dip" joint2="rh_index_mcp_pitch" polycoef="0 0.89 0 0 0"/>
+    <joint joint1="rh_middle_dip" joint2="rh_middle_mcp_pitch" polycoef="0 0.89 0 0 0"/>
+    <joint joint1="rh_ring_dip" joint2="rh_ring_mcp_pitch" polycoef="0 0.89 0 0 0"/>
+    <joint joint1="rh_pinky_dip" joint2="rh_pinky_mcp_pitch" polycoef="0 0.89 0 0 0"/>
+  </equality>
+
+  <actuator>
+    <position name="rh_thumb_cmc_yaw" joint="rh_thumb_cmc_yaw" class="hand"/>
+    <position name="rh_thumb_cmc_pitch" joint="rh_thumb_cmc_pitch" class="hand"/>
+    <position name="rh_index_mcp_pitch" joint="rh_index_mcp_pitch" class="hand"/>
+    <position name="rh_middle_mcp_pitch" joint="rh_middle_mcp_pitch" class="hand"/>
+    <position name="rh_ring_mcp_pitch" joint="rh_ring_mcp_pitch" class="hand"/>
+    <position name="rh_pinky_mcp_pitch" joint="rh_pinky_mcp_pitch" class="hand"/>
+  </actuator>
+
+</mujoco>

@@ -1,0 +1,10 @@
+# Cancel endpoint for place_object
+[contract]
+id      = "robonix/skill/manipulation/place_object/cancel"
+version = "1"
+kind    = "skill"
+idl     = "piper_linker/srv/CancelTask.srv"
+description = "Cancel an in-progress place task"
+
+[mode]
+type = "rpc"

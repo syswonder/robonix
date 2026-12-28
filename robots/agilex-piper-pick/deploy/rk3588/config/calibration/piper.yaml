@@ -1,0 +1,33 @@
+# Piper calibration and manipulation defaults.
+#
+# Keep robot-specific settings here; device calibration must be measured again
+# if the installation or arm-to-workcell geometry changes.
+
+# CAN interface fallback used when USB-CAN auto-detection is unavailable.
+arm_port: ""
+
+# Arm model.
+arm_type: piper
+
+# Maximum mean squared joint-angle error, in square degrees.
+arm_reach_mse_threshold_deg2: 1.0
+
+# Pause between grasp actions, in seconds.
+catch_time_interval_s: 0.5
+
+# Number of retries when reading joint angles.
+get_arm_angles_retry_times: 3
+
+# Workcell table height in the arm base frame, in meters. Re-measure after
+# changing the arm or table installation.
+default_desktop_height: 0.135
+
+# Lift heights before grasping and placing, in meters.
+catch_raise_height: 0.1
+place_raise_height: 0.1
+
+# Gripper close threshold in [0, 1]; values below it indicate no grasp.
+default_gripper_close_threshold: 0.05
+
+# Whether to lower before opening the gripper at the place location.
+go_down_before_open_gripper_in_place: true

@@ -1,0 +1,8 @@
+<library path="outdoor_dwb_critics">
+  <class type="outdoor_dwb_critics::StraightPreviewCritic" base_class_type="dwb_core::TrajectoryCritic">
+    <description>Prefer a longer steering preview on clear straight segments.</description>
+  </class>
+  <class type="outdoor_dwb_critics::DelayTrajectoryGenerator" base_class_type="dwb_core::TrajectoryGenerator">
+    <description>Replay recent velocity commands before evaluating a candidate.</description>
+  </class>
+</library>

@@ -1,0 +1,13 @@
+string detection_id
+string label
+float64 confidence
+string source
+string grasp_geometry
+float64[] bbox_xyxy
+float64[] top_corners_px
+float64[] side_points_px
+bool orientation_valid
+bool orientation_ambiguous
+bool position_valid
+float64[] position_base_m
+string position_frame_id

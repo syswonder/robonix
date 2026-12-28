@@ -1,0 +1,49 @@
+# Move to a target position in the specified coordinate system; blocks until the PLC returns ACK (i.e. the axis group is in position).
+#
+# coord_system
+#   0 = ACS  joint angles (deg), count = manifest config.dof
+#   1 = MCS  x,y,z (mm) + rx,ry,rz (deg), base frame, Euler order XYZ
+#             (first about base X, then base Y, finally base Z, i.e. R = Rz·Ry·Rx)
+#
+# position is **variable-length**, and its length determines its meaning:
+#   ACS  exactly dof values (config.dof) — there is no such thing as "half" a joint angle
+#   MCS  3 values = x,y,z only, orientation rx,ry,rz **padded with 0**
+#        6 values = translation + full orientation
+#   Any other length is rejected (transport_error=bad_arg, no frame is sent).
+#
+# Note that for 3-component MCS targets the orientation is padded with 0, not "keep the current orientation":
+# the latter would require an extra READ_POS frame to obtain the measured orientation, whereas the more common
+# site requirement is "explicitly move to this pose".
+# To keep the current orientation, call get_state first and copy back the last three values.
+#
+# The wire payload is always 6 dimensions (the PLC firmware parses 6 int32 values for both ACS and MCS):
+# ACS's dof joints and MCS's 3 translations are all zero-padded to 6 before the frame is sent.
+#
+# Units and coordinate conventions are hard requirements; the semantic layer **performs no conversion**:
+# forward and inverse kinematics live in the PLC, so entering wrong units raises no error — it just moves to the wrong place.
+#
+# Four explicit gaps:
+#   1. No STOP — once sent, it cannot be aborted from the software side;
+#   2. No speed parameter — the new command set removed SET_PARAM; speed is set by PLC-side constants;
+#   3. Joint travel is not checked here — out-of-range returns plc_status=2 from the PLC.
+#   4. No power-on check — commands are sent even when not enabled; the PLC returns plc_status=2, passed through as-is.
+#
+# The Cartesian workspace box (workcell.yaml's workspace section) **only checks MCS targets**:
+# on an out-of-bounds target no frame is sent, transport_error=12 is returned, and the offending axis is written into limit_detail.
+# ACS targets are passed through as-is — this layer performs no kinematic conversion; joint limits are judged by the PLC.
+string target_host
+int32 target_port
+int32 coord_system
+# ACS: dof values; MCS: 3 or 6 values, semantics as above. When 3 MCS values are given, only those 3 axes are checked against limits.
+float64[] position
+---
+bool transport_ok
+int32 transport_error
+int32 plc_status
+int32 plc_err
+# Wall-clock time from entering the handler to receiving ACK, including discovery, connection setup, and motion itself
+float64 elapsed_s
+# Non-empty only when transport_error=12 (limit violation): which axis, target value, allowed interval.
+# Format: "z=-260.000 not in [-200.000, 1270.000]"; multiple offending axes are joined with ";".
+# Empty string otherwise.
+string limit_detail

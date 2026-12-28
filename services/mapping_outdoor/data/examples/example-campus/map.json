@@ -1,0 +1,438 @@
+{
+  "locomotion_mode": "legged",
+  "gait_code_map": {
+    "4097": "flat",
+    "12290": "flat",
+    "4099": "stairs",
+    "12291": "stairs"
+  },
+  "reference_point": "gnss_antenna",
+  "schema_version": 2,
+  "example_data": true,
+  "map_type": "outdoor",
+  "frame_id": "map",
+  "units": "meters",
+  "map_id": "example-campus",
+  "parent_map_id": null,
+  "origin_wgs84": {
+    "latitude": 10.0,
+    "longitude": -140.0
+  },
+  "network": {
+    "nodes": [
+      {
+        "id": "b566b61677644d298992249afda67d33-n0",
+        "x": 0.0,
+        "y": 0.0
+      },
+      {
+        "id": "b566b61677644d298992249afda67d33-n1",
+        "x": 3.2891809230886198,
+        "y": 0.0
+      },
+      {
+        "id": "b566b61677644d298992249afda67d33-n2",
+        "x": 7.674755484090642,
+        "y": 0.0
+      },
+      {
+        "id": "b566b61677644d298992249afda67d33-n3",
+        "x": 13.156723689238342,
+        "y": 0.0
+      }
+    ],
+    "roads": [
+      {
+        "id": "b566b61677644d298992249afda67d33-r0",
+        "name": "",
+        "from": "b566b61677644d298992249afda67d33-n0",
+        "to": "b566b61677644d298992249afda67d33-n1",
+        "points": [
+          {
+            "x": 0.0,
+            "y": 0.0
+          },
+          {
+            "x": 3.2891809230886198,
+            "y": 0.0
+          }
+        ],
+        "length_m": 3.2891809230886198,
+        "gait": "flat",
+        "gait_code": 4097,
+        "grade": "fixed",
+        "required_gait": "flat",
+        "quality": 4,
+        "low_accuracy": false,
+        "sources": [
+          "b566b61677644d298992249afda67d33"
+        ],
+        "bidirectional": true
+      },
+      {
+        "id": "b566b61677644d298992249afda67d33-r1",
+        "name": "",
+        "from": "b566b61677644d298992249afda67d33-n1",
+        "to": "b566b61677644d298992249afda67d33-n2",
+        "points": [
+          {
+            "x": 3.2891809230886198,
+            "y": 0.0
+          },
+          {
+            "x": 7.674755484090642,
+            "y": 0.0
+          }
+        ],
+        "length_m": 4.385574561002022,
+        "gait": "stairs",
+        "gait_code": 4099,
+        "grade": "fixed",
+        "required_gait": "stairs",
+        "quality": 4,
+        "low_accuracy": false,
+        "sources": [
+          "b566b61677644d298992249afda67d33"
+        ],
+        "bidirectional": true
+      },
+      {
+        "id": "b566b61677644d298992249afda67d33-r2",
+        "name": "",
+        "from": "b566b61677644d298992249afda67d33-n2",
+        "to": "b566b61677644d298992249afda67d33-n3",
+        "points": [
+          {
+            "x": 7.674755484090642,
+            "y": 0.0
+          },
+          {
+            "x": 13.156723689238342,
+            "y": 0.0
+          }
+        ],
+        "length_m": 5.481968205147701,
+        "gait": "flat",
+        "gait_code": 4097,
+        "grade": "fixed",
+        "required_gait": "flat",
+        "quality": 4,
+        "low_accuracy": false,
+        "sources": [
+          "b566b61677644d298992249afda67d33"
+        ],
+        "bidirectional": true
+      }
+    ]
+  },
+  "filtered_tracks": [
+    [
+      {
+        "latitude": 10.0,
+        "longitude": -140.0,
+        "altitude": null,
+        "quality": 4,
+        "grade": "fixed",
+        "gait_code": 4097,
+        "gait": "flat",
+        "time_s": 101.0,
+        "utc": "101.0",
+        "segment": 0,
+        "quality_association": "latest_fresh_status",
+        "index": 0,
+        "x": 0.0,
+        "y": 0.0
+      },
+      {
+        "latitude": 10.0,
+        "longitude": -139.99999,
+        "altitude": null,
+        "quality": 4,
+        "grade": "fixed",
+        "gait_code": 4097,
+        "gait": "flat",
+        "time_s": 102.0,
+        "utc": "102.0",
+        "segment": 0,
+        "quality_association": "latest_fresh_status",
+        "index": 1,
+        "x": 1.09639364102954,
+        "y": 0.0
+      },
+      {
+        "latitude": 10.0,
+        "longitude": -139.99998,
+        "altitude": null,
+        "quality": 4,
+        "grade": "fixed",
+        "gait_code": 4097,
+        "gait": "flat",
+        "time_s": 103.0,
+        "utc": "103.0",
+        "segment": 0,
+        "quality_association": "latest_fresh_status",
+        "index": 2,
+        "x": 2.19278728205908,
+        "y": 0.0
+      },
+      {
+        "latitude": 10.0,
+        "longitude": -139.99997,
+        "altitude": null,
+        "quality": 4,
+        "grade": "fixed",
+        "gait_code": 4097,
+        "gait": "flat",
+        "time_s": 104.0,
+        "utc": "104.0",
+        "segment": 0,
+        "quality_association": "latest_fresh_status",
+        "index": 3,
+        "x": 3.2891809230886198,
+        "y": 0.0
+      }
+    ],
+    [
+      {
+        "latitude": 10.0,
+        "longitude": -139.99997,
+        "altitude": null,
+        "quality": 4,
+        "grade": "fixed",
+        "gait_code": 4097,
+        "gait": "flat",
+        "time_s": 104.0,
+        "utc": "104.0",
+        "segment": 0,
+        "quality_association": "latest_fresh_status",
+        "index": 3,
+        "x": 3.2891809230886198,
+        "y": 0.0
+      },
+      {
+        "latitude": 10.0,
+        "longitude": -139.99996,
+        "altitude": null,
+        "quality": 4,
+        "grade": "fixed",
+        "gait_code": 4099,
+        "gait": "stairs",
+        "time_s": 105.0,
+        "utc": "105.0",
+        "segment": 0,
+        "quality_association": "latest_fresh_status",
+        "index": 4,
+        "x": 4.38557456411816,
+        "y": 0.0
+      },
+      {
+        "latitude": 10.0,
+        "longitude": -139.99995,
+        "altitude": null,
+        "quality": 4,
+        "grade": "fixed",
+        "gait_code": 4099,
+        "gait": "stairs",
+        "time_s": 106.0,
+        "utc": "106.0",
+        "segment": 0,
+        "quality_association": "latest_fresh_status",
+        "index": 5,
+        "x": 5.481968203005355,
+        "y": 0.0
+      },
+      {
+        "latitude": 10.0,
+        "longitude": -139.99994,
+        "altitude": null,
+        "quality": 4,
+        "grade": "fixed",
+        "gait_code": 4099,
+        "gait": "stairs",
+        "time_s": 107.0,
+        "utc": "107.0",
+        "segment": 0,
+        "quality_association": "latest_fresh_status",
+        "index": 6,
+        "x": 6.578361843061102,
+        "y": 0.0
+      },
+      {
+        "latitude": 10.0,
+        "longitude": -139.99993,
+        "altitude": null,
+        "quality": 4,
+        "grade": "fixed",
+        "gait_code": 4099,
+        "gait": "stairs",
+        "time_s": 108.0,
+        "utc": "108.0",
+        "segment": 0,
+        "quality_association": "latest_fresh_status",
+        "index": 7,
+        "x": 7.674755484090642,
+        "y": 0.0
+      }
+    ],
+    [
+      {
+        "latitude": 10.0,
+        "longitude": -139.99993,
+        "altitude": null,
+        "quality": 4,
+        "grade": "fixed",
+        "gait_code": 4099,
+        "gait": "stairs",
+        "time_s": 108.0,
+        "utc": "108.0",
+        "segment": 0,
+        "quality_association": "latest_fresh_status",
+        "index": 7,
+        "x": 7.674755484090642,
+        "y": 0.0
+      },
+      {
+        "latitude": 10.0,
+        "longitude": -139.99992,
+        "altitude": null,
+        "quality": 4,
+        "grade": "fixed",
+        "gait_code": 4097,
+        "gait": "flat",
+        "time_s": 109.0,
+        "utc": "109.0",
+        "segment": 0,
+        "quality_association": "latest_fresh_status",
+        "index": 8,
+        "x": 8.771149125120182,
+        "y": 0.0
+      },
+      {
+        "latitude": 10.0,
+        "longitude": -139.99991,
+        "altitude": null,
+        "quality": 4,
+        "grade": "fixed",
+        "gait_code": 4097,
+        "gait": "flat",
+        "time_s": 110.0,
+        "utc": "110.0",
+        "segment": 0,
+        "quality_association": "latest_fresh_status",
+        "index": 9,
+        "x": 9.867542766149722,
+        "y": 0.0
+      },
+      {
+        "latitude": 10.0,
+        "longitude": -139.9999,
+        "altitude": null,
+        "quality": 4,
+        "grade": "fixed",
+        "gait_code": 4097,
+        "gait": "flat",
+        "time_s": 111.0,
+        "utc": "111.0",
+        "segment": 0,
+        "quality_association": "latest_fresh_status",
+        "index": 10,
+        "x": 10.963936407179263,
+        "y": 0.0
+      },
+      {
+        "latitude": 10.0,
+        "longitude": -139.99989,
+        "altitude": null,
+        "quality": 4,
+        "grade": "fixed",
+        "gait_code": 4097,
+        "gait": "flat",
+        "time_s": 112.0,
+        "utc": "112.0",
+        "segment": 0,
+        "quality_association": "latest_fresh_status",
+        "index": 11,
+        "x": 12.060330048208803,
+        "y": 0.0
+      },
+      {
+        "latitude": 10.0,
+        "longitude": -139.99988,
+        "altitude": null,
+        "quality": 4,
+        "grade": "fixed",
+        "gait_code": 4097,
+        "gait": "flat",
+        "time_s": 113.0,
+        "utc": "113.0",
+        "segment": 0,
+        "quality_association": "latest_fresh_status",
+        "index": 12,
+        "x": 13.156723689238342,
+        "y": 0.0
+      }
+    ]
+  ],
+  "report": {
+    "chunks": [
+      {
+        "rejected": [],
+        "gaps": [],
+        "max_nonstationary_filter_shift_m": 0.0,
+        "raw_polyline_length_m": 3.2891809230886198,
+        "filtered_point_count": 4
+      },
+      {
+        "rejected": [],
+        "gaps": [],
+        "max_nonstationary_filter_shift_m": 9.737934902886991e-10,
+        "raw_polyline_length_m": 4.385574561002022,
+        "filtered_point_count": 5
+      },
+      {
+        "rejected": [],
+        "gaps": [],
+        "max_nonstationary_filter_shift_m": 0.0,
+        "raw_polyline_length_m": 5.481968205147701,
+        "filtered_point_count": 6
+      }
+    ],
+    "absolute_accuracy_verified": false,
+    "unassociated_gait_events": 0,
+    "gait_events": [
+      {
+        "time_s": 101.0,
+        "code": 4097,
+        "gait": null,
+        "sample_index": 0
+      },
+      {
+        "time_s": 105.0,
+        "code": 4099,
+        "gait": null,
+        "sample_index": 4
+      },
+      {
+        "time_s": 109.0,
+        "code": 4097,
+        "gait": null,
+        "sample_index": 8
+      }
+    ],
+    "recovery_warning": null
+  },
+  "recordings": [
+    "b566b61677644d298992249afda67d33"
+  ],
+  "version": "e310496ece4a6f36",
+  "merge_reviewed": true,
+  "merge_review": {
+    "preview_id": "d580e67735844275a94084a6f0ebc221",
+    "base_version": null,
+    "decisions": {},
+    "choices": {},
+    "conflicts": []
+  },
+  "note": "Synthetic GNSS and gait data for the Scene demonstration.",
+  "saved_at": 1767225713.0
+}

@@ -1,0 +1,23 @@
+# D1 head camera — primitive package (Intel RealSense D435i, direct/non-ROS).
+manifestVersion: 1
+
+package:
+  name: robonix.primitive.beingbeyond.d1.camera
+  version: 0.1.0
+  description: D1 head RealSense D435i camera primitive — on-demand RGB + depth snapshots.
+  tags: [primitive, camera, rgbd, realsense, beingbeyond, d1]
+  maintainers:
+    - Felix <xi.lifeng@qq.com>
+  license: MulanPSL-2.0
+
+build: bash scripts/build_d1.sh
+start: bash scripts/start_d1.sh
+
+# Only the on-demand rpc/MCP contracts: the D1 robonix deployment has no ROS
+# backend, so the rgb/depth/intrinsics/extrinsics topic_out streams are not
+# provided. `driver` is the lifecycle interface (wired to on_init).
+capabilities:
+  - name: robonix/primitive/camera/snapshot
+  - name: robonix/primitive/camera/depth_snapshot
+
+depends: []

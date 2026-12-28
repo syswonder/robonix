@@ -1,0 +1,27 @@
+manifestVersion: 1
+
+package:
+  name: robonix.primitive.qmzs.arm7aix.arm
+  version: 0.1.0
+  description: >-
+    ARM7AIX 7-DoF arm primitive over a U2CAN serial adapter: measured joint
+    and TCP feedback, joint and TCP targets, and standard drive-state control.
+  license: MulanPSL-2.0
+  tags: [primitive, arm, arm7aix, qmzs, u2can, damiao]
+  maintainers:
+    - Joker.Yun <2353493891@qq.com>
+
+build: bash scripts/build.sh
+start: bash scripts/start.sh
+
+capabilities:
+  - name: robonix/primitive/arm/joint_states
+    transport: ros2
+  - name: robonix/primitive/arm/end_pose
+    transport: ros2
+  - name: robonix/primitive/arm/joint_command
+    transport: ros2
+  - name: robonix/primitive/arm/pos_command
+    transport: ros2
+  - name: robonix/primitive/arm/enable
+    transport: grpc

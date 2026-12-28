@@ -1,0 +1,5 @@
+<library path="outdoor_dwb_critics">
+  <class type="outdoor_dwb_critics::DelayAwareDWBController" base_class_type="nav2_core::Controller">
+    <description>Apply steering delay compensation on clear straight segments.</description>
+  </class>
+</library>

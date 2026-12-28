@@ -1,0 +1,32 @@
+manifestVersion: 1
+
+package:
+  name: robonix.primitive.deep_robotics.lite3.quadruped
+  version: 0.3.0
+  vendor: robonix
+  description: Lite3 quadruped primitive with hardware and MuJoCo backends
+  license: Apache-2.0
+  tags: [primitive, chassis, deep_robotics, lite3, quadruped, ros2]
+  maintainers:
+    - Bunnycxk <2501213313@stu.pku.edu.cn>
+
+capability_id: lite3_quadruped
+
+build: bash scripts/build.sh
+start: bash scripts/start.sh
+
+capabilities:
+  - name: robonix/primitive/chassis/move
+    transport: grpc
+  - name: robonix/primitive/chassis/twist_in
+    transport: ros2
+  - name: robonix/primitive/chassis/odom
+    transport: ros2
+  - name: robonix/primitive/quadruped/posture
+    transport: [grpc, mcp]
+  # Canonical health contracts (live under <robonix>/capabilities/primitive/health/):
+  # chassis telemetry is reported through the Robonix health pipeline (Soma/Vitals).
+  - name: robonix/primitive/health/state
+    transport: grpc
+  - name: robonix/primitive/health/stream
+    transport: grpc

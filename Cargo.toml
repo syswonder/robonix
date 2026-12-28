@@ -10,9 +10,9 @@ members = [
     "system/keystone",
     "system/liaison",
     # Shared model catalog for LLM consumers (Pilot and future users).
-    "system/llm-catalog",
+    "system/pilot/llm-catalog",
     # Per-request model usage records shared by LLM consumers.
-    "system/llm-metrics",
+    "system/pilot/llm-metrics",
     "system/pilot",
     "system/sentinel",
     "system/scribe",
@@ -85,4 +85,4 @@ crossterm = "0.29.0"
 robonix-chronos-clock = { path = "system/chronos/clock" }
 robonix-codegen = { path = "tools/codegen" }
 robonix-scribe = { path = "system/scribe" }
-robonix-llm-metrics = { path = "system/llm-metrics" }
+robonix-llm-metrics = { path = "system/pilot/llm-metrics" }

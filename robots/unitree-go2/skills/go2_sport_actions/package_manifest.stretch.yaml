@@ -1,0 +1,21 @@
+manifestVersion: 1
+package:
+  name: robonix.skill.unitree.go2.sport_actions
+  version: 0.3.0
+  description: "Unitree Go2 EDU. Stretch once and return to standing."
+  license: Apache-2.0
+  tags: [skill, unitree, go2, sport, actions]
+  maintainers: [Origamii520 <zxq13204030517@163.com>]
+build: bash build.sh
+start: bash start.sh stretch
+capabilities:
+  - name: robonix/skill/unitree_go2_stretch/execute
+    transport: mcp
+    path: capabilities/stretch_execute.v1.toml
+  - name: robonix/skill/unitree_go2_stretch/status
+    transport: mcp
+    path: capabilities/stretch_status.v1.toml
+  - name: robonix/skill/unitree_go2_stretch/cancel
+    transport: mcp
+    path: capabilities/stretch_cancel.v1.toml
+depends: []

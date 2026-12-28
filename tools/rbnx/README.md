@@ -108,9 +108,22 @@ Next to the lock, `rbnx-boot/logs/` holds each component's log and `rbnx-boot/se
 
 ## Built-in system components
 
-`rbnx boot` launches each declared built-in component in dependency order: Atlas, Chronos, Executor, Keystone, Soma, Vitals, Pilot, then Liaison. Their `system.<name>` manifest blocks are translated into CLI flags and also passed through `--config-json`, without rbnx's own `status` key. Components not present in the manifest are not started, except that Soma is added automatically when the deployment contains primitives or skills.
+`rbnx boot` starts declared components in dependency order (Atlas, Chronos, Sentinel, Executor, Keystone, Soma, Vitals, Pilot, Liaison). Deployments with primitives or skills also start Soma. Boot passes each manifest block without `status` via `--config-json` and maps selected settings to CLI flags.
 
-Under `system.executor`, `rbnx boot` resolves relative paths for `sentinel_rules` and `sentinel_rules_seed` from the deployment manifest's directory.
+Declare `system.sentinel` to start the local [JSON Sentinel](../../system/sentinel/README.md). Set `system.executor.sentinel_provider_id` to enable checks. Executor skips checks when no provider ID is set, even if Sentinel is running.
+
+To start and use the local service with its default Atlas ID, configure both entries.
+
+```yaml
+system:
+  sentinel: {}
+  executor:
+    sentinel_provider_id: sentinel
+```
+
+For an external Sentinel, omit `system.sentinel` and set the provider ID to its Atlas ID, even if that ID is `sentinel`. You can also run a local Sentinel under a different ID.
+
+Move legacy Executor settings `sentinel_listen`, `sentinel_rules` and `sentinel_rules_seed` to `system.sentinel` as `listen`, `rules` and `rules_seed`. Rule paths are relative to the manifest. Rule environment variables alone never start a service or enable checks.
 
 Liaison discovers Pilot through Atlas when submitting a task.
 

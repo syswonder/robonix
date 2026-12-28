@@ -150,7 +150,7 @@ def generated_proto_dir(
     if deployment_dir is None:
         configured = os.environ.get("ROBONIX_DEPLOYMENT_DIR", "").strip()
         deployment_dir = (
-            Path(configured) if configured else workspace / "examples/webots"
+            Path(configured) if configured else workspace / "robots/pal-tiago/deploy/webots"
         )
     if not deployment_dir.is_absolute():
         deployment_dir = workspace / deployment_dir

@@ -20,8 +20,8 @@ class WebotsStartTest(unittest.TestCase):
                     self.check_launcher(Path(directory), detach, ready, stream)
 
     def check_launcher(self, tmp_path, detach, ready, stream):
-        source = Path(__file__).resolve().parents[1] / "examples/webots/sim"
-        sim = tmp_path / 'repo/examples/webots/sim'
+        source = Path(__file__).resolve().parents[1] / "robots/pal-tiago/deploy/webots/sim"
+        sim = tmp_path / 'repo/robots/pal-tiago/deploy/webots/sim'
         sim.mkdir(parents=True)
         shutil.copy(source / 'start.sh', sim / 'start.sh')
         shutil.copy(source / 'runtime_state.sh', sim / 'runtime_state.sh')

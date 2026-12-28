@@ -1,0 +1,82 @@
+manifestVersion: 1
+name: robot-linkerbot-linker_hand_o6
+
+catalog:
+  name: robonix.robot.linkerbot.linker_hand_o6
+  version: 0.1.0
+  description: LinkerHand O6 standalone dexterous-hand deployment — finger dance and static gesture skill.
+  license: MulanPSL-2.0
+  tags: [robot, deploy, linkerbot, linkerhand, o6, dexterous-hand, gesture]
+  maintainers:
+    - Felix <xi.lifeng@qq.com>
+
+# Robonix system services. atlas / executor / pilot / liaison ship with
+# robonix-cli; rbnx boot spawns them before any user package. pilot needs an
+# LLM/VLM upstream — fill the env vars in your shell (copy .env.example → .env).
+# There is no camera in this deployment, so the upstream is only ever used as a
+# text planner; a plain LLM endpoint is enough.
+system:
+  atlas:    { listen: 127.0.0.1:50051, log: info }
+  executor: { listen: 127.0.0.1:50061, log: info }
+  soma:
+    # LinkerHand O6 body model, shipped in this repo (urdf under ./urdf/).
+    robot_yaml: ./soma.yaml
+  pilot:
+    listen: 127.0.0.1:50071
+    log: info
+    vlm:
+      upstream:   ${VLM_BASE_URL}
+      api_key:    ${VLM_API_KEY}
+      model:      ${VLM_MODEL}
+      api_format: openai
+  liaison:  { listen: 127.0.0.1:50081, log: info }
+
+# ── Hardware primitives ──────────────────────────────────────────────
+# One primitive: the hand itself. It owns the CAN bus and is the only thing in
+# this deployment that touches hardware. It lives in the main Robonix repo at
+# primitives/hand/linker_o6, resolved through ${ROBONIX_SOURCE_PATH}; export
+# ROBONIX_SOURCE_PATH="$(pwd -P)" in the Robonix checkout before building.
+# The primitive implements the O6 CAN / RS-485 protocol directly using PyPI
+# packages (python-can / pymodbus) with no vendored vendor SDK.
+#
+# CAN permissions: the primitive runs `ip link set …` at init to raise the
+# interface. Either bring can0 up beforehand —
+#   sudo ip link set can0 up type can bitrate 1000000
+# — or export PREFLIGHT_SUDO_PASS in the operator shell (see .env.example).
+# Bringing it up beforehand is preferred: then nothing needs elevated rights.
+primitive:
+  - name: o6_hand
+    path: ${ROBONIX_SOURCE_PATH}/primitives/hand/linker_o6
+    config:
+      # right → CAN arbitration id 0x27; left → 0x28. A wrong value means the
+      # hand never answers and init fails on the state readback.
+      transport: can
+      hand_type: right
+      can_iface: can0
+      baudrate: 1000000
+
+# ── Skills ───────────────────────────────────────────────────────────
+# hand_gesture: one MCP tool (gesture_dance). pilot dispatches to it through
+# executor when the user asks the hand to "dance" / wiggle its fingers. Hand-
+# only — consumes just o6_hand (hand/move_joint + hand/info) over gRPC; no arm,
+# camera, model or calibration. No tunable config (the per-call duration_s is
+# the only knob).
+#
+# This is the SAME package the BeingBeyond D1 deployment uses, reused verbatim
+# rather than forked. Nothing in it is D1-specific: it reads the axis order from
+# hand/info at activation, and its dance vector is a 6-axis one — exactly the O6
+# layout, since the D1 mounts this same Linker six-axis hand.
+skill:
+  - name: hand_gesture
+    url: https://github.com/syswonder/skill-hand-gesture-rbnx
+    branch: main
+    config: {}
+
+  # hand_pose: one MCP tool (show_gesture) for conservative static poses
+  # (open, fist, point, peace, three, thumbs_up, six, claw, relaxed), held
+  # briefly and then returned to open. Pure consumer of o6_hand
+  # (hand/info + hand/move_joint) over gRPC; reused verbatim without forking.
+  - name: hand_pose
+    url: https://github.com/syswonder/skill-hand-pose-rbnx
+    branch: main
+    config: {}

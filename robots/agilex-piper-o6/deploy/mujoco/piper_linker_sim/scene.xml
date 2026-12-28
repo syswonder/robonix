@@ -1,0 +1,156 @@
+<!-- ============================================================
+  Composite scene: Piper arm (piper/piper.xml) + dexterous hand adapter + right Linker Hand O6
+  This file is responsible for: floor/lighting, hand mesh assets, hand actuators, finger coupling equalities
+  The complete physical structure of arm + adapter + hand is in piper/piper.xml
+============================================================ -->
+<mujoco model="piper_linkerhand_o6_right">
+  <compiler meshdir="." angle="radian" autolimits="true"/>
+  <!-- 1 kHz timestep; integrator/friction cone match the official piper -->
+  <option timestep="0.001" integrator="implicitfast" cone="elliptic" impratio="10"/>
+  <visual>
+    <global offwidth="1280" offheight="720"/>
+    <headlight ambient="0.45 0.45 0.45" diffuse="0.8 0.8 0.8" specular="0.2 0.2 0.2"/>
+  </visual>
+
+  <!-- Include the complete arm + adapter + hand (including the 6 arm actuators and the home preset) -->
+  <include file="piper/piper.xml"/>
+
+  <!-- Hand meshes: 12 STLs, byte-for-byte from the official linkerhand-urdf/O6/right/meshes/
+       Material color values match the official URDF (silver=0.5 0.5 0.52, black=0.15 0.15 0.15) -->
+  <asset>
+    <mesh name="hand_base_link" file="linkerhand_o6_right/meshes/hand_base_link.STL"/>
+    <mesh name="thumb_metacarpals_base2" file="linkerhand_o6_right/meshes/thumb_metacarpals_base2.STL"/>
+    <mesh name="thumb_metacarpals" file="linkerhand_o6_right/meshes/thumb_metacarpals.STL"/>
+    <mesh name="thumb_distal" file="linkerhand_o6_right/meshes/thumb_distal.STL"/>
+    <mesh name="index_proximal" file="linkerhand_o6_right/meshes/index_proximal.STL"/>
+    <mesh name="index_distal" file="linkerhand_o6_right/meshes/index_distal.STL"/>
+    <mesh name="middle_proximal" file="linkerhand_o6_right/meshes/middle_proximal.STL"/>
+    <mesh name="middle_distal" file="linkerhand_o6_right/meshes/middle_distal.STL"/>
+    <mesh name="ring_proximal" file="linkerhand_o6_right/meshes/ring_proximal.STL"/>
+    <mesh name="ring_distal" file="linkerhand_o6_right/meshes/ring_distal.STL"/>
+    <mesh name="pinky_proximal" file="linkerhand_o6_right/meshes/pinky_proximal.STL"/>
+    <mesh name="pinky_distal" file="linkerhand_o6_right/meshes/pinky_distal.STL"/>
+    <material name="hand_silver" rgba="0.5 0.5 0.52 1"/>
+    <material name="hand_black" rgba="0.15 0.15 0.15 1"/>
+  </asset>
+
+  <!-- Scene decoration: floor (2x2 m dark blue-gray) + fill light, custom non-official data -->
+  <worldbody>
+    <geom name="floor" type="plane" size="2 2 0.01" pos="0 0 -0.45" rgba="0.18 0.20 0.24 1"/>
+    <light name="key" pos="0.5 -1 1.0" dir="-0.3 0.5 -1" diffuse="0.9 0.9 0.9"/>
+
+    <!-- === Work table ===
+         The tabletop surface is **exactly at z=0**, coplanar with the arm base - the arm sits on the tabletop,
+         rather than standing on the floor with the objects placed on a raised platform.
+         The tabletop slab spans z in [-0.04, 0], extends back to x=-0.12, and its four legs reach the floor at z=-0.45.
+         Tabletop bounds: x in [-0.12,0.78], y in [-0.36,0.36] -->
+    <body name="work_table" pos="0.33 0 -0.02">
+      <geom name="table_top" type="box" size="0.45 0.36 0.02" rgba="0.52 0.48 0.42 1"
+            friction="1.0 0.01 0.001"/>
+    </body>
+    <body name="table_leg_1" pos="-0.09 -0.33 -0.245">
+      <geom name="table_leg_1_geom" type="box" size="0.02 0.02 0.205" rgba="0.38 0.35 0.31 1"/>
+    </body>
+    <body name="table_leg_2" pos="-0.09 0.33 -0.245">
+      <geom name="table_leg_2_geom" type="box" size="0.02 0.02 0.205" rgba="0.38 0.35 0.31 1"/>
+    </body>
+    <body name="table_leg_3" pos="0.75 -0.33 -0.245">
+      <geom name="table_leg_3_geom" type="box" size="0.02 0.02 0.205" rgba="0.38 0.35 0.31 1"/>
+    </body>
+    <body name="table_leg_4" pos="0.75 0.33 -0.245">
+      <geom name="table_leg_4_geom" type="box" size="0.02 0.02 0.205" rgba="0.38 0.35 0.31 1"/>
+    </body>
+    <!-- Camera look-at point (no geom, used only as a target) -->
+    <body name="table_center" pos="0.52 0 0.040"/>
+
+    <!-- === Task objects (freejoint, graspable) ===
+         mass 0.05-0.06 kg: far below the fingers' 0.1 Nm (about 2.5 N fingertip force) gripping capability
+         condim=4: includes rolling friction, more stable while grasping
+         All three objects share a 5 cm cross-section / 9 cm height (see grasp geometry in manipulation.py):
+         - Height 9 cm: with the palm flat, the thumb (6.5 cm below the palm surface) does not reach the tabletop;
+           WARNING: it must not be shorter than 6.5 cm, otherwise the thumb hits the tabletop before the fingers close
+         - Cross-section 5 cm: a 3 cm square post tips over too easily - a gripping force just above 0.15 N (weight x half-width / grasp height)
+           will push it over. Measured: it was already tilted 18 deg when picked up and inevitably fell when placed on the tabletop (3x3x9 falls,
+           4x4x9 falls, 5x5x9 only tilts 6 deg and stays standing when placed). Any thinner and the fingers cannot reach it either.
+         - The cylinder is the hardest of the three (line contact + it rolls): in the three placement zones one occasionally rolls over,
+           which also happens on the real robot and is not a simulation defect
+         WARNING: spacing 18 cm: in the flat-grasp pose the **open thumb sweeps 12 cm toward the palm side**
+         (the thumb tip is 12.1 cm from the object center in the grasp pose; adding the neighbor half-width of 2.5 cm gives 14.6 cm),
+         at 15 cm it already brushed its neighbor in testing - the hand grasping the red cube nudged the green box by 3 mm.
+         Moving the whole row further toward -y makes IK harder: at y=-0.28 the IK residual at the grasp pose is already large enough to tilt
+         the object 30 deg while the fingers close, so it surely falls when placed; -0.255 is the boundary that was still stable in testing. -->
+    <body name="task_red_cube" pos="0.555 -0.255 0.045">
+      <freejoint name="task_red_cube_free"/>
+      <geom name="task_red_cube_geom" type="box" size="0.025 0.025 0.045"
+            rgba="0.85 0.16 0.13 1" mass="0.06" friction="1.2 0.02 0.001" condim="4"/>
+    </body>
+    <body name="task_green_box" pos="0.555 -0.075 0.045">
+      <freejoint name="task_green_box_free"/>
+      <geom name="task_green_box_geom" type="box" size="0.025 0.025 0.045"
+            rgba="0.22 0.68 0.28 1" mass="0.05" friction="1.2 0.02 0.001" condim="4"/>
+    </body>
+    <body name="task_blue_cylinder" pos="0.555 0.105 0.045">
+      <freejoint name="task_blue_cylinder_free"/>
+      <geom name="task_blue_cylinder_geom" type="cylinder" size="0.025 0.045"
+            rgba="0.16 0.38 0.85 1" mass="0.055" friction="1.2 0.02 0.001" condim="4"/>
+    </body>
+
+    <!-- === Placement zone markers (visual only, contype=0, no physics) ===
+         Placed on the robot-arm side (x=0.40), in a second row separate from the grasp row (x=0.555):
+         A single column along y would crowd the objects - the 13 cm of usable tabletop cannot fit two rows with 15 cm spacing,
+         while the open-thumb radius alone is 11 cm. Markers are 20 cm apart; nearest marker to an object is >=16 cm. -->
+    <body name="place_left" pos="0.40 0.20 0.0012">
+      <geom name="place_left_geom" type="box" size="0.030 0.030 0.0012" contype="0" conaffinity="0"
+            rgba="0.95 0.80 0.20 0.85"/>
+    </body>
+    <body name="place_center" pos="0.40 0.00 0.0012">
+      <geom name="place_center_geom" type="box" size="0.030 0.030 0.0012" contype="0" conaffinity="0"
+            rgba="0.90 0.90 0.90 0.85"/>
+    </body>
+    <body name="place_right" pos="0.40 -0.20 0.0012">
+      <geom name="place_right_geom" type="box" size="0.030 0.030 0.0012" contype="0" conaffinity="0"
+            rgba="0.30 0.75 0.95 0.85"/>
+    </body>
+
+    <!-- === Cameras (real-robot equivalent: fixed table camera + front camera) ===
+         sensor_msgs/CameraInfo intrinsics are derived from fovy + resolution, see server.py -->
+    <camera name="table_cam" mode="targetbody" target="table_center"
+            pos="0.18 -0.62 0.44" fovy="58"/>
+    <camera name="front_cam" mode="targetbody" target="table_center"
+            pos="0.98 -0.26 0.42" fovy="55"/>
+  </worldbody>
+
+  <!-- Exclude collision between link6 and the hand base (they are rigidly connected through the adapter; parent-child already excludes it, belt-and-suspenders) -->
+  <contact>
+    <exclude body1="link6" body2="rh_hand_base_link"/>
+  </contact>
+
+  <!-- Finger coupling equalities (from the official URDF <mimic>; MuJoCo has no mimic, so equalities implement them):
+       thumb tip = 1.86 x thumb flexion
+       each finger's distal phalanx = 0.89 x its proximal phalanx
+       child joint limits = coupling ratio x driver joint limit (already set in piper.xml) -->
+  <equality>
+    <joint joint1="rh_thumb_ip" joint2="rh_thumb_cmc_pitch" polycoef="0 1.86 0 0 0" solref="0.02 1"/>
+    <joint joint1="rh_index_dip" joint2="rh_index_mcp_pitch" polycoef="0 0.89 0 0 0" solref="0.02 1"/>
+    <joint joint1="rh_middle_dip" joint2="rh_middle_mcp_pitch" polycoef="0 0.89 0 0 0" solref="0.02 1"/>
+    <joint joint1="rh_ring_dip" joint2="rh_ring_mcp_pitch" polycoef="0 0.89 0 0 0" solref="0.02 1"/>
+    <joint joint1="rh_pinky_dip" joint2="rh_pinky_mcp_pitch" polycoef="0 0.89 0 0 0" solref="0.02 1"/>
+  </equality>
+
+  <!-- 6 independent position actuators for the hand (thumb rotation/thumb flexion/index/middle/ring/pinky)
+       WARNING: kp/kv/force limits are all **custom values for simulation stability**, not official hardware parameters.
+       kp=20: grasping works by "fingers closing until blocked by the object and generating contact force while stopped midway"
+       (the same logic as hand.close_fist() on the real robot).
+       forcerange is **joint torque (Nm)**, not fingertip force: 0.1 Nm / 4 cm lever arm = about 2.5 N
+       fingertip force, exactly the magnitude to "hold a 60 g object without dropping it". Giving 2-10 Nm (originally written as +/-2 and +/-10)
+       corresponds to 50-200 N at the fingertip, and the fingers press the object straight into the palm - measured 10 mm penetration.
+       Target ranges: thumb rotation 0 to 1.36, thumb flexion 0 to 0.58, four fingers 0 to 1.6 (rad, 0=open) -->
+  <actuator>
+    <position name="rh_thumb_cmc_yaw" joint="rh_thumb_cmc_yaw" kp="20" kv="0.2" forcerange="-0.1 0.1"/>
+    <position name="rh_thumb_cmc_pitch" joint="rh_thumb_cmc_pitch" kp="20" kv="0.2" forcerange="-0.1 0.1"/>
+    <position name="rh_index_mcp_pitch" joint="rh_index_mcp_pitch" kp="20" kv="0.2" forcerange="-0.1 0.1"/>
+    <position name="rh_middle_mcp_pitch" joint="rh_middle_mcp_pitch" kp="20" kv="0.2" forcerange="-0.1 0.1"/>
+    <position name="rh_ring_mcp_pitch" joint="rh_ring_mcp_pitch" kp="20" kv="0.2" forcerange="-0.1 0.1"/>
+    <position name="rh_pinky_mcp_pitch" joint="rh_pinky_mcp_pitch" kp="20" kv="0.2" forcerange="-0.1 0.1"/>
+  </actuator>
+</mujoco>

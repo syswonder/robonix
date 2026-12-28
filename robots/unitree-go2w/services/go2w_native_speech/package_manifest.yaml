@@ -1,0 +1,25 @@
+manifestVersion: 1
+package:
+  name: robonix.service.unitree.go2w.native_speech
+  version: 0.1.0
+  description: Official Speech service with native ARM64 CPU SenseVoice ASR and Chinese VITS TTS.
+  license: Apache-2.0
+build: bash scripts/build.sh
+start: bash scripts/start.sh
+capabilities:
+  - name: robonix/service/speech/asr
+    transport: grpc
+  - name: robonix/service/speech/asr_stream
+    transport: grpc
+  - name: robonix/service/speech/wake_word
+    transport: grpc
+  - name: robonix/service/speech/tts
+    transport: grpc
+  - name: robonix/service/speech/tts_stream
+    transport: grpc
+  - name: robonix/service/speech/dialog
+    transport: grpc
+  - name: robonix/service/speech/list_speakers
+    transport: mcp
+  - name: robonix/service/speech/speak
+    transport: mcp

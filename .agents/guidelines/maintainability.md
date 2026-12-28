@@ -34,7 +34,7 @@ Use guard clauses and early returns. Past three levels of nesting, restructure.
 
 ### delete-dead-code
 
-Remove functions nothing calls, fields nothing reads, settings nothing sets and branches nothing reaches. Check with a search across the repository (including `testing/` and `examples/`) before deleting, and delete in the same PR that made it dead.
+Remove functions nothing calls, fields nothing reads, settings nothing sets and branches nothing reaches. Check with a search across the repository (including `testing/` and `robots/`) before deleting, and delete in the same PR that made it dead.
 
 ### comments-explain-why
 

@@ -1,0 +1,402 @@
+<!-- ============================================================
+  Piper standard 6-axis arm + dexterous hand adapter + right Linker Hand O6 (Modbus communication)
+  Data sources:
+    - Arm structure  <- AgileX official piper.xml (agx_arm_sim)
+    - Adapter        <- dexterous hand adapter STEP file (user-provided CAD)
+    - Hand           <- linkerhand-urdf/O6/right/linkerhand_o6_right.urdf
+  The hand is mounted on the link6 flange through a coaxial adapter (39 mm diameter, 17.5 mm thick).
+  See ../PROVENANCE.md for modification and provenance records.
+============================================================ -->
+<mujoco model="piper_description">
+  <!-- Mesh directory = the directory containing this file (piper/) -->
+  <compiler angle="radian" meshdir="."/>
+
+  <!-- Official parameters: implicitfast integrator (more stable for position servos) + elliptic friction cone (more stable with equality constraints) -->
+  <option integrator="implicitfast" cone="elliptic" impratio="10"/>
+
+  <!-- Default classes:
+       piper     base class for arm joints (friction / rotor inertia / position actuator force limits)
+       finger   (left over from the original two-finger gripper; unused, harmless to keep)
+       visual   visual meshes: visible in group 2, excluded from collision, density 0
+       collision collision bodies: hidden by default in group 3, capsule proxies (official arm design;
+                 hand meshes need an explicit type="mesh" for mesh collision, otherwise they fall back to capsules) -->
+  <default>
+    <default class="piper">
+      <joint frictionloss="0.3" armature="0.005"/>
+      <position inheritrange="1" forcerange="-100 100"/>
+      <default class="finger">
+        <joint frictionloss="0" type="slide"/>
+        <position forcerange="-10 10"/>
+      </default>
+      <!-- Hand joints: **must not** inherit the arm's piper class. Arm joints use frictionloss=0.3 Nm,
+           which is fatal for finger joints (finger joint torques are only on the order of 0.1 Nm;
+           friction alone stops the fingers from moving, and tests with a +/-0.5 N force limit showed
+           the fingers could not close at all). Finger joints use realistic values: friction 5 mNm,
+           reflected inertia 5 g*cm^2, damping 0.02. Applied through the childclass of rh_hand_base_link -->
+      <default class="hand">
+        <joint frictionloss="0.005" armature="0.005" damping="0.02"/>
+      </default>
+      <default class="visual">
+        <geom group="2" type="mesh" contype="0" conaffinity="0" density="0"/>
+      </default>
+      <default class="collision">
+        <geom group="3" type="capsule"/>
+      </default>
+    </default>
+  </default>
+
+  <!-- Materials: all from the official piper.xml, unmodified -->
+  <!-- Meshes: link2_*.obj to link5_*.obj are official housing fragments (several pieces form one link);
+       base_link.stl to link6.stl are collision/skeleton meshes; adapter.stl is the adapter (converted from STEP) -->
+  <asset>
+    <material name="gray_mat" rgba="0.59 0.59 0.59 1"/>
+    <material name="light_gray_mat" rgba="0.98 0.98 0.98 1"/>
+    <material name="light_medium_gray_mat" rgba="0.85 0.85 0.85 1"/>
+    <material name="dark_gray_mat" rgba="0.086 0.086 0.086 1"/>
+    <material name="darker_gray_mat" rgba="0.14 0.14 0.14 1"/>
+    <material name="white_mat" rgba="1 1 1 1"/>
+    <material name="red_mat" rgba="0.82 0.15 0.15 1"/>
+    <material name="black_mat" rgba="0 0 0 1"/>
+    <material name="light_blue" rgba="0.79 0.82 0.93 1"/>
+
+    <mesh file="link2_0.obj"/>
+    <mesh file="link2_1.obj"/>
+    <mesh file="link2_2.obj"/>
+    <mesh file="link2_3.obj"/>
+    <mesh file="link2_4.obj"/>
+    <mesh file="link2_5.obj"/>
+    <mesh file="link2_6.obj"/>
+    <mesh file="link2_7.obj"/>
+    <mesh file="link2_8.obj"/>
+    <mesh file="link2_9.obj"/>
+    <mesh file="link2_10.obj"/>
+    <mesh file="link2_11.obj"/>
+    <mesh file="link2_12.obj"/>
+    <mesh file="link2_13.obj"/>
+    <mesh file="link2_14.obj"/>
+    <mesh file="link2_15.obj"/>
+    <mesh file="link2_16.obj"/>
+    <mesh file="link2_17.obj"/>
+    <mesh file="link2_18.obj"/>
+    <mesh file="link2_19.obj"/>
+    <mesh file="link2_20.obj"/>
+    <mesh file="link2_21.obj"/>
+    <mesh file="link2_22.obj"/>
+    <mesh file="link2_23.obj"/>
+    <mesh file="link2_24.obj"/>
+    <mesh file="link2_25.obj"/>
+    <mesh file="link2_26.obj"/>
+    <mesh file="link2_27.obj"/>
+    <mesh file="link2_28.obj"/>
+    <mesh file="link2_29.obj"/>
+    <mesh file="link2_30.obj"/>
+    <mesh file="link2_31.obj"/>
+    <mesh file="link3_0.obj"/>
+    <mesh file="link3_1.obj"/>
+    <mesh file="link3_2.obj"/>
+    <mesh file="link3_3.obj"/>
+    <mesh file="link3_4.obj"/>
+    <mesh file="link3_5.obj"/>
+    <mesh file="link3_7.obj"/>
+    <mesh file="link3_8.obj"/>
+    <mesh file="link3_9.obj"/>
+    <mesh file="link3_10.obj"/>
+    <mesh file="link3_11.obj"/>
+    <mesh file="link3_12.obj"/>
+    <mesh file="link3_13.obj"/>
+    <mesh file="link3_14.obj"/>
+    <mesh file="link3_15.obj"/>
+    <mesh file="link3_16.obj"/>
+    <mesh file="link3_17.obj"/>
+    <mesh file="link3_18.obj"/>
+    <mesh file="link3_19.obj"/>
+    <mesh file="link3_20.obj"/>
+    <mesh file="link3_21.obj"/>
+    <mesh file="link3_22.obj"/>
+    <mesh file="link3_23.obj"/>
+    <mesh file="link3_24.obj"/>
+    <mesh file="link3_25.obj"/>
+    <mesh file="link3_26.obj"/>
+    <mesh file="link3_27.obj"/>
+    <mesh file="link3_28.obj"/>
+    <mesh file="link4_2.obj"/>
+    <mesh file="link4_3.obj"/>
+    <mesh file="link4_4.obj"/>
+    <mesh file="link4_5.obj"/>
+    <mesh file="link4_6.obj"/>
+    <mesh file="link5_2.obj"/>
+    <mesh file="link5_3.obj"/>
+    <mesh file="link5_4.obj"/>
+    <mesh file="link5_5.obj"/>
+    <mesh file="link5_6.obj"/>
+    <mesh file="link5_7.obj"/>
+    <mesh file="link5_8.obj"/>
+    <mesh name="base_link" file="base_link.stl"/>
+    <mesh name="link1" file="link1.stl"/>
+    <mesh name="link2" file="link2.stl"/>
+    <mesh name="link2_gray" file="link2_gray.stl"/>
+    <mesh name="link3" file="link3.stl"/>
+    <mesh name="link4" file="link4.stl"/>
+    <mesh name="link5" file="link5.stl"/>
+    <mesh file="link6.stl"/>
+    <mesh file="link7.stl"/>
+    <mesh file="link8.stl"/>
+    <mesh name="adapter" file="adapter.stl"/>
+    <!-- link6 trimmed version: flange disk only (the original has a 40 mm forward protrusion, which the dexterous hand replaces on the real robot) -->
+    <mesh name="link6_trimmed" file="link6_trimmed.stl"/>
+  </asset>
+
+  <worldbody>
+    <!-- Spotlight: follows the hand base (the original targeted the removed link8 gripper) -->
+    <light name="spotlight" mode="targetbodycom" target="rh_hand_base_link" pos="0 0 1"/>
+    <!-- === Piper arm (6 links, data unchanged) === -->
+    <body name="base_link" childclass="piper" gravcomp="1">
+      <inertial pos="-0.00979275 1.82906e-06 0.04101" quat="0.692988 -0.137524 -0.137826 0.69416" mass="0.162549"
+        diaginertia="0.000269445 0.000227478 0.000221437"/>
+      <geom class="visual" density="0" mesh="base_link" material="gray_mat"/>
+      <geom class="collision" mesh="base_link"/>
+        <!-- link1 shoulder: joint1 base rotation +/-150 deg (+/-2.618 rad) -->
+      <body name="link1" pos="0 0 0.123" quat="0.707105 0 0 -0.707108" gravcomp="1">
+        <inertial pos="0.00131676 0.000310289 -0.00922875" quat="0.557105 0.432155 0.377373 0.600388" mass="0.097868"
+          diaginertia="9.25942e-05 8.3083e-05 7.69469e-05"/>
+        <joint name="joint1" axis="0 0 1" range="-2.618 2.618"/>
+        <geom class="visual" density="0" mesh="link1" material="gray_mat"/>
+        <geom class="collision" mesh="link1"/>
+          <!-- link2 upper arm: joint2 shoulder pitch 0 to 180 deg -->
+        <body name="link2" quat="0.499998 0.5 -0.500002 -0.5" gravcomp="1">
+          <inertial pos="0.148794 -0.00242027 0.00175155" quat="-0.0249063 0.70684 0.00803509 0.706889" mass="0.290889"
+            diaginertia="0.00177549 0.00173142 0.00014552"/>
+          <joint name="joint2" axis="0 0 1" range="0 3.14"/>
+          <geom mesh="link2_0" material="gray_mat" class="visual"/>
+          <geom mesh="link2_1" material="darker_gray_mat" class="visual"/>
+          <geom mesh="link2_2" material="darker_gray_mat" class="visual"/>
+          <geom mesh="link2_3" material="dark_gray_mat" class="visual"/>
+          <geom mesh="link2_4" material="dark_gray_mat" class="visual"/>
+          <geom mesh="link2_5" material="red_mat" class="visual"/>
+          <geom mesh="link2_6" material="dark_gray_mat" class="visual"/>
+          <geom mesh="link2_7" material="gray_mat" class="visual"/>
+          <geom mesh="link2_8" material="red_mat" class="visual"/>
+          <geom mesh="link2_9" material="red_mat" class="visual"/>
+          <geom mesh="link2_10" material="gray_mat" class="visual"/>
+          <geom mesh="link2_11" material="red_mat" class="visual"/>
+          <geom mesh="link2_12" material="red_mat" class="visual"/>
+          <geom mesh="link2_13" material="red_mat" class="visual"/>
+          <geom mesh="link2_14" material="red_mat" class="visual"/>
+          <geom mesh="link2_15" material="red_mat" class="visual"/>
+          <geom mesh="link2_16" material="red_mat" class="visual"/>
+          <geom mesh="link2_17" material="red_mat" class="visual"/>
+          <geom mesh="link2_18" material="red_mat" class="visual"/>
+          <geom mesh="link2_19" material="red_mat" class="visual"/>
+          <geom mesh="link2_20" material="red_mat" class="visual"/>
+          <geom mesh="link2_21" material="gray_mat" class="visual"/>
+          <geom mesh="link2_22" material="red_mat" class="visual"/>
+          <geom mesh="link2_23" material="red_mat" class="visual"/>
+          <geom mesh="link2_24" material="red_mat" class="visual"/>
+          <geom mesh="link2_25" material="dark_gray_mat" class="visual"/>
+          <geom mesh="link2_26" material="red_mat" class="visual"/>
+          <geom mesh="link2_27" material="darker_gray_mat" class="visual"/>
+          <geom mesh="link2_28" material="darker_gray_mat" class="visual"/>
+          <geom mesh="link2_29" material="darker_gray_mat" class="visual"/>
+          <geom mesh="link2_30" material="darker_gray_mat" class="visual"/>
+          <geom mesh="link2_31" material="light_medium_gray_mat" class="visual"/>
+          <geom mesh="link2" class="collision"/>
+            <!-- link3 forearm: joint3 elbow -154.5 deg to 0 -->
+          <body name="link3" pos="0.28358 0.028726 0" quat="0.998726 0 0 0.0504536" gravcomp="1">
+            <inertial pos="-0.0996835 0.0349477 0.000508026" quat="0.0777021 0.702287 -0.0990541 0.700674"
+              mass="0.290848" diaginertia="0.000241946 0.000222224 0.000100384"/>
+            <joint name="joint3" pos="0 0 0" axis="0 0 1" range="-2.697 0"/>
+            <geom mesh="link3_0" material="darker_gray_mat" class="visual"/>
+            <geom mesh="link3_1" material="red_mat" class="visual"/>
+            <geom mesh="link3_2" material="gray_mat" class="visual"/>
+            <geom mesh="link3_3" material="gray_mat" class="visual"/>
+            <geom mesh="link3_4" material="gray_mat" class="visual"/>
+            <geom mesh="link3_5" material="gray_mat" class="visual"/>
+            <geom mesh="link3_7" material="darker_gray_mat" class="visual"/>
+            <geom mesh="link3_8" material="white_mat" class="visual"/>
+            <geom mesh="link3_9" material="red_mat" class="visual"/>
+            <geom mesh="link3_10" material="white_mat" class="visual"/>
+            <geom mesh="link3_11" material="white_mat" class="visual"/>
+            <geom mesh="link3_12" material="white_mat" class="visual"/>
+            <geom mesh="link3_13" material="white_mat" class="visual"/>
+            <geom mesh="link3_14" material="gray_mat" class="visual"/>
+            <geom mesh="link3_15" material="gray_mat" class="visual"/>
+            <geom mesh="link3_16" material="gray_mat" class="visual"/>
+            <geom mesh="link3_17" material="gray_mat" class="visual"/>
+            <geom mesh="link3_18" material="gray_mat" class="visual"/>
+            <geom mesh="link3_19" material="gray_mat" class="visual"/>
+            <geom mesh="link3_20" material="gray_mat" class="visual"/>
+            <geom mesh="link3_21" material="gray_mat" class="visual"/>
+            <geom mesh="link3_22" material="gray_mat" class="visual"/>
+            <geom mesh="link3_23" material="gray_mat" class="visual"/>
+            <geom mesh="link3_24" material="gray_mat" class="visual"/>
+            <geom mesh="link3_25" material="gray_mat" class="visual"/>
+            <geom mesh="link3_26" material="gray_mat" class="visual"/>
+            <geom mesh="link3_27" material="gray_mat" class="visual"/>
+            <geom mesh="link3_28" material="gray_mat" class="visual"/>
+            <geom mesh="link3" class="collision"/>
+              <!-- link4 wrist joint 1: joint4 rotation +/-105 deg -->
+            <body name="link4" pos="-0.24221 0.068514 0" quat="0.544767 -0.544769 -0.450809 0.450808" gravcomp="1">
+              <inertial pos="0.000276465 -0.00102804 -0.00472831" quat="0.492305 0.505285 0.503294 0.499017"
+                mass="0.127087" diaginertia="4.87057e-05 4.10595e-05 3.82001e-05"/>
+              <joint name="joint4" axis="0 0 1" range="-1.832 1.832"/>
+              <geom mesh="link4_2" material="gray_mat" class="visual"/>
+              <geom mesh="link4_3" material="darker_gray_mat" class="visual"/>
+              <geom mesh="link4_4" material="gray_mat" class="visual"/>
+              <geom mesh="link4_5" material="gray_mat" class="visual"/>
+              <geom mesh="link4_6" material="gray_mat" class="visual"/>
+              <geom mesh="link4" class="collision"/>
+                <!-- link5 wrist joint 2: joint5 pitch +/-70 deg -->
+              <body name="link5" quat="0.707105 0.707108 0 0" gravcomp="1">
+                <inertial pos="8.82262e-05 0.0566829 -0.0019612" quat="0.507447 0.490986 0.506887 0.494466"
+                  mass="0.144711" diaginertia="0.001 0.001 0.001"/>
+                <joint name="joint5" axis="0 0 1" range="-1.22 1.22"/>
+                <geom mesh="link5_2" material="black_mat" class="visual"/>
+                <geom mesh="link5_3" material="black_mat" class="visual"/>
+                <geom mesh="link5_4" material="darker_gray_mat" class="visual"/>
+                <geom mesh="link5_5" material="gray_mat" class="visual"/>
+                <geom mesh="link5_6" material="light_gray_mat" class="visual"/>
+                <geom mesh="link5_7" material="gray_mat" class="visual"/>
+                <geom mesh="link5_8" material="gray_mat" class="visual"/>
+                <geom mesh="link5" class="collision"/>
+                  <!-- link6 end flange: joint6 rotation +/-180 deg; its +z is the tool axis -->
+                <body name="link6" pos="0 0.091 0.0014165" quat="0 0 -0.707105 -0.707108" gravcomp="1">
+                  <inertial pos="0.0010312 0.0121761 0.0315481" quat="0.0230402 0.707091 0.0373344 0.70576" mass="1.2"
+                    diaginertia="0.001 0.001 0.001"/>
+                  <joint name="joint6" axis="0 0 1" range="-3.14 3.14"/>
+                  <geom quat="0.707105 0 0 0.707108" mesh="link6_trimmed" material="gray_mat" class="visual"/>
+                  <!-- <geom quat="0.707105 0 0 0.707108" mesh="link6" material="gray_mat" class="visual"/> -->
+                  <!-- Collision body: also uses the trimmed flange mesh (explicit type="mesh"; otherwise it inherits the default class capsule)
+                       The original auto-fitted a capsule to the full link6.stl -> the capsule center landed at the
+                       protrusion 33 mm along the +tool axis, reaching into the dexterous hand mounting space;
+                       in the open position it pressed into the thumb by 11.8 mm and the servo could not push it back.
+                       The trimmed mesh matches the real robot (the protrusion has been replaced by the dexterous hand), so the collision surface is the visual surface -->
+                  <geom quat="0.707105 0 0 0.707108" mesh="link6_trimmed" type="mesh" class="collision"/>
+                  <!-- === Dexterous hand adapter (from the dexterous hand adapter STEP file, enabled) ===
+                       39 mm diameter disk with a locating flat, 17.5 mm thick, 4x M3 through-holes on a 20x20 mm square pattern
+                       Both mounting faces are concentric -> coaxial mounting; no lateral offset or rotation of the hand relative to the flange -->
+
+                  <geom name="adapter_visual" class="visual" mesh="adapter" material="darker_gray_mat"/>
+                  <geom name="adapter_collision" class="collision" type="box" size="0.0195 0.0195 0.0088" pos="0 0 0.0088"/>
+                  <!-- === Right Linker Hand O6 (all data from the official URDF) ===
+                       Palm base: bottom face mounted 17.5 mm in front of the adapter
+                       11 joints = 6 independently actuated + 5 coupled (coupling equalities are defined in scene.xml)
+                       The right hand is a mirror of the left: thumb yaw axis +z -> -z, limit 1.3 -> 1.36,
+                       thumb IP coupling ratio 2.29 -> 1.86 (the other four fingers stay at 0.89) -->
+                  <body name="rh_hand_base_link" pos="0 0 0.0175" childclass="hand">
+                    <inertial pos="-0.0016032077 0.0003584627 0.05380027" quat="-0.0075349278 -0.006677831 0.036934188 0.99926698" mass="0.06740078"
+                    diaginertia="5.2245689e-5 3.3400502e-5 2.2771376e-5"/>
+                    <geom name="rh_hand_base_visual" class="visual" mesh="hand_base_link" material="hand_silver"/>
+                    <geom name="rh_hand_base_collision" class="collision" type="mesh" mesh="hand_base_link"/>
+                      <!-- Thumb base: rh_thumb_cmc_yaw thumb rotation 0 to 1.36 rad (actuator 1) -->
+                      <body name="rh_thumb_metacarpals_base2" pos="0.011508 0.022975 0.032794">
+                      <inertial pos="0.0016279574 0.0027667198 -0.0018422773" quat="0.95865913 0.11418076 -0.035458829 -0.25822101" mass="0.0013859107" diaginertia="5.4942674e-08 4.7035692e-08 2.7769021e-08"/>
+                      <geom class="visual" mesh="thumb_metacarpals_base2" material="hand_black"/>
+                      <geom class="collision" type="mesh" mesh="thumb_metacarpals_base2"/>
+                      <joint name="rh_thumb_cmc_yaw" axis="0 0 -1" range="0 1.36"/>
+                        <!-- Thumb metacarpal: rh_thumb_cmc_pitch thumb flexion 0 to 0.58 rad (actuator 2) -->
+                        <body name="rh_thumb_metacarpals" pos="0.0061649 0.010678 -0.004891" quat="-0.41919965 0.47202872 0.27252437 0.7260792">
+                        <inertial pos="4.2492061e-05 -1.6788567e-05 0.022834152" quat="0.16492145 0.68722828 0.6880486 0.16464306" mass="0.012338161" diaginertia="1.7675775e-06 1.161008e-06 8.782641e-07"/>
+                        <geom class="visual" mesh="thumb_metacarpals" material="hand_silver"/>
+                        <geom class="collision" type="mesh" mesh="thumb_metacarpals"/>
+                        <joint name="rh_thumb_cmc_pitch" axis="0 1 0" range="0 0.58"/>
+                          <!-- Thumb tip: rh_thumb_ip 0 to 1.0788 rad (coupled: 1.86 x thumb flexion) -->
+                          <body name="rh_thumb_distal" pos="0.0037776 0 0.045368">
+                          <inertial pos="-0.0041369073 -4.5484279e-07 0.023009718" quat="0.034734186 8.1332496e-06 0.99939659 9.1270633e-06" mass="0.007633026" diaginertia="1.3104725e-06 1.2245721e-06 2.7229493e-07"/>
+                          <geom class="visual" mesh="thumb_distal" material="hand_silver"/>
+                          <geom class="collision" type="mesh" mesh="thumb_distal"/>
+                          <joint name="rh_thumb_ip" axis="0 1 0" range="0 1.0788"/>
+                          </body>
+                        </body>
+                      </body>
+                      <!-- Index proximal phalanx: rh_index_mcp_pitch 0 to 1.6 rad (actuator 3) -->
+                      <body name="rh_index_proximal" pos="0.0024758 0.02419 0.098779" quat="0.99965732 -0.02617701 0 0">
+                      <inertial pos="-0.002086656 -4.8964991e-06 0.017273672" quat="0.11122496 -0.00079389988 0.99379487 0.00036921339" mass="0.0025317853" diaginertia="2.7576102e-07 2.7291562e-07 7.5831615e-08"/>
+                      <geom class="visual" mesh="index_proximal" material="hand_silver"/>
+                      <geom class="collision" type="mesh" mesh="index_proximal"/>
+                      <joint name="rh_index_mcp_pitch" axis="0 1 0" range="0 1.6"/>
+                        <!-- Index distal phalanx: rh_index_dip 0 to 1.424 rad (coupled: 0.89 x proximal) -->
+                        <body name="rh_index_distal" pos="-0.0052516 0 0.036625">
+                        <inertial pos="0.0065894001 -4.5997656e-06 0.019443414" quat="-0.21276754 -0.0048798609 0.97709037 0.00075695172" mass="0.0037678713" diaginertia="3.7440316e-07 3.6513105e-07 7.1971143e-08"/>
+                        <geom class="visual" mesh="index_distal" material="hand_silver"/>
+                        <geom class="collision" type="mesh" mesh="index_distal"/>
+                        <joint name="rh_index_dip" axis="0 1 0" range="0 1.424"/>
+                        </body>
+                      </body>
+                      <!-- Middle proximal phalanx: rh_middle_mcp_pitch 0 to 1.6 rad (actuator 4) -->
+                      <body name="rh_middle_proximal" pos="0.00052576 0.00634 0.1027">
+                      <inertial pos="-0.0020866108 -4.9345184e-06 0.017273681" quat="0.11122539 -0.00073132677 0.99379487 0.00037585244" mass="0.002531755" diaginertia="2.7576063e-07 2.7291516e-07 7.5830939e-08"/>
+                      <geom class="visual" mesh="middle_proximal" material="hand_silver"/>
+                      <geom class="collision" type="mesh" mesh="middle_proximal"/>
+                      <joint name="rh_middle_mcp_pitch" axis="0 1 0" range="0 1.6"/>
+                        <!-- Middle distal phalanx: rh_middle_dip (coupled: 0.89 x proximal) -->
+                        <body name="rh_middle_distal" pos="-0.0052516 0 0.036625">
+                        <inertial pos="0.006589403 -4.5885744e-06 0.019443452" quat="-0.21276829 -0.0048693906 0.97709026 0.0007552077" mass="0.0037678626" diaginertia="3.7440214e-07 3.6512993e-07 7.1970811e-08"/>
+                        <geom class="visual" mesh="middle_distal" material="hand_silver"/>
+                        <geom class="collision" type="mesh" mesh="middle_distal"/>
+                        <joint name="rh_middle_dip" axis="0 1 0" range="0 1.424"/>
+                        </body>
+                      </body>
+                      <!-- Ring proximal phalanx: rh_ring_mcp_pitch 0 to 1.6 rad (actuator 5) -->
+                      <body name="rh_ring_proximal" pos="0.0010258 -0.011135 0.098767" quat="0.99965732 0.02617701 0 0">
+                      <inertial pos="-0.0020865431 -4.9853856e-06 0.017273674" quat="0.11122567 -0.0006498515 0.99379489 0.00038481342" mass="0.0025317096" diaginertia="2.7576016e-07 2.7291458e-07 7.5830064e-08"/>
+                      <geom class="visual" mesh="ring_proximal" material="hand_silver"/>
+                      <geom class="collision" type="mesh" mesh="ring_proximal"/>
+                      <joint name="rh_ring_mcp_pitch" axis="0 1 0" range="0 1.6"/>
+                        <!-- Ring distal phalanx: rh_ring_dip (coupled: 0.89 x proximal) -->
+                        <body name="rh_ring_distal" pos="-0.0052516 0 0.036625">
+                        <inertial pos="0.0065894027 -4.5662886e-06 0.019443501" quat="-0.2127696 -0.0048487244 0.97709008 0.00075186035" mass="0.0037678395" diaginertia="3.7439974e-07 3.6512748e-07 7.1969967e-08"/>
+                        <geom class="visual" mesh="ring_distal" material="hand_silver"/>
+                        <geom class="collision" type="mesh" mesh="ring_distal"/>
+                        <joint name="rh_ring_dip" axis="0 1 0" range="0 1.424"/>
+                        </body>
+                      </body>
+                      <!-- Pinky proximal phalanx: rh_pinky_mcp_pitch 0 to 1.6 rad (actuator 6) -->
+                      <body name="rh_pinky_proximal" pos="0.0024758 -0.028372 0.092741" quat="0.99904823 0.043619156 0 0">
+                      <inertial pos="-0.0020864903 -5.0231458e-06 0.017273668" quat="0.11122591 -0.0005902468 0.9937949 0.00039139966" mass="0.002531674" diaginertia="2.757598e-07 2.729141e-07 7.58294e-08"/>
+                      <geom class="visual" mesh="pinky_proximal" material="hand_silver"/>
+                      <geom class="collision" type="mesh" mesh="pinky_proximal"/>
+                      <joint name="rh_pinky_mcp_pitch" axis="0 1 0" range="0 1.6"/>
+                        <!-- Pinky distal phalanx: rh_pinky_dip (coupled: 0.89 x proximal) -->
+                        <body name="rh_pinky_distal" pos="-0.0052516 0 0.036625">
+                        <inertial pos="0.0065894043 -4.5526831e-06 0.019443534" quat="-0.2127704 -0.0048356625 0.97708997 0.0007498926" mass="0.0037678267" diaginertia="3.7439845e-07 3.6512613e-07 7.1969446e-08"/>
+                        <geom class="visual" mesh="pinky_distal" material="hand_silver"/>
+                        <geom class="collision" type="mesh" mesh="pinky_distal"/>
+                        <joint name="rh_pinky_dip" axis="0 1 0" range="0 1.424"/>
+                        </body>
+                      </body>
+                  </body>
+                </body>
+              </body>
+            </body>
+          </body>
+        </body>
+      </body>
+    </body>
+  </worldbody>
+
+  <contact>
+    <exclude body1="base_link" body2="link1"/>
+  </contact>
+
+  <equality/>
+
+  <!-- Arm actuators: official gains (joint1-3 kp=80, joint4 kp=40, joint5-6 kp=10) -->
+  <!-- Hand actuators are in scene.xml (gains are set for simulation stability, not official data) -->
+  <actuator>
+    <position name="joint1" joint="joint1" class="piper" kp="80" kv="5"/>
+    <position name="joint2" joint="joint2" class="piper" kp="80" kv="5"/>
+    <position name="joint3" joint="joint3" class="piper" kp="80" kv="5"/>
+    <position name="joint4" joint="joint4" class="piper" kp="40" kv="5"/>
+    <position name="joint5" joint="joint5" class="piper" kp="10" kv="1.5"/>
+    <position name="joint6" joint="joint6" class="piper" kp="10" kv="1.5"/>
+  </actuator>
+
+  <!-- home pose: **all six joints at 0 deg** - matches move_to_home() on the real robot
+       (piper_ctrl_by_sdk.py: set_arm_angles([0,0,0,0,0,0]), in degrees).
+       All zeros = upper arm and forearm both folded flat, hand facing forward; this is Piper's factory/parking pose.
+       After a grasp cycle the real robot also returns here (arm.move_to_home() in
+       catch_with_linker_hand_flat.py), so the simulation must use the same pose. -->
+  <keyframe>
+    <key name="home" qpos="0 0 0 0 0 0" ctrl="0 0 0 0 0 0"/>
+  </keyframe>
+</mujoco>

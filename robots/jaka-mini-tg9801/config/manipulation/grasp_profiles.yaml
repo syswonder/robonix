@@ -1,0 +1,45 @@
+profiles:
+  tabletop:
+    strategy: planar_top
+    observation_pose: observe
+    # Old pick travel_offset: hover z = desktop_height (0.125) + 0.06 = 0.185 m,
+    # the height that was in reach across the old JAKA pick radial.
+    approach_height_m: 0.06
+    # Lift 5 cm higher after closing than the 0.06 m pre-grasp hover.
+    retreat_distance_m: 0.11
+    speed_scale: 0.8
+    vertical_speed_scale: 0.8
+    vertical_tolerance_deg: 2.0
+    # Calibration max reprojection is 6.9 mm (2026-09-23 run); allow 10 mm.
+    maximum_calibration_error_m: 0.01
+    observation_validity_s: 120
+    gripper_timeout_s: 8
+    # AIIT/JAKA tuned gripper-yaw offset (tools/calibration config
+    # jaka_catch_rot_offset_deg). Verified on site 2026-12-15: a live pick of
+    # carrot, place at white paper and home all completed with this profile. Re-verify
+    # and flip by 90/180 if the fingers land off the object edge after changing
+    # fingers, objects or the tabletop setup.
+    jaw_axis_offset_deg: -90.0
+    jaw_alignment_confirmed: true
+    # Release at the configured place location is already clear of the table;
+    # skip an extra post-release retreat to keep placement simple.
+    release_retreat: false
+    localization: planar
+    geometry: rectangle
+    approach:
+      mode: vertical
+    end_effector:
+      kind: gripper
+      # TG-9801 opening is coarse (~0.3 Hz, RS485); accept 5 mm at the endpoint.
+      opening_tolerance_m: 0.005
+    minimum_motion_check: endpoint_only
+    verification:
+      mode: feedback
+    recovery:
+      max_attempts: 1
+      retry_on: []
+    execution:
+      auto_enable_arm: false
+      arm_enable_timeout_s: 10.0
+      auto_place: false
+      default_place_destination: box

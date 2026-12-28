@@ -14,7 +14,7 @@ if TYPE_CHECKING:
 
 # Wire protocols a consumer in this repository can speak. A model entry names
 # exactly one; a consumer requests the one its client implements. Keep this
-# list in sync with PROTOCOLS in system/llm-catalog/src/lib.rs and the shared
+# list in sync with PROTOCOLS in system/pilot/llm-catalog/src/lib.rs and the shared
 # validation cases.
 PROTOCOLS = (
     "openai-chat",

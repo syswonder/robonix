@@ -51,7 +51,7 @@ class GeneratedProtoDirTest(unittest.TestCase):
         self.assertEqual(actual, expected)
 
     def test_ci_defaults_to_webots_deployment_cache(self) -> None:
-        deployment = self.workspace / "examples/webots"
+        deployment = self.workspace / "robots/pal-tiago/deploy/webots"
         deployment.mkdir(parents=True)
         (deployment / "robonix_manifest.yaml").write_text(
             "primitive:\n"

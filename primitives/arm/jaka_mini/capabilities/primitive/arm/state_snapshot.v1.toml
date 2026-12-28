@@ -1,0 +1,12 @@
+# Local definition: the deployed Robonix catalog predates the pick-stack arm
+# contracts. The contract id is the standard one; the payload is the JSON
+# envelope the pick services already speak.
+[contract]
+id = "robonix/primitive/arm/state_snapshot"
+version = "1"
+kind = "primitive"
+idl = "pick_pilot/srv/Empty.srv"
+description = "Measured arm pose, joints, readiness, faults and motion state."
+
+[mode]
+type = "rpc"

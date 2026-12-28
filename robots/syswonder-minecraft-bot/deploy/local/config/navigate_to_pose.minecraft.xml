@@ -1,0 +1,46 @@
+<root main_tree_to_execute="MainTree">
+  <BehaviorTree ID="MainTree">
+    <!--
+      Commit to one global path while FollowPath owns this navigation attempt.
+      A planning or control failure still enters bounded recovery. After the
+      recovery child succeeds, NavigateRecovery retries this Sequence from the
+      beginning and therefore computes a fresh path.
+    -->
+    <RecoveryNode number_of_retries="4" name="NavigateRecovery">
+      <Sequence name="NavigateWithCommittedPath">
+        <RecoveryNode number_of_retries="1" name="ComputePathToPose">
+          <ComputePathToPose goal="{goal}" path="{path}" planner_id="GridBased"/>
+          <ClearEntireCostmap
+            name="ClearGlobalCostmap-Context"
+            service_name="global_costmap/clear_entirely_global_costmap"/>
+        </RecoveryNode>
+        <RecoveryNode number_of_retries="1" name="FollowPath">
+          <FollowPath path="{path}" controller_id="FollowPath"/>
+          <ClearEntireCostmap
+            name="ClearLocalCostmap-Context"
+            service_name="local_costmap/clear_entirely_local_costmap"/>
+        </RecoveryNode>
+      </Sequence>
+      <ReactiveFallback name="RecoveryFallback">
+        <GoalUpdated/>
+        <RoundRobin name="RecoveryActions">
+          <Sequence name="ClearCostmaps">
+            <ClearEntireCostmap
+              name="ClearLocalCostmap-Subtree"
+              service_name="local_costmap/clear_entirely_local_costmap"/>
+            <ClearEntireCostmap
+              name="ClearGlobalCostmap-Subtree"
+              service_name="global_costmap/clear_entirely_global_costmap"/>
+          </Sequence>
+          <!-- Change the player's heading before recomputing a path whose
+               first segment may otherwise remain directly behind it. -->
+          <Spin spin_dist="1.57"/>
+          <!-- If rotation alone cannot leave the local minimum, create enough
+               separation for the next global plan and DWB rollout. -->
+          <BackUp backup_dist="0.30" backup_speed="0.10"/>
+          <Wait wait_duration="1"/>
+        </RoundRobin>
+      </ReactiveFallback>
+    </RecoveryNode>
+  </BehaviorTree>
+</root>

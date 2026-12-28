@@ -1,0 +1,41 @@
+manifestVersion: 1
+
+# ARM7AIX robot arm control service: wraps the arm7aix_controller primitive's
+# ROS 2 topics and canonical arm/enable RPC as tools callable from Pilot / rbnx chat
+# (move_joint / move_pose / enable_joints / disable_joints / get_state).
+#
+# This package only converts "motion orchestration -> ROS 2 messages / enable
+# RPC" and caches feedback; hardware, limit checking, planning, and enable
+# safety checks remain the responsibility of the arm7aix_controller primitive.
+
+package:
+  name: robonix.service.arm7aix.control
+  version: 0.1.0
+  description: "ARM7AIX arm MCP control service: joint/cartesian targets, enable/disable, feedback query."
+  tags:
+    - service
+    - arm
+    - arm7aix
+    - mcp
+  maintainers:
+    - "Joker.Yun <2353493891@qq.com>"
+  license: MulanPSL-2.0
+
+build: bash scripts/build.sh
+start: bash scripts/start.sh
+
+# This package's own MCP contracts (capabilities/*.v1.toml + capabilities/lib/arm7aix_control/srv/).
+# The lifecycle Driver is provided automatically by the framework (services need not declare it).
+capabilities:
+  - name: robonix/service/arm7aix_control/move_joint
+    path: capabilities/move_joint.v1.toml
+  - name: robonix/service/arm7aix_control/move_pose
+    path: capabilities/move_pose.v1.toml
+  - name: robonix/service/arm7aix_control/enable_joints
+    path: capabilities/enable_joints.v1.toml
+  - name: robonix/service/arm7aix_control/disable_joints
+    path: capabilities/disable_joints.v1.toml
+  - name: robonix/service/arm7aix_control/get_state
+    path: capabilities/get_state.v1.toml
+
+depends: []
