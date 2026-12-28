@@ -30,6 +30,7 @@ mod install;
 mod list;
 mod llm_usage;
 mod logs;
+mod package_ids;
 mod package_new;
 mod path;
 mod pull_images;
@@ -125,6 +126,9 @@ pub enum Commands {
         /// Useful when offline or when the deployment cache is intentionally pinned.
         #[arg(long)]
         no_update_check: bool,
+        /// Check package IDs without writing missing IDs to the deployment.
+        #[arg(long)]
+        no_fill_pkgid: bool,
     },
     /// Start one package (runs its `start` block; blocks until it exits)
     ///
@@ -292,6 +296,12 @@ pub enum Commands {
     /// If no path is given, rbnx walks up from the current directory to find
     /// a package manifest.
     Validate {
+        /// Validate a deployment using local and cached packages only.
+        #[arg(short = 'f', long, conflicts_with = "path")]
+        file: Option<PathBuf>,
+        /// Check package IDs without writing missing IDs to the deployment.
+        #[arg(long)]
+        no_fill_pkgid: bool,
         /// Package directory (relative paths use $RBNX_INVOCATION_CWD, else process cwd)
         path: Option<PathBuf>,
     },
@@ -563,7 +573,19 @@ pub async fn execute(command: Commands, config: Config) -> Result<()> {
             global,
             clean,
             no_update_check,
-        } => run_package::execute_build(config, file, path, global, clean, no_update_check).await,
+            no_fill_pkgid,
+        } => {
+            run_package::execute_build(
+                config,
+                file,
+                path,
+                global,
+                clean,
+                no_update_check,
+                no_fill_pkgid,
+            )
+            .await
+        }
         Commands::Start {
             package,
             endpoint,
@@ -624,7 +646,18 @@ pub async fn execute(command: Commands, config: Config) -> Result<()> {
         Commands::Install { github, path } => install::execute(config, github, path).await,
         Commands::List => list::execute(config).await,
         Commands::Info { name } => info::execute(config, &name).await,
-        Commands::Validate { path } => validate::execute(path).await,
+        Commands::Validate {
+            path,
+            file,
+            no_fill_pkgid,
+        } => match file {
+            Some(file) => package_ids::validate(
+                &run_package::resolve_local_path_for_filesystem(&file)?,
+                config.robonix_source_path.as_deref(),
+                no_fill_pkgid,
+            ),
+            None => validate::execute(path).await,
+        },
         Commands::Config {
             set_storage_path,
             show,

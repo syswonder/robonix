@@ -163,13 +163,20 @@ pub async fn execute_build(
     global: Option<String>,
     clean: bool,
     no_update_check: bool,
+    no_fill_pkgid: bool,
 ) -> Result<()> {
     if let Some(file) = file {
         let manifest_path = resolve_local_path_for_filesystem(&file)?;
         if !manifest_path.is_file() {
             anyhow::bail!("deployment manifest not found: {}", manifest_path.display());
         }
-        return build_deploy_manifest(&manifest_path, &config, clean, no_update_check);
+        return build_deploy_manifest(
+            &manifest_path,
+            &config,
+            clean,
+            no_update_check,
+            no_fill_pkgid,
+        );
     }
 
     // Deploy-manifest mode: if `path` (or cwd, when -p is omitted)
@@ -187,7 +194,13 @@ pub async fn execute_build(
     if let Some(dir) = candidate_dir {
         let deploy_manifest = dir.join("robonix_manifest.yaml");
         if deploy_manifest.is_file() {
-            return build_deploy_manifest(&deploy_manifest, &config, clean, no_update_check);
+            return build_deploy_manifest(
+                &deploy_manifest,
+                &config,
+                clean,
+                no_update_check,
+                no_fill_pkgid,
+            );
         }
     }
     let package_root = resolve_package_path(&config, path, global)?;
@@ -355,6 +368,7 @@ fn build_deploy_manifest(
     config: &Config,
     clean: bool,
     no_update_check: bool,
+    no_fill_pkgid: bool,
 ) -> Result<()> {
     use serde_yaml::Value;
     let manifest_dir = manifest_path
@@ -467,6 +481,8 @@ fn build_deploy_manifest(
         &cache_root,
         false,
     )?;
+
+    super::package_ids::check(manifest_path, &raw, &root, no_fill_pkgid, false)?;
 
     // Phase 2: build. Run build.sh for each resolved pkg.
     struct Row {
@@ -1299,7 +1315,7 @@ system:
             robonix_source_path: Some(source_root),
         };
 
-        build_deploy_manifest(&deploy_manifest, &config, false, true).unwrap();
+        build_deploy_manifest(&deploy_manifest, &config, false, true, false).unwrap();
 
         assert!(scene_root.join("jetson-selected").is_file());
         assert!(!scene_root.join("default-selected").exists());

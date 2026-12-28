@@ -53,6 +53,10 @@ cargo install --force --path tools/rbnx --bin rbnx
 
 Run `rbnx <cmd> --help` for full flags.
 
+For a deployment, `rbnx build -f robonix_manifest.yaml` and `rbnx validate -f robonix_manifest.yaml` fill missing `package_id` fields on enabled primitive, service and skill entries. The ID comes from the selected package's `package.name` (legacy `package.id`). Multiple instances may share an ID. Give each instance a unique `name`. Validation reads local directories and cached clones only. Run build first to fetch missing Git packages.
+
+Both commands reject a conflicting ID before rewriting the file. Use `--no-fill-pkgid` for a read-only manifest check. Boot never fills IDs.
+
 Each package manifest capability declares `transport: mcp`, `grpc`, or `ros2`, or a non-empty list such as `transport: [grpc, ros2]`. `rbnx validate` rejects invalid or duplicate transports, repeated contracts, and transports incompatible with an available contract TOML's mode. An omitted transport warns and remains accepted while existing packages migrate; `manifestVersion` stays `1`.
 
 When a deployment enables `client_gateway`, `rbnx boot` collects the top-level `panels:` list from its enabled packages, including package-backed `system:` entries. Each panel uses the package name and its declared name as its identity, and follows the deployment provider's Atlas lifecycle. An HTTP panel declares `name`, `title`, `type: http`, and `port`. The upstream defaults to `127.0.0.1` and `/`. A package can use `host_config` and `port_config` to name keys in its deployment configuration. `host_env` and `port_env` name fallback environment variables. A resolved port of zero omits the panel. Gateway's deployment `config` must be a mapping when set, and `fixed_links` must be a list when present. `rbnx boot` rejects an invalid type even when there are no package panels to add. `rbnx validate` checks the package manifest.

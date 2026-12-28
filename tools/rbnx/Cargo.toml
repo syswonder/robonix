@@ -35,8 +35,7 @@ robonix-atlas = { path = "../../system/atlas" }
 robonix-llm-catalog = { path = "../../system/pilot/llm-catalog" }
 robonix-pilot = { path = "../../system/pilot" }
 robonix-scribe.workspace = true
-
-[dev-dependencies]
+yaml-rust2 = { version = "0.13.2", default-features = false }
 tempfile = "3"
 
 [build-dependencies]

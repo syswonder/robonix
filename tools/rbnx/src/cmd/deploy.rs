@@ -648,7 +648,8 @@ skill:
         assert!(!map.exists() && !plan.exists());
         assert!(checkout.join(".git").is_dir());
         std::fs::remove_dir_all(&cache)?;
-        crate::cmd::run_package::execute_build(config, Some(file), None, None, false, true).await?;
+        crate::cmd::run_package::execute_build(config, Some(file), None, None, false, true, false)
+            .await?;
         assert!(map.exists() && plan.exists());
         assert_eq!(std::fs::read_dir(cache)?.count(), 1);
         Ok(())
