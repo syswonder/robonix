@@ -1,10 +1,10 @@
 # Unitree Go2 MuJoCo
 
-Four simulator primitives provide chassis, LiDAR, IMU and front RGB-D. Named actions and calibrated floor transitions remain local skills. Navigation and exploration use monorepo packages. Mapping points to its planned monorepo directory and must migrate before this deployment is merged. Sensor code was compared with Ranger MuJoCo. Go2 preserves sensor-header timestamps, validates all RGB-D inputs during activation and supports floor-transition camera transforms. Ranger supports separate front and wrist cameras, optional depth and stream advertisement. Their topic and lifecycle differences remain deployment-owned.
+Four simulator primitives provide chassis, LiDAR, IMU and front RGB-D. Named actions and calibrated floor transitions remain local skills. Mapping, navigation and exploration use monorepo packages. Sensor code was compared with Ranger MuJoCo. Go2 preserves sensor-header timestamps, validates all RGB-D inputs during activation and supports floor-transition camera transforms. Ranger supports separate front and wrist cameras, optional depth and stream advertisement. Their topic and lifecycle differences remain deployment-owned.
 
 ## Source and dependencies
 
-Migrated from https://github.com/syswonder/robot-unitree-go2-mujoco at `6b6fd9af5f3e6293ff15eb5ca61b4df3730199d3`. Uses services/navigation (#422) and skills/explore (#423). Also requires services/mapping from the service-map-rbnx migration (sheet row 47); that target directory is not present in the current dev branch.
+Migrated from https://github.com/syswonder/robot-unitree-go2-mujoco at `6b6fd9af5f3e6293ff15eb5ca61b4df3730199d3`. Uses services/mapping (#481), services/navigation (#422) and skills/explore (#423), all available in dev.
 
 ## Runtime assets
 
