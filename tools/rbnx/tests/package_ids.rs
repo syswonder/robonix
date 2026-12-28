@@ -36,7 +36,7 @@ fn fills_only_enabled_instances_and_preserves_source_text() {
     let tmp = fixture();
     let root = tmp.path();
     let path = root.join("deployment.yaml");
-    let raw = "# 前置注释\r\nprimitive:\r\n  - {name: old, path: absent, status: disabled}\r\n  - name: left # preserve\r\n    path: ${ROBONIX_SOURCE_PATH}\r\n  - {name: right, path: .}\r\n";
+    let raw = "# \u{524d}\u{7f6e}\u{6ce8}\u{91ca}\r\nprimitive:\r\n  - {name: old, path: absent, status: disabled}\r\n  - name: left # preserve\r\n    path: ${ROBONIX_SOURCE_PATH}\r\n  - {name: right, path: .}\r\n";
     fs::write(&path, raw).unwrap();
     run(root, &["validate", "--no-fill-pkgid"], true);
     run(
