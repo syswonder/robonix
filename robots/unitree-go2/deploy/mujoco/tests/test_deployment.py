@@ -7,6 +7,8 @@ import importlib.util
 import json
 from pathlib import Path
 import subprocess
+import os
+import tempfile
 import sys
 from types import SimpleNamespace as Message
 import unittest
@@ -102,16 +104,48 @@ class AcceptanceValidationTests(unittest.TestCase):
         bench_half_y = float(bench.find("./geom[@name='floor_2_bedroom_bench_0_static_collision']").get("size").split()[1])
         self.assertGreaterEqual((bench_y - bench_half_y) - (bed_y + bed_half_y), 0.8)
 
-    def test_explore_worker_requires_local_build_without_cache_fallback(self):
-        """Activation and MCP calls require local explore stubs even if an old cache exists."""
-        expected = ROOT / "skills/explore/rbnx-build/codegen/proto_gen/atlas_pb2.py"
-        for operation in ("activate", "call"):
-            with self.subTest(operation=operation), patch.object(Path, "is_file", autospec=True,
-                                                                return_value=False) as exists:
+    def test_explore_worker_uses_shared_build(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory)
+            expected = source / "skills/explore/rbnx-build/codegen/proto_gen/atlas_pb2.py"
+            with patch.dict(os.environ, {"ROBONIX_SOURCE_PATH": str(source)}), \
+                    patch.object(Path, "is_file", autospec=True, return_value=False) as exists:
                 with self.assertRaisesRegex(AssertionError, "build skills/explore first"):
-                    acceptance.rpc_worker({"provider": "explore", "operation": operation})
+                    acceptance.rpc_worker({"provider": "explore", "operation": "activate"})
                 self.assertEqual(exists.call_args_list[0].args[0], expected)
-                self.assertEqual(exists.call_count, 1)
+
+    def test_rpc_worker_resolves_host_and_container_layouts(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory)
+            deployment = source / "robots/unitree-go2/deploy/mujoco"
+            for package in (source / "skills/explore", deployment / "primitives/chassis"):
+                package.mkdir(parents=True)
+                (package / "package_manifest.yaml").touch()
+                stubs = package / "rbnx-build/codegen/proto_gen"
+                stubs.mkdir(parents=True)
+                for name in ("atlas_pb2.py", "atlas_pb2_grpc.py"):
+                    (stubs / name).touch()
+            api = Message(ATLAS=Message(query=Mock(return_value=[])))
+            layouts = [(str(deployment / "sim/tests/ros_acceptance.py"), False),
+                       ("/workspace/sim/tests/ros_acceptance.py", True)]
+            for filename, configured in layouts:
+                with self.subTest(filename=filename), patch.object(acceptance, "__file__", filename), \
+                        patch.dict(os.environ), patch.dict(sys.modules, {"robonix_api": api}), \
+                        patch.object(sys, "path", sys.path.copy()):
+                    if configured:
+                        os.environ["ROBONIX_SOURCE_PATH"] = str(source)
+                    else:
+                        os.environ.pop("ROBONIX_SOURCE_PATH", None)
+                    self.assertEqual(acceptance.rpc_worker(
+                        {"provider": "explore", "operation": "providers"}), {})
+
+    def test_chassis_worker_uses_deployment_build(self):
+        expected = ROOT / "primitives/chassis/rbnx-build/codegen/proto_gen/atlas_pb2.py"
+        with patch.dict(os.environ, {"ROBONIX_SOURCE_PATH": "/robonix"}), \
+                patch.object(Path, "is_file", autospec=True, return_value=False) as exists:
+            with self.assertRaisesRegex(AssertionError, "build primitives/chassis first"):
+                acceptance.rpc_worker({"provider": "go2_chassis", "operation": "providers"})
+            self.assertEqual(exists.call_args_list[0].args[0], expected)
 
     def test_skill_activation_is_once_and_waits_for_atlas(self):
         """A lowercase active wire response still waits for Atlas ACTIVE after one driver call."""

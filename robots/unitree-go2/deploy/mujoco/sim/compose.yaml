@@ -14,6 +14,8 @@ services:
       ROS_DOMAIN_ID: ${ROS_DOMAIN_ID:-0}
       RMW_IMPLEMENTATION: ${MUJOCO_RMW_IMPLEMENTATION:-rmw_fastrtps_cpp}
       PYTHONUNBUFFERED: '1'
+      ROBONIX_SOURCE_PATH: /robonix
     volumes:
     - ..:/workspace
     - ${ROBONIX_SOURCE_PATH:?set ROBONIX_SOURCE_PATH to the monorepo root}/pylib:/robonix/pylib:ro
+    - ${ROBONIX_SOURCE_PATH:?set ROBONIX_SOURCE_PATH to the monorepo root}/skills/explore:/robonix/skills/explore:ro

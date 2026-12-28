@@ -114,11 +114,6 @@ skill:
     release_timeout_s: 10.0
 - name: explore
   path: ${ROBONIX_SOURCE_PATH}/skills/explore
-  config:
-    robot_radius_m: 0.4031128874149275
-    approach_distance_m: 0.8
-    failed_goal_radius_m: 0.6
-    failed_goal_ttl_s: 60
 - name: floor_transition
   path: ./skills/floor_transition
   config:

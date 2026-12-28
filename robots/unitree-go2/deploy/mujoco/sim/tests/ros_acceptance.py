@@ -129,16 +129,23 @@ def ensure_skill_active(atlas, provider_id, call_driver):
 def rpc_worker(request):
     """Discover exact provider/contracts with robonix_api; use MCP's negotiated JSON-RPC client."""
     import asyncio
+    deployment_root = Path(__file__).resolve().parents[2]
+    configured_root = os.environ.get("ROBONIX_SOURCE_PATH")
+    source_root = Path(configured_root) if configured_root else next(
+        (parent for parent in Path(__file__).resolve().parents
+         if (parent / "skills/explore/package_manifest.yaml").is_file()),
+        Path("/robonix"))
     package = ("skills/explore" if request.get("provider") == "explore"
                else "primitives/chassis")
-    codegen = Path(__file__).resolve().parents[2] / package / "rbnx-build/codegen"
+    package_root = source_root if request.get("provider") == "explore" else deployment_root
+    codegen = package_root / package / "rbnx-build/codegen"
     require((codegen / "proto_gen/atlas_pb2.py").is_file()
             and (codegen / "proto_gen/atlas_pb2_grpc.py").is_file(),
             f"missing Atlas stubs in {codegen / 'proto_gen'}; build {package} first")
     sys.path[:0] = [str(codegen / "proto_gen"), str(codegen / "robonix_mcp_types")]
-    for root in ("/robonix/pylib/robonix-api", os.environ.get("ROBONIX_SOURCE_PATH", str(Path(__file__).resolve().parents[6])) + "/pylib/robonix-api"):
-        if Path(root).is_dir():
-            sys.path.insert(0, root)
+    api_root = source_root / "pylib/robonix-api"
+    if api_root.is_dir():
+        sys.path.insert(0, str(api_root))
     from robonix_api import ATLAS
     if request["operation"] == "providers":
         return {p.id: p.state.name for p in ATLAS.query()}
