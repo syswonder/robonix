@@ -1,0 +1,22 @@
+{
+  "accepted": false,
+  "format": "planar-homography-v1",
+  "frame_id": "arm/base_link",
+  "camera_mount": "wrist",
+  "camera_key": "orbbec_camera:camera:1280x720:MJPG:undistorted",
+  "image_size": [
+    1280,
+    720
+  ],
+  "units": {
+    "robot": "mm",
+    "pixel": "px"
+  },
+  "z_mm": null,
+  "max_error_mm": null,
+  "orientation_rxryrz_deg": null,
+  "pixel_to_xy": null,
+  "valid_pixel_polygon": [],
+  "camera_matrix": null,
+  "dist_coeffs": null
+}
