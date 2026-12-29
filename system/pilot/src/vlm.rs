@@ -28,30 +28,61 @@ use std::task::{Context as TaskContext, Poll};
 use std::time::Duration;
 use uuid::Uuid;
 
-const MAX_CONNECTION_RETRIES: usize = 3;
+mod diagnostics;
 
-/// Counts retries across opening the request and reading its response.
+const MAX_CONNECTION_RETRIES: usize = 4;
+const MAX_STREAM_RETRIES: usize = 5;
+
+/// Keep separate retry budgets for opening and streaming a planning step.
 pub(crate) struct ConnectionRetries<'a> {
     /// Retries already scheduled for the current planning step.
     pub used: usize,
+    pub stream_used: usize,
     /// Send only safe, client-facing messages to the active session.
     pub report: &'a (dyn Fn(String) + Sync),
 }
 
 impl ConnectionRetries<'_> {
     pub(crate) async fn wait(&mut self, reason: &str, delay: Option<Duration>) -> bool {
-        if self.used >= MAX_CONNECTION_RETRIES {
+        Self::schedule(
+            &mut self.used,
+            MAX_CONNECTION_RETRIES,
+            self.report,
+            reason,
+            delay,
+        )
+        .await
+    }
+
+    pub(crate) async fn reconnect(&mut self, reason: &str) -> bool {
+        Self::schedule(
+            &mut self.stream_used,
+            MAX_STREAM_RETRIES,
+            self.report,
+            reason,
+            None,
+        )
+        .await
+    }
+
+    async fn schedule(
+        used: &mut usize,
+        limit: usize,
+        report: &(dyn Fn(String) + Sync),
+        reason: &str,
+        delay: Option<Duration>,
+    ) -> bool {
+        if *used >= limit {
             return false;
         }
-        let delay = delay.unwrap_or_else(|| backoff(self.used));
-        self.used += 1;
-        let message = format!(
-            "{reason}. Retry {}/{MAX_CONNECTION_RETRIES} in {}s.",
-            self.used,
-            delay.as_secs()
-        );
+        // Spread concurrent robots over a short window without retrying before
+        // a provider's Retry-After. Never change the minimum wait.
+        let delay = delay.unwrap_or_else(|| backoff(*used))
+            + Duration::from_millis((Uuid::new_v4().as_u128() % 500) as u64);
+        *used += 1;
+        let message = format!("{reason}. Retry {used}/{limit} in {}s.", delay.as_secs());
         robonix_scribe::warn!("[pilot/vlm] {message}");
-        (self.report)(message);
+        report(message);
         tokio::time::sleep(delay).await;
         true
     }
@@ -158,13 +189,19 @@ fn open_retry_delay(
     retry_index: usize,
 ) -> Option<Duration> {
     if retry_index >= MAX_CONNECTION_RETRIES
-        || !(status == reqwest::StatusCode::TOO_MANY_REQUESTS || status.is_server_error())
+        || !(matches!(
+            status.as_u16(),
+            408 | 429 | 500 | 502 | 503 | 504 | 520..=524 | 529
+        ))
     {
         return None;
     }
     let server_seconds = retry_after
         .and_then(|value| value.trim().parse::<u64>().ok())
-        .map(|seconds| seconds.clamp(1, 10));
+        .map(|seconds| seconds.max(1));
+    if server_seconds.is_some_and(|seconds| seconds > 300) {
+        return None;
+    }
     Some(server_seconds.map_or_else(|| backoff(retry_index), Duration::from_secs))
 }
 
@@ -475,6 +512,7 @@ pub struct VlmClient {
 /// tells the usage record that the caller gave up because the stream went
 /// idle, which is otherwise indistinguishable from a cancellation.
 pub struct VlmStream {
+    monitor: Arc<diagnostics::Monitor>,
     /// Items forwarded by the task reading the upstream reply.
     items: tokio_stream::wrappers::ReceiverStream<Result<VlmStreamItem>>,
     /// Set by the caller before dropping a stream it timed out.
@@ -482,6 +520,10 @@ pub struct VlmStream {
 }
 
 impl VlmStream {
+    pub(crate) fn snapshot(&self, text: &str) -> diagnostics::Snapshot {
+        self.monitor.snapshot(text)
+    }
+
     /// Record the request as `timeout` rather than `cancelled` once dropped.
     pub fn mark_timed_out(&self) {
         self.timed_out.store(true, Ordering::Release);
@@ -969,6 +1011,18 @@ impl VlmClient {
                 break (response, status.as_u16());
             }
             call.finish(Status::HttpError, Some(status.as_u16()));
+            let category = match status.as_u16() {
+                429 => "rate_limit",
+                503 | 529 => "service_unavailable",
+                408 | 504 => "request_timeout",
+                500..=599 => "upstream_http",
+                401 | 403 => "credentials",
+                _ => "request_rejected",
+            };
+            robonix_scribe::warn!(
+                "[pilot/vlm] cause={category} http_status={}",
+                status.as_u16()
+            );
             let retry_after = response
                 .headers()
                 .get(reqwest::header::RETRY_AFTER)
@@ -1055,7 +1109,15 @@ impl VlmClient {
             if let Some(delay) = open_retry_delay(status, retry_after.as_deref(), retries.used) {
                 retries
                     .wait(
-                        &format!("The model service returned HTTP {status}"),
+                        &match status.as_u16() {
+                            429 => {
+                                "The model service is rate limiting requests (HTTP 429)".to_string()
+                            }
+                            503 | 529 => format!(
+                                "The model service is unavailable or overloaded (HTTP {status})"
+                            ),
+                            _ => format!("The model service returned HTTP {status}"),
+                        },
                         Some(delay),
                     )
                     .await;
@@ -1064,6 +1126,8 @@ impl VlmClient {
             }
             return Err(anyhow::anyhow!("open VLM chat stream").context(status));
         };
+        let monitor = Arc::new(diagnostics::Monitor::default());
+        let reader = monitor.clone();
         let mut upstream = response.bytes_stream();
         let timed_out = Arc::new(AtomicBool::new(false));
         let abandoned = {
@@ -1108,6 +1172,7 @@ impl VlmClient {
                             let line: Vec<u8> = buf.drain(..=pos).collect();
                             match process_stream_line(
                                 &line,
+                                &reader,
                                 &mut tc_acc,
                                 &mut finish,
                                 &tx,
@@ -1125,6 +1190,7 @@ impl VlmClient {
                                 }
                                 Ok(None) => {}
                                 Err(e) => {
+                                    reader.fail("event");
                                     call.finish(Status::TransportError, Some(http_status));
                                     let _ = tx.send(Err(e)).await;
                                     return;
@@ -1133,6 +1199,7 @@ impl VlmClient {
                         }
                     }
                     Err(e) => {
+                        reader.fail("transport");
                         call.finish(Status::TransportError, Some(http_status));
                         let _ = tx
                             .send(Err(anyhow::anyhow!(
@@ -1144,8 +1211,13 @@ impl VlmClient {
                     }
                 }
             }
+            if !done {
+                reader.eof();
+            }
             if !done && !buf.is_empty() {
-                match process_stream_line(&buf, &mut tc_acc, &mut finish, &tx, &mut call).await {
+                match process_stream_line(&buf, &reader, &mut tc_acc, &mut finish, &tx, &mut call)
+                    .await
+                {
                     Ok(Some(StreamEnd::Abandoned)) => {
                         call.finish(abandoned(), Some(http_status));
                         return;
@@ -1153,6 +1225,7 @@ impl VlmClient {
                     Ok(Some(StreamEnd::Complete)) => done = true,
                     Ok(None) => {}
                     Err(e) => {
+                        reader.fail("event");
                         call.finish(Status::TransportError, Some(http_status));
                         let _ = tx.send(Err(e)).await;
                         return;
@@ -1206,6 +1279,7 @@ impl VlmClient {
         });
 
         Ok(VlmStream {
+            monitor,
             items: tokio_stream::wrappers::ReceiverStream::new(rx),
             timed_out,
         })
@@ -1232,6 +1306,7 @@ struct AccumulatedToolCall {
 /// output plus activity. Provider reasoning is never copied into assistant text.
 async fn process_stream_line(
     line: &[u8],
+    monitor: &diagnostics::Monitor,
     tc_acc: &mut BTreeMap<u32, AccumulatedToolCall>,
     finish: &mut String,
     tx: &tokio::sync::mpsc::Sender<Result<VlmStreamItem>>,
@@ -1240,6 +1315,9 @@ async fn process_stream_line(
     let line = std::str::from_utf8(line)
         .context("VLM SSE line contains invalid UTF-8")?
         .trim();
+    if line == ": keep-alive" {
+        monitor.heartbeat();
+    }
     if line == ": keep-alive" && tx.send(Ok(VlmStreamItem::KeepAlive)).await.is_err() {
         return Ok(Some(StreamEnd::Abandoned));
     }
@@ -1251,10 +1329,12 @@ async fn process_stream_line(
     };
     let data = data.trim();
     if data == "[DONE]" {
+        monitor.done();
         return Ok(Some(StreamEnd::Complete));
     }
 
     let v: Value = serde_json::from_str(data).context("deserialize VLM stream chunk")?;
+    monitor.event(&v);
     if v.get("error").is_some_and(|error| !error.is_null()) {
         anyhow::bail!("VLM provider returned an error in the event stream");
     }
@@ -1539,6 +1619,23 @@ mod tests {
     #[test]
     fn transient_open_errors_use_bounded_backoff() {
         assert_eq!(
+            open_retry_delay(reqwest::StatusCode::REQUEST_TIMEOUT, None, 1),
+            Some(Duration::from_secs(2))
+        );
+        assert_eq!(
+            open_retry_delay(reqwest::StatusCode::TOO_MANY_REQUESTS, Some("90"), 0),
+            Some(Duration::from_secs(90))
+        );
+        assert_eq!(
+            open_retry_delay(reqwest::StatusCode::SERVICE_UNAVAILABLE, Some("3600"), 0),
+            None
+        );
+        assert_eq!(
+            open_retry_delay(reqwest::StatusCode::UNAUTHORIZED, None, 0),
+            None
+        );
+
+        assert_eq!(
             open_retry_delay(reqwest::StatusCode::TOO_MANY_REQUESTS, None, 0),
             Some(Duration::from_secs(1))
         );
@@ -1694,6 +1791,7 @@ mod tests {
                     r#"data: {{"choices":[{{"delta":{{"{field}":"weighing the options"}}}}]}}"#
                 )
                 .as_bytes(),
+                &Default::default(),
                 &mut calls,
                 &mut finish,
                 &tx,
@@ -1716,6 +1814,7 @@ mod tests {
         let mut finish = String::new();
         process_stream_line(
             br#"data: {"choices":[],"usage":{"prompt_tokens":1200,"completion_tokens":80,"prompt_tokens_details":{"cached_tokens":900}}}"#,
+            &Default::default(),
             &mut calls,
             &mut finish,
             &tx,
@@ -1743,6 +1842,16 @@ mod tests {
         chunks: Vec<Vec<u8>>,
         effort: Option<&str>,
     ) -> Vec<anyhow::Result<VlmStreamItem>> {
+        capture_http(chunks, effort).await.0
+    }
+
+    async fn capture_http(
+        chunks: Vec<Vec<u8>>,
+        effort: Option<&str>,
+    ) -> (
+        Vec<anyhow::Result<VlmStreamItem>>,
+        super::diagnostics::Snapshot,
+    ) {
         use futures_util::StreamExt;
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -1816,16 +1925,44 @@ mod tests {
                 None,
                 &mut super::ConnectionRetries {
                     used: 0,
+                    stream_used: 0,
                     report: &|_| {},
                 },
             )
             .await
             .unwrap();
+        let monitor = stream.monitor.clone();
         let items = tokio::time::timeout(Duration::from_secs(10), stream.collect::<Vec<_>>())
             .await
             .unwrap();
         server.await.unwrap();
-        items
+        let text: String = items
+            .iter()
+            .filter_map(|i| match i {
+                Ok(VlmStreamItem::TextDelta(s)) => Some(s.as_str()),
+                _ => None,
+            })
+            .collect();
+        (items, monitor.snapshot(&text))
+    }
+
+    #[tokio::test]
+    async fn separates_incomplete_json_from_unmarked_eof_over_http() {
+        let data = br#"data: {"choices":[{"delta":{"content":"{"}}]}
+
+"#;
+        for (tail, expected) in [
+            ("data: [DONE]\n\n", "upstream_incomplete"),
+            ("", "unmarked_eof"),
+            ("data: {bad}\n\n", "invalid_sse"),
+        ] {
+            let (_, e) =
+                capture_http(vec![[data.as_slice(), tail.as_bytes()].concat()], None).await;
+            assert_eq!(
+                e.diagnosis("{", "not_observed", false, true, false).0,
+                expected
+            );
+        }
     }
 
     #[tokio::test]
@@ -2006,6 +2143,7 @@ mod tests {
                 open_timeout,
                 &mut super::ConnectionRetries {
                     used: 0,
+                    stream_used: 0,
                     report: &|_| {},
                 },
             )
@@ -2173,7 +2311,7 @@ mod tests {
         assert!(format!("{error:#}").contains("no response"), "{error:#}");
         let [record] = records(dir, "silent", false).await.try_into().unwrap();
         assert_eq!(record["status"], "timeout");
-        assert_eq!(record["attempts"], 4);
+        assert_eq!(record["attempts"], MAX_CONNECTION_RETRIES + 1);
         drop(silent);
     }
     #[test]
