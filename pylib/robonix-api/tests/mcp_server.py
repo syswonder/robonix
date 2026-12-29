@@ -34,7 +34,8 @@ def trace(name, run_id=""):
 @app.tool()
 async def get_mode() -> CallToolResult:
     trace("get_mode")
-    settings = config()
+    while (settings := config()).get("block_unary"):
+        await asyncio.sleep(0.01)
     await asyncio.sleep(settings.get("delay", 0))
     if settings.get("tool_error"):
         raise RuntimeError("downstream FAILED_PRECONDITION: chassis busy")

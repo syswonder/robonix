@@ -1102,17 +1102,45 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         retained[0].close()
         self.assertEqual(len(self.atlas.inspect()["channels"]), before)
 
-    def test_concurrent_start_and_timeout_retain_execution(self):
-        self.configure(delay=0.2)
+    def test_mcp_close_waits_for_active_call(self):
+        self.configure(block_unary=True)
         channel = self.connect()
+        trace = self.control.with_suffix(".trace")
+        trace.unlink(missing_ok=True)
         with concurrent.futures.ThreadPoolExecutor() as pool:
-            call = pool.submit(channel.call, {})
-            time.sleep(0.05)
-            with self.assertRaisesRegex(RuntimeError, "active execution"):
-                channel.call({})
-            call.result(timeout=5)
-        channel.close()
+            call = pool.submit(channel.call, {}, timeout=5)
+            try:
+                deadline = time.monotonic() + 2
+                while not trace.exists():
+                    self.assertLess(time.monotonic(), deadline, "MCP call did not start")
+                    time.sleep(0.01)
+                with self.assertRaisesRegex(RuntimeError, "active execution"):
+                    channel.call({}, timeout=1)
+                with self.assertRaisesRegex(RuntimeError, "unconfirmed"):
+                    channel.close(timeout=0.01)
+                self.assertIs(self.atlas.get_channel(channel.channel_id), channel)
+                self.assertTrue(self.channel_exists(channel))
+                closing = pool.submit(channel.close, timeout=3)
+                self.assertFalse(concurrent.futures.wait([closing], timeout=0.05).done)
+            finally:
+                self.configure()
+            closing.result(timeout=5)
+            self.assertEqual(call.result(timeout=5).mode, "mapping")
+        self.assertFalse(self.channel_exists(channel))
+
+    def test_mcp_close_after_sync_timeout(self):
+        self.configure(delay=0.3)
         channel = self.connect()
+        with self.assertRaisesRegex(RuntimeError, "retained") as error:
+            channel.call({}, timeout=0.05)
+        self.assertIsInstance(error.exception.__cause__, TimeoutError)
+        channel.close(timeout=3)
+        self.assertIsNone(self.atlas.get_channel(channel.channel_id))
+        self.assertFalse(self.channel_exists(channel))
+
+    def test_mcp_teardown_retains_unconfirmed_async_start(self):
+        self.configure(start_delay=0.2)
+        channel = self.connect(NAV)
         with self.assertRaisesRegex(RuntimeError, "retained"):
             channel.call({}, timeout=0.02)
         with self.assertRaisesRegex(RuntimeError, "unconfirmed"):
