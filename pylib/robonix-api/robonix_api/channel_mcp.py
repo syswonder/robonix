@@ -177,7 +177,7 @@ class _Mcp:
         self.response_schema = self.binding[1].json_schema()
         self.session_cm = None
         self.session = None
-        self.session_lock = threading.RLock()
+        self.session_lock = threading.Lock()
 
     def prepare(self, deadline):
         client = self.execution.client
@@ -241,9 +241,11 @@ class _Mcp:
             raise execution._error(f"MCP request {cid} failed: {exc}") from exc
 
     def finish(self, timeout):
-        with self.execution.lock:
-            if self.execution.started and not self.execution.terminal:
-                raise self.execution._error("Execution termination is unconfirmed")
+        # Only synchronous RPCs reach finish(). They hold the session lock
+        # until portal.call() returns or unwinds on timeout.
+        if not self.session_lock.acquire(timeout=timeout):
+            raise self.execution._error("Execution termination is unconfirmed")
+        self.session_lock.release()
 
     def close(self):
         if self.session_cm is not None:
