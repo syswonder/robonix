@@ -337,10 +337,8 @@ pub enum VlmStreamItem {
     /// Provider-reported usage for the complete streamed request. OpenAI sends
     /// it in a final choice-less chunk when `include_usage` is supported.
     Usage(VlmUsage),
-    /// Stream complete. Finish reason ("stop" / "tool_calls" / "error") is
-    /// not surfaced to consumers yet — add a field here when the planner or
-    /// downstream PilotEvent grows a use for it.
-    Finish,
+    /// Only expose known finish reasons to logs.
+    Finish(&'static str),
     /// The connection ended without a finish marker, so the reply may be partial.
     CutOff,
     /// The upstream terminated with `finish_reason == "length"` (output token budget exhausted).
@@ -510,7 +508,7 @@ pub enum ReplyShape {
     /// shape is carried by the request rather than only by prose in the prompt.
     RtdlEnvelope,
     /// The RTDL envelope asked for as any JSON object, for a provider that
-    /// answered the schema with nothing.
+    /// returned empty or malformed JSON.
     RtdlJsonObject,
 }
 
@@ -1188,7 +1186,13 @@ impl VlmClient {
             } else if finish == "length" {
                 VlmStreamItem::LengthTruncated
             } else {
-                VlmStreamItem::Finish
+                VlmStreamItem::Finish(match finish.as_str() {
+                    "stop" => "stop",
+                    "tool_calls" => "tool_calls",
+                    "content_filter" => "content_filter",
+                    "" => "done_without_reason",
+                    _ => "other",
+                })
             };
             let _ = tx.send(Ok(end)).await;
         });
@@ -1240,6 +1244,9 @@ async fn process_stream_line(
     }
 
     let v: Value = serde_json::from_str(data).context("deserialize VLM stream chunk")?;
+    if v.get("error").is_some_and(|error| !error.is_null()) {
+        anyhow::bail!("VLM provider returned an error in the event stream");
+    }
     call.observe(&v);
     if let Some(usage) = parse_usage(&v)
         && tx.send(Ok(VlmStreamItem::Usage(usage))).await.is_err()
@@ -1309,6 +1316,7 @@ async fn process_stream_line(
         }
     }
     if let Some(fr) = choice.get("finish_reason").and_then(Value::as_str) {
+        anyhow::ensure!(fr != "error", "VLM provider ended the stream with an error");
         *finish = fr.to_string();
     }
     Ok(None)
@@ -1813,7 +1821,36 @@ mod tests {
     async fn http_request_forwards_reasoning_effort() {
         let items =
             receive_http_chunks_with_effort(vec![b"data: [DONE]\n\n".to_vec()], Some("high")).await;
-        assert!(matches!(items.last(), Some(Ok(VlmStreamItem::Finish))));
+        assert!(matches!(
+            items.last(),
+            Some(Ok(VlmStreamItem::Finish("done_without_reason")))
+        ));
+    }
+
+    #[tokio::test]
+    async fn provider_error_is_not_a_successful_empty_reply() {
+        let items = receive_http_chunks(vec![
+            b"data: {\"error\":{\"message\":\"private\"}}\n\ndata: [DONE]\n\n".to_vec(),
+        ])
+        .await;
+        assert_eq!(items.len(), 1);
+        let error = items[0].as_ref().err().unwrap().to_string();
+        assert!(error.contains("event stream"));
+        assert!(!error.contains("private"));
+    }
+
+    #[tokio::test]
+    async fn error_after_content_never_emits_finish() {
+        let body = concat!(
+            "data: {\"choices\":[{\"delta\":{\"content\":\"{}\"}}]}\n\n",
+            "data: {\"choices\":[{\"finish_reason\":\"error\"}]}\n\n",
+            "data: [DONE]\n\n"
+        );
+        let items = receive_http_chunks(vec![body.as_bytes().to_vec()]).await;
+        assert!(matches!(
+            items.as_slice(),
+            [Ok(VlmStreamItem::TextDelta(_)), Err(_)]
+        ));
     }
 
     /// UTF-8 content must survive splits inside every Chinese and emoji character.
@@ -1827,7 +1864,7 @@ mod tests {
         let items = receive_http_chunks(body.bytes().map(|b| vec![b]).collect()).await;
         assert_eq!(items.len(), 2);
         assert!(matches!(&items[0], Ok(VlmStreamItem::TextDelta(value)) if value == text));
-        assert!(matches!(&items[1], Ok(VlmStreamItem::Finish)));
+        assert!(matches!(&items[1], Ok(VlmStreamItem::Finish(_))));
     }
 
     /// Invalid or truncated UTF-8 fails explicitly instead of mutating model output.

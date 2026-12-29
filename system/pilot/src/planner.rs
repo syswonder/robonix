@@ -1548,7 +1548,7 @@ async fn collect_vlm_text(vlm: &VlmClient, messages: &[Message]) -> Option<VlmTe
             // reasoning into the summary.
             VlmStreamItem::ReasoningDelta(_)
             | VlmStreamItem::ToolCall(_)
-            | VlmStreamItem::Finish
+            | VlmStreamItem::Finish(_)
             | VlmStreamItem::CutOff
             | VlmStreamItem::LengthTruncated => {}
         }
@@ -2286,6 +2286,7 @@ pub async fn run_turn_with_runtime(
         let mut idle_timeout = false;
         let mut duplicate_in_flight = false;
         let mut cut_off = false;
+        let mut finish_reason = "not_observed";
         let mut length_truncated = false;
         let mut reasoning_bytes = 0_usize;
         let mut reasoning_started: Option<tokio::time::Instant> = None;
@@ -2416,9 +2417,9 @@ pub async fn run_turn_with_runtime(
                         }
                         Some(Ok(VlmStreamItem::CutOff)) => cut_off = true,
                         Some(Ok(VlmStreamItem::LengthTruncated)) => length_truncated = true,
-                        Some(Ok(VlmStreamItem::Finish)) => {},
+                        Some(Ok(VlmStreamItem::Finish(reason))) => finish_reason = reason,
                         Some(Err(error)) => {
-                            connection_problem = Some(if parser.text().trim().is_empty() {
+                            connection_problem = Some(if parser.is_empty_reply() {
                                 "The model stream ended without a reply"
                             } else {
                                 "The model connection dropped"
@@ -2514,7 +2515,7 @@ pub async fn run_turn_with_runtime(
                 anyhow::bail!("VLM response hit output length limit");
             }
             if cut_off {
-                connection_problem = Some(if parser.text().trim().is_empty() {
+                connection_problem = Some(if parser.is_empty_reply() {
                     "The model stream ended without a reply"
                 } else {
                     "The model reply was interrupted"
@@ -2535,6 +2536,12 @@ pub async fn run_turn_with_runtime(
             Ok(parsed)
         }
         .await;
+        if invalid_output {
+            warn!(
+                "[pilot/rtdl] rejected output: finish={finish_reason} bytes={} reasoning_bytes={reasoning_bytes} requested={reply_shape:?}",
+                parser.text().len()
+            );
+        }
         match &generated {
             Err(error) if invalid_output => debug!(
                 "[pilot/rtdl/raw] session={session_id:?} round={round} plan_id={} rejected={:?} raw_content={:?}",
@@ -2611,7 +2618,7 @@ pub async fn run_turn_with_runtime(
                             retry = retries.wait(reason, None) => retry,
                         }
                     {
-                        if parser.text().trim().is_empty()
+                        if parser.is_empty_reply()
                             && reasoning_bytes > 0
                             && let Some(next_effort) =
                                 stepped_down_reasoning_effort(turn_vlm.reasoning_effort())
@@ -2688,12 +2695,13 @@ pub async fn run_turn_with_runtime(
                     }
                     return Err(tonic::Status::unavailable(msg).into());
                 }
-                let problem = if parser.text().trim().is_empty() {
+                let broken_json = invalid_output && !parser.has_json_object();
+                let problem = if parser.is_empty_reply() {
                     "The model returned an empty reply"
                 } else if error.to_string().starts_with("response requires ") {
                     "The model omitted a required field (content, rtdl_description or rtdl)"
-                } else if !parser.starts_with_json_object() {
-                    "The model returned non-JSON text instead of an RTDL plan"
+                } else if broken_json {
+                    "The model returned incomplete or malformed JSON"
                 } else {
                     "The model returned an invalid plan"
                 };
@@ -2706,7 +2714,7 @@ pub async fn run_turn_with_runtime(
                         let mut st = rt.telemetry.lock().await;
                         st.mark_recovered(problem, false);
                     }
-                    if parser.text().trim().is_empty() || !parser.starts_with_json_object() {
+                    if broken_json {
                         reply_shape = ReplyShape::RtdlJsonObject;
                     }
                     history.push(Message::user(&format!(
@@ -2715,7 +2723,9 @@ pub async fn run_turn_with_runtime(
                          Use the recorded execution results and current state to replan \
                          the remaining work in valid RTDL."
                     )));
-                    warn!("[pilot/rtdl] output correction {output_retries}/3: {error:#}");
+                    warn!(
+                        "[pilot/rtdl] output correction {output_retries}/3 (next={reply_shape:?}): {error:#}"
+                    );
                     should_plan = true;
                     continue 'supervisor;
                 }

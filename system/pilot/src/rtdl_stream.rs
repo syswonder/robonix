@@ -328,14 +328,22 @@ impl RtdlIncrementalParser {
     pub(crate) fn text(&self) -> &str {
         &self.text
     }
-    /// Whether the JSON body (after any opening markdown code fence) begins with `{`.
-    pub(crate) fn starts_with_json_object(&self) -> bool {
-        matches!(self.fence, FenceState::Body | FenceState::Trailing { .. })
-            && self
-                .text
-                .get(self.json_start..)
-                .is_some_and(|s| s.trim_start().starts_with('{'))
+    pub(crate) fn is_empty_reply(&self) -> bool {
+        self.text.trim().is_empty()
     }
+
+    /// On rejection, distinguish broken JSON from a complete object with invalid RTDL.
+    pub(crate) fn has_json_object(&self) -> bool {
+        if self.complete {
+            return true;
+        }
+        let Some(body) = self.text.get(self.json_start..) else {
+            return false;
+        };
+        let body = body.trim();
+        body.starts_with('{') && serde_json::from_str::<serde::de::IgnoredAny>(body).is_ok()
+    }
+
     pub(crate) fn take_messages(&mut self) -> Vec<ExecuteStreamInput> {
         std::mem::take(&mut self.pending)
     }
@@ -490,6 +498,7 @@ impl RtdlIncrementalParser {
     /// Only push builds nodes and wire messages; EOF never releases buffered work.
     pub(crate) fn finish(&mut self) -> Result<(RtdlEnvelope, Option<MetaPlanOp>)> {
         ensure!(!self.failed, "response already failed");
+        ensure!(!self.is_empty_reply(), "empty model reply");
         ensure!(self.complete, "truncated JSON response");
         ensure!(
             !matches!(self.fence, FenceState::Trailing { ticks: 1 | 2 }),
@@ -1088,6 +1097,22 @@ mod tests {
         assert!(p.finish().is_err());
     }
 
+    #[test]
+    fn correction_rejects_partial_objects_but_keeps_complete_json() {
+        for text in [r#"{"content":"part"#, "{}", "```json\n{\n"] {
+            let mut p = parser();
+            let _ = p.push(text);
+            assert_eq!(p.has_json_object(), text == "{}");
+        }
+    }
+
+    #[test]
+    fn whitespace_is_an_empty_reply() {
+        let mut p = parser();
+        p.push(" \n").unwrap();
+        assert!(p.finish().unwrap_err().to_string().contains("empty"));
+    }
+
     /// EOF after a late label must not release a call whose submission was waiting for it.
     #[test]
     fn finish_does_not_release_calls_from_a_truncated_response() {
@@ -1486,7 +1511,7 @@ mod tests {
                     p.push(&wrapped[i..end]).unwrap();
                     i = end;
                 }
-                assert!(p.starts_with_json_object());
+                assert!(p.has_json_object());
                 let (env, meta) = p.finish().unwrap();
                 assert_eq!(env.content, "ok");
                 assert!(meta.is_none());
@@ -1514,6 +1539,6 @@ mod tests {
 
         let mut prose = parser();
         assert!(prose.push(&format!("Here is the plan:\n{json}")).is_err());
-        assert!(!prose.starts_with_json_object());
+        assert!(!prose.has_json_object());
     }
 }
