@@ -396,6 +396,7 @@ class PickTasks:
             self._check_cancel(op)
         dispatched_at = time.time()
         state = {"moving": True}
+        last_stale_error = None
         try:
             self.tool.command(stage, action, self.active_profile)
             deadline = time.monotonic() + timeout
@@ -403,7 +404,15 @@ class PickTasks:
             previous_stamp = 0
             while time.monotonic() < deadline:
                 self._check_cancel(op)
-                state = self._tool_state()
+                try:
+                    state = self._tool_state()
+                except ValueError as error:
+                    if not str(error).startswith("STALE_FEEDBACK:"):
+                        raise
+                    last_stale_error = error
+                    time.sleep(0.12)
+                    continue
+                last_stale_error = None
                 stamp = state["sampled_at_unix_s"]
                 if stamp <= dispatched_at or stamp <= previous_stamp:
                     time.sleep(0.12)
@@ -426,6 +435,10 @@ class PickTasks:
             raise OutcomeUnknown(
                 f"Tool command {stage} was issued and its final outcome requires inspection: {error}"
             ) from error
+        if last_stale_error is not None:
+            raise OutcomeUnknown(
+                f"Tool command {stage} was issued and its final outcome requires inspection: {last_stale_error}"
+            ) from last_stale_error
         code = "HOLD_NOT_CONFIRMED" if holding else "RELEASE_NOT_CONFIRMED"
         if state["moving"] or op["state"] == "CANCELING":
             raise OutcomeUnknown(f"{code}: gripper command may still be active")
