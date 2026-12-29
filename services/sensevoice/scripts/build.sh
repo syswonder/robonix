@@ -55,13 +55,8 @@ PY
 # network; if the dir is missing the backend falls back to the ModelScope ID
 # (which resolves from the hub cache or downloads on first use).
 if [[ "${SKIP_MODEL_DOWNLOAD:-}" != "1" ]]; then
-    echo "[build] downloading SenseVoice-small (iic/SenseVoiceSmall)…"
-    "$VENV/bin/python" - "$BUILD/models" <<'PY'
-import sys
-from modelscope import snapshot_download
-
-snapshot_download("iic/SenseVoiceSmall", local_dir=sys.argv[1] + "/SenseVoiceSmall")
-PY
+    echo "[build] downloading SenseVoice-small…"
+    "$VENV/bin/python" "$PKG/scripts/download_model.py" "$BUILD/models/SenseVoiceSmall"
 fi
 
 echo "[build] done."

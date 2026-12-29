@@ -10,7 +10,7 @@ Runs alongside the speech service, which keeps TTS, wake word and the speak brok
 rbnx build -p services/sensevoice
 ```
 
-The build installs `funasr`/`modelscope` (torch included) and downloads the model into `rbnx-build/models/SenseVoiceSmall`; runtime does not download weights. Override the ModelScope download with `SKIP_MODEL_DOWNLOAD=1` and place the model directory manually.
+The build installs `funasr`/`modelscope` (torch included) and downloads the verified model into `rbnx-build/models/SenseVoiceSmall` (Hugging Face with ModelScope fallback); runtime does not download weights. Skip the download with `SKIP_MODEL_DOWNLOAD=1` and place the model directory manually.
 
 ## Config
 
