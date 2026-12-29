@@ -3,6 +3,7 @@ import json
 import tempfile
 import importlib.util
 import io
+import os
 import sys
 import types
 import unittest
@@ -46,6 +47,34 @@ def _load_driver():
     return module
 
 
+def _template():
+    return {
+        "lidar_summary_info": {"lidar_type": 8},
+        "MID360": {
+            "lidar_net_info": {
+                "cmd_data_port": 56100,
+                "push_msg_port": 56200,
+                "point_data_port": 56300,
+                "imu_data_port": 56400,
+                "log_data_port": 56500,
+            },
+            "host_net_info": {
+                "cmd_data_ip": "192.168.1.50",
+                "cmd_data_port": 56101,
+                "push_msg_ip": "192.168.1.50",
+                "push_msg_port": 56201,
+                "point_data_ip": "192.168.1.50",
+                "point_data_port": 56301,
+                "imu_data_ip": "192.168.1.50",
+                "imu_data_port": 56401,
+                "log_data_ip": "",
+                "log_data_port": 56501,
+            },
+        },
+        "lidar_configs": [{"ip": "192.168.1.161"}],
+    }
+
+
 class InitLifecycleTests(unittest.TestCase):
     def test_default_transfer_format_is_ros2_pointcloud2(self):
         driver = _load_driver()
@@ -85,18 +114,7 @@ class InitLifecycleTests(unittest.TestCase):
             pkg_root = Path(tmp)
             cfg_dir = pkg_root / "rbnx-build" / "ws" / "src" / "livox_ros_driver2" / "config"
             cfg_dir.mkdir(parents=True)
-            template = {
-                "MID360": {
-                    "host_net_info": {
-                        "cmd_data_ip": "192.168.1.50",
-                        "push_msg_ip": "192.168.1.50",
-                        "point_data_ip": "192.168.1.50",
-                        "imu_data_ip": "192.168.1.50",
-                    }
-                },
-                "lidar_configs": [{"ip": "192.168.1.161"}],
-            }
-            (cfg_dir / "MID360_config.json").write_text(json.dumps(template))
+            (cfg_dir / "MID360_config.json").write_text(json.dumps(_template()))
             driver = _load_driver()
             with mock.patch.object(driver, "_pkg_root", pkg_root):
                 out_path = Path(
@@ -107,8 +125,80 @@ class InitLifecycleTests(unittest.TestCase):
             self.assertTrue(out_path.is_file())
             generated = json.loads(out_path.read_text())
             self.assertEqual(generated["lidar_configs"][0]["ip"], "192.168.1.133")
-            for k in ("cmd_data_ip", "push_msg_ip", "point_data_ip", "imu_data_ip"):
-                self.assertEqual(generated["MID360"]["host_net_info"][k], "192.168.1.10")
+            self.assertNotIn("Mid360s", generated)
+            host_net = generated["MID360"]["host_net_info"][0]
+            self.assertEqual(host_net["host_ip"], "192.168.1.10")
+            self.assertEqual(host_net["lidar_ip"], ["192.168.1.133"])
+            self.assertEqual(host_net["cmd_data_port"], 56101)
+            self.assertEqual(
+                generated["MID360"]["lidar_net_info"]["point_data_port"], 56300
+            )
+
+    def test_resolve_livox_config_selects_mid360s_section(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            pkg_root = Path(tmp)
+            cfg_dir = pkg_root / "rbnx-build" / "ws" / "src" / "livox_ros_driver2" / "config"
+            cfg_dir.mkdir(parents=True)
+            (cfg_dir / "MID360_config.json").write_text(json.dumps(_template()))
+            driver = _load_driver()
+            with mock.patch.object(driver, "_pkg_root", pkg_root):
+                out_path = Path(
+                    driver._resolve_livox_config(
+                        {
+                            "lidar_ip": "192.168.1.170",
+                            "host_ip": "192.168.1.5",
+                            "lidar_model": "mid360s",
+                        }
+                    )
+                )
+            generated = json.loads(out_path.read_text())
+            self.assertIn("Mid360s", generated)
+            self.assertNotIn("MID360", generated)
+            host_net = generated["Mid360s"]["host_net_info"][0]
+            self.assertEqual(host_net["lidar_ip"], ["192.168.1.170"])
+            self.assertEqual(host_net["host_ip"], "192.168.1.5")
+            self.assertEqual(host_net["point_data_port"], 56301)
+            self.assertEqual(generated["lidar_configs"][0]["ip"], "192.168.1.170")
+
+    def test_resolve_livox_config_rejects_unknown_model(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            pkg_root = Path(tmp)
+            cfg_dir = pkg_root / "rbnx-build" / "ws" / "src" / "livox_ros_driver2" / "config"
+            cfg_dir.mkdir(parents=True)
+            (cfg_dir / "MID360_config.json").write_text(json.dumps(_template()))
+            driver = _load_driver()
+            with mock.patch.object(driver, "_pkg_root", pkg_root):
+                with self.assertRaisesRegex(ValueError, "unknown lidar_model"):
+                    driver._resolve_livox_config(
+                        {
+                            "lidar_ip": "192.168.1.170",
+                            "host_ip": "192.168.1.5",
+                            "lidar_model": "mid270",
+                        }
+                    )
+
+    def test_resolve_livox_config_uses_model_and_ip_env_fallbacks(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            pkg_root = Path(tmp)
+            cfg_dir = pkg_root / "rbnx-build" / "ws" / "src" / "livox_ros_driver2" / "config"
+            cfg_dir.mkdir(parents=True)
+            (cfg_dir / "MID360_config.json").write_text(json.dumps(_template()))
+            driver = _load_driver()
+            env = {
+                "LIVOX_LIDAR_MODEL": "mid360s",
+                "LIVOX_LIDAR_IP": "192.168.1.170",
+                "LIVOX_HOST_IP": "192.168.1.5",
+            }
+            with (
+                mock.patch.object(driver, "_pkg_root", pkg_root),
+                mock.patch.dict(os.environ, env, clear=False),
+            ):
+                out_path = Path(driver._resolve_livox_config({}))
+            generated = json.loads(out_path.read_text())
+            host_net = generated["Mid360s"]["host_net_info"][0]
+            self.assertEqual(host_net["lidar_ip"], ["192.168.1.170"])
+            self.assertEqual(host_net["host_ip"], "192.168.1.5")
+            self.assertEqual(generated["lidar_configs"][0]["ip"], "192.168.1.170")
 
     def test_patched_launch_uses_generated_json_and_custom_frame_id(self) -> None:
         patch_text = (Path(__file__).resolve().parents[1] / "src" / "livox_ros_driver2.patch").read_text()
@@ -123,18 +213,7 @@ class InitLifecycleTests(unittest.TestCase):
             pkg_root = Path(tmp)
             cfg_dir = pkg_root / "rbnx-build" / "ws" / "src" / "livox_ros_driver2" / "config"
             cfg_dir.mkdir(parents=True)
-            template = {
-                "MID360": {
-                    "host_net_info": {
-                        "cmd_data_ip": "192.168.1.50",
-                        "push_msg_ip": "192.168.1.50",
-                        "point_data_ip": "192.168.1.50",
-                        "imu_data_ip": "192.168.1.50",
-                    }
-                },
-                "lidar_configs": [{"ip": "192.168.1.161"}],
-            }
-            (cfg_dir / "MID360_config.json").write_text(json.dumps(template))
+            (cfg_dir / "MID360_config.json").write_text(json.dumps(_template()))
             driver = _load_driver()
             with mock.patch.object(driver, "_pkg_root", pkg_root):
                 generated_cfg = driver._resolve_livox_config(

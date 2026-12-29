@@ -17,7 +17,7 @@ The `mode` is the abstract communication pattern declared in the contract TOML (
 
 `start.sh` brings up the atlas bridge process — no ROS spawn at this point. The shared Robonix runtime registers the lifecycle driver, then the provider blocks on heartbeat awaiting `Driver(CMD_INIT, config_json)`.
 
-When `rbnx boot` invokes Init it passes the manifest's `config:` block as JSON. The handler resolves the host's IP for `Livox/host_net_info` (config override `host_ip:`, env `LIVOX_HOST_IP`, or auto-detect via `ip route get <lidar_ip>`), generates an MID360 config JSON with the right IPs, spawns `ros2 launch livox_ros_driver2 msg_MID360_launch.py` with the appropriate environment (`LIVOX_MID360_CONFIG`, `LIVOX_XFER_FORMAT`), waits for the first PointCloud2 on the configured topic, declares `primitive/lidar/lidar3d` on atlas, and returns ok. Atlas only ever advertises endpoints we've confirmed are publishing.
+When `rbnx boot` invokes Init it passes the manifest's `config:` block as JSON. The handler selects the Livox config section for `lidar_model` (`mid360` → `MID360`, `mid360s` → `Mid360s`, `mid360l` → `Mid360l`; env fallback `LIVOX_LIDAR_MODEL`), resolves the host's IP for `Livox/host_net_info` (config override `host_ip:`, env `LIVOX_HOST_IP`, or auto-detect via `ip route get <lidar_ip>`), generates an MID360 config JSON with the right IPs, spawns `ros2 launch livox_ros_driver2 msg_MID360_launch.py` with the appropriate environment (`LIVOX_MID360_CONFIG`, `LIVOX_XFER_FORMAT`), waits for the first PointCloud2 on the configured topic, declares `primitive/lidar/lidar3d` on atlas, and returns ok. Atlas only ever advertises endpoints we've confirmed are publishing.
 
 ## Layout
 
@@ -49,6 +49,7 @@ mid360_lidar_rbnx/
 {
   "lidar_topic": "/scanner/cloud",
   "lidar_ip": "192.168.1.161",
+  "lidar_model": "mid360",
   "host_ip": "",
   "xfer_format": 0,
   "publish_freq": 10.0,
@@ -57,7 +58,7 @@ mid360_lidar_rbnx/
 }
 ```
 
-`host_ip: ""` triggers auto-detect via `ip route get <lidar_ip>`. Override only when route resolution can't pick the right interface (e.g. the Jetson has multiple Ethernet ports and the route picks the wrong one).
+`lidar_model` defaults to `mid360`; set `mid360s` for a MID-360s unit (device_type 35) and `mid360l` for a MID-360l. `host_ip: ""` triggers auto-detect via `ip route get <lidar_ip>`. Override only when route resolution can't pick the right interface (e.g. the Jetson has multiple Ethernet ports and the route picks the wrong one).
 
 ## Build / run standalone
 
