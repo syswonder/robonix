@@ -257,6 +257,25 @@ fn max_tool_rounds() -> usize {
         .unwrap_or(64)
 }
 
+async fn queue_timeout(
+    runtime: Option<&crate::runtime_state::TurnRuntimeContext>,
+) -> tonic::Status {
+    let message = "DeepSeek did not start generation within ten minutes.";
+    if let Some(rt) = runtime {
+        rt.telemetry.lock().await.mark_error(message);
+    }
+    tonic::Status::deadline_exceeded(message)
+}
+
+fn next_idle_deadline(
+    now: tokio::time::Instant,
+    idle: Duration,
+    limit: Option<tokio::time::Instant>,
+) -> tokio::time::Instant {
+    let next = now + idle;
+    limit.map_or(next, |end| next.min(end))
+}
+
 fn vlm_idle_timeout() -> Duration {
     configured_vlm_idle_timeout(
         std::env::var("ROBONIX_PILOT_VLM_IDLE_TIMEOUT_SECS")
@@ -1548,6 +1567,7 @@ async fn collect_vlm_text(vlm: &VlmClient, messages: &[Message]) -> Option<VlmTe
             // reasoning into the summary.
             VlmStreamItem::ReasoningDelta(_)
             | VlmStreamItem::ToolCall(_)
+            | VlmStreamItem::KeepAlive
             | VlmStreamItem::Finish(_)
             | VlmStreamItem::CutOff
             | VlmStreamItem::LengthTruncated => {}
@@ -1901,6 +1921,8 @@ pub async fn run_turn_with_runtime(
     };
     let mut reply_shape = ReplyShape::RtdlEnvelope;
 
+    // Keep the original queue deadline when a connection drops before the first token.
+    let mut queued_until: Option<tokio::time::Instant> = None;
     'supervisor: loop {
         should_plan |= take_interrupts(forest, history, tasks, round, &session_id, tx)
             .await
@@ -2178,9 +2200,13 @@ pub async fn run_turn_with_runtime(
 
         let mut streamed_task: Option<(Option<String>, Option<String>)> = None;
         let round_started = tokio::time::Instant::now();
+        let queue_limit = queued_until.or_else(|| turn_vlm.queue_deadline(round_started));
         let opened_result = tokio::select! {
             biased;
             _ = term_signal.changed() => return_interrupted!(&forest.trees),
+            _ = tokio::time::sleep_until(queued_until.unwrap_or(round_started)), if queued_until.is_some() => {
+                return Err(queue_timeout(runtime.as_ref()).await.into());
+            }
             opened = turn_vlm.chat_stream(
                 &messages,
                 &[],
@@ -2296,7 +2322,11 @@ pub async fn run_turn_with_runtime(
         let mut content_started_at: Option<tokio::time::Instant> = None;
         let mut latest_usage: Option<crate::vlm::VlmUsage> = None;
         let mut saw_text_delta = false;
-        let idle = tokio::time::sleep(vlm_idle_timeout());
+        let idle = tokio::time::sleep_until(next_idle_deadline(
+            tokio::time::Instant::now(),
+            vlm_idle_timeout(),
+            queued_until,
+        ));
         tokio::pin!(idle);
 
         // Submitted nodes can already be running. Every exit must hand their
@@ -2333,10 +2363,21 @@ pub async fn run_turn_with_runtime(
                 }
                 () = &mut idle => { stream.mark_timed_out(); idle_timeout = true; connection_problem = Some("The model stopped responding"); stream_error = Some(anyhow::anyhow!("VLM stream idle timeout")); break; }
                 item = stream.next() => {
-                    idle.as_mut().reset(tokio::time::Instant::now() + vlm_idle_timeout());
+                    if !matches!(item, Some(Ok(VlmStreamItem::KeepAlive))) {
+                        idle.as_mut().reset(tokio::time::Instant::now() + vlm_idle_timeout());
+                    }
                     match item {
+                        Some(Ok(VlmStreamItem::KeepAlive)) if first_token_at.is_none() && queue_limit.is_some() => {
+                            if queued_until.is_none() {
+                                report("DeepSeek is connected. Waiting for generation to start.".into());
+                                queued_until = queue_limit;
+                            }
+                            idle.as_mut().reset(next_idle_deadline(tokio::time::Instant::now(), vlm_idle_timeout(), queued_until));
+                        }
+                        Some(Ok(VlmStreamItem::KeepAlive)) => {}
                         Some(Ok(VlmStreamItem::TextDelta(delta))) => {
                             let now = tokio::time::Instant::now();
+                            queued_until = None;
                             first_token_at.get_or_insert(now);
                             if content_started_at.is_none() {
                                 content_started_at = Some(now);
@@ -2389,6 +2430,7 @@ pub async fn run_turn_with_runtime(
                         }
                         Some(Ok(VlmStreamItem::ReasoningDelta(delta))) => {
                             let now = tokio::time::Instant::now();
+                            queued_until = None;
                             first_token_at.get_or_insert(now);
                             reasoning_bytes += delta.len();
                             if !saw_text_delta {
@@ -2611,6 +2653,9 @@ pub async fn run_turn_with_runtime(
                     return Err(tonic::Status::failed_precondition(message).into());
                 }
                 if let Some(reason) = connection_problem {
+                    if queued_until.is_some_and(|limit| tokio::time::Instant::now() >= limit) {
+                        return Err(queue_timeout(runtime.as_ref()).await.into());
+                    }
                     if replan_safe
                         && tokio::select! {
                             biased;
@@ -3815,6 +3860,17 @@ mod tests {
 
         let unknown = HistoryBudget::new(None, "unavailable");
         assert!(!unknown.must_compact(&history, 100_000));
+    }
+
+    #[test]
+    fn heartbeats_and_reconnects_cannot_extend_the_queue_limit() {
+        let start = tokio::time::Instant::now();
+        let idle = Duration::from_secs(60);
+        let limit = start + Duration::from_secs(600);
+        let at = |seconds| start + Duration::from_secs(seconds);
+        assert_eq!(super::next_idle_deadline(at(12), idle, Some(limit)), at(72));
+        assert_eq!(super::next_idle_deadline(at(599), idle, Some(limit)), limit);
+        assert_eq!(super::next_idle_deadline(at(599), idle, None), at(659));
     }
 
     #[test]

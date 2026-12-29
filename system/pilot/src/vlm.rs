@@ -337,6 +337,8 @@ pub enum VlmStreamItem {
     /// Provider-reported usage for the complete streamed request. OpenAI sends
     /// it in a final choice-less chunk when `include_usage` is supported.
     Usage(VlmUsage),
+    /// An SSE heartbeat carries no model output.
+    KeepAlive,
     /// Only expose known finish reasons to logs.
     Finish(&'static str),
     /// The connection ended without a finish marker, so the reply may be partial.
@@ -705,6 +707,12 @@ impl VlmClient {
     /// Return the configured model identifier sent to the upstream API.
     pub fn model(&self) -> &str {
         &self.model
+    }
+
+    pub(crate) fn queue_deadline(&self, now: tokio::time::Instant) -> Option<tokio::time::Instant> {
+        reqwest::Url::parse(&self.api_base)
+            .is_ok_and(|url| url.scheme() == "https" && url.host_str() == Some("api.deepseek.com"))
+            .then(|| now + Duration::from_secs(600))
     }
 
     /// Return the configured reasoning effort, if any.
@@ -1232,6 +1240,9 @@ async fn process_stream_line(
     let line = std::str::from_utf8(line)
         .context("VLM SSE line contains invalid UTF-8")?
         .trim();
+    if line == ": keep-alive" && tx.send(Ok(VlmStreamItem::KeepAlive)).await.is_err() {
+        return Ok(Some(StreamEnd::Abandoned));
+    }
     if line.is_empty() || line.starts_with(':') {
         return Ok(None);
     }
@@ -1853,6 +1864,19 @@ mod tests {
         ));
     }
 
+    #[tokio::test]
+    async fn heartbeat_is_not_text_or_a_finish_marker() {
+        let items = receive_http_chunks(vec![
+            b": keep-".to_vec(),
+            b"alive\n\n: unrelated\n\n".to_vec(),
+        ])
+        .await;
+        assert!(matches!(
+            items.as_slice(),
+            [Ok(VlmStreamItem::KeepAlive), Ok(VlmStreamItem::CutOff)]
+        ));
+    }
+
     /// UTF-8 content must survive splits inside every Chinese and emoji character.
     #[tokio::test]
     async fn http_stream_preserves_fragmented_utf8() {
@@ -1944,6 +1968,24 @@ mod tests {
             configured_context_window_tokens: None,
             prompt_cache_key: "local-test".into(),
             metrics_dir: Some(metrics_dir.to_path_buf()),
+        }
+    }
+
+    #[test]
+    fn only_the_official_deepseek_endpoint_gets_a_queue_deadline() {
+        let now = tokio::time::Instant::now();
+        let dir = std::path::Path::new(".");
+        let client = test_client("https://api.deepseek.com/v1", dir);
+        assert_eq!(
+            client.queue_deadline(now),
+            Some(now + Duration::from_secs(600))
+        );
+        for base in [
+            "https://api.deepseek.com.example.com",
+            "https://example.com/api.deepseek.com",
+            "http://localhost",
+        ] {
+            assert!(test_client(base, dir).queue_deadline(now).is_none());
         }
     }
 
