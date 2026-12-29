@@ -13,7 +13,7 @@ Leave `NOVA5_SUPPORT_SOURCE` unset to use the published tag. The four packages s
 
 For a local build, set `NOVA5_SUPPORT_SOURCE` to the absolute path of a support checkout. The script snapshots the working tree in a temporary Git index and checks it against the same pinned tree ID.
 
-The build uses the repository's [Python code generation script](../../robots/pal-tiago/deploy/webots/scripts/run_python_codegen.sh) and the package's runtime interpreter. Keep the script in a sparse checkout. Its environment and generated files stay under the package's `rbnx-build` directory. No Webots runtime is required.
+Each package runs `rbnx codegen` with its runtime interpreter and the versions pinned by `robonix-api[codegen]`. The CLI checks the generated Protobuf modules. The build then imports the gRPC contract module and the driver without starting it. Only the wrist camera and pick-and-return skill import the generated MCP modules. The virtual environment and generated files stay under the package's `rbnx-build` directory.
 
 Run the support tests separately from the four component environments. Use a fresh virtual environment for the calibration and packaging extras.
 

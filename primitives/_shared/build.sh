@@ -26,28 +26,29 @@ uv pip check --python "$python"
 
 generated="$PWD/rbnx-build/codegen"
 # Camera and skill contracts are staged separately from their runtime packages.
-if [[ -n "${2:-}" ]]; then
-    mkdir -p "$2/rbnx-build"
-    ln -sfnT "$generated" "$2/rbnx-build/codegen"
-fi
-# The repository runner stores its generator beside the script. Keep that
-# cache package-local, including for concurrent builds of other devices.
-ln -s "$root/robots/pal-tiago/deploy/webots/scripts/run_python_codegen.sh" "$stage/"
-UV_PYTHON="$python" bash "$stage/run_python_codegen.sh" "${2:-$PWD}" \
-    --out-dir "$generated" --python "$python" "${@:3}"
+RBNX_CODEGEN_PYTHON="$python" PATH="$VENV/bin:$PATH" \
+    rbnx codegen -p "${2:-$PWD}" --out-dir "$generated" --python "$python" "${@:3}"
 
-# Import the same generated types as start.sh without running the driver.
+# An incremental build can leave MCP files that this driver never loads.
 paths="$generated/proto_gen"
+mcp_dir=""
 if [[ "$1" == camera || "$1" == skill ]]; then
-    paths+=":$generated/robonix_mcp_types"
+    mcp_dir="$generated/robonix_mcp_types"
+    paths+=":$mcp_dir"
 fi
 if [[ "$1" == camera ]]; then
     paths+=":$root/primitives/camera/orbbec"
 fi
-PYTHONPATH="$paths" "$VENV/bin/python" -B - "$driver" <<'PY'
+PYTHONPATH="$paths" "$VENV/bin/python" -B - "$driver" "$mcp_dir" <<'PY'
 import importlib
 import sys
+from pathlib import Path
 
 import robonix_contracts_pb2_grpc
-importlib.import_module(f"{sys.argv[1]}.driver")
+
+driver, mcp_dir = sys.argv[1:]
+if mcp_dir:
+    for module in sorted(Path(mcp_dir).glob("*_mcp.py")):
+        importlib.import_module(module.stem)
+importlib.import_module(f"{driver}.driver")
 PY
