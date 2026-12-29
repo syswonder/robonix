@@ -1,0 +1,45 @@
+# Layout-agnostic dexterous-hand gesture skill.
+#
+# Follows the current Robonix skill package conventions:
+#   - the skill capability declares `transport: mcp`,
+#   - the shared lifecycle Driver (robonix/lifecycle/driver) is auto-provided
+#     by the framework and omitted here,
+#   - the package is self-contained: scripts/build.sh creates its own uv venv
+#     and runs `rbnx codegen --mcp`.
+#
+# The skill is a pure consumer: it discovers the hand primitive through atlas
+# and drives it over gRPC with the standard hand contracts only
+# (hand/info + hand/move_finger). Gestures are expressed as contract-standard
+# (finger, type) motion groups (e.g. (index, bend), (thumb, oppose)), never as
+# axis names, so the same gestures work on any hand primitive that reports the
+# five finger bend groups and the thumb oppose group through hand/info.
+manifestVersion: 1
+
+package:
+  name: robonix.skill.finger_gesture
+  version: 0.1.0
+  description: Show safe static gestures (open, fist, point, peace, three, thumbs_up, six, claw, relaxed) on any hand primitive reporting the standard (finger, type) bend/oppose groups, hold briefly, then return to open. One MCP tool; consumes hand/info + hand/move_finger over gRPC.
+  tags: [skill, gesture, pose, hand, dexterous-hand, finger, layout-agnostic]
+  maintainers:
+    - HustWolfzzb <1184827350@qq.com>
+  license: MulanPSL-2.0
+
+build: bash scripts/build.sh
+start: bash scripts/start.sh
+
+# Package-local contract: this skill owns its interface. Codegen (--mcp) emits
+# typed Request/Response classes from
+# ./capabilities/lib/finger_gesture/srv/ShowGesture.srv into
+# rbnx-build/codegen/robonix_mcp_types/finger_gesture_mcp.
+#
+# The shared lifecycle Driver is auto-provided by the framework (omitted here).
+capabilities:
+  - name: robonix/skill/finger_gesture/show_gesture
+    path: capabilities/show_gesture.v1.toml
+    transport: mcp
+
+# Upstream hardware capabilities the skill consumes at runtime (discovered via
+# atlas). The hand primitive owns the hardware; the skill only drives it.
+depends:
+  - name: robonix/primitive/hand/info
+  - name: robonix/primitive/hand/move_finger

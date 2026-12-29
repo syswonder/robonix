@@ -1,0 +1,14 @@
+# MCP-callable "show a safe static gesture" tool. The LLM picks this up via
+# pilot when the user asks the hand for a peace sign, a fist, a point, an open
+# hand, scissors, or rock-paper-scissors — the handler docstring in main.py is
+# what the LLM reads.
+# Layout-agnostic dexterous-hand skill: drives hand/move_finger by
+# (finger, type) groups read from hand/info.
+[contract]
+id      = "robonix/skill/finger_gesture/show_gesture"
+version = "1"
+kind    = "skill"
+idl     = "finger_gesture/srv/ShowGesture.srv"
+
+[mode]
+type = "rpc"

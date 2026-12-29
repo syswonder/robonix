@@ -1,0 +1,296 @@
+# SPDX-License-Identifier: MulanPSL-2.0
+"""No-hardware tests for the finger_gesture skill.
+
+The primitive is replaced by tiny fakes; nothing opens a bus or moves a hand.
+"""
+from __future__ import annotations
+
+import math
+import sys
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+_PKG = Path(__file__).resolve().parents[1]
+if str(_PKG) not in sys.path:
+    sys.path.insert(0, str(_PKG))
+
+from finger_gesture import poses  # noqa: E402
+from finger_gesture.primitive_clients import PrimitiveHand  # noqa: E402
+
+# The 16 (finger, type) groups hand/info reports for the LinkerHand L20 layout:
+# the required bend/oppose groups plus sway and other extras.
+_L20_PAIRS = [
+    ("thumb", "oppose"),
+    ("thumb", "other"),
+    ("thumb", "bend"),
+    ("index", "sway"),
+    ("index", "bend"),
+    ("middle", "sway"),
+    ("middle", "bend"),
+    ("ring", "sway"),
+    ("ring", "bend"),
+    ("pinky", "sway"),
+    ("pinky", "bend"),
+]
+
+
+class GestureTableTest(unittest.TestCase):
+    def test_all_poses_cover_required_pairs_and_are_conservative(self):
+        for name, pose in poses.POSES.items():
+            poses.validate_pose(pose)
+            self.assertEqual(set(pose), set(poses.REQUIRED_PAIRS), name)
+            self.assertEqual(pose[poses.THUMB_OPPOSE], 0.0, name)
+            for pair, value in pose.items():
+                self.assertGreaterEqual(value, 0.0, (name, pair))
+                self.assertLessEqual(value, 0.8, (name, pair))
+
+    def test_open_is_all_zero(self):
+        for pair, value in poses.pose_vector("open").items():
+            self.assertEqual(value, 0.0, pair)
+
+    def test_resolve_aliases(self):
+        self.assertEqual(poses.resolve_gesture("paper"), "open")
+        self.assertEqual(poses.resolve_gesture(" Rock "), "fist")
+        self.assertEqual(poses.resolve_gesture("SCISSORS"), "peace")
+        self.assertEqual(poses.resolve_gesture("thumb-up"), "thumbs_up")
+        self.assertEqual(poses.resolve_gesture("half_grip"), "claw")
+
+    def test_resolve_unknown_rejected(self):
+        with self.assertRaises(ValueError):
+            poses.resolve_gesture("wave")
+
+    def test_parse_hold_s(self):
+        self.assertEqual(poses.parse_hold_s(""), 2.0)
+        self.assertEqual(poses.parse_hold_s(None), 2.0)
+        self.assertEqual(poses.parse_hold_s("0.5"), 0.5)
+        self.assertEqual(poses.parse_hold_s("99"), 10.0)
+        for bad in ("x", "0", "-1", "nan", "inf"):
+            with self.assertRaises(ValueError, msg=bad):
+                poses.parse_hold_s(bad)
+
+
+class LayoutValidationTest(unittest.TestCase):
+    def test_l20_layout_accepted(self):
+        have = poses.validate_layout(_L20_PAIRS)
+        self.assertEqual(len(have), len(set(_L20_PAIRS)))
+
+    def test_missing_required_group_rejected_with_names(self):
+        pairs = [p for p in _L20_PAIRS if p != ("pinky", "bend")]
+        with self.assertRaises(ValueError) as ctx:
+            poses.validate_layout(pairs)
+        self.assertIn("pinky", str(ctx.exception))
+        self.assertIn("bend", str(ctx.exception))
+
+    def test_three_finger_hand_rejected(self):
+        with self.assertRaises(ValueError):
+            poses.validate_layout(
+                [
+                    ("thumb", "oppose"),
+                    ("thumb", "bend"),
+                    ("index", "bend"),
+                    ("middle", "bend"),
+                ]
+            )
+
+    def test_non_finger_axes_ignored(self):
+        have = poses.validate_layout(list(_L20_PAIRS) + [("", "other")])
+        self.assertEqual(have, frozenset(_L20_PAIRS))
+
+    def test_validate_pose_rejects_bad_values(self):
+        pose = poses.pose_vector("fist")
+        bad = dict(pose)
+        bad[("index", "bend")] = 1.2
+        with self.assertRaises(ValueError):
+            poses.validate_pose(bad)
+        bad = dict(pose)
+        bad[("index", "bend")] = math.nan
+        with self.assertRaises(ValueError):
+            poses.validate_pose(bad)
+        bad = dict(pose)
+        del bad[("index", "bend")]
+        with self.assertRaises(ValueError):
+            poses.validate_pose(bad)
+
+
+class _FakeMoveFinger:
+    def __init__(self, ok: bool = True, message: str = ""):
+        self.requests = []
+        self._ok = ok
+        self._message = message
+
+    def MoveFinger(self, request, timeout=None):
+        self.requests.append(request)
+        return SimpleNamespace(ok=self._ok, message=self._message)
+
+
+class _FakeValue:
+    def __init__(self, finger, type, value):
+        self.finger = finger
+        self.type = type
+        self.value = value
+
+
+class _FakePb:
+    FingerValue = _FakeValue
+
+    class MoveFinger_Request:
+        def __init__(self, targets):
+            self.targets = targets
+
+
+class PrimitiveHandTest(unittest.TestCase):
+    def _hand(self, stub):
+        return PrimitiveHand(
+            move_finger_stub=stub,
+            hand_pb2=_FakePb,
+            pairs=_L20_PAIRS,
+        )
+
+    def test_set_pose_sends_required_groups_in_canonical_order(self):
+        stub = _FakeMoveFinger()
+        hand = self._hand(stub)
+        self.assertEqual(hand.num_pairs, len(set(_L20_PAIRS)))
+        hand.set_pose(poses.pose_vector("peace"))
+        self.assertEqual(len(stub.requests), 1)
+        sent = [(t.finger, t.type, t.value) for t in stub.requests[0].targets]
+        expected = [(f, t, poses.POSES["peace"][(f, t)]) for f, t in poses.REQUIRED_PAIRS]
+        self.assertEqual(sent, expected)
+        # Never sends sway / other groups.
+        for finger, typ, _ in sent:
+            self.assertIn(typ, ("bend", "oppose"))
+            self.assertNotEqual((finger, typ), ("wrist", "other"))
+
+    def test_set_pose_rejects_local_invalid_pose_without_rpc(self):
+        stub = _FakeMoveFinger()
+        hand = self._hand(stub)
+        pose = poses.pose_vector("open")
+        pose[("index", "bend")] = -0.1
+        with self.assertRaises(ValueError):
+            hand.set_pose(pose)
+        self.assertEqual(stub.requests, [])
+
+    def test_set_pose_raises_on_primitive_rejection(self):
+        stub = _FakeMoveFinger(ok=False, message="invalid value")
+        hand = self._hand(stub)
+        with self.assertRaises(RuntimeError) as ctx:
+            hand.set_pose(poses.pose_vector("open"))
+        self.assertIn("invalid value", str(ctx.exception))
+
+    def test_open_hand_sends_all_zeros(self):
+        stub = _FakeMoveFinger()
+        hand = self._hand(stub)
+        hand.open_hand()
+        self.assertEqual(len(stub.requests), 1)
+        self.assertTrue(all(t.value == 0.0 for t in stub.requests[0].targets))
+
+    def test_bad_layout_rejected_in_constructor(self):
+        with self.assertRaises(ValueError):
+            PrimitiveHand(
+                move_finger_stub=_FakeMoveFinger(),
+                hand_pb2=_FakePb,
+                pairs=[("thumb", "bend"), ("index", "bend")],
+            )
+
+    def test_close_closes_channels(self):
+        closed = []
+
+        class _Ch:
+            def __init__(self):
+                self.endpoint = "x"
+
+            def close(self):
+                closed.append(True)
+
+        hand = PrimitiveHand(
+            move_finger_stub=_FakeMoveFinger(),
+            hand_pb2=_FakePb,
+            pairs=_L20_PAIRS,
+            channels=[_Ch(), _Ch()],
+        )
+        hand.close()
+        self.assertEqual(len(closed), 2)
+
+
+class _FakeHand:
+    def __init__(self, fail_on_pose: bool = False):
+        self.calls = []
+        self._fail = fail_on_pose
+
+    def set_pose(self, pose):
+        self.calls.append(("set_pose", pose))
+        if self._fail:
+            raise RuntimeError("boom")
+
+    def open_hand(self):
+        self.calls.append(("open_hand", None))
+
+    def close(self):
+        self.calls.append(("close", None))
+
+
+class ShowGestureHandlerTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        import finger_gesture.main as main_mod
+
+        cls.main = main_mod
+        cls.mcp = sys.modules["finger_gesture_mcp"]
+
+    def setUp(self):
+        self.main._state["hand"] = None
+
+    def _call(self, gesture: str, hold_s: str = ""):
+        req = self.mcp.ShowGesture_Request(gesture=gesture, hold_s=hold_s)
+        return self.main.show_gesture(req)
+
+    def test_not_activated_rejected(self):
+        resp = self._call("fist")
+        self.assertFalse(resp.ok)
+
+    def test_bad_gesture_rejected(self):
+        self.main._state["hand"] = _FakeHand()
+        resp = self._call("wave")
+        self.assertFalse(resp.ok)
+        self.assertIn("wave", resp.message)
+
+    def test_bad_hold_rejected(self):
+        self.main._state["hand"] = _FakeHand()
+        resp = self._call("fist", "0")
+        self.assertFalse(resp.ok)
+
+    def test_gesture_holds_then_opens(self):
+        hand = _FakeHand()
+        self.main._state["hand"] = hand
+        with mock.patch("finger_gesture.main.time.sleep") as sleep:
+            resp = self._call("peace", "1.5")
+        self.assertTrue(resp.ok, resp.message)
+        sleep.assert_called_once_with(1.5)
+        self.assertEqual([c[0] for c in hand.calls], ["set_pose", "open_hand"])
+        self.assertEqual(hand.calls[0][1], poses.POSES["peace"])
+
+    def test_hand_failure_still_opens_and_reports_error(self):
+        hand = _FakeHand(fail_on_pose=True)
+        self.main._state["hand"] = hand
+        with mock.patch("finger_gesture.main.time.sleep"):
+            resp = self._call("fist")
+        self.assertFalse(resp.ok)
+        self.assertEqual([c[0] for c in hand.calls], ["set_pose", "open_hand"])
+
+    def test_deactivate_opens_and_drops_handle(self):
+        hand = _FakeHand()
+        self.main._state["hand"] = hand
+        self.main.deactivate()
+        self.assertEqual([c[0] for c in hand.calls], ["open_hand", "close"])
+        self.assertIsNone(self.main._state["hand"])
+
+    def test_shutdown_does_not_move(self):
+        hand = _FakeHand()
+        self.main._state["hand"] = hand
+        self.main.shutdown()
+        self.assertEqual([c[0] for c in hand.calls], ["close"])
+
+
+if __name__ == "__main__":
+    unittest.main()

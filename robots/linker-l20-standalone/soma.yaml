@@ -1,0 +1,163 @@
+# LinkerHand L20 dexterous-hand body model — served by the built-in Soma system
+# component. `rbnx boot` auto-injects this file as soma's robot_yaml because it
+# sits next to robonix_manifest.yaml.
+#
+# What soma actually parses (system/soma/src/store.rs::MinimalSomaDoc):
+#   - urdf.path          (resolved relative to this file; must exist)
+#   - robot.id           (required, non-empty)
+#   - robot.components   (logical component tree, flattened to body/<id> paths)
+#   - robot.footprint    (optional; omitted here — this is not a mobile body,
+#                         so no driveable footprint exists)
+# Everything else (dimensions, description, exports) is served verbatim via
+# robonix/system/soma/get_yaml and consumed by Pilot as body context.
+
+urdf:
+  # Relative to this file's directory. Standalone L20 right-hand URDF under urdf/.
+  path: ./urdf/linkerhand_l20_right.urdf
+  root_link: hand_base_link
+  model_name: linkerhand_l20
+
+robot:
+  id: linkerhand_l20
+  display_name: "LinkerHand L20 five-finger dexterous hand (sixteen axes, standalone, classic CAN)"
+  family: standalone_dexterous_hand
+  root_part: hand
+
+  components:
+    - id: hand
+      display_name: "LinkerHand L20 five-finger dexterous hand"
+      type: end_effector
+      urdf_link: hand_base_link
+      # Capabilities exported by the l20_hand primitive instance declared in
+      # robonix_manifest.yaml's `primitive:` block (provider_id must match that
+      # instance's `name:` verbatim).
+      exports:
+        - provider_id: l20_hand
+          capabilities:
+            - { path: robonix/primitive/hand/info, description: "Query the sixteen control axes and their (finger, type) mapping." }
+            - { path: robonix/primitive/hand/get_state, description: "Read one fresh measured state: positions, motion and faults (no tactile contacts)." }
+            - { path: robonix/primitive/hand/move_finger, description: "Move fingers by hardware-independent (finger, type) pairs, normalized [0,1]." }
+            - { path: robonix/primitive/hand/move_joint, description: "Move axes by JointInfo.name, normalized [0,1] (0=extended/1=flexed)." }
+            - { path: robonix/primitive/hand/set_finger_speed_limits, description: "Set per-finger speed limits, normalized [0,1]." }
+            - { path: robonix/primitive/hand/set_finger_torque_limits, description: "Set per-finger torque (current) limits, normalized [0,1]." }
+            - { path: robonix/primitive/hand/set_joint_speed_limits, description: "Set per-axis speed limits, normalized [0,1]." }
+            - { path: robonix/primitive/hand/set_joint_torque_limits, description: "Set per-axis torque (current) limits, normalized [0,1]." }
+            - { path: robonix/primitive/hand/state_finger, description: "Stream per-finger current positions, normalized [0,1]." }
+            - { path: robonix/primitive/hand/state_joint, description: "Stream per-axis current positions, normalized [0,1]." }
+      components:
+        - id: thumb_rotation
+          display_name: "Thumb CMC yaw/opposition"
+          type: joint
+          urdf_joint: thumb_rotation
+          urdf_link: thumb_rotation
+          exports: []
+        - id: thumb_roll
+          display_name: "Thumb CMC roll"
+          type: joint
+          urdf_joint: thumb_roll
+          urdf_link: thumb_roll
+          exports: []
+        - id: thumb_root
+          display_name: "Thumb CMC pitch"
+          type: joint
+          urdf_joint: thumb_root
+          urdf_link: thumb_root
+          exports: []
+        - id: thumb_tip
+          display_name: "Thumb MCP flexion (+DIP mimic)"
+          type: joint
+          urdf_joint: thumb_tip
+          urdf_link: thumb_tip
+          exports: []
+        - id: index_abd
+          display_name: "Index MCP abduction"
+          type: joint
+          urdf_joint: index_abd
+          urdf_link: index_abd
+          exports: []
+        - id: index_root
+          display_name: "Index MCP flexion"
+          type: joint
+          urdf_joint: index_root
+          urdf_link: index_root
+          exports: []
+        - id: index_tip
+          display_name: "Index PIP flexion"
+          type: joint
+          urdf_joint: index_tip
+          urdf_link: index_tip
+          exports: []
+        - id: middle_abd
+          display_name: "Middle MCP abduction"
+          type: joint
+          urdf_joint: middle_abd
+          urdf_link: middle_abd
+          exports: []
+        - id: middle_root
+          display_name: "Middle MCP flexion"
+          type: joint
+          urdf_joint: middle_root
+          urdf_link: middle_root
+          exports: []
+        - id: middle_tip
+          display_name: "Middle PIP flexion"
+          type: joint
+          urdf_joint: middle_tip
+          urdf_link: middle_tip
+          exports: []
+        - id: ring_abd
+          display_name: "Ring MCP abduction"
+          type: joint
+          urdf_joint: ring_abd
+          urdf_link: ring_abd
+          exports: []
+        - id: ring_root
+          display_name: "Ring MCP flexion"
+          type: joint
+          urdf_joint: ring_root
+          urdf_link: ring_root
+          exports: []
+        - id: ring_tip
+          display_name: "Ring PIP flexion"
+          type: joint
+          urdf_joint: ring_tip
+          urdf_link: ring_tip
+          exports: []
+        - id: pinky_abd
+          display_name: "Pinky MCP abduction"
+          type: joint
+          urdf_joint: pinky_abd
+          urdf_link: pinky_abd
+          exports: []
+        - id: pinky_root
+          display_name: "Pinky MCP flexion"
+          type: joint
+          urdf_joint: pinky_root
+          urdf_link: pinky_root
+          exports: []
+        - id: pinky_tip
+          display_name: "Pinky PIP flexion"
+          type: joint
+          urdf_joint: pinky_tip
+          urdf_link: pinky_tip
+          exports: []
+
+description:
+  summary: "A standalone LinkerHand L20 five-finger dexterous hand (sixteen actuated axes, right hand shown) on a classic CAN bus. There is no arm, no mobile base and no camera."
+  can_do:
+    - "Open and close the five fingers, pose the thumb (rotation, roll, root, tip), sway the four fingers, and move individual axes through the l20_hand primitive's hand contracts."
+    - "Report the current position of every axis and finger via the state_joint / state_finger streams, or read a fresh snapshot with motion and fault flags via get_state."
+    - "Set per-axis or per-finger speed and torque (current) limits; the deployment starts with a conservative speed ceiling."
+    - "Hold one of the generic static hand gestures (open, fist, point, peace, three, thumbs_up, six, claw, relaxed) via the hand_pose skill when that skill is enabled in the deployment."
+  cannot_do:
+    - "Reach, lift or move an object anywhere — there is NO arm in this deployment. The hand is bench-mounted and its base does not move."
+    - "Drive a chassis or navigate — there are no wheels and no mobile base."
+    - "See anything — there is no camera in this deployment."
+    - "Bend each finger's DIP joint independently — the L20 has sixteen actuated axes; the five DIP joints are mechanical mimic couplings, and each finger's root/tip axes are separate actuators."
+    - "Provide tactile or contact-force sensing — contact_forces_valid is always false and contacts is always empty."
+  notes:
+    - "All hand values are normalized to [0,1] per axis: position 0 = extended/open, 1 = flexed/closed (thumb_rotation: 0 = neutral, 1 = full opposition); speed and torque limits 0 = min, 1 = max."
+    - "The single body part is served by one primitive, l20_hand (see the manifest's primitive list and this file's exports). It talks to the hand over classic CAN at 1 Mbit/s via SocketCAN (can0) using the official linkerbot-hand SDK."
+    - "Per-body polarity is calibrated inside the primitive (protocol.INVERTED_AXES: bend axes inverted on the tested right L20 firmware 1.0.18) rather than baked into this file, so the same body model can be deployed on different hands/sides."
+    - "The generic 6-axis skills (syswonder/skill-hand-gesture-rbnx, skill-hand-pose-rbnx) require a six-axis hand layout and reject this sixteen-axis hand; a generic hand_pose skill driven by (finger, type) is the compatible skill path."
+    - "Operator confirmation is required before any motion command or skill gesture on the real hand."
