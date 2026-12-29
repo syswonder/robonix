@@ -239,21 +239,21 @@ mod tests {
     #[test]
     fn mismatch_is_measured_in_bytes_without_logging_payload() {
         let m = Monitor::default();
-        m.event(&serde_json::json!({"choices":[{"delta":{"content":"中private","reasoning_content":"hidden"}}]}));
+        m.event(&serde_json::json!({"choices":[{"delta":{"content":"\u{4e2d}private","reasoning_content":"hidden"}}]}));
         m.done();
-        let e = m.snapshot("中");
+        let e = m.snapshot("\u{4e2d}");
         assert!(!e.verified());
-        assert!(m.snapshot("中private").verified());
+        assert!(m.snapshot("\u{4e2d}private").verified());
         assert_eq!(e.first_diff, Some(3));
         assert_eq!(
-            e.diagnosis("中", "stop", false, true, false).0,
+            e.diagnosis("\u{4e2d}", "stop", false, true, false).0,
             "pilot_mismatch"
         );
         assert!(!e.to_string().contains("private"));
         assert!(!e.to_string().contains("hidden"));
         assert_eq!(
-            m.snapshot("中private")
-                .diagnosis("中private", "length", false, true, false)
+            m.snapshot("\u{4e2d}private")
+                .diagnosis("\u{4e2d}private", "length", false, true, false)
                 .0,
             "length"
         );
