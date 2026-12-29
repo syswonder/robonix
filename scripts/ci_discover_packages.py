@@ -540,6 +540,30 @@ def _run_l2_launch_smoke(
         return f"SKIP (rc={rc})", tail
 
 
+def _smoke_with_fresh_atlas(atlas_bin, directory, manifest, env):
+    # A smoke can end via SIGKILL without unregistering its ephemeral endpoint.
+    host, port = "127.0.0.1", 50051
+    if wait_tcp(host, port, timeout_s=0.1):
+        return "FAIL", "Atlas port already in use before smoke"
+    try:
+        with open("/tmp/ci-robonix-atlas.log", "a", encoding="utf-8") as log:
+            proc = subprocess.Popen(
+                [atlas_bin, "--listen", f"{host}:{port}", "--capabilities", str(REPO_ROOT / "capabilities")],
+                stdout=log, stderr=subprocess.STDOUT, env=env, text=True, start_new_session=True,
+            )
+    except OSError as exc:
+        return "FAIL", f"Atlas startup failed: {exc}"
+    try:
+        if not wait_tcp(host, port, timeout_s=8.0) or proc.poll() is not None:
+            return "FAIL", "Atlas did not start"
+        result = _run_l2_launch_smoke(directory, manifest, env, smoke_seconds=4.0)
+        if proc.poll() is not None:
+            return "FAIL", f"Atlas exited during smoke: {proc.returncode}"
+        return result
+    finally:
+        kill_process_group(proc)
+
+
 def cmd_test_category(args: argparse.Namespace) -> int:
     category = args.category
     rbnx = args.rbnx
@@ -590,7 +614,6 @@ def cmd_test_category(args: argparse.Namespace) -> int:
         env["PYTHONPATH"] = ":".join([*ci_sp, env["PYTHONPATH"]] if env.get("PYTHONPATH") else ci_sp)
 
     bg_procs: list[subprocess.Popen[str]] = []
-    atlas_ready = False
     if atlas_bin and Path(atlas_bin).is_file():
         if env.get("RMW_IMPLEMENTATION") == "rmw_zenoh_cpp":
             try:
@@ -607,25 +630,6 @@ def cmd_test_category(args: argparse.Namespace) -> int:
                 time.sleep(0.5)
             except Exception as exc:
                 print(f"INFO: could not start rmw_zenohd: {exc}")
-        try:
-            a_log = open("/tmp/ci-robonix-atlas.log", "w", encoding="utf-8")
-            a_proc = subprocess.Popen(
-                [atlas_bin, "--listen", "127.0.0.1:50051", "--capabilities", str(REPO_ROOT / "capabilities")],
-                stdout=a_log,
-                stderr=subprocess.STDOUT,
-                env=env,
-                text=True,
-                start_new_session=True,
-            )
-            bg_procs.append(a_proc)
-            atlas_ready = wait_tcp("127.0.0.1", 50051, timeout_s=8.0)
-            print(
-                f"L2 Atlas daemon ready={atlas_ready} "
-                f"(127.0.0.1:50051, RMW={env.get('RMW_IMPLEMENTATION', 'default')})"
-            )
-        except Exception as exc:
-            print(f"WARN: could not start robonix-atlas for L2 smoke: {exc}")
-
     rows = [
         f"### Packages / {category} ({label})",
         "",
@@ -733,8 +737,8 @@ def cmd_test_category(args: argparse.Namespace) -> int:
                     print(f"FAIL tests {rel_dir}:\n{out}")
 
             smoke_status = "N/A"
-            if atlas_ready and build_status == "PASS" and should_run_l2_smoke(d, category, manifest_doc):
-                smoke_status, detail = _run_l2_launch_smoke(d, manifest_doc, env, smoke_seconds=4.0)
+            if atlas_bin and build_status == "PASS" and should_run_l2_smoke(d, category, manifest_doc):
+                smoke_status, detail = _smoke_with_fresh_atlas(atlas_bin, d, manifest_doc, env)
                 if smoke_status.startswith("FAIL"):
                     hard_failures.append(f"{rel_dir}: L2 launch smoke failed ({smoke_status})")
                     print(f"FAIL L2 smoke {rel_dir}:\n{detail}")

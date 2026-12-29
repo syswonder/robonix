@@ -15,6 +15,10 @@ on:
         description: "Image tag suffix (default: dev-amd64)"
         required: false
         default: "dev-amd64"
+      update_latest:
+        description: "Also update latest"
+        type: boolean
+        default: true
       only:
         description: "Comma-separated subset (blank = all: explore,mapping,nav2,webots-sim,scene,scene-dualmap)"
         required: false
@@ -92,6 +96,20 @@ jobs:
         with:
           submodules: false
 
+      - name: Set up Rust for Webots
+        if: steps.filter.outputs.run == 'true' && matrix.name == 'webots-sim'
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.101.0
+
+      - name: Set up uv for Webots
+        if: steps.filter.outputs.run == 'true' && matrix.name == 'webots-sim'
+        uses: astral-sh/setup-uv@v5
+
+      - name: Build Chronos wheel in Webots build context
+        if: steps.filter.outputs.run == 'true' && matrix.name == 'webots-sim'
+        run: bash robots/pal-tiago/deploy/webots/sim/build_chronos_wheel.sh
+
       - name: Set up Docker Buildx
         if: steps.filter.outputs.run == 'true'
         uses: docker/setup-buildx-action@v3
@@ -115,7 +133,10 @@ jobs:
             extra=",ghcr.io/${ns}/${{ matrix.image }}:dev-amd64,ghcr.io/${ns}/${{ matrix.image }}:latest"
           else
             tag="${{ github.event.inputs.tag || 'dev-amd64' }}"
-            extra=",ghcr.io/${ns}/${{ matrix.image }}:latest"
+            extra=""
+            if [[ "${{ inputs.update_latest }}" == "true" ]]; then
+              extra=",ghcr.io/${ns}/${{ matrix.image }}:latest"
+            fi
           fi
           echo "tags=ghcr.io/${ns}/${{ matrix.image }}:${tag}${extra}" >> "$GITHUB_OUTPUT"
 
@@ -204,7 +225,7 @@ jobs:
           load: true
           tags: |
             ghcr.io/${{ steps.meta.outputs.ns }}/robonix-scene:${{ steps.meta.outputs.tag }}
-            ghcr.io/${{ steps.meta.outputs.ns }}/robonix-scene:latest
+            ${{ (github.ref_type == 'tag' || inputs.update_latest) && format('ghcr.io/{0}/robonix-scene:latest', steps.meta.outputs.ns) || '' }}
           build-args: |
             ROS_BASE_IMAGE=ros:humble-ros-base
             HF_ENDPOINT=https://huggingface.co
@@ -221,7 +242,7 @@ jobs:
           push: true
           tags: |
             ghcr.io/${{ steps.meta.outputs.ns }}/robonix-scene-dualmap:${{ steps.meta.outputs.tag }}
-            ghcr.io/${{ steps.meta.outputs.ns }}/robonix-scene-dualmap:latest
+            ${{ (github.ref_type == 'tag' || inputs.update_latest) && format('ghcr.io/{0}/robonix-scene-dualmap:latest', steps.meta.outputs.ns) || '' }}
           build-args: |
             BASE_IMAGE=ghcr.io/${{ steps.meta.outputs.ns }}/robonix-scene:${{ steps.meta.outputs.tag }}
             HF_ENDPOINT=https://huggingface.co
