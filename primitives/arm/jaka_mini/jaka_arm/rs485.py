@@ -32,9 +32,11 @@ from contextlib import contextmanager
 SIG_HOLDING = 3   # holding register (function code 03)
 SIG_INPUT = 4     # input register (function code 04)
 
-# Conservative single-entry read timings, measured on this controller.
-READ_WAIT_ADD = 0.5
-READ_WAIT_UPDATE = 0.6
+# Single-entry read timings. 2026-12-29 sweep against the TG-9801 with a
+# nonzero ground-truth register (pos=1000, state=1) hit 100% at (0.05, 0.05);
+# (0.10, 0.10) keeps a 2x margin (~0.43 s/register vs ~1.34 s before).
+READ_WAIT_ADD = 0.10
+READ_WAIT_UPDATE = 0.10
 
 
 class Rs485Transport:

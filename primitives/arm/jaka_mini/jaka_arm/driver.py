@@ -82,9 +82,12 @@ class JakaDriver:
         self._rc = None
         self._rs485 = None
         # A move in flight (joint or Cartesian, plus its reach polling). RS485
-        # register polling is suppressed meanwhile: the signal-table churn
-        # competes with the controller's motion handling, and 2026-11-12 a
-        # concurrent poll ended in a jkrc SIGSEGV mid-move.
+        # register polling used to be suppressed meanwhile: the signal-table
+        # churn competed with the controller's motion handling, and 2026-11-12
+        # a concurrent poll ended in a jkrc SIGSEGV mid-move. On 2026-12-29
+        # real-hardware concurrent stress testing passed under the current
+        # _lock + _bus_lock + single-entry add/update/get/del protocol, so
+        # RS485 reads are no longer suppressed while the arm moves.
         self._motion_lock = threading.Lock()
         self._motion_depth = 0
         self._connected = False
@@ -133,9 +136,7 @@ class JakaDriver:
                 ret = self._rc.login()
             if ret[0] != 0:
                 raise ConnectionError(f"JAKA login failed ({self._ip}): {ret}")
-            self._rs485 = Rs485Transport(
-                self._rc, self._lock, motion_active=lambda: self.motion_active
-            )
+            self._rs485 = Rs485Transport(self._rc, self._lock)
             power = self._rc.power_on()
             if power and power[0] != 0:
                 print(f"[jaka_arm] power_on returned {power}", flush=True)

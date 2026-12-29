@@ -243,9 +243,8 @@ skill:
       default_profile_id: tabletop
       task_state_path: rbnx-boot/pick/operations.json
       gripper_feedback_transport: grpc
-      # jaka_arm's RS485 transport suppresses gripper acquisition while an arm
-      # motion is active (a concurrent bus read previously crashed the
-      # controller SDK), so the cached gripper timestamp freezes during a move.
-      # Carrying moves can outlast the gripper refresh interval; the skill
-      # schema caps this at 10 s.
+      # jaka_arm no longer suppresses RS485 reads while an arm motion is active
+      # (2026-12-29 concurrent stress test passed under the lock + bus lock +
+      # single-entry protocol), so the gripper refreshes at ~1 Hz even while
+      # carrying. The skill schema still caps this at 10 s.
       tool_feedback_max_age_s: 10.0
