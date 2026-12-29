@@ -24,7 +24,7 @@ Setup verifies the inputs and runs `rbnx build`. Each package generates bindings
 
 ## Meshes
 
-The [URDF](model/nova5_base.urdf) ships with the deployment. The [v1 mesh bundle](config/asset_manifest.yaml) is under review on Robonix Hub. Setup currently downloads the [pinned source archive](https://github.com/syswonder/robot-dobot-nova5/tree/be2fddd735e0d9d1a17785cc11921e2697185982/model) and adjusts the adapter to the 115 mm geometry in the URDF. It verifies the archive size, SHA-256 and individual file hashes against the [asset manifest](config/assets.json). See [licenses and geometry](THIRD_PARTY.md#robot-model).
+The [URDF](model/nova5_base.urdf) ships with the deployment. Setup downloads the [v1 mesh bundle from Robonix Hub](https://hub.robonix.cn/download/robot-assets/robot_mesh/dobot-nova5-meshes/v1/dobot-nova5-meshes-v1.zip), which includes the 115 mm adapter. It checks the archive size, SHA-256 and individual file hashes against [assets.json](config/assets.json). See the [bundle manifest](config/asset_manifest.yaml) and [licenses and geometry](THIRD_PARTY.md#robot-model).
 
 The download cache is `ROBONIX_ASSETS_CACHE` (default `~/.cache/robonix/assets`). To supply a prepared bundle offline, pass `--archive /path/to/dobot-nova5-meshes-v1.zip` to setup. The v1 ZIP has SHA-256 `22484cde38746ef73964f8eaac2f0b3b0e5bee036c478567df0be8a22096f288`. The installer verifies existing meshes and never overwrites them. Move an older or damaged `model/meshes` directory aside before reinstalling.
 

@@ -36,4 +36,16 @@ SOFTWARE.
 
 The [nova5-support](https://github.com/mikequ95/nova5-support) repository maintains calibration, geometry, motion feedback and PGI support under MulanPSL-2.0. The [checkout script](../../primitives/_shared/checkout_support.sh) pins Git tag `v0.2.0` and its tree. The wheel includes the license.
 
-The arm installs the [Dobot V4 Python SDK](https://github.com/Dobot-Arm/TCP-IP-Python-V4/tree/55ec1ec82201aaf2e6d54aa47b6272bbaa14c815) at commit `55ec1ec82201aaf2e6d54aa47b6272bbaa14c815` (MIT). The wrist installs the [Orbbec Python SDK](https://github.com/orbbec/pyorbbecsdk) as `pyorbbecsdk2==2.1.3` (Apache-2.0). Retain upstream notices when redistributing dependencies. Neither SDK is bundled in the support library or mesh archive.
+The arm installs the [Dobot V4 Python SDK](https://github.com/Dobot-Arm/TCP-IP-Python-V4/tree/55ec1ec82201aaf2e6d54aa47b6272bbaa14c815) at commit `55ec1ec82201aaf2e6d54aa47b6272bbaa14c815` (MIT).
+
+The Dobot and Orbbec SDKs are external dependencies. Neither SDK is bundled in the `nova5-support` wheel or the mesh archive. Retain upstream notices when redistributing dependencies.
+
+### Orbbec Gemini 336L wrist camera
+
+The [wrist camera](primitives/wrist_camera/pyproject.toml) depends on `nova5-support[camera]`. The [camera extra in v0.2.0](https://github.com/mikequ95/nova5-support/blob/v0.2.0/pyproject.toml#L25) pins [`pyorbbecsdk2==2.1.3` from PyPI](https://pypi.org/project/pyorbbecsdk2/2.1.3/). The wheel bundles [Orbbec SDK v2.10.6](https://github.com/orbbec/pyorbbecsdk/releases/tag/v2.1.3).
+
+The [Python bindings](https://github.com/orbbec/pyorbbecsdk/blob/v2.1.3/LICENSE) use Apache-2.0. The [native SDK core](https://github.com/orbbec/pyorbbecsdk/blob/v2.1.3/sdk/LICENSE.txt#L1-L25) uses MIT. The [third-party libraries](https://github.com/orbbec/pyorbbecsdk/blob/v2.1.3/sdk/licenses/THIRD_PARTY_LICENSES.md) retain their own licenses.
+
+The PyPI wheel includes [proprietary binary extensions](https://github.com/orbbec/pyorbbecsdk/blob/v2.1.3/sdk/LICENSE.txt#L27-L56) under `pyorbbecsdk/extensions/`. Orbbec licenses them for use with genuine Orbbec hardware and restricts modification and reverse engineering.
+
+You may redistribute the extensions only as part of your software or product, where they cannot be its primary value. Preserve the copyright, permission and proprietary notices and include the license agreement or equally protective terms. See sections 2, 4, 5 and 7 of the [Orbbec SDK v2.10.6 end user license agreement](https://github.com/orbbec/OrbbecSDK_v2/blob/v2.10.6/End%20User%20License%20Agreement.txt).
