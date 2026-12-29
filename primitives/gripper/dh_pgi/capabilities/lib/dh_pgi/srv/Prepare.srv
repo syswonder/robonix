@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: MulanPSL-2.0
+# Session from the most recent GetStatus. All setpoints come from the installation.
+string session_id
+---
+# Initialization and both setpoints have been read back.
+bool ok
+string message

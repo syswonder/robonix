@@ -1,0 +1,70 @@
+# SPDX-License-Identifier: MulanPSL-2.0
+manifestVersion: 1
+name: nova5-rgb-pick-return
+
+catalog:
+  name: robonix.robot.dobot.nova5
+  version: 0.2.0
+  description: Calibrated Nova5 wrist RGB box pickup, replacement and return home.
+  license: MIT AND MulanPSL-2.0
+  tags: [robot, deploy, dobot, nova5, manipulation, rgb]
+  maintainers:
+    - Rui Ye <yerui@mails.neu.edu.cn>
+
+system:
+  atlas:
+    listen: 127.0.0.1:50051
+  executor:
+    listen: 127.0.0.1:50061
+  soma:
+    listen: 127.0.0.1:50091
+    robot_yaml: ./soma.yaml
+  pilot:
+    listen: 127.0.0.1:50071
+    vlm:
+      upstream: ${VLM_BASE_URL}
+      api_key: ${VLM_API_KEY}
+      model: ${VLM_MODEL}
+      reasoning_effort: high
+      api_format: openai
+
+primitive:
+  - name: nova5_arm
+    package_id: robonix.primitive.dobot.nova.arm
+    path: ${ROBONIX_SOURCE_PATH}/primitives/arm/dobot_nova
+    config:
+      calibration_config: ${NOVA5_CALIBRATION_CONFIG}
+      operation_dir: ${NOVA5_OPERATION_DIR}
+      speed_mm_s: 50
+      move_timeout_s: 200
+      motion_enabled: false
+      require_task_owner: true
+  - name: nova5_gripper
+    package_id: robonix.primitive.dh.pgi.gripper
+    path: ${ROBONIX_SOURCE_PATH}/primitives/gripper/dh_pgi
+    config:
+      calibration_config: ${NOVA5_CALIBRATION_CONFIG}
+      operation_dir: ${NOVA5_OPERATION_DIR}
+      serial_port: ${NOVA5_GRIPPER_PORT}
+      baudrate: 115200
+      slave_id: 1
+      force_setpoint_percent: 20
+      speed_setpoint_percent: 1
+      min_opening_width_m: 0.0
+      max_opening_width_m: 0.080
+      motion_enabled: false
+      enable_opening: false
+      require_task_owner: true
+  - name: nova5_wrist_rgb
+    package_id: robonix.primitive.dobot.nova5.camera
+    path: ./primitives/wrist_camera
+    config:
+      calibration_config: ${NOVA5_CALIBRATION_CONFIG}
+      arm_provider_id: nova5_arm
+
+skill:
+  - name: nova5_pick_return
+    package_id: robonix.skill.dobot.nova5.pick_return
+    path: ./skills/pick_return
+    config:
+      settings: ${NOVA5_SETTINGS}

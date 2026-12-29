@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: MulanPSL-2.0
+manifestVersion: 1
+package:
+  name: robonix.primitive.dobot.nova.arm
+  version: 0.1.0
+  description: Dobot Nova arm with measured TCP poses, joint states and continuous flange feedback.
+  license: MulanPSL-2.0
+  tags: [primitive, dobot, nova, arm]
+  maintainers:
+    - Rui Ye <yerui@mails.neu.edu.cn>
+build: bash scripts/build.sh
+start: bash scripts/start.sh
+capabilities:
+  - name: robonix/primitive/arm/pos_command
+    transport: grpc
+  - name: robonix/primitive/arm/end_pose
+    transport: grpc
+  - name: robonix/primitive/arm/joint_states
+    transport: grpc
+  - name: robonix/primitive/arm/dobot_nova/status
+    transport: grpc
+    path: capabilities/primitive/arm/dobot_nova/status.v1.toml

@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: MulanPSL-2.0
+[contract]
+id = "robonix/skill/nova5_pick_return/home"
+version = "1"
+kind = "skill"
+idl = "nova5_pick_return/srv/Continue.srv"
+description = "Return the empty arm to the configured home pose after checking clearance."
+
+[mode]
+type = "rpc"
+
+[semantics]
+user_invocable = true

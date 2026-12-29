@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: MulanPSL-2.0
+kind: robot_mesh
+asset_id: dobot-nova5-meshes
+robot: dobot-nova5
+version: v1
+license: "MIT AND MulanPSL-2.0"
+description: Dobot Nova5 base and six link meshes (MIT) and 115 x 160 x 9 mm white adapter (MulanPSL-2.0) for the Robonix deployment.

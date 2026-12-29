@@ -1,0 +1,64 @@
+{
+  "board": {
+    "inner_corners": [
+      9,
+      6
+    ],
+    "square_size_mm": 25.0,
+    "top_left_black": true,
+    "print_size_verified": false
+  },
+  "camera": {
+    "backend": "orbbec",
+    "serial": null,
+    "expected_name": "Gemini 336L",
+    "width": 1280,
+    "height": 720,
+    "fps": 15,
+    "format": "MJPG",
+    "source": null
+  },
+  "robot": {
+    "sdk_path": null,
+    "host": "",
+    "port": 29999,
+    "feedback_port": 30004,
+    "compatibility_verified": false,
+    "feedback_max_age_s": 1.5
+  },
+  "tcp": {
+    "flange_to_tcp_mm_deg": null,
+    "measured_and_verified": false
+  },
+  "motion": {
+    "enabled": false,
+    "speed_mm_s": 50,
+    "max_step_mm": 50,
+    "timeout_s": 200,
+    "workspace_min_mm": null,
+    "workspace_max_mm": null,
+    "max_snapshot_age_s": 60,
+    "tcp_workspace_min_mm": null,
+    "tcp_workspace_max_mm": null
+  },
+  "validation": {
+    "intrinsics_max_rms_px": 1.0,
+    "board_max_rms_px": 1.0,
+    "handeye_translation_rms_mm": 3.0,
+    "handeye_rotation_rms_deg": 1.0,
+    "independent_validation_passed": false
+  },
+  "files": {
+    "intrinsics": "calibrations/intrinsics.json",
+    "handeye": "calibrations/handeye.json",
+    "plane": "calibrations/plane.json"
+  },
+  "gripper": {
+    "baudrate": 115200,
+    "slave_id": 1,
+    "force_setpoint_percent": 20,
+    "speed_setpoint_percent": 1,
+    "min_opening_width_m": 0.0,
+    "max_opening_width_m": 0.08
+  }
+}

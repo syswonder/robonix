@@ -1,0 +1,27 @@
+# SPDX-License-Identifier: MulanPSL-2.0
+manifestVersion: 1
+package:
+  name: robonix.primitive.dh.pgi.gripper
+  version: 0.1.0
+  description: DH PGI gripper with absolute position control, contact and Modbus feedback.
+  license: MulanPSL-2.0
+  tags: [primitive, gripper, dh, pgi]
+  maintainers:
+    - Rui Ye <yerui@mails.neu.edu.cn>
+build: bash scripts/build.sh
+start: bash scripts/start.sh
+capabilities:
+  - name: robonix/primitive/gripper/info
+    transport: grpc
+  - name: robonix/primitive/gripper/get_state
+    transport: grpc
+  - name: robonix/primitive/gripper/state
+    transport: grpc
+  - name: robonix/primitive/gripper/move
+    transport: grpc
+  - name: robonix/primitive/gripper/dh_pgi/status
+    transport: grpc
+    path: capabilities/primitive/gripper/dh_pgi/status.v1.toml
+  - name: robonix/primitive/gripper/dh_pgi/prepare
+    transport: grpc
+    path: capabilities/primitive/gripper/dh_pgi/prepare.v1.toml

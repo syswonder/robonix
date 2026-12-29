@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: MulanPSL-2.0
+[contract]
+id = "robonix/primitive/gripper/dh_pgi/status"
+version = "1"
+kind = "primitive"
+idl = "dh_pgi/srv/GetStatus.srv"
+description = "Read seven DH PGI registers with acquisition time, session and lockout reason."
+
+[mode]
+type = "rpc"
+
+[semantics]
+user_invocable = false

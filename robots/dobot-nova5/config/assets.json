@@ -1,0 +1,20 @@
+{
+  "sha256": "22484cde38746ef73964f8eaac2f0b3b0e5bee036c478567df0be8a22096f288",
+  "bytes": 2386277,
+  "files": {
+    "meshes/nova5/LICENSE": "ee1090adc04be5bac12081e4a9d412a284801eca47c3bd653fec3426c05cde14",
+    "meshes/nova5/Link1.STL": "9c83374745953200965462041d798c6c57c371438ccdf0948c74047a589a17b0",
+    "meshes/nova5/Link2.STL": "9d6260d192b97db709006b8a0f8f3d68c608d4d522cea7e2a990ead86b190ee1",
+    "meshes/nova5/Link3.STL": "dd3f5b5101e612a9bb67c91b581b75e4a157d3201c30ae4b5d97b490d07e3898",
+    "meshes/nova5/Link4.STL": "8815c3d12f352a9deb19b925a7a077b7690d3c37d1cfc4bfa2dff84d9cb5e4b2",
+    "meshes/nova5/Link5.STL": "acb9f5a49b2faa7e284d106afd401bd411d04d77d2a6b8a64833a5b3569a4a30",
+    "meshes/nova5/Link6.STL": "fce89b691a627dabf0e06ad31ba851478fb42f09101da52d3e66c5c42972bf70",
+    "meshes/nova5/base_link.STL": "ba127c64cf21500b64df841ea6563afbc9e0247ea60e52c7366e0fb2fe2bb43c",
+    "meshes/white_adapter.stl": "86de2f3c4e9874f88270164c25b9fea1ef0af557a38813728fa210d6eaa64754"
+  },
+  "source": {
+    "url": "https://codeload.github.com/syswonder/robot-dobot-nova5/zip/be2fddd735e0d9d1a17785cc11921e2697185982",
+    "bytes": 2469831,
+    "sha256": "0ec57c7c07d6898361aa16d0c04656af61142e7ca102d52e8d5321a852e3d174"
+  }
+}

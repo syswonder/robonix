@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: MulanPSL-2.0
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "nova5-pick-return"
+version = "0.2.0"
+description = "Separate RGB-guided Nova5 pick, place and home capabilities."
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+license = "MulanPSL-2.0"
+maintainers = [{name = "Rui Ye", email = "yerui@mails.neu.edu.cn"}]
+dependencies = ["nova5-wrist==0.2.0", "nova5-support[calibration]==0.2.0", "robonix-device-guard==0.1.0", "robonix-api==1.1.0"]
+
+[project.optional-dependencies]
+# The simulated deployment imports the PGI driver and the wrist JPEG encoder.
+test = ["nova5-support[pgi]==0.2.0", "pillow>=10"]
+
+[tool.setuptools.packages.find]
+include = ["pick_return*"]
+
+[tool.setuptools.package-data]
+pick_return = ["*.json"]

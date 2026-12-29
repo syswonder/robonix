@@ -1,0 +1,12 @@
+{
+  "calibration_config": "calibration/config.json",
+  "operation_dir": "/opt/nova5/operations",
+  "artifacts_dir": ".artifacts",
+  "arm_provider_id": "nova5_arm",
+  "gripper_provider_id": "nova5_gripper",
+  "camera_provider_id": "nova5_wrist_rgb",
+  "object_description": "the small black rectangular Robonix box on the tabletop",
+  "object_height_mm": 50,
+  "allowed_xy_mm": null,
+  "home_flange_mm_deg": null
+}

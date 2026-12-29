@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: MulanPSL-2.0
+[contract]
+id = "robonix/skill/nova5_pick_return/place"
+version = "1"
+kind = "skill"
+idl = "nova5_pick_return/srv/Continue.srv"
+description = "Place the held box back at its recorded position; requires successful pick."
+
+[mode]
+type = "rpc"
+
+[semantics]
+user_invocable = true

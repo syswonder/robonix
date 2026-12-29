@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: MulanPSL-2.0
+[contract]
+id = "robonix/primitive/gripper/dh_pgi/prepare"
+version = "1"
+kind = "primitive"
+idl = "dh_pgi/srv/Prepare.srv"
+description = "Prepare an empty PGI for pick. Initialization can move the jaws. Verify the configured force and speed."
+
+[mode]
+type = "rpc"
+
+[semantics]
+user_invocable = false
