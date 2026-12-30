@@ -58,9 +58,9 @@ mid360_lidar_rbnx/
 }
 ```
 
-`lidar_model` defaults to `mid360`; set `mid360s` for a MID-360s unit (device_type 35) and `mid360l` for a MID-360l (device_type 41). `mid360` keeps the upstream object `host_net_info` layout (type-level IP matching, unchanged from previous releases); `mid360s` and `mid360l` emit the array layout matched to an exact `lidar_ip`. `mid360s` requires `Livox-SDK2 >= 1.3.1`; `mid360l` requires `Livox-SDK2` master (no release with `Mid360l` yet). On an older SDK the unknown section is skipped and `DeviceManager::Init` fails with `can not find cmd host ip`.
+`lidar_model` defaults to `mid360`; set `mid360s` for a MID-360s unit (device_type 35) and `mid360l` for a MID-360l (device_type 41). `mid360` uses the upstream object `host_net_info` layout (type-level IP matching); `mid360s` and `mid360l` emit the array layout matched to an exact `lidar_ip`. `mid360s` requires `Livox-SDK2 >= 1.3.1`; `mid360l` requires `Livox-SDK2` master (no release with `Mid360l` yet). On an older SDK the unknown section is skipped and `DeviceManager::Init` fails with `can not find cmd host ip`.
 
-`host_ip: ""` or `host_ip: auto` triggers auto-detect via `ip route get <lidar_ip>`; if no source address can be resolved, Init fails with an error (it no longer falls back to the packaged JSON). Override only when route resolution can't pick the right interface (e.g. the Jetson has multiple Ethernet ports and the route picks the wrong one).
+`host_ip: ""` or `host_ip: auto` triggers auto-detect via `ip route get <lidar_ip>`; if no source address can be resolved, Init fails with an error. Override only when route resolution can't pick the right interface (e.g. the Jetson has multiple Ethernet ports and the route picks the wrong one).
 
 Note on the pinned `livox_ros_driver2` commit (`6b9356ca` in `scripts/build.sh`): its `src/comm/pub_handler.cpp` has no `kLivoxLidarTypeMid360s` branch yet, so `mid360s`/`mid360l` point clouds fall back to `kLineNumberDefault` for `packet.line_num`. Bumping `UPSTREAM_REV` to a newer driver revision is a separate follow-up; the point cloud still publishes.
 

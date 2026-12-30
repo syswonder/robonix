@@ -86,11 +86,71 @@ def _str_opt(cfg: dict, key: str, env: str) -> str:
 
 
 # ── livox subprocess management ──────────────────────────────────────────
+def _apply_network_settings(
+    template: dict, model: str, section: str, lidar_ip: str, host_ip: str, src_cfg: Path
+) -> dict:
+    section_cfg = template.get(section)
+    if model == "mid360" and isinstance(section_cfg, dict) and isinstance(
+        section_cfg.get("host_net_info"), dict
+    ):
+        # Standard MID-360 uses the upstream object layout (type-level IP
+        # matching); mid360s/mid360l use the array layout with an exact lidar_ip.
+        for key in _LIVOX_MODEL_SECTIONS.values():
+            if key != section:
+                template.pop(key, None)
+        net = section_cfg["host_net_info"]
+        for key in ("cmd_data_ip", "push_msg_ip", "point_data_ip", "imu_data_ip"):
+            net[key] = host_ip
+        data = template
+    else:
+        base = None
+        for key in (section, *_LIVOX_MODEL_SECTIONS.values()):
+            candidate = template.pop(key, None)
+            if base is None and isinstance(candidate, dict):
+                base = candidate
+        net = base.get("host_net_info") if isinstance(base, dict) else None
+        if isinstance(net, list):
+            net = net[0] if net else None
+        lidar_net = base.get("lidar_net_info") if isinstance(base, dict) else None
+        if not isinstance(lidar_net, dict) or not isinstance(net, dict):
+            raise RuntimeError(
+                f"packaged config {src_cfg} has no usable MID360 network settings"
+            )
+        try:
+            host_net = {
+                "lidar_ip": [lidar_ip],
+                "host_ip": host_ip,
+                "cmd_data_port": int(net["cmd_data_port"]),
+                "push_msg_port": int(net["push_msg_port"]),
+                "point_data_port": int(net["point_data_port"]),
+                "imu_data_port": int(net["imu_data_port"]),
+                "log_data_port": int(net["log_data_port"]),
+            }
+        except (KeyError, TypeError, ValueError) as exc:
+            raise RuntimeError(
+                f"packaged config {src_cfg} has incomplete MID360 network settings: {exc}"
+            ) from exc
+
+        data = dict(template)
+        data[section] = {
+            "lidar_net_info": dict(lidar_net),
+            "host_net_info": [host_net],
+        }
+    try:
+        lidar_configs = data["lidar_configs"]
+        if not isinstance(lidar_configs, list) or not lidar_configs:
+            raise TypeError("lidar_configs is empty")
+        lidar_configs[0]["ip"] = lidar_ip
+    except (KeyError, IndexError, TypeError) as exc:
+        raise RuntimeError(
+            f"packaged config {src_cfg} has no lidar_configs entry: {exc}"
+        ) from exc
+    return data
+
+
 def _resolve_livox_config(cfg: dict) -> str:
     """Generate a Livox MID360_config.json with the right host_net_info.
-    Returns the absolute path to the JSON to feed the upstream launch.
-    Standard MID-360 keeps the upstream object layout; mid360s/mid360l use
-    the array layout matched to an exact lidar_ip."""
+    Returns the absolute path to the JSON to feed the upstream launch."""
     candidates = [
         _pkg_root / "rbnx-build" / "ws" / "src" / "livox_ros_driver2" / "config" / "MID360_config.json",
         _pkg_root / "rbnx-build" / "ws" / "install" / "livox_ros_driver2" / "share" / "livox_ros_driver2" / "config" / "MID360_config.json",
@@ -144,58 +204,7 @@ def _resolve_livox_config(cfg: dict) -> str:
             "set host_ip in config or LIVOX_HOST_IP"
         )
 
-    if model == "mid360" and isinstance(
-        template.get("MID360", {}).get("host_net_info"), dict
-    ):
-        # Standard MID-360 keeps the pre-model-selection output: the upstream
-        # object host_net_info layout with type-level (wildcard IP) matching.
-        host_net_info = template["MID360"]["host_net_info"]
-        for key in ("cmd_data_ip", "push_msg_ip", "point_data_ip", "imu_data_ip"):
-            host_net_info[key] = host_ip
-        data = template
-    else:
-        base = None
-        for key in (section, *_LIVOX_MODEL_SECTIONS.values()):
-            candidate = template.pop(key, None)
-            if base is None and isinstance(candidate, dict):
-                base = candidate
-        net = base.get("host_net_info") if isinstance(base, dict) else None
-        if isinstance(net, list):
-            net = net[0] if net else None
-        lidar_net = base.get("lidar_net_info") if isinstance(base, dict) else None
-        if not isinstance(lidar_net, dict) or not isinstance(net, dict):
-            raise RuntimeError(
-                f"packaged config {src_cfg} has no usable MID360 network settings"
-            )
-        try:
-            host_net = {
-                "lidar_ip": [lidar_ip],
-                "host_ip": host_ip,
-                "cmd_data_port": int(net["cmd_data_port"]),
-                "push_msg_port": int(net["push_msg_port"]),
-                "point_data_port": int(net["point_data_port"]),
-                "imu_data_port": int(net["imu_data_port"]),
-                "log_data_port": int(net["log_data_port"]),
-            }
-        except (KeyError, TypeError, ValueError) as exc:
-            raise RuntimeError(
-                f"packaged config {src_cfg} has incomplete MID360 network settings: {exc}"
-            ) from exc
-
-        data = dict(template)
-        data[section] = {
-            "lidar_net_info": dict(lidar_net),
-            "host_net_info": [host_net],
-        }
-    try:
-        lidar_configs = data["lidar_configs"]
-        if not isinstance(lidar_configs, list) or not lidar_configs:
-            raise TypeError("lidar_configs is empty")
-        lidar_configs[0]["ip"] = lidar_ip
-    except (KeyError, IndexError, TypeError) as exc:
-        raise RuntimeError(
-            f"packaged config {src_cfg} has no lidar_configs entry: {exc}"
-        ) from exc
+    data = _apply_network_settings(template, model, section, lidar_ip, host_ip, src_cfg)
 
     out_path = _pkg_root / "rbnx-build" / "data" / "MID360_config.gen.json"
     out_path.parent.mkdir(parents=True, exist_ok=True)
