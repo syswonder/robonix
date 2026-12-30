@@ -63,6 +63,11 @@ PYTHONPATH="$(rbnx path robonix-api):$PKG:$PKG/rbnx-build/codegen/proto_gen:$PKG
   "$VENV/bin/python3" -m unittest discover -s "$PKG/tests" -v
 
 echo "[minecraft-mod/build] Forge jar, JUnit tests, and GameTest compilation"
-"$PKG/gradlew" -p "$PKG" build test compileGameTestJava
+# Gradle also caches missing modules. Recheck metadata on a CI retry.
+gradle_flags=()
+if [[ "${RBNX_FORGE_REFRESH:-}" == 1 ]]; then
+  gradle_flags+=(--refresh-dependencies)
+fi
+"$PKG/gradlew" -p "$PKG" "${gradle_flags[@]}" build test compileGameTestJava
 
 echo "[minecraft-mod/build] done"

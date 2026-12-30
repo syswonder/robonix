@@ -684,9 +684,15 @@ def cmd_test_category(args: argparse.Namespace) -> int:
                     build_status = "SKIP (docker-wrapped)"
                 else:
                     print(f"==> [{category}] building {rel_dir} ...", flush=True)
-                    rc, out = run_cmd(
-                        [rbnx, "build", "--path", str(d)], cwd=REPO_ROOT, env=env, timeout=900
-                    )
+                    cmd = [rbnx, "build", "--path", str(d)]
+                    rc, out = run_cmd(cmd, cwd=REPO_ROOT, env=env, timeout=900)
+                    if rc and ("Could not find net.minecraftforge:" in out
+                               or "Could not resolve net.minecraftforge:" in out
+                               or "Could not GET 'https://maven.minecraftforge.net/" in out):
+                        print(f"Forge dependency resolution failed for {rel_dir}, retrying once:\n{out[-3000:]}", flush=True)
+                        time.sleep(10)
+                        retry_env = {**env, "RBNX_FORGE_REFRESH": "1"}
+                        rc, out = run_cmd(cmd, cwd=REPO_ROOT, env=retry_env, timeout=900)
                     if rc == 0:
                         build_status = "PASS"
                     elif any(m in out for m in ("docker not found on PATH", "needs docker on PATH", "docker: command not found", "Cannot connect to the Docker daemon")):
