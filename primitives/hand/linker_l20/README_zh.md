@@ -34,7 +34,7 @@
 
 环境变量回退：`L20_HAND_SIDE`、`L20_HAND_CAN`、`L20_HAND_BAUD`。
 
-建议提前拉起接口（`sudo ip link set can0 up type can bitrate 1000000`），或设置 `PREFLIGHT_SUDO_PASS` 供自动拉起尝试使用。
+建议提前拉起接口（`sudo ip link set can0 up type can bitrate 1000000`），或设置 `PREFLIGHT_SUDO_PASS` 供自动拉起尝试使用。接口名限 1–15 个 `[A-Za-z0-9_.-]` 字符，`ip` 调用 10 s 超时；接口已 up 但 bitrate 不符时会直接报错，不会静默重配。
 
 ## 轴顺序（SDK / 固件顺序）
 
@@ -63,17 +63,17 @@
 
 所有跨 gRPC 的值都归一化到 **[0, 1]**：位置 `1` = 弯曲/收拢，速度/力矩 `1` = 最大。端点语义遵循手部契约：bend 0 = 伸展 / 1 = 弯曲；sway 0 = 向小指侧 / 1 = 向拇指侧；oppose 0 = 中立 / 1 = 完全对掌。
 
-厂商未公开原始位置方向（其百分比归一化并非物理标定），因此各轴极性集中在 `protocol.INVERTED_AXES`，已在右手 L20（固件 1.0.18，2026-12-29）上标定：10 个 bend 轴反转（raw 255 = 伸展，raw 0 = 弯曲），4 个 sway 轴保持默认（raw 255 = 向拇指侧）；`thumb_rotation`（oppose）与 `thumb_roll`（other）保持未标定默认：raw 255 → 位置 1。
+厂商未公开原始位置方向（其百分比归一化并非物理标定），因此各轴极性集中在 `protocol.INVERTED_AXES`，仅在右手 L20（固件 1.0.18，2026-12-29）上标定：10 个 bend 轴反转（raw 255 = 伸展，raw 0 = 弯曲），4 个 sway 轴保持默认（raw 255 = 向拇指侧）；`thumb_rotation`（oppose）与 `thumb_roll`（other）保持未标定默认：raw 255 → 位置 1。左手可能镜像 sway/oppose 极性，以 `side: left` 打开时后端会打印警告，待左手硬件标定后再按侧区分极性表。
 
 限位说明：L20 没有配置值回读（其速度/电流查询返回实时值），因此局部更新限位时基于后端缓存叠加：缓存初值 0.78，由 `set_*_limits` 与初始化配置更新。
 
 ## 状态流
 
-`state_joint` 与 `state_finger` 是 gRPC 服务端流（`topic_out` 模式契约）。初始化后后台线程按 `publish_rate_hz` 轮询，每次轮询读取全部 16 轴位置并把最新快照写入缓存；两个流等待下一个新快照并分别输出 `JointState`（逐轴 `name`/`value`）或 `FingerState`（每个 `(finger, type)` 分组的均值）。轮询失败会记录日志并持续重试，不会中断流；旧快照不会被当作新鲜测量。`get_state` 仍独立做两次新鲜采样以判断 `moving`。
+`state_joint` 与 `state_finger` 是 gRPC 服务端流（`topic_out` 模式契约）。初始化后后台线程按 `publish_rate_hz` 轮询，每次轮询读取全部 16 轴位置并把最新快照写入缓存；两个流等待下一个新快照并分别输出 `JointState`（逐轴 `name`/`value`）或 `FingerState`（每个 `(finger, type)` 分组的均值）。轮询失败会记录日志并持续重试，不会中断流；旧快照不会被当作新鲜测量。`shutdown` 清空手部句柄时，活跃的状态流会干净退出。`get_state` 仍独立做两次新鲜采样以判断 `moving`。
 
 ## 安全
 
-- `on_init` 只读：打开 SDK 会话（身份校验）、读取一次位置用于初始化目标缓存，仅应用配置的速度/力矩上限，并启动状态轮询。
+- `on_init` 只读：打开 SDK 会话（身份校验）、读取一次位置用于初始化目标缓存，仅应用配置的速度/力矩上限，全部完成后才发布句柄并启动状态轮询——并发的动作调用不会看到未播种的目标或未生效的限位。
 - `on_shutdown` 停止轮询并关闭 SDK 会话，不发送位置指令；手保持最后目标。
 - `get_state` 以每轴解码后的 SDK 故障码形式报告故障（如 `pinky_tip: motor_rotor_lock`）。
 

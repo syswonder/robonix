@@ -34,7 +34,7 @@ The lifecycle contract (`robonix/lifecycle/driver`) is provided by the framework
 
 Environment fallbacks: `L20_HAND_SIDE`, `L20_HAND_CAN`, `L20_HAND_BAUD`.
 
-Bring the interface up beforehand (`sudo ip link set can0 up type can bitrate 1000000`) or set `PREFLIGHT_SUDO_PASS` for the automatic bring-up attempt.
+Bring the interface up beforehand (`sudo ip link set can0 up type can bitrate 1000000`) or set `PREFLIGHT_SUDO_PASS` for the automatic bring-up attempt. Interface names are restricted to 1–15 characters of `[A-Za-z0-9_.-]`, `ip` invocations time out after 10 s, and an interface that is already up at the wrong bitrate is rejected instead of being reconfigured.
 
 ## Axis layout (SDK / firmware order)
 
@@ -63,17 +63,17 @@ Bring the interface up beforehand (`sudo ip link set can0 up type can bitrate 10
 
 Every value crossing gRPC is normalized to **[0, 1]**: position `1` = flexed/contracted, speed/torque `1` = max. Endpoints follow the hand contract: bend 0 = extended / 1 = flexed; sway 0 = toward pinky / 1 = toward thumb; oppose 0 = neutral / 1 = full opposition.
 
-The vendor does not document raw position direction (its percent normalization is not a physical calibration), so per-axis polarity lives in `protocol.INVERTED_AXES`, calibrated on a right L20 (firmware 1.0.18, 2026-12-29): the ten bend axes are inverted (raw 255 = extended, raw 0 = flexed) and the four sway axes follow the default (raw 255 = toward thumb). `thumb_rotation` (oppose) and `thumb_roll` (other) keep the uncalibrated default: raw 255 → position 1.
+The vendor does not document raw position direction (its percent normalization is not a physical calibration), so per-axis polarity lives in `protocol.INVERTED_AXES`, calibrated on a right L20 only (firmware 1.0.18, 2026-12-29): the ten bend axes are inverted (raw 255 = extended, raw 0 = flexed) and the four sway axes follow the default (raw 255 = toward thumb). `thumb_rotation` (oppose) and `thumb_roll` (other) keep the uncalibrated default: raw 255 → position 1. A left hand may mirror the sway/oppose polarity; the backend logs a warning when opened with `side: left` until left-hand polarity is verified on hardware.
 
 Limits note: L20 has no configured-limit readback (its speed/current queries return live values), so partial limit updates overlay a backend-side cache seeded at 0.78 and updated by `set_*_limits` and init config.
 
 ## State streams
 
-`state_joint` and `state_finger` are gRPC server streams (`topic_out` mode contracts). After init starts a background poller at `publish_rate_hz`; each poll reads all 16 axis positions from the device and publishes the latest snapshot to a cache. Both streams wait for the next new snapshot and yield a `JointState` (per-axis `name`/`value`) or a `FingerState` (one entry per `(finger, type)` group, the mean of its axes). Poll errors are logged and the poller keeps retrying without killing the stream; the last good snapshot is never mistaken for a fresh reading. `get_state` still performs its own fresh two-sample read for the motion flag.
+`state_joint` and `state_finger` are gRPC server streams (`topic_out` mode contracts). After init starts a background poller at `publish_rate_hz`; each poll reads all 16 axis positions from the device and publishes the latest snapshot to a cache. Both streams wait for the next new snapshot and yield a `JointState` (per-axis `name`/`value`) or a `FingerState` (one entry per `(finger, type)` group, the mean of its axes). Poll errors are logged and the poller keeps retrying without killing the stream; the last good snapshot is never mistaken for a fresh reading. Active streams exit cleanly when `shutdown` clears the hand. `get_state` still performs its own fresh two-sample read for the motion flag.
 
 ## Safety
 
-- `on_init` is read-only: it opens the SDK session (identity check), reads positions once to seed the target cache, applies only the configured speed/torque limits, and starts the state poller.
+- `on_init` is read-only: it opens the SDK session (identity check), reads positions once to seed the target cache, applies only the configured speed/torque limits, and only then publishes the handle and starts the state poller — concurrent motion calls never see an unseeded target cache or missing startup limits.
 - `on_shutdown` stops polling, closes the SDK session, and sends no position command; the hand holds its last target.
 - `get_state` reports faults as per-axis decoded SDK fault codes (e.g. `pinky_tip: motor_rotor_lock`).
 

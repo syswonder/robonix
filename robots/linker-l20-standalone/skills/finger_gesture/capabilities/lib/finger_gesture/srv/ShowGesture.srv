@@ -1,7 +1,7 @@
 # Show one safe static gesture on a dexterous hand: move to the named pose,
 # hold it for hold_s seconds, then return the hand to open.
-# Supported gestures: open/paper, fist/rock, point/one,
-# peace/scissors/victory/two, three, thumbs_up, six, claw, relaxed.
+# Supported gestures: open/paper/five, fist/rock, point/one,
+# peace/scissors/victory/two, three, four, thumbs_up, six, claw, relaxed.
 # The pose is sent as hand-contract (finger, type) motion groups
 # (hand/move_finger), so the skill works on any hand layout that reports the
 # five finger bend groups and the thumb oppose group through hand/info.

@@ -30,9 +30,6 @@ FINGER_BENDS = (
 )
 REQUIRED_PAIRS = (THUMB_OPPOSE, THUMB_BEND) + FINGER_BENDS
 
-# Canonical pose order (also the order targets are sent in move_finger).
-CANONICAL_PAIRS = REQUIRED_PAIRS
-
 
 def _pose(
     thumb_bend: float,

@@ -29,15 +29,15 @@ properties:
       latest cached snapshot.
   speed:
     type: array
-    items: {type: number, minimum: 0, maximum: 1}
+    items: {type: number, minimum: 0, maximum: 255}
     description: >-
-      Optional 16-element normalized speed limits applied at init, in axis
-      order (see info). Values above 1 are treated as firmware 0..255 and
-      divided by 255.
+      Optional 16-element speed limits applied at init, in axis order (see
+      info). Values are normalized [0,1] (1 = fastest); values above 1 are
+      treated as raw firmware 0..255 and divided by 255.
   torque:
     type: array
-    items: {type: number, minimum: 0, maximum: 1}
+    items: {type: number, minimum: 0, maximum: 255}
     description: >-
-      Optional 16-element normalized current/torque limits applied at init,
-      in axis order. Values above 1 are treated as firmware 0..255 and divided
-      by 255.
+      Optional 16-element current/torque limits applied at init, in axis
+      order. Values are normalized [0,1] (1 = max); values above 1 are
+      treated as raw firmware 0..255 and divided by 255.

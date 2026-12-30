@@ -22,7 +22,6 @@ from __future__ import annotations
 
 import logging
 import threading
-import time
 
 from robonix_api import Skill, Ok, Err, Deferred
 
@@ -51,20 +50,38 @@ log = logging.getLogger("finger_gesture")
 _state: dict = {
     "hand": None,
     "lock": threading.Lock(),
+    # Set by deactivate()/shutdown() to interrupt an in-flight hold; cleared
+    # on activate().
+    "cancel": threading.Event(),
 }
 
 _SUPPORTED = ", ".join(GESTURE_NAMES + ALIAS_NAMES)
 
 
-def _show(hand, gesture: str, hold_s: float) -> None:
-    """Move to the named pose, hold it, then return to open (always)."""
+class _Cancelled(Exception):
+    """Raised when deactivate()/shutdown() interrupts an active gesture."""
+
+
+def _show(hand, gesture: str, hold_s: float, cancel: threading.Event) -> None:
+    """Move to the named pose, hold it (interruptibly), then return to open
+    (always). An open_hand() failure never masks the primary exception."""
     pose = pose_vector(gesture)
+    primary_exc = None
     try:
         hand.set_pose(pose)
-        time.sleep(hold_s)
+        if cancel.wait(hold_s):
+            raise _Cancelled("gesture interrupted by deactivate/shutdown")
+    except BaseException as exc:  # noqa: BLE001
+        primary_exc = exc
+        raise
     finally:
         # Return to the safe open pose regardless of how the hold ended.
-        hand.open_hand()
+        try:
+            hand.open_hand()
+        except Exception:  # noqa: BLE001
+            if primary_exc is None:
+                raise
+            log.exception("best-effort open_hand failed after gesture error")
 
 
 # ── @finger_gesture.mcp: the LLM-callable tool ───────────────────────
@@ -73,20 +90,15 @@ def show_gesture(req: ShowGesture_Request) -> ShowGesture_Response:
     """Show one safe static gesture and hold it, then return the hand to open.
     Use this when the user asks the hand to make a gesture or pose: a peace
     sign / scissors / victory / V sign (two), a point (one), a fist (rock),
-    an open hand (paper), three fingers, thumbs up, a shaka / six, a claw, or
-    rock-paper-scissors.
-    Supported `gesture` values: open (also paper), fist (also rock),
-    point (also one), peace (also scissors/victory/two), three,
+    an open hand (paper / five), three fingers, four fingers, thumbs up, a
+    shaka / six, a claw, or rock-paper-scissors.
+    Supported `gesture` values: open (also paper/five), fist (also rock),
+    point (also one), peace (also scissors/victory/two), three, four,
     thumbs_up (also thumb_up/like), six (also shaka/phone/call_me),
     claw (also half_grip), relaxed (also rest).
     Optional `hold_s` is how long to hold the pose in seconds (empty = 2 s;
     capped at 10 s). Blocks until the gesture finishes and the hand is open
     again. Returns ok=true if the pose was held and the hand reopened."""
-    hand = _state["hand"]
-    if hand is None:
-        return ShowGesture_Response(
-            ok=False, message="skill not activated (no hand connection)"
-        )
     try:
         name = resolve_gesture(req.gesture)
         hold_s = parse_hold_s(req.hold_s)
@@ -96,7 +108,14 @@ def show_gesture(req: ShowGesture_Request) -> ShowGesture_Response:
         )
     try:
         with _state["lock"]:
-            _show(hand, name, hold_s)
+            hand = _state["hand"]
+            if hand is None:
+                return ShowGesture_Response(
+                    ok=False, message="skill not activated (no hand connection)"
+                )
+            _show(hand, name, hold_s, _state["cancel"])
+    except _Cancelled as exc:
+        return ShowGesture_Response(ok=False, message=f"cancelled: {exc}")
     except Exception as exc:  # noqa: BLE001
         log.exception("show_gesture failed")
         return ShowGesture_Response(ok=False, message=f"error: {exc}")
@@ -115,11 +134,6 @@ def count_to_five(req: CountToFive_Request) -> CountToFive_Response:
     Optional `hold_s` is how long each number is held in seconds (empty = 2 s;
     capped at 10 s). Blocks until all five numbers finish and the hand is open
     again. Returns ok=true if the sequence completed."""
-    hand = _state["hand"]
-    if hand is None:
-        return CountToFive_Response(
-            ok=False, message="skill not activated (no hand connection)"
-        )
     try:
         hold_s = parse_hold_s(req.hold_s)
     except ValueError as exc:
@@ -127,9 +141,19 @@ def count_to_five(req: CountToFive_Request) -> CountToFive_Response:
     shown = 0
     try:
         with _state["lock"]:
+            hand = _state["hand"]
+            if hand is None:
+                return CountToFive_Response(
+                    ok=False, message="skill not activated (no hand connection)"
+                )
             for gesture in COUNT_SEQUENCE:
-                _show(hand, gesture, hold_s)
+                _show(hand, gesture, hold_s, _state["cancel"])
                 shown += 1
+    except _Cancelled as exc:
+        return CountToFive_Response(
+            ok=False,
+            message=f"cancelled after {shown}/{len(COUNT_SEQUENCE)} numbers: {exc}",
+        )
     except Exception as exc:  # noqa: BLE001
         log.exception("count_to_five failed at %s", COUNT_SEQUENCE[shown])
         return CountToFive_Response(
@@ -169,7 +193,9 @@ def activate():
         # Most likely the primitive is not up yet — let the framework retry.
         return Deferred(str(exc))
 
-    _state["hand"] = hand
+    with _state["lock"]:
+        _state["cancel"].clear()
+        _state["hand"] = hand
     log.info(
         "activated — ready for %d gestures (%d finger/type groups)",
         len(GESTURE_NAMES),
@@ -180,33 +206,36 @@ def activate():
 
 @finger_gesture.on_deactivate
 def deactivate():
-    """ACTIVE → INACTIVE. Open the hand and drop the handle; the primitive
-    channel is auto-closed by the Capability framework. Idempotent."""
-    hand = _state["hand"]
-    if hand is not None:
-        try:
-            hand.open_hand()
-        except Exception:  # noqa: BLE001
-            log.exception("open_hand on deactivate failed")
-        try:
-            hand.close()
-        except Exception:  # noqa: BLE001
-            log.exception("closing hand channels on deactivate failed")
-    _state["hand"] = None
+    """ACTIVE → INACTIVE. Interrupt any in-flight hold, open the hand, drop
+    the handle and close the channels. Idempotent."""
+    _state["cancel"].set()
+    with _state["lock"]:
+        hand, _state["hand"] = _state["hand"], None
+        if hand is not None:
+            try:
+                hand.open_hand()
+            except Exception:  # noqa: BLE001
+                log.exception("open_hand on deactivate failed")
+            try:
+                hand.close()
+            except Exception:  # noqa: BLE001
+                log.exception("closing hand channels on deactivate failed")
     log.info("deactivated")
     return Ok()
 
 
 @finger_gesture.on_shutdown
 def shutdown():
-    """any → TERMINATED. Last-chance cleanup (no motion)."""
-    hand = _state["hand"]
-    if hand is not None:
-        try:
-            hand.close()
-        except Exception:  # noqa: BLE001
-            log.exception("closing hand channels on shutdown failed")
-    _state["hand"] = None
+    """any → TERMINATED. Interrupt any in-flight hold and close channels
+    (no motion)."""
+    _state["cancel"].set()
+    with _state["lock"]:
+        hand, _state["hand"] = _state["hand"], None
+        if hand is not None:
+            try:
+                hand.close()
+            except Exception:  # noqa: BLE001
+                log.exception("closing hand channels on shutdown failed")
     log.info("shutdown")
     return Ok()
 

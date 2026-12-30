@@ -20,7 +20,7 @@ Consumes (via atlas, `depends:`):
 
 ## Gestures
 
-`open`/`paper`/`five`, `fist`/`rock`, `point`/`one`, `peace`/`scissors`/`victory`/`two`, `three`, `four`, `thumbs_up`/`thumb_up`/`like`, `six`/`shaka`/`phone`/`call_me`, `claw`/`half_grip`, `relaxed`/`rest`. Values are normalized `[0, 1]` per the hand contract (`bend` 0 = extended, 1 = flexed; `oppose` 0 = neutral, 1 = full opposition). Poses are conservative: thumbnail opposition stays neutral and finger bends stay at or below 0.8.
+`open`/`paper`/`five`, `fist`/`rock`, `point`/`one`, `peace`/`scissors`/`victory`/`two`, `three`, `four`, `thumbs_up`/`thumb_up`/`like`, `six`/`shaka`/`phone`/`call_me`, `claw`/`half_grip`, `relaxed`/`rest`. Values are normalized `[0, 1]` per the hand contract (`bend` 0 = extended, 1 = flexed; `oppose` 0 = neutral, 1 = full opposition). Poses are conservative: thumb opposition stays neutral and finger bends stay at or below 0.8.
 
 `count_to_five` is a hardware test skill: it shows `point` (1), `peace` (2), `three` (3), `four` (4), then `open` (5), calling `open_hand()` immediately after each number's hold so the hand resets before the next number begins. `hold_s` is per number and defaults to 2 s.
 

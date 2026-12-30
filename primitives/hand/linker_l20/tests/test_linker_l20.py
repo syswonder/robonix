@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import math
 import os
+import subprocess
 import sys
+import threading
 import unittest
 from unittest import mock
 
@@ -14,7 +16,7 @@ PKG_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if PKG_ROOT not in sys.path:
     sys.path.insert(0, PKG_ROOT)
 
-from linker_l20 import protocol  # noqa: E402
+from linker_l20 import can_iface, protocol  # noqa: E402
 from linker_l20.backend_sdk import SdkHandBackend  # noqa: E402
 
 import linker_l20.main as hand_main  # noqa: E402
@@ -120,12 +122,15 @@ class ProtocolTest(unittest.TestCase):
 
 # ── SDK backend (fake device) ─────────────────────────────────────────────────
 class _Handle:
-    def __init__(self, stage="dispatched", error=None):
+    def __init__(self, stage="dispatched", error=None, timeout=False):
         self._stage = stage
         self.error = error
+        self._timeout = timeout
 
     def wait(self, timeout=None):
         _ = timeout
+        if self._timeout:
+            raise TimeoutError("command did not complete before the deadline")
         return self._stage
 
 
@@ -150,6 +155,7 @@ class FakeSdkDevice:
         self.faults = [() for _ in range(16)]
         self.stage = "dispatched"
         self.error = None
+        self.timeout = False
         self.calls = []
         self.closed = False
 
@@ -159,7 +165,7 @@ class FakeSdkDevice:
 
     def set_angles(self, values):
         self.calls.append(("set_angles", list(values)))
-        return _Handle(self.stage, self.error)
+        return _Handle(self.stage, self.error, self.timeout)
 
     def get_faults(self, timeout):
         self.calls.append(("get_faults", timeout))
@@ -167,11 +173,11 @@ class FakeSdkDevice:
 
     def set_speeds(self, values):
         self.calls.append(("set_speeds", list(values)))
-        return _Handle(self.stage, self.error)
+        return _Handle(self.stage, self.error, self.timeout)
 
     def set_current_limits(self, values):
         self.calls.append(("set_current_limits", list(values)))
-        return _Handle(self.stage, self.error)
+        return _Handle(self.stage, self.error, self.timeout)
 
     def get_device_info(self, timeout):
         self.calls.append(("get_device_info", timeout))
@@ -232,6 +238,32 @@ class BackendSdkTest(unittest.TestCase):
             self.backend.set_speed([0.5] * 16)
         self.assertIn("superseded", str(ctx.exception))
 
+    def test_acknowledged_stage_is_accepted(self):
+        self.dev.stage = "acknowledged"
+        self.backend.set_joint_pos([0.0] * 16)
+        self.assertEqual(self.dev.calls[-1][0], "set_angles")
+
+    def test_timeout_and_unexpected_stage_raise(self):
+        self.dev.stage = "failed"
+        self.dev.timeout = True
+        with self.assertRaises(RuntimeError) as ctx:
+            self.backend.set_joint_pos([0.0] * 16)
+        self.assertIn("timed out", str(ctx.exception))
+        self.dev.timeout = False
+        for stage in ("accepted", None, "weird"):
+            self.dev.stage = stage
+            with self.assertRaises(RuntimeError) as ctx:
+                self.backend.set_joint_pos([0.0] * 16)
+            self.assertIn("unexpected stage", str(ctx.exception))
+        # failed limit commands never update the cached limits
+        self.assertEqual(self.backend.get_speed(), [200 / 255.0] * 16)
+        self.assertEqual(self.backend.get_torque(), [200 / 255.0] * 16)
+
+    def test_left_side_logs_polarity_warning(self):
+        with self.assertLogs("linker_l20", level="WARNING") as logs:
+            SdkHandBackend(side="left", device=self.dev)
+        self.assertIn("polarity", "\n".join(logs.output))
+
     def test_limits_use_raw_and_cache_without_readback(self):
         self.backend.set_speed([0.2] * 16)
         name, sent = self.dev.calls[-1]
@@ -263,6 +295,34 @@ class BackendSdkTest(unittest.TestCase):
         self.assertTrue(self.dev.closed)
 
 
+class CanIfaceTest(unittest.TestCase):
+    def test_invalid_interface_names_rejected(self):
+        for bad in ("", "can0/../x", "a" * 16, "can 0", "can0;rm"):
+            with self.assertRaises(ValueError):
+                can_iface.is_up(bad)
+            with self.assertRaises(ValueError):
+                can_iface.ensure_can_up(bad)
+
+    def test_run_times_out_cleanly(self):
+        with mock.patch.object(
+            can_iface.subprocess, "run",
+            side_effect=subprocess.TimeoutExpired("ip", can_iface._IP_TIMEOUT_S),
+        ):
+            rc, out = can_iface._run(["/usr/sbin/ip", "link"])
+        self.assertNotEqual(rc, 0)
+        self.assertIn("timed out", out)
+
+    def test_already_up_wrong_bitrate_raises(self):
+        with mock.patch.object(can_iface, "is_up", return_value=True), \
+                mock.patch.object(can_iface, "_current_bitrate", return_value=500_000):
+            with self.assertRaises(RuntimeError) as ctx:
+                can_iface.ensure_can_up("can0", 1_000_000)
+        self.assertIn("500000", str(ctx.exception))
+        with mock.patch.object(can_iface, "is_up", return_value=True), \
+                mock.patch.object(can_iface, "_current_bitrate", return_value=1_000_000):
+            can_iface.ensure_can_up("can0", 1_000_000)
+
+
 # ── config resolution ─────────────────────────────────────────────────────────
 class ConfigTest(unittest.TestCase):
     def setUp(self):
@@ -281,7 +341,8 @@ class ConfigTest(unittest.TestCase):
 
     def test_publish_rate_hz(self):
         self.assertEqual(hand_main.resolve_config({"publish_rate_hz": 5})["publish_rate_hz"], 5.0)
-        for bad in (0, -1, float("nan"), float("inf")):
+        self.assertEqual(hand_main.resolve_config({"publish_rate_hz": 0.1})["publish_rate_hz"], 0.1)
+        for bad in (0, -1, 0.05, float("nan"), float("inf")):
             with self.assertRaises(ValueError):
                 hand_main.resolve_config({"publish_rate_hz": bad})
 
@@ -304,6 +365,9 @@ class ConfigTest(unittest.TestCase):
             hand_main.resolve_config({"side": "middle"})
         with self.assertRaises(ValueError):
             hand_main.resolve_config({"baudrate": 500_000})
+        # a falsy-but-explicit baudrate must not silently fall back to 1 Mbps
+        with self.assertRaises(ValueError):
+            hand_main.resolve_config({"baudrate": 0})
 
     def test_limit_normalization(self):
         conf = hand_main.resolve_config({"speed": [255] * 16, "torque": [0.5] * 16})
@@ -744,6 +808,113 @@ class HandlerTest(unittest.TestCase):
         self.assertAlmostEqual(by_key[("index", "bend")], (values[5] + values[6]) / 2)
         self.assertAlmostEqual(by_key[("pinky", "bend")], (values[14] + values[15]) / 2)
         self.assertEqual(len(by_key), 11)
+
+    def test_init_publishes_hand_only_after_startup(self):
+        fake = FakeBackend(positions=[0.4] * 16)
+        seen = []
+        orig_read = fake.read_joint_pos
+        orig_speed = fake.set_speed
+        orig_torque = fake.set_torque
+
+        def read(*a, **kw):
+            seen.append(("read", hand_main._hand))
+            return orig_read(*a, **kw)
+
+        def speed(*a, **kw):
+            seen.append(("speed", hand_main._hand))
+            return orig_speed(*a, **kw)
+
+        def torque(*a, **kw):
+            seen.append(("torque", hand_main._hand))
+            return orig_torque(*a, **kw)
+
+        fake.read_joint_pos = read
+        fake.set_speed = speed
+        fake.set_torque = torque
+        with mock.patch.object(hand_main, "_open_backend", return_value=fake), \
+                mock.patch.object(hand_main, "_start_polling"):
+            result = hand_main.init(
+                {"side": "right", "speed": [0.2] * 16, "torque": [0.3] * 16}
+            )
+        self.assertIsInstance(result, Ok)
+        self.assertEqual([step for step, _ in seen], ["read", "speed", "torque"])
+        self.assertTrue(all(h is None for _, h in seen))
+        self.assertIs(hand_main._hand, fake)
+        self.assertEqual(hand_main._targets, [0.4] * 16)
+        hand_main.shutdown()
+
+    def test_shutdown_wakes_active_streams(self):
+        class _Ctx:
+            def is_active(self):
+                return True
+
+        fake = FakeBackend()
+        hand_main._hand = fake
+        hand_main._state.publish([0.2] * 16)
+        for gen in (
+            hand_main.state_joint(hand_pb2.JointState(), _Ctx()),
+            hand_main.state_finger(hand_pb2.FingerState(), _Ctx()),
+        ):
+            self.assertIsNotNone(next(gen))
+            self.assertIsInstance(hand_main.shutdown(), Ok)
+            self.assertEqual(list(gen), [])
+            hand_main._hand = fake
+
+    def test_get_state_motion_window_allows_concurrent_move(self):
+        fake = FakeBackend(positions=[0.2] * 16)
+        first_read = threading.Event()
+
+        def hook(n):
+            if n == 1:
+                first_read.set()
+
+        fake.read_hook = hook
+        hand_main._hand = fake
+        hand_main._MOTION_WINDOW_S = 0.2
+        out = {}
+        worker = threading.Thread(
+            target=lambda: out.setdefault(
+                "resp", hand_main.get_state(hand_pb2.GetHandState_Request(), None)
+            )
+        )
+        worker.start()
+        self.assertTrue(first_read.wait(1.0))
+        resp = hand_main.move_joint(
+            hand_pb2.MoveJoint_Request(
+                targets=[hand_pb2.JointValue(name="index_root", value=0.9)]
+            ),
+            None,
+        )
+        self.assertTrue(resp.ok, resp.message)
+        worker.join(2.0)
+        self.assertFalse(worker.is_alive())
+        self.assertTrue(out["resp"].ok, out["resp"].message)
+        self.assertTrue(out["resp"].moving)
+
+    def test_shutdown_during_get_state_window_fails_cleanly(self):
+        fake = FakeBackend(positions=[0.2] * 16)
+        first_read = threading.Event()
+
+        def hook(n):
+            if n == 1:
+                first_read.set()
+
+        fake.read_hook = hook
+        hand_main._hand = fake
+        hand_main._MOTION_WINDOW_S = 0.2
+        out = {}
+        worker = threading.Thread(
+            target=lambda: out.setdefault(
+                "resp", hand_main.get_state(hand_pb2.GetHandState_Request(), None)
+            )
+        )
+        worker.start()
+        self.assertTrue(first_read.wait(1.0))
+        self.assertIsInstance(hand_main.shutdown(), Ok)
+        worker.join(2.0)
+        self.assertFalse(worker.is_alive())
+        self.assertFalse(out["resp"].ok)
+        self.assertIn("hand changed", out["resp"].message)
 
     def test_init_starts_and_shutdown_stops_polling(self):
         fake = FakeBackend(positions=[0.3] * 16)

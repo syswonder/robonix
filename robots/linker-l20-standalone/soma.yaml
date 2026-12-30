@@ -148,7 +148,7 @@ description:
     - "Open and close the five fingers, pose the thumb (rotation, roll, root, tip), sway the four fingers, and move individual axes through the l20_hand primitive's hand contracts."
     - "Report the current position of every axis and finger via the state_joint / state_finger streams, or read a fresh snapshot with motion and fault flags via get_state."
     - "Set per-axis or per-finger speed and torque (current) limits; the deployment starts with a conservative speed ceiling."
-    - "Hold one of the generic static hand gestures (open, fist, point, peace, three, thumbs_up, six, claw, relaxed) via the hand_pose skill when that skill is enabled in the deployment."
+    - "Hold one of the static hand gestures (open, fist, point, peace, three, four, thumbs_up, six, claw, relaxed) or count 1-5 via the finger_gesture skill when that skill is enabled in the deployment."
   cannot_do:
     - "Reach, lift or move an object anywhere — there is NO arm in this deployment. The hand is bench-mounted and its base does not move."
     - "Drive a chassis or navigate — there are no wheels and no mobile base."
@@ -159,5 +159,5 @@ description:
     - "All hand values are normalized to [0,1] per axis: position 0 = extended/open, 1 = flexed/closed (thumb_rotation: 0 = neutral, 1 = full opposition); speed and torque limits 0 = min, 1 = max."
     - "The single body part is served by one primitive, l20_hand (see the manifest's primitive list and this file's exports). It talks to the hand over classic CAN at 1 Mbit/s via SocketCAN (can0) using the official linkerbot-hand SDK."
     - "Per-body polarity is calibrated inside the primitive (protocol.INVERTED_AXES: bend axes inverted on the tested right L20 firmware 1.0.18) rather than baked into this file, so the same body model can be deployed on different hands/sides."
-    - "The generic 6-axis skills (syswonder/skill-hand-gesture-rbnx, skill-hand-pose-rbnx) require a six-axis hand layout and reject this sixteen-axis hand; a generic hand_pose skill driven by (finger, type) is the compatible skill path."
+    - "The generic 6-axis skills (syswonder/skill-hand-gesture-rbnx, skill-hand-pose-rbnx) require a six-axis hand layout and reject this sixteen-axis hand; the layout-agnostic finger_gesture skill driven by (finger, type) is the compatible skill path."
     - "Operator confirmation is required before any motion command or skill gesture on the real hand."

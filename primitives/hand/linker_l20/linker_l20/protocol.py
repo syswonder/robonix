@@ -44,11 +44,13 @@ for _idx, (_name, _finger, _type, _ji, _desc) in enumerate(AXES):
 
 # Axes whose raw direction is reversed relative to the default convention
 # (default: pos 0 -> raw 0, pos 1 -> raw 255; listed axes: pos 0 -> raw 255,
-# pos 1 -> raw 0). Calibrated on a right L20 (firmware 1.0.18, 2026-12-29):
+# pos 1 -> raw 0). Calibrated on a RIGHT L20 only (firmware 1.0.18, 2026-12-29):
 # every bend axis has raw 255 = extended, raw 0 = flexed, the opposite of the
 # contract's bend 0 = extended; the four sway axes have raw 255 = toward thumb
 # (radial), matching the contract, so they are not listed. The thumb rotation
 # (oppose) and roll axes keep the uncalibrated default (raw 255 = position 1).
+# A LEFT hand may mirror the sway/oppose polarity; the backend logs a warning
+# when side=left until left-hand polarity is verified on hardware.
 INVERTED_AXES: frozenset[str] = frozenset({
     "thumb_root", "thumb_tip",
     "index_root", "index_tip",

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import math
 import sys
+import threading
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -229,9 +230,10 @@ class PrimitiveHandTest(unittest.TestCase):
 
 
 class _FakeHand:
-    def __init__(self, fail_on_pose: bool = False):
+    def __init__(self, fail_on_pose: bool = False, fail_on_open: bool = False):
         self.calls = []
         self._fail = fail_on_pose
+        self._fail_open = fail_on_open
 
     def set_pose(self, pose):
         self.calls.append(("set_pose", pose))
@@ -240,6 +242,8 @@ class _FakeHand:
 
     def open_hand(self):
         self.calls.append(("open_hand", None))
+        if self._fail_open:
+            raise RuntimeError("open boom")
 
     def close(self):
         self.calls.append(("close", None))
@@ -255,6 +259,7 @@ class ShowGestureHandlerTest(unittest.TestCase):
 
     def setUp(self):
         self.main._state["hand"] = None
+        self.main._state["cancel"].clear()
 
     def _call(self, gesture: str, hold_s: str = ""):
         req = self.mcp.ShowGesture_Request(gesture=gesture, hold_s=hold_s)
@@ -278,20 +283,31 @@ class ShowGestureHandlerTest(unittest.TestCase):
     def test_gesture_holds_then_opens(self):
         hand = _FakeHand()
         self.main._state["hand"] = hand
-        with mock.patch("finger_gesture.main.time.sleep") as sleep:
+        with mock.patch.object(
+            self.main._state["cancel"], "wait", return_value=False
+        ) as wait:
             resp = self._call("peace", "1.5")
         self.assertTrue(resp.ok, resp.message)
-        sleep.assert_called_once_with(1.5)
+        wait.assert_called_once_with(1.5)
         self.assertEqual([c[0] for c in hand.calls], ["set_pose", "open_hand"])
         self.assertEqual(hand.calls[0][1], poses.POSES["peace"])
 
     def test_hand_failure_still_opens_and_reports_error(self):
         hand = _FakeHand(fail_on_pose=True)
         self.main._state["hand"] = hand
-        with mock.patch("finger_gesture.main.time.sleep"):
+        with mock.patch.object(self.main._state["cancel"], "wait", return_value=False):
             resp = self._call("fist")
         self.assertFalse(resp.ok)
         self.assertEqual([c[0] for c in hand.calls], ["set_pose", "open_hand"])
+
+    def test_open_failure_does_not_mask_pose_error(self):
+        hand = _FakeHand(fail_on_pose=True, fail_on_open=True)
+        self.main._state["hand"] = hand
+        with mock.patch.object(self.main._state["cancel"], "wait", return_value=False):
+            resp = self._call("fist")
+        self.assertFalse(resp.ok)
+        self.assertIn("boom", resp.message)
+        self.assertNotIn("open boom", resp.message)
 
     def test_deactivate_opens_and_drops_handle(self):
         hand = _FakeHand()
@@ -299,12 +315,105 @@ class ShowGestureHandlerTest(unittest.TestCase):
         self.main.deactivate()
         self.assertEqual([c[0] for c in hand.calls], ["open_hand", "close"])
         self.assertIsNone(self.main._state["hand"])
+        self.assertTrue(self.main._state["cancel"].is_set())
+
+    def test_deactivate_interrupts_inflight_gesture(self):
+        hand = _FakeHand()
+        started = threading.Event()
+        orig_set_pose = hand.set_pose
+
+        def set_pose(pose):
+            orig_set_pose(pose)
+            started.set()
+
+        hand.set_pose = set_pose
+        self.main._state["hand"] = hand
+        out = {}
+        worker = threading.Thread(
+            target=lambda: out.setdefault("resp", self._call("fist", "10"))
+        )
+        worker.start()
+        self.assertTrue(started.wait(1.0))
+        deactivator = threading.Thread(target=self.main.deactivate)
+        deactivator.start()
+        deactivator.join(2.0)
+        worker.join(2.0)
+        self.assertFalse(deactivator.is_alive())
+        self.assertFalse(worker.is_alive())
+        self.assertFalse(out["resp"].ok)
+        self.assertIn("cancelled", out["resp"].message)
+        names = [c[0] for c in hand.calls]
+        self.assertEqual(names, ["set_pose", "open_hand", "open_hand", "close"])
+        self.assertIsNone(self.main._state["hand"])
 
     def test_shutdown_does_not_move(self):
         hand = _FakeHand()
         self.main._state["hand"] = hand
         self.main.shutdown()
         self.assertEqual([c[0] for c in hand.calls], ["close"])
+        self.assertTrue(self.main._state["cancel"].is_set())
+
+    def test_connect_primitives_discovers_and_validates(self):
+        from finger_gesture import primitive_clients
+
+        class _InfoStub:
+            def GetHandInfo(self, request, timeout=None):
+                return SimpleNamespace(
+                    ok=True,
+                    joints=[SimpleNamespace(finger=f, type=t) for f, t in _L20_PAIRS],
+                )
+
+        move_stub = _FakeMoveFinger()
+        channel = mock.Mock()
+        skill = SimpleNamespace(
+            connect_capability=mock.Mock(
+                return_value=SimpleNamespace(endpoint="127.0.0.1:1")
+            )
+        )
+        with mock.patch(
+            "robonix_api.ATLAS.find_capability", return_value=[SimpleNamespace()]
+        ) as find, mock.patch(
+            "grpc.insecure_channel", return_value=channel
+        ), mock.patch(
+            "robonix_contracts_pb2_grpc.RobonixPrimitiveHandInfoStub",
+            return_value=_InfoStub(),
+        ), mock.patch(
+            "robonix_contracts_pb2_grpc.RobonixPrimitiveHandMoveFingerStub",
+            return_value=move_stub,
+        ):
+            hand = primitive_clients.connect_primitives(skill)
+        self.assertEqual(find.call_count, 2)
+        self.assertEqual(hand.num_pairs, len(set(_L20_PAIRS)))
+        hand.set_pose(poses.pose_vector("fist"))
+        self.assertEqual(len(move_stub.requests), 1)
+        hand.close()
+        self.assertEqual(channel.close.call_count, 2)
+
+    def test_connect_primitives_cleans_up_on_bad_info(self):
+        from finger_gesture import primitive_clients
+
+        class _InfoStub:
+            def GetHandInfo(self, request, timeout=None):
+                return SimpleNamespace(ok=False, message="driver not init")
+
+        channel = mock.Mock()
+        skill = SimpleNamespace(
+            connect_capability=mock.Mock(
+                return_value=SimpleNamespace(endpoint="127.0.0.1:1")
+            )
+        )
+        with mock.patch(
+            "robonix_api.ATLAS.find_capability", return_value=[SimpleNamespace()]
+        ), mock.patch(
+            "grpc.insecure_channel", return_value=channel
+        ), mock.patch(
+            "robonix_contracts_pb2_grpc.RobonixPrimitiveHandInfoStub",
+            return_value=_InfoStub(),
+        ):
+            with self.assertRaises(RuntimeError) as ctx:
+                primitive_clients.connect_primitives(skill)
+        self.assertIn("driver not init", str(ctx.exception))
+        channel.close.assert_called_once()
 
 
 class CountToFiveHandlerTest(unittest.TestCase):
@@ -317,6 +426,7 @@ class CountToFiveHandlerTest(unittest.TestCase):
 
     def setUp(self):
         self.main._state["hand"] = None
+        self.main._state["cancel"].clear()
 
     def _call(self, hold_s: str = ""):
         req = self.mcp.CountToFive_Request(hold_s=hold_s)
@@ -334,7 +444,9 @@ class CountToFiveHandlerTest(unittest.TestCase):
     def test_sequence_sets_pose_opens_to_reset_then_next(self):
         hand = _FakeHand()
         self.main._state["hand"] = hand
-        with mock.patch("finger_gesture.main.time.sleep") as sleep:
+        with mock.patch.object(
+            self.main._state["cancel"], "wait", return_value=False
+        ) as wait:
             resp = self._call("0.5")
         self.assertTrue(resp.ok, resp.message)
         expected_calls = []
@@ -342,7 +454,7 @@ class CountToFiveHandlerTest(unittest.TestCase):
             expected_calls.append(("set_pose", poses.POSES[gesture]))
             expected_calls.append(("open_hand", None))
         self.assertEqual(hand.calls, expected_calls)
-        self.assertEqual([c.args for c in sleep.call_args_list], [(0.5,)] * 5)
+        self.assertEqual([c.args for c in wait.call_args_list], [(0.5,)] * 5)
 
     def test_failure_mid_sequence_reopens_and_reports_progress(self):
         class _FailAtThird(_FakeHand):
@@ -359,7 +471,7 @@ class CountToFiveHandlerTest(unittest.TestCase):
 
         hand = _FailAtThird()
         self.main._state["hand"] = hand
-        with mock.patch("finger_gesture.main.time.sleep"):
+        with mock.patch.object(self.main._state["cancel"], "wait", return_value=False):
             resp = self._call("0.1")
         self.assertFalse(resp.ok)
         self.assertIn("2/5", resp.message)
@@ -375,6 +487,32 @@ class CountToFiveHandlerTest(unittest.TestCase):
                 "open_hand",
             ],
         )
+
+    def test_deactivate_cancels_count_mid_sequence(self):
+        hand = _FakeHand()
+        started = threading.Event()
+        orig_set_pose = hand.set_pose
+
+        def set_pose(pose):
+            orig_set_pose(pose)
+            started.set()
+
+        hand.set_pose = set_pose
+        self.main._state["hand"] = hand
+        out = {}
+        worker = threading.Thread(
+            target=lambda: out.setdefault("resp", self._call("10"))
+        )
+        worker.start()
+        self.assertTrue(started.wait(1.0))
+        deactivator = threading.Thread(target=self.main.deactivate)
+        deactivator.start()
+        deactivator.join(2.0)
+        worker.join(2.0)
+        self.assertFalse(worker.is_alive())
+        self.assertFalse(out["resp"].ok)
+        self.assertIn("cancelled", out["resp"].message)
+        self.assertIn("0/5", out["resp"].message)
 
 
 if __name__ == "__main__":

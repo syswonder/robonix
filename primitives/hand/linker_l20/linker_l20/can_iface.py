@@ -9,6 +9,7 @@ passwordless `sudo -n`.
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import time
 
@@ -16,13 +17,27 @@ DEFAULT_BITRATE = 1_000_000
 
 # `ip` is not on a non-login shell's PATH on every distro.
 _IP = "/usr/sbin/ip"
+_IFACE_RE = re.compile(r"^[A-Za-z0-9_.-]{1,15}$")
+_IP_TIMEOUT_S = 10.0
+
+
+def _validate_iface(iface: str) -> None:
+    if not isinstance(iface, str) or not _IFACE_RE.match(iface):
+        raise ValueError(
+            f"invalid CAN interface name {iface!r} (expected 1-15 chars of "
+            "[A-Za-z0-9_.-])"
+        )
 
 
 def _run(argv, *, stdin_text=None):
-    proc = subprocess.run(
-        argv, input=stdin_text, text=True,
-        stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-    )
+    try:
+        proc = subprocess.run(
+            argv, input=stdin_text, text=True,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            timeout=_IP_TIMEOUT_S,
+        )
+    except subprocess.TimeoutExpired:
+        return 1, f"`{' '.join(argv)}` timed out after {_IP_TIMEOUT_S:g}s"
     return proc.returncode, (proc.stdout or "").strip()
 
 
@@ -35,8 +50,17 @@ def _run_privileged(argv):
     return _run(["sudo", "-n", *argv])
 
 
+def _current_bitrate(iface: str) -> int | None:
+    try:
+        with open(f"/sys/class/net/{iface}/can_bittiming/bitrate", "r") as fh:
+            return int(fh.read().strip())
+    except (OSError, ValueError):
+        return None
+
+
 def is_up(iface: str) -> bool:
     """True when the interface exists and its operstate reads up/unknown."""
+    _validate_iface(iface)
     try:
         with open(f"/sys/class/net/{iface}/operstate", "r") as fh:
             return fh.read().strip() in ("up", "unknown")
@@ -46,7 +70,14 @@ def is_up(iface: str) -> bool:
 
 def ensure_can_up(iface: str, bitrate: int = DEFAULT_BITRATE) -> None:
     """Bring `iface` up as a CAN device at `bitrate`, unless already up."""
+    _validate_iface(iface)
     if is_up(iface):
+        current = _current_bitrate(iface)
+        if current is not None and current != bitrate:
+            raise RuntimeError(
+                f"{iface} is already up at {current} bps, expected {bitrate} bps "
+                f"— reconfigure it or fix the manifest baudrate"
+            )
         return
     if not os.path.exists(f"/sys/class/net/{iface}"):
         raise RuntimeError(

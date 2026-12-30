@@ -84,4 +84,4 @@ Mesh paths must stay relative and inside `urdf/` (Soma indexes only `<mesh>`/`<t
 
 ## Left hand / other bodies
 
-Upstream ships a mirrored left-hand URDF and meshes (`L20/left/...`), but only the right-hand variant is packaged in this deployment's mesh asset. The `l20_hand` primitive supports `side: left` with the same axis names; if a left-hand body is deployed, package the left meshes/URDF (or mirror the right ones) and flip `side` in the manifest rather than editing the axis names.
+Upstream ships a mirrored left-hand URDF and meshes (`L20/left/...`), but only the right-hand variant is packaged in this deployment's mesh asset. The `l20_hand` primitive can be opened with `side: left` using the same axis names (it logs a polarity warning until left-hand polarity is calibrated on hardware); if a left-hand body is deployed, package the left meshes/URDF (or mirror the right ones) and flip `side` in the manifest rather than editing the axis names.

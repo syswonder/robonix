@@ -52,6 +52,7 @@ _MOTION_EPS = 0.5 / 255.0
 
 _FIXED_BAUDRATE = 1_000_000
 _DEFAULT_PUBLISH_RATE_HZ = 10.0
+_MIN_PUBLISH_RATE_HZ = 0.1
 
 
 class StateCache:
@@ -85,6 +86,18 @@ class StateCache:
             if self._values is None:
                 return self._seq, None
             return self._seq, list(self._values)
+
+    def reset(self) -> None:
+        """Drop the cached snapshot so a re-init never serves a stale one."""
+        with self._cond:
+            self._values = None
+            self._seq = 0
+            self._cond.notify_all()
+
+    def wake(self) -> None:
+        """Wake blocked waiters (used by shutdown so streams can exit)."""
+        with self._cond:
+            self._cond.notify_all()
 
 
 # ── shared state ──────────────────────────────────────────────────────────────
@@ -173,17 +186,20 @@ def resolve_config(cfg) -> dict:
     can_iface = str(
         cfg.get("can_iface") or os.environ.get("L20_HAND_CAN") or "can0"
     )
-    baudrate = int(
-        cfg.get("baudrate") or os.environ.get("L20_HAND_BAUD") or _FIXED_BAUDRATE
-    )
+    baud_raw = cfg.get("baudrate")
+    if baud_raw is None:
+        baud_raw = os.environ.get("L20_HAND_BAUD")
+    baudrate = _FIXED_BAUDRATE if baud_raw in (None, "") else int(baud_raw)
     if baudrate != _FIXED_BAUDRATE:
         raise ValueError(
             f"L20 classic CAN is fixed at {_FIXED_BAUDRATE} bps, got {baudrate}"
         )
     rate = cfg.get("publish_rate_hz")
     rate = _DEFAULT_PUBLISH_RATE_HZ if rate is None else float(rate)
-    if not math.isfinite(rate) or rate <= 0.0:
-        raise ValueError(f"publish_rate_hz must be a positive number, got {rate!r}")
+    if not math.isfinite(rate) or rate < _MIN_PUBLISH_RATE_HZ:
+        raise ValueError(
+            f"publish_rate_hz must be a finite number >= {_MIN_PUBLISH_RATE_HZ}, got {rate!r}"
+        )
     return {
         "side": side,
         "can_iface": can_iface,
@@ -468,8 +484,10 @@ def state_joint(request, context):
         return
     after = -1
     timeout = _stream_timeout()
-    while context.is_active():
+    while context.is_active() and _hand is not None:
         seq, values = _state.wait_next(after, timeout)
+        if _hand is None:
+            return
         if values is None or seq == after:
             continue
         after = seq
@@ -489,8 +507,10 @@ def state_finger(request, context):
         return
     after = -1
     timeout = _stream_timeout()
-    while context.is_active():
+    while context.is_active() and _hand is not None:
         seq, values = _state.wait_next(after, timeout)
+        if _hand is None:
+            return
         if values is None or seq == after:
             continue
         after = seq
@@ -512,25 +532,28 @@ def init(cfg):
     try:
         conf = resolve_config(cfg or {})
         hand = _open_backend(conf)
-        with _lock:
-            _hand = hand
-            _publish_rate_hz = conf["publish_rate_hz"]
-            _targets[:] = [0.0] * _NUM
+        # Finish all startup I/O on the private handle before publishing it:
+        # a concurrent move_joint / move_finger must never see `_hand` with
+        # unseeded targets or before the startup limits are applied.
         cur = hand.read_joint_pos()
         if len(cur) != _NUM:
             raise ValueError(f"expected {_NUM} axes, got {len(cur)} position values")
-        with _lock:
-            _targets[:] = list(cur)
         if conf["speed"] is not None:
             hand.set_speed(conf["speed"])
         if conf["torque"] is not None:
             hand.set_torque(conf["torque"])
+        _state.reset()
+        with _lock:
+            _publish_rate_hz = conf["publish_rate_hz"]
+            _targets[:] = list(cur)
+            _hand = hand
         _start_polling(hand, conf["publish_rate_hz"])
     except Exception as exc:  # noqa: BLE001
         _stop_polling()
         with _lock:
             if _hand is hand:
                 _hand = None
+        _state.wake()
         if hand is not None:
             try:
                 hand.close()
@@ -552,6 +575,7 @@ def shutdown():
     global _hand
     with _lock:
         hand, _hand = _hand, None
+    _state.wake()
     _stop_polling()
     if hand is not None:
         try:

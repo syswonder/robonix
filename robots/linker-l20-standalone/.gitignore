@@ -21,6 +21,3 @@ rbnx-boot/
 
 # STL meshes are hosted on Robonix Hub — fetch with scripts/fetch_meshes.sh.
 urdf/meshes/
-
-# Local agent guidelines — personal working notes, not part of the deployment.
-CLAUDE.md

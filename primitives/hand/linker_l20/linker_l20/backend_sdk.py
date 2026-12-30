@@ -7,13 +7,21 @@ adapter converts between the normalized [0,1] axis units and the SDK's raw
 """
 from __future__ import annotations
 
+import logging
 import threading
 
 from . import protocol
 from .can_iface import DEFAULT_BITRATE, ensure_can_up
 
+log = logging.getLogger("linker_l20")
+
 _STATE_REPLY_TIMEOUT_S = 0.5
 _VALID_SIDES = ("left", "right")
+# CommandStage values that mean the command was accepted by the device
+# (DISPATCHED when the protocol has no matcher acknowledgement, ACKNOWLEDGED
+# when it does). Anything else — a timeout, FAILED/SUPERSEDED, or a stage this
+# adapter does not know — is an error, never a silent success.
+_SUCCESS_STAGES = ("dispatched", "acknowledged")
 _FAILED_STAGES = ("failed", "superseded")
 
 
@@ -35,6 +43,13 @@ class SdkHandBackend:
         if int(baudrate) != DEFAULT_BITRATE:
             raise ValueError(
                 f"L20 classic CAN is fixed at {DEFAULT_BITRATE} bps, got {baudrate}"
+            )
+        if side != "right":
+            log.warning(
+                "side=%s: axis polarity is only calibrated on a right L20 "
+                "(firmware 1.0.18); verify motion directions before commanding "
+                "a left hand",
+                side,
             )
         self.side = side
         self.can_iface = can_iface
@@ -61,11 +76,19 @@ class SdkHandBackend:
     # ── send path ───────────────────────────────────────────────────────────
     def _submit(self, submit, values, what: str) -> None:
         handle = submit([int(v) for v in values])
-        stage = handle.wait(timeout=self._cmd_timeout)
+        try:
+            stage = handle.wait(timeout=self._cmd_timeout)
+        except TimeoutError as exc:
+            raise RuntimeError(
+                f"{what} timed out after {self._cmd_timeout:g}s: {exc}"
+            ) from exc
         stage = getattr(stage, "value", str(stage))
+        if stage in _SUCCESS_STAGES:
+            return
+        err = getattr(handle, "error", None)
         if stage in _FAILED_STAGES:
-            err = getattr(handle, "error", None)
             raise RuntimeError(f"{what} {stage}: {err}")
+        raise RuntimeError(f"{what} ended in unexpected stage {stage!r}: {err}")
 
     def _check_len(self, values, what: str) -> None:
         if len(values) != protocol.NUM_AXES:
