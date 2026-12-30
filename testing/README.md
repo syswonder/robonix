@@ -54,7 +54,7 @@ Execution order after boot:
 
 ## Reports and sharing
 
-Every run produces the same report shape, regardless of whether it was started by a push, PR event, manual dispatch, or `@robonix-ci test`:
+The self-hosted GPU runner tests DualMap and ConceptGraphs in sequence at 03:00 Beijing time each day and on manual dispatch. An authorized `@robonix-ci test` PR comment runs DualMap alone. The index excludes empty runs and keeps their diagnostic URLs. Reports contain the following files:
 
 1. GitHub job summary: `testing/report/summary.md` is appended to `$GITHUB_STEP_SUMMARY`, so reviewers can scan pass/fail status without downloading artifacts.
 2. HTML report artifact: `testing/report/index.html` summarizes scenarios, failures, dispatched contracts, coverage, embedded logs, and optional LLM-assisted analysis. It is uploaded with the raw logs.
