@@ -1,6 +1,11 @@
 pluginManagement {
     repositories {
         gradlePluginPortal()
+        mavenCentral()
+        maven {
+            url = 'https://maven.minecraftforge.net/releases/'
+            content { includeGroupByRegex 'net[.]minecraftforge([.].*)?' }
+        }
         maven {
             name = 'MinecraftForge'
             url = 'https://maven.minecraftforge.net/'

@@ -48,6 +48,10 @@ minecraft {
 
 repositories {
     mavenCentral()
+    maven {
+        url = 'https://maven.minecraftforge.net/releases/'
+        content { includeGroupByRegex 'net[.]minecraftforge([.].*)?' }
+    }
 }
 
 dependencies {
