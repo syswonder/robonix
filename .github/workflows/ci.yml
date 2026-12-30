@@ -416,6 +416,14 @@ jobs:
           key: uv-${{ matrix.os }}-${{ matrix.arch }}-${{ hashFiles('uv.lock') }}
           restore-keys: |
             uv-${{ matrix.os }}-${{ matrix.arch }}-
+      - name: Cache Minecraft Forge downloads
+        if: matrix.category == 'robots'
+        uses: actions/cache@v4
+        with:
+          path: |
+            /root/.gradle/caches/modules-2/files-2.1
+            /root/.gradle/wrapper/dists
+          key: forge-v2-${{ matrix.os }}-${{ matrix.arch }}-${{ hashFiles('robots/syswonder-minecraft-bot/primitives/minecraft_bot/*.gradle', 'robots/syswonder-minecraft-bot/primitives/minecraft_bot/gradle.properties', 'robots/syswonder-minecraft-bot/primitives/minecraft_bot/gradle/wrapper/gradle-wrapper.properties') }}
       - name: Cache Livox-SDK2 C++ library
         if: matrix.category == 'primitives'
         uses: actions/cache@v4
@@ -513,9 +521,23 @@ jobs:
           fi
           chmod +x "$RUNNER_TEMP/rbnx-bin/rbnx" "$RUNNER_TEMP/rbnx-bin/robonix-codegen" "$RUNNER_TEMP/rbnx-bin/robonix-atlas"
           "$RUNNER_TEMP/rbnx-bin/rbnx" setup "$PWD"
+      - name: Verify Forge remapping tool before the cold build
+        if: matrix.category == 'robots'
+        shell: bash
+        run: |
+          set -euo pipefail
+          artifact=net/minecraftforge/renamer/2.0.4/renamer-2.0.4-all.jar
+          target="/root/.gradle/caches/forge_gradle/maven_downloader/$artifact"
+          mkdir -p "$(dirname "$target")"
+          curl -fsSL --retry 4 --retry-all-errors --connect-timeout 15 --max-time 120 \
+            "https://maven.minecraftforge.net/releases/$artifact" -o "$target"
+          echo "86a5c5d35b87e19c3ea99ffdc6d8e12b2bca3067a646a40a9fd91b6dc0d9376c  $target" | sha256sum --check
+          # ForgeGradle reads this sidecar to recognize completed cache entries.
+          printf '%s' "$(md5sum "$target" | cut -d' ' -f1)" > "$target.md5"
       - name: Run L0 validate/syntax, L1 build/pytest & L2 Atlas launch smoke
         shell: bash
         env:
+          GRADLE_USER_HOME: /root/.gradle
           RMW_IMPLEMENTATION: ${{ matrix.rmw }}
           GITHUB_TOKEN: ${{ github.token }}
         run: |

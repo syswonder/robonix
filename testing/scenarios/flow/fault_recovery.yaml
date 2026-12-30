@@ -12,11 +12,11 @@ steps:
       children:
         - op: do
           id: faulty_save
-          cap: memory.memory_save
+          cap: memgraph.memory_remember
           args: {}
           description: intentionally invalid save to trigger a leaf failure
           expect:
-            contract: robonix/service/memory/save
+            contract: robonix/service/memory/remember
             success: false
             args: {}
   - status: in_progress
@@ -28,14 +28,16 @@ steps:
       children:
         - op: do
           id: recovery_save
-          cap: memory.memory_save
-          args: {data: "ci-flow recovered fact: beacon bravo-2"}
+          cap: memgraph.memory_remember
+          args: {data: '{"session_id":"ci-fault_recovery","plan_id":"ci-plan","log_record":{"ts":0,"level":"Info","tag":"ci-test","msg":"ci-flow recovered fact: beacon bravo-2"}}'}
           description: recovery save with valid args
           expect:
-            contract: robonix/service/memory/save
+            contract: robonix/service/memory/remember
             success: true
-            args: {data: "ci-flow recovered fact: beacon bravo-2"}
+            args: {data: '{"session_id":"ci-fault_recovery","plan_id":"ci-plan","log_record":{"ts":0,"level":"Info","tag":"ci-test","msg":"ci-flow recovered fact: beacon bravo-2"}}'}
             output:
-              json: {data: "Memory saved and indexed."}
+              checks:
+                - select: $.data
+                  assert: {op: regex, value: '"node_id":\s*\d+'}
   - status: done
     content: Recovered from the failed attempt and saved the fact.
