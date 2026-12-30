@@ -418,5 +418,121 @@ class NamedMotionTests(unittest.TestCase):
         self.assertEqual(arm.commands[0][0], "native_move_joints")
 
 
+class ArrivalSettlementTests(unittest.TestCase):
+    def make(self):
+        w = Workcell()
+        arm = Arm(w)
+        with patch("rbnx_arm_manipulation.motion.Workcell", return_value=w):
+            m = ArmManipulation({}, arm)
+        m.close()
+        return m, w, arm
+
+    def measured(self, arm, **overrides):
+        state = deepcopy(arm.actual)
+        state.update(
+            joints_rad=[0.2, 0, 0, 0, 0, 0],
+            pose=pose(0.1),
+            stationary=True,
+            ready=True,
+            enabled=True,
+            faults=[],
+        )
+        state.update(overrides)
+        return state
+
+    def start_joint_motion(self, m, arm):
+        run = m.move_to_joints(
+            {"joints_rad": [0.2, 0, 0, 0, 0, 0], "speed_scale": 0.1}
+        )
+        arm.done = True
+        return run
+
+    def test_arrival_settles_when_feedback_becomes_stationary(self):
+        m, w, arm = self.make()
+        run = self.start_joint_motion(m, arm)
+        m._measured = Mock(
+            side_effect=[
+                self.measured(arm, stationary=False),
+                self.measured(arm, stationary=True),
+            ]
+        )
+        status = m.status({"operation_id": run["operation_id"]})
+        self.assertEqual(status["state"], "SUCCEEDED")
+        self.assertFalse(m.pending_reconciliation)
+        self.assertEqual(m._measured.call_count, 2)
+
+    def test_arrival_timeout_reports_stationary_failure(self):
+        m, w, arm = self.make()
+        run = self.start_joint_motion(m, arm)
+        m._measured = Mock(
+            return_value=self.measured(arm, stationary=False)
+        )
+        with patch(
+            "rbnx_arm_manipulation.motion.ARRIVAL_SETTLE_TIMEOUT_S", 0.05
+        ), patch("rbnx_arm_manipulation.motion.ARRIVAL_SETTLE_POLL_S", 0.01):
+            status = m.status({"operation_id": run["operation_id"]})
+        self.assertEqual(status["state"], "FAILED")
+        self.assertIn(
+            "Arrival failed the measured pose or idle check", status["message"]
+        )
+        self.assertIn("stationary=False", status["message"])
+        self.assertTrue(m.pending_reconciliation)
+        self.assertGreater(m._measured.call_count, 1)
+
+    def test_arrival_timeout_reports_pose_error(self):
+        m, w, arm = self.make()
+        run = m.move_to_pose(
+            {"pose": pose(0.3), "path": "free", "speed_scale": 0.1}
+        )
+        arm.done = True
+        drifted = pose(0.3)
+        drifted["position_m"] = [0.2023, 0.0, 0.3]
+        m._measured = Mock(return_value=self.measured(arm, pose=drifted))
+        with patch(
+            "rbnx_arm_manipulation.motion.ARRIVAL_SETTLE_TIMEOUT_S", 0.05
+        ), patch("rbnx_arm_manipulation.motion.ARRIVAL_SETTLE_POLL_S", 0.01):
+            status = m.status({"operation_id": run["operation_id"]})
+        self.assertEqual(status["state"], "FAILED")
+        self.assertIn(
+            "Arrival failed the measured pose or idle check", status["message"]
+        )
+        self.assertIn("pose_error=2.30mm", status["message"])
+        self.assertTrue(m.pending_reconciliation)
+
+    def test_arrival_timeout_reports_joint_and_ready_failures(self):
+        m, w, arm = self.make()
+        run = self.start_joint_motion(m, arm)
+        m._measured = Mock(
+            return_value=self.measured(
+                arm, joints_rad=[0.21, 0, 0, 0, 0, 0], ready=False
+            )
+        )
+        with patch(
+            "rbnx_arm_manipulation.motion.ARRIVAL_SETTLE_TIMEOUT_S", 0.05
+        ), patch("rbnx_arm_manipulation.motion.ARRIVAL_SETTLE_POLL_S", 0.01):
+            status = m.status({"operation_id": run["operation_id"]})
+        self.assertEqual(status["state"], "FAILED")
+        self.assertIn("joint_error=", status["message"])
+        self.assertIn("ready=False", status["message"])
+        self.assertTrue(m.pending_reconciliation)
+
+    def test_arrival_fault_fails_without_settle_wait(self):
+        m, w, arm = self.make()
+        run = self.start_joint_motion(m, arm)
+        m._measured = Mock(
+            return_value=self.measured(arm, faults=["protective stop"])
+        )
+        with patch(
+            "rbnx_arm_manipulation.motion.ARRIVAL_SETTLE_TIMEOUT_S", 5.0
+        ):
+            started = time.monotonic()
+            status = m.status({"operation_id": run["operation_id"]})
+            elapsed = time.monotonic() - started
+        self.assertEqual(status["state"], "FAILED")
+        self.assertIn("faults=protective stop", status["message"])
+        self.assertEqual(m._measured.call_count, 1)
+        self.assertLess(elapsed, 1.0)
+
+
 if __name__ == "__main__":
     unittest.main()

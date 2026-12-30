@@ -7,9 +7,15 @@ import time
 from copy import deepcopy
 
 import numpy as np
+from scipy.spatial.transform import Rotation
 
 from .geometry import finite_vector
 from .scene import Workcell, bounded, near, pose_at, downward
+
+# After a native motion reports SUCCEEDED, feedback can briefly lag the final
+# settled state; re-read within this window before failing arrival.
+ARRIVAL_SETTLE_TIMEOUT_S = 0.5
+ARRIVAL_SETTLE_POLL_S = 0.05
 
 
 class ArmManipulation:
@@ -663,6 +669,58 @@ class ArmManipulation:
         with self.lock:
             return self._status(request)
 
+    def _arrival_ok(self, measured, target):
+        return bool(
+            self._matches(measured, target)
+            and measured["stationary"]
+            and measured["ready"]
+            and not measured["faults"]
+        )
+
+    def _arrival_failure_message(self, measured, target):
+        details = []
+        if not self._matches(measured, target):
+            if "joints_rad" in target:
+                actual = finite_vector(
+                    measured["joints_rad"],
+                    len(target["joints_rad"]),
+                    "measured joints_rad",
+                )
+                error_deg = np.degrees(
+                    np.max(
+                        np.abs(actual - np.asarray(target["joints_rad"], float))
+                    )
+                )
+                details.append(f"joint_error={error_deg:.2f}deg")
+            elif measured.get("pose"):
+                left = measured["pose"]
+                right = target["pose"]
+                offset = np.linalg.norm(
+                    np.asarray(left["position_m"], float)
+                    - np.asarray(right["position_m"], float)
+                )
+                relative = Rotation.from_quat(
+                    left["quaternion_xyzw"]
+                ).inv() * Rotation.from_quat(right["quaternion_xyzw"])
+                details.append(
+                    f"pose_error={offset * 1000:.2f}mm/"
+                    f"{np.degrees(relative.magnitude()):.2f}deg"
+                )
+            else:
+                details.append("pose unavailable")
+        if not measured.get("stationary"):
+            details.append("stationary=False")
+        if not measured.get("ready"):
+            details.append("ready=False")
+        if measured.get("faults"):
+            details.append(
+                "faults=" + "; ".join(str(f) for f in measured["faults"])
+            )
+        message = "Arrival failed the measured pose or idle check"
+        if details:
+            message += f" ({', '.join(details)})"
+        return message
+
     def _status(self, request):
         key = request["operation_id"]
         with self.lock:
@@ -704,17 +762,29 @@ class ArmManipulation:
                 self.pending_reconciliation = True
             return result
         measured = self._measured()
+        accepted = self._arrival_ok(measured, target)
+        if (
+            not accepted
+            and not measured["faults"]
+            and measured.get("enabled", True)
+        ):
+            deadline = time.monotonic() + ARRIVAL_SETTLE_TIMEOUT_S
+            while time.monotonic() < deadline:
+                time.sleep(ARRIVAL_SETTLE_POLL_S)
+                measured = self._measured()
+                accepted = self._arrival_ok(measured, target)
+                if (
+                    accepted
+                    or measured["faults"]
+                    or not measured.get("enabled", True)
+                ):
+                    break
         if measured.get("pose"):
             result["pose"] = measured["pose"]
-        matched = self._matches(measured, target)
-        if not (
-            matched
-            and measured["stationary"]
-            and measured["ready"]
-            and not measured["faults"]
-        ):
+        if not accepted:
             result.update(
-                state="FAILED", message="Arrival failed the measured pose or idle check"
+                state="FAILED",
+                message=self._arrival_failure_message(measured, target),
             )
             self.pending_reconciliation = True
         target["terminal_result"] = deepcopy(result)

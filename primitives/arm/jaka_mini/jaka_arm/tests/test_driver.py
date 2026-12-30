@@ -169,6 +169,75 @@ class TestMovePose(unittest.TestCase):
         with self.assertRaises(ValueError):
             d.move_pose([0.3, 0.0, 0.2], [0.0, 0.0, 0.0], path="joint")
 
+    def test_linear_path_allows_j5_near_limit_away_from_singularity(self):
+        # j5=-116.8 deg is near the -120 deg soft limit but far from the 0 deg
+        # wrist singularity; the controller owns the limit decision.
+        rc = FakeRC(joints=[0.0, 0.0, 0.0, 0.0, np.radians(-116.8), 0.0])
+        d = make_driver(rc)
+        self.assertTrue(
+            d.move_pose([0.3, 0.0, 0.2], [0.0, 0.0, 0.0], path="linear")
+        )
+        self.assertEqual(len(rc.linear_move_calls), 1)
+        self.assertEqual(d.last_error, "")
+
+    def test_linear_path_singularity_reason_is_reported(self):
+        rc = FakeRC(joints=[0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+        d = make_driver(rc)
+        self.assertFalse(
+            d.move_pose([0.3, 0.0, 0.2], [0.0, 0.0, 0.0], path="linear")
+        )
+        self.assertIn("singularity", d.last_error)
+
+
+class TestArrivalVerification(unittest.TestCase):
+    def test_wait_pose_waits_for_stationary_joints_and_inpos(self):
+        class SettlingRC(FakeRC):
+            def __init__(self):
+                super().__init__(joints=[0.0] * 6)
+                self.joint_reads = 0
+
+            def get_actual_tcp_position(self):
+                return (0, [300.0, 0.0, 200.0, 0.0, 0.0, 0.0])
+
+            def get_actual_joint_position(self):
+                self.joint_reads += 1
+                if self.joint_reads <= 2:
+                    self.joints = [0.01 * self.joint_reads, 0, 0, 0, 0, 0]
+                else:
+                    self.joints = [0.02, 0, 0, 0, 0, 0]
+                return (0, list(self.joints))
+
+            def get_robot_status(self):
+                inpos = 1 if self.joint_reads >= 4 else 0
+                return (0, [0, inpos, 1, 1, 0.0, 0, 0])
+
+        rc = SettlingRC()
+        d = make_driver(rc)
+        d._move_timeout_s = 2.0
+        self.assertTrue(
+            d._wait_pose_reached((0.3, 0.0, 0.2), (0.0, 0.0, 0.0))
+        )
+        self.assertGreaterEqual(rc.joint_reads, 4)
+
+    def test_wait_pose_waits_for_orientation_tolerance(self):
+        class RotatingRC(FakeRC):
+            def __init__(self):
+                super().__init__(joints=[0.0] * 6)
+                self.tcp_reads = 0
+
+            def get_actual_tcp_position(self):
+                self.tcp_reads += 1
+                yaw = np.radians(5.0 if self.tcp_reads < 3 else 0.5)
+                return (0, [300.0, 0.0, 200.0, 0.0, 0.0, yaw])
+
+        rc = RotatingRC()
+        d = make_driver(rc)
+        d._move_timeout_s = 2.0
+        self.assertTrue(
+            d._wait_pose_reached((0.3, 0.0, 0.2), (0.0, 0.0, 0.0))
+        )
+        self.assertGreaterEqual(rc.tcp_reads, 3)
+
 
 class TestMotionSerialization(unittest.TestCase):
     def test_concurrent_moves_are_serialized(self):
