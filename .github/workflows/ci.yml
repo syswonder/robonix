@@ -416,6 +416,14 @@ jobs:
           key: uv-${{ matrix.os }}-${{ matrix.arch }}-${{ hashFiles('uv.lock') }}
           restore-keys: |
             uv-${{ matrix.os }}-${{ matrix.arch }}-
+      - name: Cache Minecraft Forge downloads
+        if: matrix.category == 'robots'
+        uses: actions/cache@v4
+        with:
+          path: |
+            /root/.gradle/caches/modules-2/files-2.1
+            /root/.gradle/wrapper/dists
+          key: forge-v1-${{ matrix.os }}-${{ matrix.arch }}-${{ hashFiles('robots/syswonder-minecraft-bot/primitives/minecraft_bot/*.gradle', 'robots/syswonder-minecraft-bot/primitives/minecraft_bot/gradle.properties', 'robots/syswonder-minecraft-bot/primitives/minecraft_bot/gradle/wrapper/gradle-wrapper.properties') }}
       - name: Cache Livox-SDK2 C++ library
         if: matrix.category == 'primitives'
         uses: actions/cache@v4
@@ -516,6 +524,7 @@ jobs:
       - name: Run L0 validate/syntax, L1 build/pytest & L2 Atlas launch smoke
         shell: bash
         env:
+          GRADLE_USER_HOME: /root/.gradle
           RMW_IMPLEMENTATION: ${{ matrix.rmw }}
           GITHUB_TOKEN: ${{ github.token }}
         run: |
