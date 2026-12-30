@@ -1,0 +1,25 @@
+manifestVersion: 1
+
+package:
+  name: robonix.primitive.chassis.lcm
+  version: 0.1.0
+  description: Robonix chassis primitive using LCM to control the lower controller.
+  tags: [primitive, chassis, lcm]
+  maintainers:
+    - chenx1118
+    - Hourse-xing
+  license: MIT
+
+build: bash scripts/build.sh
+start: bash scripts/start.sh
+
+# Built-in chassis contracts (live under <robonix>/capabilities/primitive/chassis/).
+# We don't redeclare them locally — primitives reuse the canonical
+# contract surface. Only skills need package-local capabilities/.
+capabilities:
+  - name: robonix/primitive/chassis/move
+    transport: grpc
+  - name: robonix/primitive/quadruped/posture
+    transport: grpc
+
+depends: []

@@ -1,0 +1,9 @@
+[contract]
+id = "robonix/skill/chassis_control/move"
+version = "1"
+kind = "skill"
+idl = "chassis_control/srv/Move.srv"
+description = "Move the robot chassis using bounded linear and angular velocity commands for a specified duration."
+
+[mode]
+type = "rpc"

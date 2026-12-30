@@ -1,0 +1,14 @@
+manifestVersion: 1
+package:
+  name: robonix.primitive.ros2_robot_stack
+  version: 0.1.0
+  description: Supervises Livox ROS driver, SuperLIO and the ROS 2 navigation stack.
+  tags: [primitive, ros2, lidar, localization, navigation]
+  maintainers:
+    - chenx1118
+    - Hourse-xing
+  license: MIT
+build: bash scripts/build.sh
+start: bash scripts/start.sh
+capabilities: []
+depends: []

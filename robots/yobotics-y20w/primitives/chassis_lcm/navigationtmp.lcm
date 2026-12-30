@@ -1,0 +1,7 @@
+struct navigationtmp
+{
+    double velocity[3];
+    double yaw_velocity;
+    double yaw_cmd;
+    int16_t state;
+}

@@ -1,0 +1,14 @@
+manifestVersion: 1
+package:
+  name: robonix.service.route_navigation
+  version: 0.1.0
+  description: Starts, monitors and cancels sequential goals.yaml navigation runs.
+  tags: [service, navigation, route, ros2]
+  maintainers:
+    - chenx1118
+    - Hourse-xing
+  license: MIT
+build: bash scripts/build.sh
+start: bash scripts/start.sh
+capabilities: []
+depends: []

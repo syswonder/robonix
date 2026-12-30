@@ -1,0 +1,6 @@
+string action
+---
+bool accepted
+string state
+string run_id
+string message

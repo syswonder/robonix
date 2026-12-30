@@ -1,0 +1,9 @@
+urdf:
+  path: ./urdf/robonix_livox.urdf
+  root_link: base_link
+  model_name: robonix_livox
+
+robot:
+  id: robonix_livox_01
+  display_name: Yobotics Y20W
+  family: mobile_robot
