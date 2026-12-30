@@ -7,7 +7,7 @@ import sys
 
 
 def test_arm_support_imports_without_camera_or_serial_extras():
-    assert importlib.metadata.version("nova5-support") == "0.2.0"
+    assert importlib.metadata.version("nova5-support") == "0.3.0"
     # Check a fresh process before the test fixtures substitute the SDK.
     subprocess.run(
         [sys.executable, "-IB", "-c",
@@ -36,7 +36,7 @@ def test_support_requires_offline_cache_or_explicit_checkout(tmp_path):
 def test_support_rejects_changed_tree_without_staging_user_files(tmp_path):
     source = tmp_path / "checkout"
     subprocess.run(["git", "init", "-q", str(source)], check=True)
-    (source / "pyproject.toml").write_text('[project]\nname = "nova5-support"\nversion = "0.2.0"\n')
+    (source / "pyproject.toml").write_text('[project]\nname = "nova5-support"\nversion = "0.3.0"\n')
     index = source / ".git/index"
     result = checkout_support(tmp_path, NOVA5_SUPPORT_SOURCE=str(source), GIT_INDEX_FILE=str(index))
     assert result.returncode != 0

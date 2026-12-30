@@ -24,15 +24,16 @@ The interlock tests use the simulated arm and PGI from both primitive test direc
 
 The package requires `settings`, an absolute path to a trusted private workflow JSON file. Relative calibration and artifact paths resolve from that file. Use the deployment's measured configuration and the following fields.
 
-| Field                                                          | Meaning                                                                                                                                                                 |
-| -------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `calibration_config`                                           | Same JSON as the arm, PGI and camera. Use measured intrinsics, hand-eye transform, plane and TCP.                                                                       |
-| `operation_dir`                                                | Absolute path to the same persistent directory used by the arm and gripper, owned by the runtime user with mode 0700.                                                   |
-| `artifacts_dir`                                                | Private, user-owned persistent directory (mode 0700) for the task journal, images, trace and worker logs. Defaults to `.artifacts`.                                     |
-| `arm_provider_id`, `gripper_provider_id`, `camera_provider_id` | Default to `nova5_arm`, `nova5_gripper` and `nova5_wrist_rgb`.                                                                                                          |
-| `object_description`, `object_height_mm`                       | The box has a black top, a gray front with the Robonix wordmark, 20 to 90 mm top edges and a measured height of 40 to 60 mm. Describe the box without naming the board. |
-| `allowed_xy_mm`                                                | Use `"board"` for the calibrated print or `[[xmin,xmax],[ymin,ymax]]` for the box centre in base coordinates.                                                           |
-| `home_flange_mm_deg`                                           | Six verified User0/Tool0 flange values in millimetres and fixed XYZ degrees.                                                                                            |
+| Field                                                          | Meaning                                                                                                                                      |
+| -------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `calibration_config`                                           | Same JSON as the arm, PGI and camera. Use measured intrinsics, hand-eye transform, plane and TCP.                                            |
+| `operation_dir`                                                | Absolute path to the same persistent directory used by the arm and gripper, owned by the runtime user with mode 0700.                        |
+| `artifacts_dir`                                                | Private, user-owned persistent directory (mode 0700) for the task journal, images, trace and worker logs. Defaults to `.artifacts`.          |
+| `arm_provider_id`, `gripper_provider_id`, `camera_provider_id` | Default to `nova5_arm`, `nova5_gripper` and `nova5_wrist_rgb`.                                                                               |
+| `object_description`, `object_height_mm`                       | Describe the target box and enter its measured height (40 to 60 mm). Its rectangular top must have visible corners and edges of 20 to 90 mm. |
+| `grasp`                                                        | Optional table-relative TCP heights and travel in millimetres. Omitted fields use the [example settings](../../settings.example.json).       |
+| `allowed_xy_mm`                                                | Use `"board"` for the calibrated print or `[[xmin,xmax],[ymin,ymax]]` for the box centre in base coordinates.                                |
+| `home_flange_mm_deg`                                           | Six verified User0/Tool0 flange values in millimetres and fixed XYZ degrees.                                                                 |
 
 The local Atlas address defaults to `ROBONIX_ATLAS=127.0.0.1:50051`. All gRPC endpoints must use `127.0.0.1`. Pick and place use `VLM_API_KEY` to send images to `VLM_BASE_URL`. Set `VLM_MODEL` to the same vision model as Pilot. The skill defaults to `gpt-6-astra` when the variable is absent. The endpoint must accept images and structured JSON decisions over the chat completions API. `VLM_REASONING_EFFORT` defaults to `high`. Remote model endpoints require HTTPS. HTTP is accepted only on loopback. Home needs no model.
 
@@ -40,7 +41,25 @@ For `"allowed_xy_mm": "board"`, keep the print in its calibrated position. The s
 
 For a rectangle, measure the allowed box centre positions in the robot base frame. Each view checks the centre against these bounds. The calibration print can be removed. Allow room for the rotated box, open fingers and fixtures when choosing the bounds. Verify the support height and the full path again if the table or base moves.
 
-The wrist images must show enough fixed tabletop detail to verify lift and placement. The skill aborts if the model cannot confirm the result.
+The skill uses `object_description` in every visual decision. Identify the box by visible features that distinguish it from the fingers and other objects. The wrist images must show enough fixed tabletop detail to verify lift and placement. The skill aborts if the model cannot confirm the result.
+
+At the hover pose, pick compares the measured TCP orientation with the two opposing grasps along the short axis of the box. It chooses the smaller 3D rotation. Later views compare the jaw axis modulo 180 degrees. Verify the wrist camera view and cable clearance for either orientation.
+
+### Grasp heights
+
+Set the following values under `grasp` in the private settings file. All heights refer to the TCP above the calibrated table at the target XY.
+
+| Field                   | Default (mm) | Use                                                          |
+| ----------------------- | -----------: | ------------------------------------------------------------ |
+| `observation_height_mm` |          200 | Observe, centre and retreat after a rejected pregrasp check. |
+| `pregrasp_height_mm`    |           75 | Check the approach and make the first retreat after release. |
+| `grasp_height_mm`       |           35 | Close on the box and return it to the same height.           |
+| `lift_distance_mm`      |           30 | Lift this far above the grasp height.                        |
+| `retreat_margin_mm`     |            2 | Add this margin to the observation height after placement.   |
+
+Keep the grasp height at least 25 mm and below the box top. The pregrasp height must clear the box and stay below the observation height. Observation and home require at least 200 mm of clearance. Allow for settling error when setting the retreat margin. Check the full route against the stage travel limits before using a new setup.
+
+### Action checks
 
 Activation checks the settings and calibration chain. Before each pick, place or home worker starts, the skill checks the installation and compares the settings and calibration to those at activation. Keep independent accuracy measurements in the [site acceptance record](../../README.md). The worker does not require a report file. An explicit XY rectangle must fit inside the TCP bounds. Board mode checks each target against the TCP bounds. Before descent, the skill checks the grasp endpoint and the planned wrist turn and return to home against both boxes. Both the flange and TCP must fit at home. The home TCP and the starting TCP for pick need at least 200 mm of clearance above the calibrated plane. Changing the installation or calibration during a task blocks subsequent commands.
 
@@ -48,7 +67,7 @@ Each action checks motion permission, the measured flange-to-TCP transform, tabl
 
 Only `pick` requests PGI preparation. Clear the full jaw travel before requesting a pick. If uninitialized, the PGI can move during initialization before the installation's force and speed settings take effect. The gripper applies mismatched settings and verifies both registers before the skill proceeds. A failed preparation ends the pick.
 
-Pick checks the measured box height, camera calibration, grasp area and planned return. Start with an empty PGI at its target opening and the TCP at least 200 mm above the table. Place checks the retained grasp, its original position and image, the current gripper position within five raw units of the recorded grasp and the calibration used for pick. Both actions use the calibrated 0 to 0.080 m opening range.
+Pick checks the measured box height, camera calibration, grasp area and planned return. Start with an empty PGI at its target opening and the TCP at least 200 mm above the table. Place checks the retained grasp, its original position and image, the current gripper position within five raw units of the recorded grasp and the calibration used for pick.
 
 Home needs an empty, fully open PGI, table plane, starting clearance and a valid home target. It does not read the camera calibration files or require box dimensions, a grasp region or a model key. A separately configured camera provider still has its own activation requirements. Endpoint checks alone cannot establish path clearance.
 
@@ -62,7 +81,7 @@ Before each arm command the skill checks the current pose and gripper state. The
 
 ## Failure handling
 
-The skill checks the 0 to 80 mm range with `gripper/info`. It sends one absolute target per movement to `gripper/move`, 0 m for full closure or 0.080 m for opening. The PGI can stop earlier on contact. Reaching zero without contact fails the grasp. Pick requires three stable contact readings before lifting. Opening requires three full-open readings. Force and speed come from the installation.
+The skill checks the measured PGI endpoints against `gripper/info`. The estimated box width must fit between the endpoints. Each `gripper/move` receives one absolute opening in metres, the calibrated minimum for closing or maximum for opening. Reaching the minimum without contact fails the grasp. Pick requires three stable contact readings before lifting. Opening requires three full-open readings. Force and speed come from the installation.
 
 In `run.log`, `hand_command` records the requested target before dispatch. Each fresh `hand_feedback` records the sample time, target and actual positions, grip and initialization states, IO mode, force and speed setpoints and any fault. The PGI primitive logs samples during motion. A command alone does not confirm movement or contact. Cancellation after dispatch cannot interrupt the remaining jaw travel.
 

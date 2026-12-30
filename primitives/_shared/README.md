@@ -7,7 +7,7 @@ git submodule update --init -- capabilities/lib/common_interfaces capabilities/l
 rbnx setup
 ```
 
-The [checkout script](checkout_support.sh) fetches [nova5-support v0.2.0](https://github.com/mikequ95/nova5-support/releases/tag/v0.2.0) from GitHub and verifies the Git tree before each build. Each package installs its own dependencies. The arm also installs the [Dobot SDK](https://github.com/Dobot-Arm/TCP-IP-Python-V4/tree/55ec1ec82201aaf2e6d54aa47b6272bbaa14c815). The first build needs GitHub and PyPI access.
+The [checkout script](checkout_support.sh) fetches [nova5-support v0.3.0](https://github.com/mikequ95/nova5-support/releases/tag/v0.3.0) from GitHub and verifies the Git tree before each build. Each package installs its own dependencies. The arm also installs the [Dobot SDK](https://github.com/Dobot-Arm/TCP-IP-Python-V4/tree/55ec1ec82201aaf2e6d54aa47b6272bbaa14c815). The first build needs GitHub and PyPI access.
 
 Leave `NOVA5_SUPPORT_SOURCE` unset to use the published tag. The four packages share the Git cache under `${XDG_CACHE_HOME:-$HOME/.cache}/robonix/nova5-support`. Set `UV_OFFLINE=1` to rebuild with the cached tag and Python dependencies.
 

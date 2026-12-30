@@ -10,6 +10,6 @@ description = "Calibration and flange feedback checks shared by the Nova5 wrist 
 requires-python = ">=3.12,<3.13"
 license = "MulanPSL-2.0"
 dependencies = [
-    "nova5-support[calibration]==0.2.0",
+    "nova5-support[calibration]==0.3.0",
     "grpcio==1.80.0",
 ]

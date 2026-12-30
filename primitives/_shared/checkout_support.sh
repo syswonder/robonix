@@ -5,8 +5,8 @@ set -euo pipefail
 # A caller running from a Git hook can export its own index and object paths.
 unset GIT_DIR GIT_COMMON_DIR GIT_INDEX_FILE GIT_WORK_TREE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES
 url=https://github.com/mikequ95/nova5-support.git
-tag=refs/tags/v0.2.0
-expected=0066b12f5a9792baf79ca6b2a5d1e7e7983582f7
+tag=refs/tags/v0.3.0
+expected=5ffffd5f2230e750bd5809d8dfc9936bec014480
 stage=${1:?Expected a temporary build directory}
 if [[ -v NOVA5_SUPPORT_SOURCE ]]; then
     source_dir=$NOVA5_SUPPORT_SOURCE

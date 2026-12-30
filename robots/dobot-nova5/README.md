@@ -10,7 +10,7 @@ Use Linux, Git, uv, Python 3.12 and the CLI and code generator from this Robonix
 
 ## Build without hardware
 
-Run these commands from the Robonix root with GitHub and PyPI access. The [shared build](../../primitives/_shared/README.md) fetches [nova5-support v0.2.0](https://github.com/mikequ95/nova5-support/releases/tag/v0.2.0) and verifies its Git tree. You can build all four packages without device settings or model credentials.
+Run these commands from the Robonix root with GitHub and PyPI access. The [shared build](../../primitives/_shared/README.md) fetches [nova5-support v0.3.0](https://github.com/mikequ95/nova5-support/releases/tag/v0.3.0) and verifies its Git tree. You can build all four packages without device settings or model credentials.
 
 ```bash
 unset NOVA5_SUPPORT_SOURCE
@@ -21,6 +21,8 @@ python3 robots/dobot-nova5/scripts/fetch_meshes.py --check
 ```
 
 Setup verifies the inputs and runs `rbnx build`. Each package generates bindings with its runtime Python and imports the driver without starting it. Building one primitive does not require the model.
+
+When upgrading from `nova5-support` v0.2.0, rebuild all four packages with the commands above. Pick and place use the same [table-relative heights](skills/pick_return/README.md#grasp-heights) for planning and motion checks. Existing settings can omit `grasp` to keep the default heights. The home pose stays in `home_flange_mm_deg`.
 
 ## Meshes
 
@@ -83,7 +85,7 @@ Keep the point count, worst error, tolerance and operator notes in the site acce
 
 ### Moving from the standalone deployment
 
-The PGI now has its own instance, `nova5_gripper`. Migrate normalized `hand` clients to `gripper/info`, `gripper/move` and `gripper/state` or `gripper/get_state`. Multiply the old normalized position by 0.080 to obtain the absolute opening in metres for this fingertip setup. Each move sends one target. Unless the installation sets [`max_travel_raw`](../../primitives/gripper/dh_pgi/CAPABILITY.md#standard-capabilities), standalone commands allow 20 ticks (1.6 mm here) and managed tasks allow 1000 ticks (80 mm here).
+The PGI now has its own instance, `nova5_gripper`. Migrate normalized `hand` clients to `gripper/info`, `gripper/move` and `gripper/state` or `gripper/get_state`. Convert a normalized position `p` to metres with `min_opening_width_m + p * (max_opening_width_m - min_opening_width_m)`. The skill uses the same [calibrated openings](../../primitives/gripper/dh_pgi/README.md#installation) as the gripper. Each move sends one target. Unless the installation sets [`max_travel_raw`](../../primitives/gripper/dh_pgi/CAPABILITY.md#standard-capabilities), standalone commands allow 20 ticks (1.6 mm here) and managed tasks allow 1000 ticks (80 mm here).
 
 Replace the combined `nova5_hardware/status` call with `arm/dobot_nova/status` on `nova5_arm` and `gripper/dh_pgi/status` on `nova5_gripper` under the `robonix/primitive/` prefix. Track the two sessions independently. The shared client and device guards require the same host and runtime user.
 
@@ -107,7 +109,7 @@ Record the software revision, controller firmware, PGI settings, camera profile,
 
 1. Review the local settings with the operator. Verify the independent stop, mounting, calibration and work area under the site's commissioning procedure. Keep motion disabled for the first checks.
 2. With no motion requested, compare all six measured joints and the tool pose with the controller. Check the PGI status and raw position against the device. Verify the calibrated RGB resolution and optical frame. Check that idle arm feedback covers the [camera read](primitives/wrist_camera/README.md).
-3. Only after separate operator authorization for motion, follow the [skill prerequisites](skills/pick_return/README.md). Check [each action](skills/pick_return/CAPABILITY.md) separately. For pick, confirm PGI contact and check the image after the 30 mm lift against the actual box position. For place, verify the recorded location, release and retreat. For home, verify the final flange pose and an empty gripper. Wait for a successful terminal status at every step.
+3. Only after separate operator authorization for motion, follow the [skill prerequisites](skills/pick_return/README.md). Check [each action](skills/pick_return/CAPABILITY.md) separately. For pick, confirm PGI contact and compare the image after the [configured lift](skills/pick_return/README.md#grasp-heights) with the actual box position. For place, verify the recorded location, release and retreat. For home, verify the final flange pose and an empty gripper. Wait for a successful terminal status at every step.
 4. Stop on any fault, session change or disagreement with the physical state. Preserve the task journal and ownership records for operator recovery.
 
 ## Hardware results
@@ -125,3 +127,7 @@ Home TCP error is the Euclidean distance between the requested and reported fina
 - Arm — Nova5, V4 controller, 174 mm TCP offset along flange Z, 50 mm/s commanded speed.
 - Camera — Orbbec Gemini 336L, 1280 × 720 RGB at 15 fps.
 - Gripper — DH PGI, dedicated serial line, 20% force and 30% speed. The example defaults to 1% speed.
+
+### Offline replay with nova5-support v0.3.0
+
+Both recorded runs completed pick, place and home in simulation. The replay used the 14 original wrist images, saved model decisions and recorded device feedback. It checked the stage order and compared all 31 planned TCP targets with the original commands. Position differences stayed below 0.007 mm and orientation differences below 0.001°.

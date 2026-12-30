@@ -4,10 +4,18 @@ import unittest
 import numpy as np
 from scipy.spatial.transform import Rotation
 
-from pick_return.run import alignment_targets
+from pick_return.run import alignment_targets, nearest_yaw
 
 
 class AlignmentTest(unittest.TestCase):
+    def test_select_shorter_rotation_from_the_measured_tcp(self):
+        for current, axis, expected in (([180, 0, 10], 180, 0), ([180, 0, -179], 1, 181),
+                                        ([170, 30, 88], 0, 180), ([180, 0, 88], 0, 0)):
+            with self.subTest(current=current):
+                tcp = [0, 0, 0, *current]
+                self.assertEqual(nearest_yaw(axis, tcp), expected)
+                self.assertEqual(nearest_yaw(axis + 180, tcp), expected)
+
     def check_alignment(self, start_angles, target_angles):
         start, target = Rotation.from_euler(
             "xyz", [start_angles, target_angles], degrees=True).as_matrix()

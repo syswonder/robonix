@@ -13,7 +13,7 @@ cd primitives/arm/dobot_nova
 rbnx-build/venv/bin/python -B -m pytest -p no:cacheprovider -q tests
 ```
 
-The build uses the workspace lockfile for the API and installs the `robot` extra from [nova5-support v0.2.0](https://github.com/mikequ95/nova5-support/releases/tag/v0.2.0) with NumPy, SciPy and the pinned V4 SDK. Rebuild after changing a contract.
+The build uses the workspace lockfile for the API and installs the `robot` extra from [nova5-support v0.3.0](https://github.com/mikequ95/nova5-support/releases/tag/v0.3.0) with NumPy, SciPy and the pinned V4 SDK. Rebuild after changing a contract.
 
 The arm uses pose transforms and stability checks without loading OpenCV. It requires no camera SDK, serial library or report generator.
 

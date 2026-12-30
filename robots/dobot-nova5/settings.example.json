@@ -5,8 +5,15 @@
   "arm_provider_id": "nova5_arm",
   "gripper_provider_id": "nova5_gripper",
   "camera_provider_id": "nova5_wrist_rgb",
-  "object_description": "the small black rectangular Robonix box on the tabletop",
+  "object_description": "the rectangular box on the tabletop",
   "object_height_mm": 50,
+  "grasp": {
+    "observation_height_mm": 200,
+    "pregrasp_height_mm": 75,
+    "grasp_height_mm": 35,
+    "lift_distance_mm": 30,
+    "retreat_margin_mm": 2
+  },
   "allowed_xy_mm": null,
   "home_flange_mm_deg": null
 }

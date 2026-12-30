@@ -12,10 +12,10 @@ from scipy.spatial.transform import Rotation
 
 from handeye.capture import motion_idle, require_capture_idle
 from handeye.geometry import pose_to_transform, target_flange, transform_to_pose, validate_transform
-from handeye.grasp import require_grasp_motion, require_stage
+from handeye.grasp import GraspHeights, require_grasp_motion, require_stage
 from handeye.workflow import MAX_MOVE_TIMEOUT_S, tcp_transform
 from nova5_wrist import FRAME, capture_sample, snapshot_metadata
-from pgi_hand.motion import MAX_OPENING_WIDTH_M, opening_width_m
+from pgi_hand.motion import opening_width_m
 
 
 class CycleCanceled(RuntimeError):
@@ -98,9 +98,10 @@ def hand_move(client, target, cancel, *, releasing=False):
     metadata = await_call(info.GetGripperInfo.future(gripper_pb2.GetGripperInfo_Request(), timeout=3), cancel)
     if not metadata.ok:
         raise RuntimeError(f"Gripper metadata unavailable: {metadata.message}")
-    if (not metadata.opening_width_range_valid or metadata.min_opening_width_m != 0
-            or metadata.max_opening_width_m != MAX_OPENING_WIDTH_M):
-        raise RuntimeError("Expected a PGI opening range of 0 to 0.080 m")
+    if (not metadata.opening_width_range_valid
+            or metadata.min_opening_width_m != client.pgi.min_opening_width_m
+            or metadata.max_opening_width_m != client.pgi.max_opening_width_m):
+        raise RuntimeError("PGI opening range differs from the calibrated endpoints")
     gripper = client.connect("robonix/primitive/gripper/move")
     state = client.hand_status()
     opening = target == 1000
@@ -116,7 +117,7 @@ def hand_move(client, target, cancel, *, releasing=False):
         check_cancel(cancel)
         if time.monotonic() >= deadline:
             raise RuntimeError("Gripper operation timed out")
-        request = gripper_pb2.Move_Request(opening_width_m=opening_width_m(target))
+        request = gripper_pb2.Move_Request(opening_width_m=opening_width_m(target, client.pgi))
         print("hand_command", json.dumps({"target_raw": target}), flush=True)
         response = await_call(gripper.Move.future(request, timeout=7, metadata=client.metadata), cancel)
         if not response.ok:
@@ -149,13 +150,13 @@ def hand_move(client, target, cancel, *, releasing=False):
     return confirmed
 
 
-def move(client, config, plane, purpose, start_tcp_pose, target_tcp_pose, cancel):
+def move(client, config, plane, purpose, start_tcp_pose, target_tcp_pose, cancel, heights=GraspHeights()):
     check_cancel(cancel)
     tcp = tcp_transform(config)
     expected_tcp = pose_to_transform(start_tcp_pose)
     target_tcp = pose_to_transform(target_tcp_pose)
     expected, target = target_flange(expected_tcp, tcp), target_flange(target_tcp, tcp)
-    require_stage(config, plane, purpose, expected, target)
+    require_stage(config, plane, purpose, expected, target, heights=heights)
     arm = client.connect("robonix/primitive/arm/pos_command")
     grip = client.hand_status()
     holding = purpose in ("Lift object", "Place object")
@@ -163,7 +164,7 @@ def move(client, config, plane, purpose, start_tcp_pose, target_tcp_pose, cancel
             or (not holding and grip["position_raw"] != 1000)):
         raise RuntimeError("Gripper state does not match the planned arm motion")
     actual = pose_to_transform(client.capture_feedback()[0]["flange_pose_mm_deg"])
-    require_stage(config, plane, purpose, actual, target)
+    require_stage(config, plane, purpose, actual, target, heights=heights)
     quaternion = Rotation.from_matrix(target_tcp[:3, :3]).as_quat()
     xyz = target_tcp[:3, 3] / 1000
     message = geometry_msgs_pb2.Pose(

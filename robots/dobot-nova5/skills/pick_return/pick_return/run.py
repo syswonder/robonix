@@ -16,10 +16,10 @@ import numpy as np
 from scipy.spatial.transform import Rotation, Slerp
 
 from handeye.geometry import intersect_pixel_plane, pose_to_transform, target_flange, transform_to_pose
-from handeye.grasp import require_grasp_motion, require_stage
+from handeye.grasp import MIN_CLEARANCE_MM, GraspHeights, require_grasp_motion, require_stage
 from handeye.test_motion import table_z
 from handeye.workflow import ARRIVAL_LIMITS, digest, tcp_transform, within_arrival_tolerance
-from pgi_hand.motion import MAX_OPENING_WIDTH_M, PGISettings
+from pgi_hand.motion import PGISettings
 from robonix_device_guard import check_arm_installation
 from pick_return import model_api, runtime, session
 from pick_return.client import HardwareClient
@@ -27,12 +27,19 @@ from pick_return.workspace import check_target, pick_area
 
 
 HERE = Path(__file__).resolve().parent
-# Leave room for settling error above Home's 200 mm starting clearance.
-POSTPLACE_CLEARANCE_MM = 202
 
 
 class _VisualRejection(RuntimeError):
     """The model explicitly declined the observed path."""
+
+
+def nearest_yaw(axis_deg, tcp_pose):
+    """Compare the two equivalent jaw orientations with the measured, possibly tilted TCP."""
+    yaw = (axis_deg + 90) % 180 - 90
+    candidates = [yaw, yaw + 180]
+    current = Rotation.from_euler("xyz", tcp_pose[3:], degrees=True)
+    targets = Rotation.from_euler("xyz", [[180, 0, angle] for angle in candidates], degrees=True)
+    return candidates[np.argmin((current.inv() * targets).magnitude())]
 
 
 def alignment_targets(start_tcp, target_rotation):
@@ -48,7 +55,7 @@ def alignment_targets(start_tcp, target_rotation):
 
 
 def has_clearance(plane, tcp):
-    return tcp[2, 3] - table_z(plane, *tcp[:2, 3]) >= 200
+    return tcp[2, 3] - table_z(plane, *tcp[:2, 3]) >= MIN_CLEARANCE_MM
 
 
 def check_setup(config, settings, action):
@@ -59,15 +66,18 @@ def check_setup(config, settings, action):
     tcp = tcp_transform(config)
     home = None
     limits = None
+    heights = GraspHeights()
     if action != "home":
-        pgi = PGISettings.from_config(config)
-        if pgi.min_opening_width_m != 0 or pgi.max_opening_width_m != MAX_OPENING_WIDTH_M:
-            raise ValueError("This grasp requires the calibrated gripper opening range")
+        PGISettings.from_config(config)
+        try:
+            heights = GraspHeights(**settings.get("grasp", {}))
+        except TypeError as error:
+            raise ValueError("Invalid grasp settings") from error
         limits = pick_area(config, settings)
     if action != "place":
         # Pick checks that the planned return is reachable before it closes on the box.
         home = home_target(config, settings, tcp)
-    return tcp, home, limits
+    return tcp, home, limits, heights
 
 
 def home_target(config, settings, tcp):
@@ -78,7 +88,7 @@ def home_target(config, settings, tcp):
     require_grasp_motion(config, home=flange)
     home_tcp = flange @ tcp
     if not has_clearance(config["_plane"], home_tcp):
-        raise ValueError("Home TCP needs at least 200 mm table clearance")
+        raise ValueError(f"Home TCP needs at least {MIN_CLEARANCE_MM} mm table clearance")
     return transform_to_pose(home_tcp)
 
 
@@ -92,7 +102,7 @@ class Cycle:
         config, self.intrinsics, self.handeye, signature = hardware.calibration
         self.config = config
         self.plane = config["_plane"]
-        self.tcp, self.home_pose, self.limits = check_setup(config, settings, action)
+        self.tcp, self.home_pose, self.limits, self.heights = check_setup(config, settings, action)
         self.fingerprint = session.fingerprint(settings, signature)
         if action != "home":
             self.max_age = float(config["motion"].get("max_snapshot_age_s", 60))
@@ -102,6 +112,8 @@ class Cycle:
             self.height = float(settings["object_height_mm"])
             if not 40 <= self.height <= 60:
                 raise ValueError("Measured target height must be 40..60 mm for this grasp")
+            if not self.heights.grasp_height_mm < self.height < self.heights.pregrasp_height_mm:
+                raise ValueError("The box top must lie between grasp and pregrasp heights")
         artifacts = session.state_path(settings_file, settings).parent / "nova5_rgb"
         session.private_directory(artifacts)
         self.run = Path(tempfile.mkdtemp(prefix="pipeline-", dir=artifacts))
@@ -140,7 +152,8 @@ class Cycle:
         self.check_view()
         request_prompt = (
             "You are making a visual decision for one real robot grasp. Use only the attached "
-            "RGB images and the facts in this prompt. Return JSON matching the supplied schema. "
+            f"RGB images and the facts in this prompt. Target: {self.settings['object_description']}. "
+            "Return JSON matching the supplied schema. "
             "If the object is missing, a finger may collide, or evidence is insufficient, "
             "choose abort.\n\n" + prompt)
         result = queue.Queue(maxsize=1)
@@ -176,9 +189,8 @@ class Cycle:
     def locate(self, image, pose, stage):
         width, image_height = self.intrinsics["image_size"]
         decision = self.decide(stage, [image], "vision.schema.json",
-            f"Image size is {width}x{image_height}. Target: {self.settings['object_description']}. "
-            f"Its previously measured height is {self.height:.0f} mm. Identify the four visible "
-            "corners of its BLACK TOP FACE, in any order. Ignore tabletop markings and "
+            f"Image size is {width}x{image_height}. The measured target height is {self.height:g} mm. "
+            "Identify the four visible corners of its top face, in any order. Ignore tabletop markings and "
             "the gripper. Proceed only if a single target top face is clear.")
         pixels = np.asarray(decision["top_corners_px"])
         if pixels.shape != (4, 2) or not np.issubdtype(pixels.dtype, np.integer):
@@ -207,9 +219,11 @@ class Cycle:
         opposite_pairs = [(0, 2), (1, 3)]
         first, second = min(opposite_pairs,
                             key=lambda pair: float(np.mean(widths[list(pair)])))
+        width_m = (widths[first] + widths[second]) / 2000
+        if not self.hardware.pgi.min_opening_width_m < width_m < self.hardware.pgi.max_opening_width_m:
+            raise ValueError("Estimated box width does not fit the calibrated PGI opening")
         edge = (edges[first] - edges[second]) / 2
-        yaw = math.degrees(math.atan2(edge[0], -edge[1]))
-        yaw = min((yaw, yaw + 180, yaw - 180), key=lambda value: abs((value - 146 + 180) % 360 - 180))
+        yaw = nearest_yaw(math.degrees(math.atan2(edge[0], -edge[1])), pose)
         self.record("target", {"xy_mm": xy.tolist(), "yaw_deg": yaw,
                           "top_edges_mm": widths.tolist(), "source": stage})
         return xy, yaw, float(widths.max() / widths.min())
@@ -222,7 +236,8 @@ class Cycle:
 
     def move(self, purpose, start, target):
         self.check_view()
-        actual = runtime.move(self.hardware, self.config, self.plane, purpose, start, target, self.cancel)
+        actual = runtime.move(self.hardware, self.config, self.plane, purpose, start, target, self.cancel,
+                              self.heights)
         self.record("move", {"purpose": purpose, "target_tcp_mm_deg": target,
                              "actual_tcp_mm_deg": actual, "speed_mm_s": self.config["motion"]["speed_mm_s"]})
         return actual
@@ -268,41 +283,46 @@ class Cycle:
 
     def check_return(self, pose, xy):
         # The same TCP can put the flange outside its box when the wrist turns back.
-        hover = pose_to_transform(self.tcp_target(pose, xy, POSTPLACE_CLEARANCE_MM))
-        bottom = pose_to_transform(self.tcp_target(pose, xy, 35))
+        hover = pose_to_transform(self.tcp_target(pose, xy, self.heights.retreat_height_mm))
+        bottom = pose_to_transform(self.tcp_target(pose, xy, self.heights.grasp_height_mm))
         require_grasp_motion(self.config, grasp=target_flange(bottom, self.tcp))
         home = pose_to_transform(self.home_pose)
         previous = target_flange(hover, self.tcp)
         for rotated in alignment_targets(hover, home[:3, :3]):
             target = target_flange(rotated, self.tcp)
-            require_stage(self.config, self.plane, "Return alignment", previous, target)
+            require_stage(self.config, self.plane, "Return alignment", previous, target, heights=self.heights)
             previous = target
-        require_stage(self.config, self.plane, "Return home", previous, target_flange(home, self.tcp))
+        require_stage(self.config, self.plane, "Return home", previous, target_flange(home, self.tcp),
+                      heights=self.heights)
 
     def center(self):
         initial_image, pose = self.observe()
-        original_xy, yaw, aspect = self.locate(initial_image, pose, "initial-target")
+        original_xy, axis, aspect = self.locate(initial_image, pose, "initial-target")
         current_tcp = pose_to_transform(pose)
         if not has_clearance(self.plane, current_tcp):
-            raise RuntimeError("Start pose needs at least 200 mm table clearance")
-        pose = self.move("Object hover observation", pose, self.tcp_target(pose, original_xy, 200))
+            raise RuntimeError(f"Start pose needs at least {MIN_CLEARANCE_MM} mm table clearance")
+        hover = self.heights.observation_height_mm
+        pose = self.move("Object hover observation", pose, self.tcp_target(pose, original_xy, hover))
+        yaw = nearest_yaw(axis, pose)
         pose = self.align(pose, "Grasp alignment", yaw=yaw)
         alignment_image, pose = self.observe()
         corrected_xy, corrected_yaw, _ = self.locate(alignment_image, pose, "aligned-target")
         if np.linalg.norm(corrected_xy - original_xy) > 15:
             raise RuntimeError("Second RGB view disagrees with the initial target")
-        if abs((corrected_yaw - yaw + 180) % 360 - 180) > 15:
+        # A corner ordering change can reverse the measured axis without moving the box.
+        correction = (corrected_yaw - yaw + 90) % 180 - 90
+        if abs(correction) > 15:
             if aspect > 1.15:
                 raise RuntimeError("Two clear RGB views disagree on box orientation")
-            pose = self.align(pose, "Grasp alignment", yaw=corrected_yaw)
+            pose = self.align(pose, "Grasp alignment", yaw=yaw + correction)
             alignment_image, pose = self.observe()
             verified_xy, verified_yaw, _ = self.locate(alignment_image, pose, "verified-target")
             if (np.linalg.norm(verified_xy - corrected_xy) > 15
-                    or abs((verified_yaw - corrected_yaw + 180) % 360 - 180) > 15):
+                    or abs((verified_yaw - corrected_yaw + 90) % 180 - 90) > 15):
                 raise RuntimeError("Third RGB view disagrees after resolving ambiguous box edges")
             corrected_xy = verified_xy
         self.check_return(pose, corrected_xy)
-        pose = self.move("Grasp centering", pose, self.tcp_target(pose, corrected_xy, 200))
+        pose = self.move("Grasp centering", pose, self.tcp_target(pose, corrected_xy, hover))
         # The alignment view may precede as much as 15 mm of lateral correction.
         centered_image, pose = self.observe()
         return corrected_xy, centered_image, pose
@@ -314,7 +334,7 @@ class Cycle:
         if not initial["state"]["enabled"] or initial["state"]["mode"] != 5:
             raise RuntimeError("Arm must be enabled and idle")
         if not has_clearance(self.plane, start):
-            raise RuntimeError("Start pose needs at least 200 mm table clearance")
+            raise RuntimeError(f"Start pose needs at least {MIN_CLEARANCE_MM} mm table clearance")
         return transform_to_pose(start)
 
     def check_start(self):
@@ -335,39 +355,35 @@ class Cycle:
         state.update(hardware_session=self.hardware.session_id, gripper_session=self.hardware.gripper_session)
         xy, centered_image, pose = self.center()
         centered_digest = digest(centered_image)
-        pose = self.move("Pregrasp descent", pose, self.tcp_target(pose, xy, 75))
+        heights = self.heights
+        pose = self.move("Pregrasp descent", pose, self.tcp_target(pose, xy, heights.pregrasp_height_mm))
         image, pose = self.observe()
         try:
             self.decide("pregrasp-check", [centered_image, image], "check.schema.json",
-                   "These images show the same open gripper and box from 200 mm and then 75 mm "
-                   "TCP clearance above the tabletop, with a vertical descent between views. "
-                   f"The box top is about {self.height:.0f} mm above the tabletop. "
-                   "The open fingers are the dark mechanical shapes at the far left and right "
-                   "of the image top. Use the wider view to check that they straddle the box. "
-                   "The near view is partly occluded. Check both views for obstacles such as "
-                   "clamps beside the box. Proceed only if the vertical path and both sides "
+                   f"During the vertical descent, TCP clearance decreases from {heights.observation_height_mm:g} mm "
+                   f"to {heights.pregrasp_height_mm:g} mm. The box top is about {self.height:g} mm high. "
+                   "Locate the open fingers in the images and check that they straddle the box. "
+                   "Check both views for obstacles such as clamps. Proceed only if the vertical path and both sides "
                    "of the box are visibly clear.")
         except _VisualRejection:
             runtime.check_cancel(self.cancel)
-            self.move("Grasp clearance retreat", pose, self.tcp_target(pose, xy, 200))
+            self.move("Grasp clearance retreat", pose, self.tcp_target(pose, xy, heights.observation_height_mm))
             raise
-        pose = self.move("Grasp descent", pose, self.tcp_target(pose, xy, 35))
+        pose = self.move("Grasp descent", pose, self.tcp_target(pose, xy, heights.grasp_height_mm))
         before_lift, pose = self.observe()
         gripped = self.hand_move(0)
         if gripped["grip_status_raw"] != 2 or self.hand_status()["grip_status_raw"] != 2:
             raise RuntimeError("No stable object contact; do not lift")
         # After contact the pre-lift frame serves only as a reference for the next image.
         self.hardware.view_deadline = None
-        pose = self.move("Lift object", pose, self.tcp_target(pose, xy, 65))
+        pose = self.move("Lift object", pose, self.tcp_target(pose, xy, heights.lift_height_mm))
         after_lift, pose = self.observe()
         if self.hand_status()["grip_status_raw"] != 2:
             raise RuntimeError("Gripper lost contact during lift")
         self.decide("lift-check",
                [before_lift, after_lift], "check.schema.json",
-               "These images are before then after a 30 mm vertical lift. The target box has a "
-               "gray front face with the black Robonix wordmark directly beneath the dark wrist "
-               "housing near the top center; this face is the OBJECT, not the gripper. PGI reported "
-               "stable contact status 2. Compare the box with the gripper and fixed tabletop "
+               f"These images show the box before and after a {heights.lift_distance_mm:g} mm vertical lift. "
+               "Distinguish the box from the gripper. Compare it with the fingers and fixed tabletop "
                "features in both views. Proceed only if the box visibly rises with the wrist "
                "relative to the table. Abort if the evidence is unclear.")
         # The wrist returns near this viewpoint after release.
@@ -383,7 +399,8 @@ class Cycle:
                 or not initial_image.resolve().is_relative_to(self.run.parent.resolve())
                 or digest(initial_image) != state["initial_sha256"]):
             raise RuntimeError("Initial observation is missing or changed")
-        pose = self.move("Place object", pose, self.tcp_target(pose, xy, 35))
+        heights = self.heights
+        pose = self.move("Place object", pose, self.tcp_target(pose, xy, heights.grasp_height_mm))
         if self.hand_status()["grip_status_raw"] != 2:
             raise RuntimeError("Gripper lost contact before release")
         released = self.hand_move(1000, releasing=True)
@@ -391,8 +408,8 @@ class Cycle:
             raise RuntimeError("PGI did not reach its open state after placing")
         # A later retreat or image failure must not restore the pre-release contact.
         state["hand"] = released
-        pose = self.move("Postplace retreat", pose, self.tcp_target(pose, xy, 75))
-        pose = self.move("Grasp clearance retreat", pose, self.tcp_target(pose, xy, POSTPLACE_CLEARANCE_MM))
+        pose = self.move("Postplace retreat", pose, self.tcp_target(pose, xy, heights.pregrasp_height_mm))
+        pose = self.move("Grasp clearance retreat", pose, self.tcp_target(pose, xy, heights.retreat_height_mm))
         final_image, pose = self.observe()
         self.decide("place-check", [initial_image, final_image], "check.schema.json",
                "The first image shows the initial box position. The second image is after "

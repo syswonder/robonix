@@ -34,7 +34,7 @@ SOFTWARE.
 
 ## Runtime dependencies
 
-The [nova5-support](https://github.com/mikequ95/nova5-support) repository maintains calibration, geometry, motion feedback and PGI support under MulanPSL-2.0. The [checkout script](../../primitives/_shared/checkout_support.sh) pins Git tag `v0.2.0` and its tree. The wheel includes the license.
+The [nova5-support](https://github.com/mikequ95/nova5-support) repository maintains calibration, geometry, motion feedback and PGI support under MulanPSL-2.0. The [checkout script](../../primitives/_shared/checkout_support.sh) pins Git tag `v0.3.0` and its tree. The wheel includes the license.
 
 The arm installs the [Dobot V4 Python SDK](https://github.com/Dobot-Arm/TCP-IP-Python-V4/tree/55ec1ec82201aaf2e6d54aa47b6272bbaa14c815) at commit `55ec1ec82201aaf2e6d54aa47b6272bbaa14c815` (MIT).
 
@@ -42,7 +42,7 @@ The Dobot and Orbbec SDKs are external dependencies. Neither SDK is bundled in t
 
 ### Orbbec Gemini 336L wrist camera
 
-The [wrist camera](primitives/wrist_camera/pyproject.toml) depends on `nova5-support[camera]`. The [camera extra in v0.2.0](https://github.com/mikequ95/nova5-support/blob/v0.2.0/pyproject.toml#L25) pins [`pyorbbecsdk2==2.1.3` from PyPI](https://pypi.org/project/pyorbbecsdk2/2.1.3/). The wheel bundles [Orbbec SDK v2.10.6](https://github.com/orbbec/pyorbbecsdk/releases/tag/v2.1.3).
+The [wrist camera](primitives/wrist_camera/pyproject.toml) depends on `nova5-support[camera]`. The [camera extra in v0.3.0](https://github.com/mikequ95/nova5-support/blob/v0.3.0/pyproject.toml#L25) pins [`pyorbbecsdk2==2.1.3` from PyPI](https://pypi.org/project/pyorbbecsdk2/2.1.3/). The wheel bundles [Orbbec SDK v2.10.6](https://github.com/orbbec/pyorbbecsdk/releases/tag/v2.1.3).
 
 The [Python bindings](https://github.com/orbbec/pyorbbecsdk/blob/v2.1.3/LICENSE) use Apache-2.0. The [native SDK core](https://github.com/orbbec/pyorbbecsdk/blob/v2.1.3/sdk/LICENSE.txt#L1-L25) uses MIT. The [third-party libraries](https://github.com/orbbec/pyorbbecsdk/blob/v2.1.3/sdk/licenses/THIRD_PARTY_LICENSES.md) retain their own licenses.
 

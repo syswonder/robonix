@@ -21,7 +21,7 @@ uv venv --allow-existing --python "${NOVA5_PYTHON:-3.12}" "$VENV"
 python="$VENV/bin/python"
 UV_PROJECT_ENVIRONMENT="$VENV" uv sync --project "$root" --frozen \
     --package robonix-api --extra codegen --python "$python"
-uv pip install --python "$python" "${packages[@]}" "nova5-support==0.2.0" 'pytest>=7,<10'
+uv pip install --python "$python" "${packages[@]}" "nova5-support==0.3.0" 'pytest>=7,<10'
 uv pip check --python "$python"
 
 generated="$PWD/rbnx-build/codegen"

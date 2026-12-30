@@ -16,7 +16,7 @@ import gripper_pb2
 import numpy as np
 
 from nova5_wrist import FRAME, capture_metadata, snapshot_metadata
-from pgi_hand.motion import target_from_width
+from pgi_hand.motion import PGISettings, target_from_width
 from pick_return import model_api, runtime
 
 
@@ -227,7 +227,7 @@ class RuntimeTest(unittest.TestCase):
                      controller_timestamp=seq)]
 
     def test_speed_spike_during_settings_check_blocks_first_write(self):
-        client = Mock(pose_stability=False)
+        client = Mock(pgi=PGISettings())
         device = client.connect.return_value
         device.GetGripperInfo.future.return_value.result.return_value = self.gripper_info()
         client.hand_status.return_value = {"position_raw": 1000, "grip_status_raw": 1}
@@ -254,7 +254,7 @@ class RuntimeTest(unittest.TestCase):
     def test_gripper_checks_arm_after_closing_or_opening(self):
         for phase in ("contact", "opened"):
             with self.subTest(phase=phase):
-                client = Mock(pose_stability=False)
+                client = Mock(pgi=PGISettings())
                 device = client.connect.return_value
                 device.GetGripperInfo.future.return_value.result.return_value = self.gripper_info()
                 device.Move.future.return_value.result.return_value = SimpleNamespace(ok=True)
@@ -279,7 +279,7 @@ class RuntimeTest(unittest.TestCase):
                 device.Move.future.assert_called_once()
 
     def closing_client(self):
-        client = Mock()
+        client = Mock(pgi=PGISettings())
         client.connect.return_value.GetGripperInfo.future.return_value.result.return_value = self.gripper_info()
         client.capture_feedback.side_effect = self.arm_packets
         contact = {"position_raw": 452, "grip_status_raw": 2, "configuration": {"target_position_raw": 0}}
@@ -328,6 +328,19 @@ class RuntimeTest(unittest.TestCase):
                 move.assert_called_once()
                 self.assertEqual(target_from_width(move.call_args.args[0].opening_width_m), 1000)
                 self.assertEqual(client.hand_status.call_count, 4)
+
+    def test_both_commands_use_the_reported_calibrated_widths(self):
+        client = self.closing_client()
+        client.pgi = PGISettings(min_opening_width_m=.005, max_opening_width_m=.07)
+        device = client.connect.return_value
+        info = device.GetGripperInfo.future.return_value.result.return_value
+        info.min_opening_width_m, info.max_opening_width_m = .005, .07
+        held = runtime.hand_move(client, 0, threading.Event())
+        opened = dict(position_raw=1000, grip_status_raw=1, configuration={"target_position_raw": 1000})
+        client.hand_status.side_effect = [held, opened, opened, opened]
+        runtime.hand_move(client, 1000, threading.Event(), releasing=True)
+        self.assertEqual([call.args[0].opening_width_m for call in device.Move.future.call_args_list],
+                         [.005, .07])
 
     def test_invalid_contact_never_causes_another_write(self):
         start = dict(position_raw=1000, grip_status_raw=1)
@@ -380,7 +393,7 @@ class RuntimeTest(unittest.TestCase):
         ]
         for metadata, message in cases:
             with self.subTest(metadata=metadata):
-                client = Mock()
+                client = Mock(pgi=PGISettings())
                 client.connect.return_value.GetGripperInfo.future.return_value.result.return_value = metadata
                 with self.assertRaisesRegex(RuntimeError, message):
                     runtime.hand_move(client, 0, threading.Event())
@@ -405,7 +418,7 @@ class RuntimeTest(unittest.TestCase):
         client.connect.return_value.Move.future.assert_not_called()
 
     def test_rejected_target_is_not_retried(self):
-        client = Mock()
+        client = Mock(pgi=PGISettings())
         client.connect.return_value.GetGripperInfo.future.return_value.result.return_value = self.gripper_info()
         client.capture_feedback.side_effect = self.arm_packets
         client.hand_status.return_value = {"position_raw": 1000, "grip_status_raw": 1}

@@ -79,11 +79,11 @@ class ActionTest(unittest.TestCase):
     def point(pixel, *_):
         return [525 + (pixel[0] - 10) * 5, -55 + (pixel[1] - 10) * 2.5, 50]
 
-    def move(self, client, config, plane, purpose, start, target, cancel):
+    def move(self, client, config, plane, purpose, start, target, cancel, heights):
         tcp = workflow.tcp_transform(config)
         grasp.require_stage(config, plane, purpose,
                             geometry.target_flange(geometry.pose_to_transform(start), tcp),
-                            geometry.target_flange(geometry.pose_to_transform(target), tcp))
+                            geometry.target_flange(geometry.pose_to_transform(target), tcp), heights=heights)
         self.moves.append(purpose)
         self.pose = list(target)
         return self.pose.copy()
@@ -317,7 +317,7 @@ class ActionTest(unittest.TestCase):
 
     def test_setup_uses_the_measured_tcp_and_retains_workspace_checks(self):
         self.config["tcp"]["flange_to_tcp_mm_deg"][2] = 183
-        tcp, home, _ = run.check_setup(self.config, self.hardware.settings, "pick")
+        tcp, home, _, _ = run.check_setup(self.config, self.hardware.settings, "pick")
         self.assertEqual(tcp[2, 3], 183)
         self.assertAlmostEqual(home[2], 241)
         self.config["tcp"]["measured_and_verified"] = False
@@ -330,7 +330,7 @@ class ActionTest(unittest.TestCase):
         self.hardware.settings.pop("object_height_mm")
         self.hardware.settings.pop("allowed_xy_mm")
         self.config["motion"]["max_snapshot_age_s"] = 0
-        _, home, area = run.check_setup(self.config, self.hardware.settings, "home")
+        _, home, area, _ = run.check_setup(self.config, self.hardware.settings, "home")
         self.assertIsNone(area)
         self.assertAlmostEqual(home[2], 250)
         self.action("home")
@@ -365,12 +365,12 @@ class ActionTest(unittest.TestCase):
         self.assertEqual(self.moves, [])
         self.assertEqual(self.hand_commands, [])
 
-    def test_pick_rejects_changed_installation_before_any_command(self):
-        for key, value in (("min_opening_width_m", .005),
-                           ("max_opening_width_m", .07), ("unknown", 1)):
+    def test_pick_rejects_invalid_installation_before_any_command(self):
+        for key, value in (("min_opening_width_m", .08),
+                           ("max_opening_width_m", .09), ("unknown", 1)):
             with self.subTest(key=key):
                 self.config["gripper"] = {key: value}
-                with self.assertRaisesRegex(ValueError, "gripper"):
+                with self.assertRaisesRegex(ValueError, "gripper|PGI"):
                     run.check_setup(self.config, self.hardware.settings, "pick")
         self.config.pop("gripper")
         self.assertEqual(self.moves, [])
@@ -433,6 +433,48 @@ class ActionTest(unittest.TestCase):
                 self.action("pick")
         self.assertNotIn("Pregrasp descent", self.moves)
         self.assertFalse(self.hand_commands)
+
+    def test_reversed_axis_on_second_view_needs_no_extra_rotation(self):
+        xy = np.array([525, -55])
+        with patch.object(run.Cycle, "locate", side_effect=[(xy, 30, 1.2), (xy, 211, 1.2)]):
+            self.action("pick")
+        self.assertEqual(self.moves.count("Grasp alignment"), 1)
+        self.assertAlmostEqual(self.pose[5], 30)
+
+    def test_custom_heights_and_target_are_shared_across_actions(self):
+        self.hardware.settings.update(object_description="a red carton", grasp={
+            "observation_height_mm": 210, "pregrasp_height_mm": 85, "grasp_height_mm": 40,
+            "lift_distance_mm": 32, "retreat_margin_mm": 4})
+        self.config["gripper"] = dict(min_opening_width_m=.005, max_opening_width_m=.07)
+        self.hardware.pgi = run.PGISettings.from_config(self.config)
+        for action in ("pick", "place", "home"):
+            self.action(action)
+        stages = {call.args[3]: round(call.args[5][2], 6) for call in runtime.move.call_args_list}
+        for stage, z in (("Object hover observation", 210), ("Grasp centering", 210),
+                         ("Pregrasp descent", 85), ("Grasp descent", 40), ("Lift object", 72),
+                         ("Place object", 40), ("Postplace retreat", 85), ("Grasp clearance retreat", 214),
+                         ("Return home", 250)):
+            self.assertEqual(stages[stage], z)
+        prompts = [call.args[2] for call in model_api.decide.call_args_list]
+        self.assertTrue(all("a red carton" in text for text in prompts))
+        self.assertIn("32 mm vertical lift", prompts[-2])
+        self.assertNotRegex(" ".join(prompts).lower(), "black|gray|robonix|far left|top center")
+
+    def test_box_outside_calibrated_opening_never_descends(self):
+        self.config["gripper"] = {"max_opening_width_m": .04}
+        self.hardware.pgi = run.PGISettings.from_config(self.config)
+        with self.assertRaisesRegex(ValueError, "does not fit"):
+            self.action("pick")
+        self.assertEqual(self.moves, [])
+        self.assertEqual(self.hand_commands, [])
+
+    def test_invalid_plan_stops_before_preparing_gripper(self):
+        for settings in ({"grasp_height_mm": 50}, {"lift_distance_mm": -1}, {"unknown": 0}, None):
+            self.hardware.settings["grasp"] = settings
+            with self.subTest(settings=settings), self.assertRaises(ValueError):
+                self.action("pick")
+        self.hardware.prepare_hand.assert_not_called()
+        self.assertFalse(self.moves)
 
     def test_recheck_ambiguous_orientation_and_use_centered_clearance_image(self):
         xy = np.array([525, -55])
