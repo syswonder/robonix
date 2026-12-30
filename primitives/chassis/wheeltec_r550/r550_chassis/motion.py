@@ -42,12 +42,14 @@ def execute(msg, publisher, twist, stopped, context, check_motion):
     velocity.linear.x, velocity.angular.z, duration = command(msg)
     deadline = time.monotonic() + duration
     try:
-        while (remaining := deadline - time.monotonic()) > 0:
+        while True:
+            # Check before the deadline so a cancel during the last wait is not a success.
             if stopped.is_set() or (context is not None and not context.is_active()):
                 raise RuntimeError("motion interrupted")
             check_motion()
+            if (remaining := deadline - time.monotonic()) <= 0:
+                break
             publisher.publish(velocity)
             stopped.wait(min(0.1, remaining))
-        check_motion()
     finally:
         publisher.publish(twist())

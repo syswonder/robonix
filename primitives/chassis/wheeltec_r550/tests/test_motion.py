@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 from types import SimpleNamespace
 from unittest import TestCase
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from r550_chassis.motion import command, execute
 
@@ -67,6 +67,34 @@ class Motion(TestCase):
         with self.assertRaises(RuntimeError):
             execute(self.msg, self.pub, twist, self.stop, context, Mock())
         self.pub.publish.assert_called_once_with(twist())
+
+    @patch("r550_chassis.motion.time.monotonic", side_effect=[0, 0, 0.06])
+    def test_cancel_during_last_wait(self, _):
+        self.msg.linear_x = 0.2
+        self.msg.duration_sec = 0.05
+        context = Mock()
+        context.is_active.return_value = True
+
+        def cancel(_):
+            context.is_active.return_value = False
+
+        self.stop.wait.side_effect = cancel
+        with self.assertRaisesRegex(RuntimeError, "interrupted"):
+            execute(self.msg, self.pub, twist, self.stop, context, Mock())
+        self.assertEqual(
+            [c.args[0].linear.x for c in self.pub.publish.call_args_list], [0.2, 0.0]
+        )
+
+    @patch("r550_chassis.motion.time.monotonic", side_effect=[0, 0, 0.06])
+    def test_completion(self, _):
+        self.msg.linear_x = 0.2
+        self.msg.duration_sec = 0.05
+        context = Mock()
+        context.is_active.return_value = True
+        execute(self.msg, self.pub, twist, self.stop, context, Mock())
+        self.assertEqual(
+            [c.args[0].linear.x for c in self.pub.publish.call_args_list], [0.2, 0.0]
+        )
 
     def test_publish_failure(self):
         self.pub.publish.side_effect = [RuntimeError(), None]
