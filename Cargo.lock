@@ -3248,7 +3248,7 @@ dependencies = [
 
 [[package]]
 name = "robonix-atlas"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -3276,7 +3276,7 @@ dependencies = [
 
 [[package]]
 name = "robonix-chronos"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -3305,7 +3305,7 @@ dependencies = [
 
 [[package]]
 name = "robonix-chronos-clock"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "libc",
  "pyo3",
@@ -3316,7 +3316,7 @@ dependencies = [
 
 [[package]]
 name = "robonix-cli"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -3355,7 +3355,7 @@ dependencies = [
 
 [[package]]
 name = "robonix-codegen"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -3370,7 +3370,7 @@ dependencies = [
 
 [[package]]
 name = "robonix-executor"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -3394,7 +3394,7 @@ dependencies = [
 
 [[package]]
 name = "robonix-keystone"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "anyhow",
  "argon2",
@@ -3424,7 +3424,7 @@ dependencies = [
 
 [[package]]
 name = "robonix-liaison"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -3450,7 +3450,7 @@ dependencies = [
 
 [[package]]
 name = "robonix-llm-catalog"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "anyhow",
  "serde",
@@ -3460,7 +3460,7 @@ dependencies = [
 
 [[package]]
 name = "robonix-llm-metrics"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "robonix-scribe",
  "serde",
@@ -3470,7 +3470,7 @@ dependencies = [
 
 [[package]]
 name = "robonix-pilot"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "anyhow",
  "async-openai",
@@ -3505,7 +3505,7 @@ dependencies = [
 
 [[package]]
 name = "robonix-scribe"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "libc",
  "robonix-chronos-clock",
@@ -3516,7 +3516,7 @@ dependencies = [
 
 [[package]]
 name = "robonix-sentinel"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -3539,7 +3539,7 @@ dependencies = [
 
 [[package]]
 name = "robonix-soma"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -3568,7 +3568,7 @@ dependencies = [
 
 [[package]]
 name = "robonix-vitals"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "anyhow",
  "clap",

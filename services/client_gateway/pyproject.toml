@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "robonix-client-gateway"
-version = "0.1.0"
+version = "1.2.0"
 requires-python = ">=3.10"
 dependencies = [
     "robonix-api",

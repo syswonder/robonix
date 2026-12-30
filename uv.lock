@@ -3529,12 +3529,12 @@ wheels = [
 
 [[package]]
 name = "robonix"
-version = "1.1.0"
+version = "1.2.0"
 source = { virtual = "." }
 
 [[package]]
 name = "robonix-api"
-version = "1.1.0"
+version = "1.2.0"
 source = { editable = "pylib/robonix-api" }
 dependencies = [
     { name = "fastmcp" },
@@ -3568,7 +3568,7 @@ source = { editable = "system/chronos/clock" }
 
 [[package]]
 name = "robonix-client-gateway"
-version = "0.1.0"
+version = "1.2.0"
 source = { editable = "services/client_gateway" }
 dependencies = [
     { name = "fastapi", version = "0.162.5", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
@@ -3596,7 +3596,7 @@ requires-dist = [
 
 [[package]]
 name = "robonix-memgraph"
-version = "1.1.0"
+version = "1.2.0"
 source = { virtual = "services/memory" }
 dependencies = [
     { name = "fastmcp" },
@@ -3627,7 +3627,7 @@ requires-dist = [
 
 [[package]]
 name = "robonix-scene-verifier"
-version = "1.1.0"
+version = "1.2.0"
 source = { virtual = "services/verifier/scene_verifier" }
 dependencies = [
     { name = "grpcio-tools" },
@@ -3646,7 +3646,7 @@ requires-dist = [
 
 [[package]]
 name = "robonix-system-scene"
-version = "1.1.0"
+version = "1.2.0"
 source = { virtual = "system/scene" }
 dependencies = [
     { name = "fastmcp" },
@@ -3702,7 +3702,7 @@ provides-extras = ["tensorrt"]
 
 [[package]]
 name = "robonix-system-speech"
-version = "1.1.0"
+version = "1.2.0"
 source = { virtual = "services/speech" }
 dependencies = [
     { name = "grpcio" },
@@ -3751,7 +3751,7 @@ provides-extras = ["local"]
 
 [[package]]
 name = "robonix-system-voiceprint"
-version = "1.1.0"
+version = "1.2.0"
 source = { virtual = "services/voiceprint" }
 dependencies = [
     { name = "grpcio" },
@@ -3776,7 +3776,7 @@ requires-dist = [
 
 [[package]]
 name = "robonix-vlm-verifier"
-version = "1.1.0"
+version = "1.2.0"
 source = { virtual = "services/verifier/vlm_verifier" }
 dependencies = [
     { name = "grpcio-tools" },
