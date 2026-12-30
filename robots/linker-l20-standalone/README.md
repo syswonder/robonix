@@ -22,6 +22,7 @@ ______________________________________________________________________
 | Read measured state          | `hand/get_state`, `hand/state_joint`, `hand/state_finger`             | (programmatic)  |
 | Show a safe static gesture   | `robonix/skill/finger_gesture/show_gesture` (MCP)                     | `peace`         |
 | Count 1–5 finger test        | `robonix/skill/finger_gesture/count_to_five` (MCP)                    | `hold_s=1`      |
+| Finger-dance showcase        | `robonix/skill/finger_gesture/finger_dance` (MCP)                     | `duration_s=5`  |
 
 It cannot reach, lift, move or see anything: there is no arm, no mobile base and no camera in this deployment. `soma.yaml`'s `cannot_do` states this explicitly so pilot does not attempt object manipulation.
 
@@ -81,7 +82,7 @@ ______________________________________________________________________
 bash robots/linker-l20-standalone/scripts/fetch_meshes.sh
 ```
 
-The mesh archive `linker-l20-standalone-meshes-v1.zip` is published as the Robonix Hub asset `linker-l20-standalone-meshes` (`kind: robot_mesh`, `version: v1`, `robot: linker-l20-standalone`, `license: Apache-2.0`). Its zip root holds `asset_manifest.yaml` and the 22 STL files under `urdf/meshes/`. `config/assets.yaml` holds the public Hub download `url` and `sha256`: the `sha256` is precomputed from the generated upload archive (`409b64cc…f2bb`), and the `url` stays empty until the asset is uploaded and approved; while the `url` is empty the script prints upload instructions and exits non-zero. The script caches the zip under `${ROBONIX_ASSETS_CACHE:-$HOME/.cache/robonix/assets}/<sha256>.zip`, verifies its SHA-256, rejects unsafe archive paths, and unpacks idempotently into `urdf/meshes/` (gitignored). Missing meshes do not block URDF parsing or `rbnx build`.
+The mesh archive `linker-l20-standalone-meshes-v1.zip` is published as the Robonix Hub asset `linker-l20-standalone-meshes` (`kind: robot_mesh`, `version: v1`, `robot: linker-l20-standalone`, `license: Apache-2.0`). Its zip root holds `asset_manifest.yaml` and the 22 STL files under `urdf/meshes/`. `config/assets.yaml` holds the public Hub download `url` and `sha256`: the `sha256` is precomputed from the generated upload archive (`409b64cc…f2bb`) and the `url` points at the approved Hub asset. The script caches the zip under `${ROBONIX_ASSETS_CACHE:-$HOME/.cache/robonix/assets}/<sha256>.zip`, verifies its SHA-256, rejects unsafe archive paths, and unpacks idempotently into `urdf/meshes/` (gitignored). Missing meshes do not block URDF parsing or `rbnx build`.
 
 To publish or update the asset:
 
@@ -125,7 +126,7 @@ rbnx boot -v -f robots/linker-l20-standalone/robonix_manifest.yaml
 rbnx caps -v
 ```
 
-`on_init` of `l20_hand` only opens the SDK session, reads the current positions once, and applies the configured speed/torque ceilings — it sends no position command. Motion only happens when an operator or program calls `move_joint` / `move_finger`, or when the `finger_gesture` skill is activated and its MCP `show_gesture` tool is called. The first real-hand motion test needs operator confirmation (clear the sweep area; keep power cutoff within reach).
+`on_init` of `l20_hand` only opens the SDK session, reads the current positions once, and applies the configured speed/torque ceilings — it sends no position command. Motion only happens when an operator or program calls `move_joint` / `move_finger`, or when the `finger_gesture` skill is activated and one of its MCP tools (`show_gesture` / `count_to_five` / `finger_dance`) is called. The first real-hand motion test needs operator confirmation (clear the sweep area; keep power cutoff within reach).
 
 ### 5.5 Shutdown
 
@@ -139,18 +140,20 @@ ______________________________________________________________________
 
 ## 6. Skills
 
-Enabled skill: `finger_gesture` (`robonix/skill/finger_gesture/show_gesture` and `robonix/skill/finger_gesture/count_to_five`, MCP), shipped package-local at [`skills/finger_gesture`](./skills/finger_gesture).
+Enabled skill: `finger_gesture` (`robonix/skill/finger_gesture/show_gesture`, `robonix/skill/finger_gesture/count_to_five` and `robonix/skill/finger_gesture/finger_dance`, MCP), shipped package-local at [`skills/finger_gesture`](./skills/finger_gesture).
 
 Why not the generic six-axis hand skills:
 
 - `syswonder/skill-hand-gesture-rbnx` rejects any hand whose `hand/info` does not report exactly 6 axes;
 - `syswonder/skill-hand-pose-rbnx` maps six named canonical roles (`thumb_bend`, `thumb_rotate`, `index`, `middle`, `ring`, `pinky`) onto reported axis names and raises on duplicate roles — the L20 reports `thumb_roll`/`thumb_root`/`thumb_tip` and `*_abd`/`*_root`/`*_tip`.
 
-`finger_gesture` follows the same idea as `hand_pose` (safe static gestures: `open`, `fist`, `point`, `peace`, `three`, `four`, `thumbs_up`, `six`, `claw`, `relaxed`, plus aliases including `five` = `open`; `hold_s` default 2 s, capped at 10 s) but addresses no axis names: it discovers `hand/info` and `hand/move_finger` through atlas, validates that `hand/info` reports the contract-standard `(finger, type)` groups `(thumb, oppose)`, `(thumb, bend)` and `(index|middle|ring|pinky, bend)` (extra `sway`/`other` groups are left untouched), and sends one `move_finger` RPC per pose and one to reopen. Any hand with that layout can run it unchanged.
+`finger_gesture` follows the same idea as `hand_pose` (safe static gestures: `open`, `fist`, `point`, `peace`, `three`, `four`, `thumbs_up`, `six`, `claw`, `relaxed`, plus aliases including `five` = `open`; `hold_s` default 2 s, capped at 10 s) but addresses no axis names: it discovers `hand/info` and `hand/move_finger` through atlas, validates that `hand/info` reports the contract-standard `(finger, type)` groups `(thumb, oppose)`, `(thumb, bend)` and `(index|middle|ring|pinky, bend)` (optional `sway`/`other` groups are left untouched by static gestures), and sends one `move_finger` RPC per pose and one to reopen. Any hand with that layout can run it unchanged.
 
 The `count_to_five` hardware test tool shows `point` (1), `peace` (2), `three` (3), `four` (4), then `open` (5), running `open_hand()` immediately after each number so the hand resets before the next number starts; `hold_s` is per number (default 2 s).
 
-Safety: `rbnx boot` leaves the skill INACTIVE; the executor activates it on the first MCP call. Every `show_gesture` / `count_to_five` call moves the real hand — confirm with the operator first and clear the finger sweep area. A primitive rejection or RPC failure is returned as `ok=false` and the hand is reopened in a `finally` block; `on_deactivate` reopens the hand, and `on_shutdown` only closes channels (no motion).
+The `finger_dance` capability-showcase tool sends a conservative phased finger-wave frame every 0.1 s for `duration_s` (default 3 s, capped at 30 s): finger bends 0..0.8 with per-finger phase offsets, thumb bend/opposition 0..0.3, and — when `hand/info` reports them — finger sway 0.38..0.62 around neutral 0.5 plus thumb roll 0.4..0.6 around its mid-travel 0.5 (the contract defines its 0/1 as the two end stops). On the L20 those eleven `(finger, type)` groups cover all sixteen actuator axes; on a standard six-axis hand it uses only the required bend/oppose groups. It restores the neutral rest pose on completion, error, cancellation or deactivation; static gestures leave optional groups untouched.
+
+Safety: `rbnx boot` leaves the skill INACTIVE; the executor activates it on the first MCP call. Every `show_gesture` / `count_to_five` / `finger_dance` call moves the real hand — confirm with the operator first and clear the finger sweep area. A primitive rejection or RPC failure is returned as `ok=false` and the hand is reopened in a `finally` block; `on_deactivate` interrupts an in-flight call and reopens the hand, and `on_shutdown` interrupts the wait and only closes channels (no motion).
 
 ______________________________________________________________________
 

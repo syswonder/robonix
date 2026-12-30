@@ -8,6 +8,10 @@ standard (finger, type) bend groups and the thumb oppose group:
                                     hold_s seconds, then return to open.
   * count_to_five(hold_s)         — show 1, 2, 3, 4, 5 fingers, reopening the
                                     hand immediately after each number.
+  * finger_dance(duration_s)      — rhythmic phased finger wave (plus optional
+                                    sway/thumb-roll when the layout reports
+                                    them), returning to a safe rest pose when
+                                    done.
 
 The skill is a pure robonix consumer — it discovers the hand primitive via
 atlas and drives it over gRPC (hand/info + hand/move_finger); it never touches
@@ -32,10 +36,18 @@ finger_gesture = Skill(id="finger_gesture", namespace="robonix/skill/finger_gest
 from finger_gesture_mcp import (  # noqa: E402
     CountToFive_Request,
     CountToFive_Response,
+    FingerDance_Request,
+    FingerDance_Response,
     ShowGesture_Request,
     ShowGesture_Response,
 )
 
+from finger_gesture.dance import (  # noqa: E402
+    INTERVAL_S,
+    frame,
+    parse_duration_s,
+    total_steps,
+)
 from finger_gesture.poses import (  # noqa: E402
     ALIAS_NAMES,
     COUNT_SEQUENCE,
@@ -166,6 +178,69 @@ def count_to_five(req: CountToFive_Request) -> CountToFive_Response:
             f"counted 1..5 ({', '.join(COUNT_SEQUENCE)}) for {hold_s:g}s each, "
             "hand reopened after each number"
         ),
+    )
+
+
+# ── @finger_gesture.mcp: finger dance / capability showcase ─────────
+@finger_gesture.mcp("robonix/skill/finger_gesture/finger_dance")
+def finger_dance(req: FingerDance_Request) -> FingerDance_Response:
+    """Make the hand do a finger dance: a rhythmic, staggered open/close wave
+    across the five fingers with thumb motion for the requested duration,
+    then return the hand to a safe rest pose. When the hand layout also
+    reports finger sway and thumb roll groups (as the sixteen-axis LinkerHand
+    L20 does), the dance animates those too, so this doubles as a capability
+    showcase/test of all axes. Use this when the user asks the hand to dance,
+    wiggle its fingers, or show off its dexterity. Optional `duration_s` is
+    how long to dance in seconds (empty = 3 s; capped at 30 s). Blocks until
+    the dance finishes and the hand is back in its rest pose. Returns ok=true
+    if the dance ran to completion."""
+    try:
+        duration_s = parse_duration_s(req.duration_s)
+    except ValueError as exc:
+        return FingerDance_Response(ok=False, message=f"bad argument: {exc}")
+    steps = total_steps(duration_s)
+    completed = 0
+    try:
+        with _state["lock"]:
+            hand = _state["hand"]
+            if hand is None:
+                return FingerDance_Response(
+                    ok=False, message="skill not activated (no hand connection)"
+                )
+            cancel = _state["cancel"]
+            primary_exc = None
+            try:
+                for step in range(steps):
+                    hand.set_targets(frame(step, hand.pairs))
+                    if cancel.wait(INTERVAL_S):
+                        raise _Cancelled(
+                            "dance interrupted by deactivate/shutdown"
+                        )
+                    completed += 1
+            except BaseException as exc:  # noqa: BLE001
+                primary_exc = exc
+                raise
+            finally:
+                try:
+                    hand.rest_hand()
+                except Exception:  # noqa: BLE001
+                    if primary_exc is None:
+                        raise
+                    log.exception("best-effort rest_hand failed after dance error")
+    except _Cancelled as exc:
+        return FingerDance_Response(
+            ok=False,
+            message=f"cancelled after {completed}/{steps} steps: {exc}",
+        )
+    except Exception as exc:  # noqa: BLE001
+        log.exception("finger_dance failed after %d/%d steps", completed, steps)
+        return FingerDance_Response(
+            ok=False,
+            message=f"error after {completed}/{steps} steps: {exc}",
+        )
+    return FingerDance_Response(
+        ok=True,
+        message=f"danced for {duration_s:g}s ({steps} steps), then rested",
     )
 
 

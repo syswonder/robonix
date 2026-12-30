@@ -17,7 +17,7 @@ _PKG = Path(__file__).resolve().parents[1]
 if str(_PKG) not in sys.path:
     sys.path.insert(0, str(_PKG))
 
-from finger_gesture import poses  # noqa: E402
+from finger_gesture import dance, poses  # noqa: E402
 from finger_gesture.primitive_clients import PrimitiveHand  # noqa: E402
 
 # The 16 (finger, type) groups hand/info reports for the LinkerHand L20 layout:
@@ -130,6 +130,67 @@ class LayoutValidationTest(unittest.TestCase):
             poses.validate_pose(bad)
 
 
+class DanceTrajectoryTest(unittest.TestCase):
+    def test_parse_duration_s(self):
+        self.assertEqual(dance.parse_duration_s(""), 3.0)
+        self.assertEqual(dance.parse_duration_s(None), 3.0)
+        self.assertEqual(dance.parse_duration_s("0.5"), 0.5)
+        self.assertEqual(dance.parse_duration_s("99"), 30.0)
+        for bad in ("x", "0", "-1", "nan", "inf"):
+            with self.assertRaises(ValueError, msg=bad):
+                dance.parse_duration_s(bad)
+
+    def test_total_steps(self):
+        self.assertEqual(dance.total_steps(0.1), 1)
+        self.assertEqual(dance.total_steps(0.15), 2)
+        self.assertEqual(dance.total_steps(3.0), 30)
+        self.assertEqual(dance.total_steps(30.0), 300)
+
+    def test_l20_frame_covers_all_groups_within_safe_bounds(self):
+        for step in range(25):
+            targets = dance.frame(step, _L20_PAIRS)
+            self.assertEqual(
+                set(targets),
+                set(poses.REQUIRED_PAIRS) | set(poses.OPTIONAL_GROUPS),
+            )
+            for pair, value in targets.items():
+                self.assertGreaterEqual(value, 0.0, (step, pair))
+                self.assertLessEqual(value, 1.0, (step, pair))
+                self.assertTrue(math.isfinite(value), (step, pair))
+            for pair in poses.FINGER_BENDS:
+                self.assertLessEqual(targets[pair], 0.8, (step, pair))
+            self.assertLessEqual(targets[poses.THUMB_BEND], 0.3, step)
+            self.assertLessEqual(targets[poses.THUMB_OPPOSE], 0.3, step)
+            self.assertGreaterEqual(targets[poses.THUMB_ROLL], 0.4, step)
+            self.assertLessEqual(targets[poses.THUMB_ROLL], 0.6, step)
+            for pair in poses.OPTIONAL_SWAY_PAIRS:
+                self.assertGreaterEqual(targets[pair], 0.38, (step, pair))
+                self.assertLessEqual(targets[pair], 0.62, (step, pair))
+
+    def test_frame_optional_groups_only_when_reported(self):
+        targets = dance.frame(0, poses.REQUIRED_PAIRS)
+        self.assertEqual(set(targets), set(poses.REQUIRED_PAIRS))
+
+    def test_frame_moves_and_fingers_out_of_phase(self):
+        first = dance.frame(0, poses.REQUIRED_PAIRS)
+        second = dance.frame(1, poses.REQUIRED_PAIRS)
+        self.assertNotEqual(first, second)
+        self.assertNotEqual(
+            first[("index", "bend")], first[("middle", "bend")]
+        )
+
+    def test_rest_pose_neutral_resets_only_available_groups(self):
+        rest = poses.rest_pose(_L20_PAIRS)
+        self.assertEqual(set(rest), set(_L20_PAIRS))
+        for pair in poses.REQUIRED_PAIRS:
+            self.assertEqual(rest[pair], 0.0, pair)
+        for pair in poses.OPTIONAL_SWAY_PAIRS:
+            self.assertEqual(rest[pair], 0.5, pair)
+        self.assertEqual(rest[poses.THUMB_ROLL], 0.5)
+        only_required = poses.rest_pose(poses.REQUIRED_PAIRS)
+        self.assertEqual(only_required, poses.OPEN_POSE)
+
+
 class _FakeMoveFinger:
     def __init__(self, ok: bool = True, message: str = ""):
         self.requests = []
@@ -194,12 +255,68 @@ class PrimitiveHandTest(unittest.TestCase):
             hand.set_pose(poses.pose_vector("open"))
         self.assertIn("invalid value", str(ctx.exception))
 
-    def test_open_hand_sends_all_zeros(self):
+    def test_open_hand_sends_required_zeros_and_leaves_extras_untouched(self):
         stub = _FakeMoveFinger()
         hand = self._hand(stub)
         hand.open_hand()
         self.assertEqual(len(stub.requests), 1)
-        self.assertTrue(all(t.value == 0.0 for t in stub.requests[0].targets))
+        sent = [(t.finger, t.type, t.value) for t in stub.requests[0].targets]
+        self.assertEqual(
+            sent, [(f, t, 0.0) for f, t in poses.REQUIRED_PAIRS]
+        )
+
+    def test_rest_hand_sends_neutral_targets_for_all_reported_groups(self):
+        stub = _FakeMoveFinger()
+        hand = self._hand(stub)
+        hand.rest_hand()
+        self.assertEqual(len(stub.requests), 1)
+        sent = {
+            (t.finger, t.type): t.value for t in stub.requests[0].targets
+        }
+        self.assertEqual(set(sent), set(_L20_PAIRS))
+        for pair in poses.REQUIRED_PAIRS:
+            self.assertEqual(sent[pair], 0.0, pair)
+        for pair in poses.OPTIONAL_SWAY_PAIRS:
+            self.assertEqual(sent[pair], 0.5, pair)
+        self.assertEqual(sent[poses.THUMB_ROLL], 0.5)
+
+    def test_rest_hand_on_required_only_hand_sends_all_zeros(self):
+        stub = _FakeMoveFinger()
+        hand = PrimitiveHand(
+            move_finger_stub=stub,
+            hand_pb2=_FakePb,
+            pairs=poses.REQUIRED_PAIRS,
+        )
+        hand.rest_hand()
+        self.assertEqual(len(stub.requests), 1)
+        self.assertEqual(
+            len(stub.requests[0].targets), len(poses.REQUIRED_PAIRS)
+        )
+        self.assertTrue(
+            all(t.value == 0.0 for t in stub.requests[0].targets)
+        )
+
+    def test_set_targets_sends_subset_and_rejects_bad_targets(self):
+        stub = _FakeMoveFinger()
+        hand = self._hand(stub)
+        hand.set_targets({("index", "sway"): 0.5, ("thumb", "other"): 0.1})
+        self.assertEqual(len(stub.requests), 1)
+        sent = [
+            (t.finger, t.type, t.value)
+            for t in stub.requests[0].targets
+        ]
+        self.assertEqual(sent, [("index", "sway", 0.5), ("thumb", "other", 0.1)])
+
+        before = len(stub.requests)
+        with self.assertRaises(ValueError):
+            hand.set_targets({("wrist", "other"): 0.1})
+        with self.assertRaises(ValueError):
+            hand.set_targets({("index", "bend"): 1.2})
+        with self.assertRaises(ValueError):
+            hand.set_targets({("index", "bend"): math.nan})
+        with self.assertRaises(ValueError):
+            hand.set_targets({})
+        self.assertEqual(len(stub.requests), before)
 
     def test_bad_layout_rejected_in_constructor(self):
         with self.assertRaises(ValueError):
@@ -230,20 +347,40 @@ class PrimitiveHandTest(unittest.TestCase):
 
 
 class _FakeHand:
-    def __init__(self, fail_on_pose: bool = False, fail_on_open: bool = False):
+    def __init__(
+        self,
+        fail_on_pose: bool = False,
+        fail_on_open: bool = False,
+        fail_on_targets: bool = False,
+        fail_on_rest: bool = False,
+        pairs=None,
+    ):
         self.calls = []
+        self.pairs = frozenset(pairs if pairs is not None else _L20_PAIRS)
         self._fail = fail_on_pose
         self._fail_open = fail_on_open
+        self._fail_targets = fail_on_targets
+        self._fail_rest = fail_on_rest
 
     def set_pose(self, pose):
         self.calls.append(("set_pose", pose))
         if self._fail:
             raise RuntimeError("boom")
 
+    def set_targets(self, targets):
+        self.calls.append(("set_targets", dict(targets)))
+        if self._fail_targets:
+            raise RuntimeError("targets boom")
+
     def open_hand(self):
         self.calls.append(("open_hand", None))
         if self._fail_open:
             raise RuntimeError("open boom")
+
+    def rest_hand(self):
+        self.calls.append(("rest_hand", None))
+        if self._fail_rest:
+            raise RuntimeError("rest boom")
 
     def close(self):
         self.calls.append(("close", None))
@@ -513,6 +650,113 @@ class CountToFiveHandlerTest(unittest.TestCase):
         self.assertFalse(out["resp"].ok)
         self.assertIn("cancelled", out["resp"].message)
         self.assertIn("0/5", out["resp"].message)
+
+
+class FingerDanceHandlerTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        import finger_gesture.main as main_mod
+
+        cls.main = main_mod
+        cls.mcp = sys.modules["finger_gesture_mcp"]
+
+    def setUp(self):
+        self.main._state["hand"] = None
+        self.main._state["cancel"].clear()
+
+    def _call(self, duration_s: str = ""):
+        req = self.mcp.FingerDance_Request(duration_s=duration_s)
+        return self.main.finger_dance(req)
+
+    def test_not_activated_rejected(self):
+        resp = self._call()
+        self.assertFalse(resp.ok)
+
+    def test_bad_duration_rejected(self):
+        self.main._state["hand"] = _FakeHand()
+        for bad in ("x", "0", "-1", "nan", "inf"):
+            resp = self._call(bad)
+            self.assertFalse(resp.ok, bad)
+
+    def test_dance_sends_frames_then_opens(self):
+        hand = _FakeHand()
+        self.main._state["hand"] = hand
+        steps = dance.total_steps(0.3)
+        with mock.patch.object(
+            self.main._state["cancel"], "wait", return_value=False
+        ) as wait:
+            resp = self._call("0.3")
+        self.assertTrue(resp.ok, resp.message)
+        self.assertEqual(
+            [c[0] for c in hand.calls], ["set_targets"] * steps + ["rest_hand"]
+        )
+        for i, call in enumerate(hand.calls[:-1]):
+            self.assertEqual(call[1], dance.frame(i, _L20_PAIRS))
+        self.assertEqual([c.args for c in wait.call_args_list], [(0.1,)] * steps)
+
+    def test_required_only_layout_dances_without_optional_groups(self):
+        hand = _FakeHand(pairs=poses.REQUIRED_PAIRS)
+        self.main._state["hand"] = hand
+        with mock.patch.object(
+            self.main._state["cancel"], "wait", return_value=False
+        ):
+            resp = self._call("0.1")
+        self.assertTrue(resp.ok, resp.message)
+        targets = hand.calls[0][1]
+        self.assertEqual(set(targets), set(poses.REQUIRED_PAIRS))
+
+    def test_target_failure_still_restores_and_reports_error(self):
+        hand = _FakeHand(fail_on_targets=True)
+        self.main._state["hand"] = hand
+        with mock.patch.object(
+            self.main._state["cancel"], "wait", return_value=False
+        ):
+            resp = self._call("0.1")
+        self.assertFalse(resp.ok)
+        self.assertEqual([c[0] for c in hand.calls], ["set_targets", "rest_hand"])
+
+    def test_rest_failure_does_not_mask_target_error(self):
+        hand = _FakeHand(fail_on_targets=True, fail_on_rest=True)
+        self.main._state["hand"] = hand
+        with mock.patch.object(
+            self.main._state["cancel"], "wait", return_value=False
+        ):
+            resp = self._call("0.1")
+        self.assertFalse(resp.ok)
+        self.assertIn("targets boom", resp.message)
+        self.assertNotIn("rest boom", resp.message)
+
+    def test_deactivate_cancels_dance_mid_dance(self):
+        hand = _FakeHand()
+        started = threading.Event()
+        orig_set_targets = hand.set_targets
+
+        def set_targets(targets):
+            orig_set_targets(targets)
+            started.set()
+
+        hand.set_targets = set_targets
+        self.main._state["hand"] = hand
+        out = {}
+        worker = threading.Thread(
+            target=lambda: out.setdefault("resp", self._call("10"))
+        )
+        worker.start()
+        self.assertTrue(started.wait(1.0))
+        deactivator = threading.Thread(target=self.main.deactivate)
+        deactivator.start()
+        deactivator.join(2.0)
+        worker.join(2.0)
+        self.assertFalse(deactivator.is_alive())
+        self.assertFalse(worker.is_alive())
+        self.assertFalse(out["resp"].ok)
+        self.assertIn("cancelled", out["resp"].message)
+        self.assertIn("0/100", out["resp"].message)
+        self.assertEqual(
+            [c[0] for c in hand.calls],
+            ["set_targets", "rest_hand", "open_hand", "close"],
+        )
+        self.assertIsNone(self.main._state["hand"])
 
 
 if __name__ == "__main__":

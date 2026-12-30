@@ -9,10 +9,11 @@ normalized [0, 1] with the contract semantics: bend/oppose 0 = extended/neutral,
 1 = flexed/full opposition.
 
 Poses mirror the generic six-axis hand_pose skill: deliberately conservative
-(thumb stays neutral, finger bends stay inside 0..0.8). Only ``bend`` groups and
-``(thumb, oppose)`` are commanded; ``sway`` and ``other`` axes are left alone.
-The required groups are validated against ``hand/info`` at activation, so the
-same gestures work on any hand that reports them.
+(thumb stays neutral, finger bends stay inside 0..0.8). Static pose vectors
+command only ``bend`` groups and ``(thumb, oppose)``; optional ``sway`` and
+``other`` groups are used only by the finger-dance trajectory and reset by
+``rest_pose``. The required groups are validated against ``hand/info`` at
+activation, so the same gestures work on any hand that reports them.
 """
 from __future__ import annotations
 
@@ -29,6 +30,21 @@ FINGER_BENDS = (
     ("pinky", "bend"),
 )
 REQUIRED_PAIRS = (THUMB_OPPOSE, THUMB_BEND) + FINGER_BENDS
+
+# Optional groups this skill may animate when hand/info reports them (L20
+# reports all of these). Sway is neutral at its midpoint; the thumb roll
+# "other" group defines 0 and 1 as its two end stops, so its mid-travel 0.5 is
+# the safe rest value.
+SWAY_NEUTRAL = 0.5
+THUMB_ROLL_REST = 0.5
+OPTIONAL_SWAY_PAIRS = (
+    ("index", "sway"),
+    ("middle", "sway"),
+    ("ring", "sway"),
+    ("pinky", "sway"),
+)
+THUMB_ROLL = ("thumb", "other")
+OPTIONAL_GROUPS = OPTIONAL_SWAY_PAIRS + (THUMB_ROLL,)
 
 
 def _pose(
@@ -63,6 +79,25 @@ POSES: dict[str, dict[tuple[str, str], float]] = {
 }
 
 OPEN_POSE: dict[tuple[str, str], float] = dict(POSES["open"])
+
+
+def rest_pose(pairs: Iterable[tuple[str, str]]) -> dict[tuple[str, str], float]:
+    """Return safe neutral targets for every group this skill may drive.
+
+    Required bend/oppose groups reset to 0. Available sway groups reset to
+    their midpoint (0.5) and an available thumb roll group resets to its
+    mid-travel (0.5, between its two defined end stops); any other groups
+    reported by hand/info are left untouched.
+    """
+    have = {(str(f), str(t)) for f, t in pairs if f}
+    pose = dict(OPEN_POSE)
+    for pair in OPTIONAL_SWAY_PAIRS:
+        if pair in have:
+            pose[pair] = SWAY_NEUTRAL
+    if THUMB_ROLL in have:
+        pose[THUMB_ROLL] = THUMB_ROLL_REST
+    return pose
+
 
 ALIASES: dict[str, str] = {
     "paper": "open",

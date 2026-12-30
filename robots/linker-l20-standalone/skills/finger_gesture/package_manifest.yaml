@@ -18,8 +18,8 @@ manifestVersion: 1
 package:
   name: robonix.skill.finger_gesture
   version: 0.1.0
-  description: Show safe static gestures (open, fist, point, peace, three, four, thumbs_up, six, claw, relaxed) and count 1..5 with immediate reopen between numbers on any hand primitive reporting the standard (finger, type) bend/oppose groups. Two MCP tools; consumes hand/info + hand/move_finger over gRPC.
-  tags: [skill, gesture, pose, hand, dexterous-hand, finger, layout-agnostic, count, test]
+  description: Show safe static gestures (open, fist, point, peace, three, four, thumbs_up, six, claw, relaxed), count 1..5 with immediate reopen between numbers, and perform a conservative finger dance capability showcase on any hand primitive reporting the standard (finger, type) bend/oppose groups. Three MCP tools; consumes hand/info + hand/move_finger over gRPC.
+  tags: [skill, gesture, pose, hand, dexterous-hand, finger, layout-agnostic, count, dance, showcase, test]
   maintainers:
     - HustWolfzzb <1184827350@qq.com>
   license: MulanPSL-2.0
@@ -39,6 +39,9 @@ capabilities:
     transport: mcp
   - name: robonix/skill/finger_gesture/count_to_five
     path: capabilities/count_to_five.v1.toml
+    transport: mcp
+  - name: robonix/skill/finger_gesture/finger_dance
+    path: capabilities/finger_dance.v1.toml
     transport: mcp
 
 # Upstream hardware capabilities the skill consumes at runtime (discovered via

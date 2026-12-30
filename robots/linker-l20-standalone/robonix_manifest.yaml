@@ -126,8 +126,9 @@ service: []
 # layout because they map six named canonical roles.
 #
 # Safety: rbnx boot leaves the skill INACTIVE (no motion). The executor
-# activates it on the first MCP show_gesture call, and every gesture moves the
-# real hand — confirm with the operator and clear the sweep area first.
+# activates it on the first MCP call (show_gesture / count_to_five /
+# finger_dance), and every tool call moves the real hand — confirm with the
+# operator and clear the sweep area first.
 skill:
   - name: finger_gesture
     path: ./skills/finger_gesture

@@ -148,7 +148,7 @@ description:
     - "Open and close the five fingers, pose the thumb (rotation, roll, root, tip), sway the four fingers, and move individual axes through the l20_hand primitive's hand contracts."
     - "Report the current position of every axis and finger via the state_joint / state_finger streams, or read a fresh snapshot with motion and fault flags via get_state."
     - "Set per-axis or per-finger speed and torque (current) limits; the deployment starts with a conservative speed ceiling."
-    - "Hold one of the static hand gestures (open, fist, point, peace, three, four, thumbs_up, six, claw, relaxed) or count 1-5 via the finger_gesture skill when that skill is enabled in the deployment."
+    - "Hold one of the static hand gestures (open, fist, point, peace, three, four, thumbs_up, six, claw, relaxed), count 1-5, or perform a conservative finger dance / capability showcase via the finger_gesture skill when that skill is enabled in the deployment."
   cannot_do:
     - "Reach, lift or move an object anywhere — there is NO arm in this deployment. The hand is bench-mounted and its base does not move."
     - "Drive a chassis or navigate — there are no wheels and no mobile base."

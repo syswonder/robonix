@@ -6,8 +6,10 @@ atlas and drives it over gRPC. It never touches the hardware bus.
 
 Mapping:
 
-  hand.set_pose(pose) -> hand/move_finger (FingerValue[] over (finger, type))
-  hand.open_hand()    -> hand/move_finger all required groups at 0
+  hand.set_targets(t) -> hand/move_finger (FingerValue[] over (finger, type))
+  hand.set_pose(pose) -> hand/move_finger required groups only
+  hand.open_hand()    -> required groups at 0 (extras untouched)
+  hand.rest_hand()    -> required groups at 0, optional sway/roll at mid-travel
 
 The hand's axis layout is read once from ``hand/info`` at activation: only the
 contract-standard (finger, type) groups are used, so axis names never enter the
@@ -15,9 +17,16 @@ skill and the same gestures work on any layout exposing the required groups.
 """
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping
 
-from .poses import OPEN_POSE, REQUIRED_PAIRS, validate_layout, validate_pose
+from .poses import (
+    OPEN_POSE,
+    REQUIRED_PAIRS,
+    rest_pose,
+    validate_layout,
+    validate_pose,
+)
 
 # Per-RPC deadline so a wedged primitive cannot block the MCP tool forever.
 _RPC_TIMEOUT_S = 5.0
@@ -47,26 +56,55 @@ class PrimitiveHand:
     def num_pairs(self) -> int:
         return len(self._pairs)
 
+    def set_targets(self, targets: Mapping[tuple[str, str], float]) -> None:
+        """Send an arbitrary subset of available (finger, type) targets in one
+        move_finger RPC. Validates locally (never relies on primitive clamping)
+        and raises on a rejected or failed RPC."""
+        if not targets:
+            raise ValueError("empty target set")
+        pb_targets = []
+        for pair, value in targets.items():
+            key = (str(pair[0]), str(pair[1]))
+            if key not in self._pairs:
+                raise ValueError(
+                    f"group {key!r} is not reported by hand/info: "
+                    f"{sorted(self._pairs)}"
+                )
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise ValueError(
+                    f"target value {key!r} must be a number, got {value!r}"
+                )
+            f = float(value)
+            if not math.isfinite(f) or not 0.0 <= f <= 1.0:
+                raise ValueError(
+                    f"target value {key!r}={value!r} outside normalized [0, 1]"
+                )
+            pb_targets.append(
+                self._pb.FingerValue(finger=key[0], type=key[1], value=f)
+            )
+        resp = self._mf.MoveFinger(
+            self._pb.MoveFinger_Request(targets=pb_targets),
+            timeout=_RPC_TIMEOUT_S,
+        )
+        if not resp.ok:
+            raise RuntimeError(f"hand move_finger failed: {resp.message}")
+
     def set_pose(self, pose: Mapping[tuple[str, str], float]) -> None:
         """Send one (finger, type) target per required group in a single
         move_finger RPC. Validates locally (never relies on primitive clamping)
         and raises on a rejected or failed RPC."""
         validate_pose(pose)
-        targets = [
-            self._pb.FingerValue(
-                finger=pair[0], type=pair[1], value=float(pose[pair])
-            )
-            for pair in REQUIRED_PAIRS
-        ]
-        resp = self._mf.MoveFinger(
-            self._pb.MoveFinger_Request(targets=targets), timeout=_RPC_TIMEOUT_S
-        )
-        if not resp.ok:
-            raise RuntimeError(f"hand move_finger failed: {resp.message}")
+        self.set_targets({pair: pose[pair] for pair in REQUIRED_PAIRS})
 
     def open_hand(self) -> None:
-        # Safe rest: every commanded group neutral/extended.
+        # Safe open for static gestures: required groups at 0; extra groups
+        # (sway / thumb roll) are left untouched.
         self.set_pose(OPEN_POSE)
+
+    def rest_hand(self) -> None:
+        # Full neutral rest after a dance: required groups at 0, available
+        # sway groups at 0.5, available thumb roll at its mid-travel 0.5.
+        self.set_targets(rest_pose(self._pairs))
 
     def close(self) -> None:
         """Close the underlying gRPC channels (best-effort)."""
