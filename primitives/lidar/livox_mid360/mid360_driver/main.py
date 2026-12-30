@@ -17,6 +17,7 @@ Config (from manifest's `config:` block, delivered via Driver(CMD_INIT)):
     lidar_ip           default 192.168.1.161
     lidar_model        default "mid360"  ("mid360", "mid360s", "mid360l")
     host_ip            default auto from `ip route get <lidar_ip>`
+                       ("auto" or empty; Init fails when it cannot resolve)
     xfer_format        default 0  (ROS2 PointCloud2 PointXYZRTLT)
     publish_freq       default 10.0
     frame_id           default "livox_frame"  (lidar's own frame on /tf)
@@ -75,6 +76,15 @@ _LIVOX_MODEL_SECTIONS = {
 }
 
 
+def _str_opt(cfg: dict, key: str, env: str) -> str:
+    """Config value first, then env fallback; whitespace-only counts as unset."""
+    for raw in (cfg.get(key), os.environ.get(env)):
+        value = str(raw).strip() if raw is not None else ""
+        if value:
+            return value
+    return ""
+
+
 # ── livox subprocess management ──────────────────────────────────────────
 def _resolve_livox_config(cfg: dict) -> str:
     """Generate a Livox MID360_config.json with the right host_net_info.
@@ -90,9 +100,7 @@ def _resolve_livox_config(cfg: dict) -> str:
             "packaged config missing; checked: " + ", ".join(str(p) for p in candidates)
         )
 
-    model = str(
-        cfg.get("lidar_model") or os.environ.get("LIVOX_LIDAR_MODEL") or "mid360"
-    ).strip().lower()
+    model = _str_opt(cfg, "lidar_model", "LIVOX_LIDAR_MODEL").lower() or "mid360"
     section = _LIVOX_MODEL_SECTIONS.get(model)
     if section is None:
         raise ValueError(
@@ -105,14 +113,16 @@ def _resolve_livox_config(cfg: dict) -> str:
     except (OSError, json.JSONDecodeError) as exc:
         raise RuntimeError(f"cannot read packaged config {src_cfg}: {exc}") from exc
 
-    lidar_ip = str(cfg.get("lidar_ip") or os.environ.get("LIVOX_LIDAR_IP") or "")
+    lidar_ip = _str_opt(cfg, "lidar_ip", "LIVOX_LIDAR_IP")
     if not lidar_ip:
         try:
             lidar_ip = str(template["lidar_configs"][0]["ip"])
         except (KeyError, IndexError, TypeError):
             lidar_ip = "192.168.1.161"
 
-    host_ip = str(cfg.get("host_ip") or os.environ.get("LIVOX_HOST_IP") or "")
+    host_ip = _str_opt(cfg, "host_ip", "LIVOX_HOST_IP")
+    if host_ip.lower() == "auto":
+        host_ip = ""
     if not host_ip:
         try:
             out = subprocess.run(
@@ -126,20 +136,24 @@ def _resolve_livox_config(cfg: dict) -> str:
             pass
 
     if not host_ip:
-        log.warning(
-            "could not resolve host IP (set host_ip in config or LIVOX_HOST_IP); "
-            "using packaged JSON %s", src_cfg,
+        raise RuntimeError(
+            f"cannot resolve host IP for lidar_ip {lidar_ip}: "
+            f"`ip -4 route get {lidar_ip}` gave no source address; "
+            "set host_ip in config or LIVOX_HOST_IP"
         )
-        return str(src_cfg)
 
-    base = template.pop("MID360", None)
+    base = None
+    for key in (section, *_LIVOX_MODEL_SECTIONS.values()):
+        candidate = template.pop(key, None)
+        if base is None and isinstance(candidate, dict):
+            base = candidate
     net = base.get("host_net_info") if isinstance(base, dict) else None
     if isinstance(net, list):
         net = net[0] if net else None
     lidar_net = base.get("lidar_net_info") if isinstance(base, dict) else None
     if not isinstance(lidar_net, dict) or not isinstance(net, dict):
         raise RuntimeError(
-            f"packaged config {src_cfg} has incomplete MID360 network settings"
+            f"packaged config {src_cfg} has no usable MID360 network settings"
         )
     try:
         host_net = {
