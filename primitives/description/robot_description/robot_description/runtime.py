@@ -64,6 +64,16 @@ def command_for(mode: str, params_path: Path, container_name: str) -> list[str]:
         container_name,
         "--network",
         "host",
+        # Fast DDS defaults to shared memory on the same host. The container
+        # needs the host's IPC namespace and the caller's UID/GID (so both
+        # sides can open each other's /dev/shm files); HOME avoids ROS 2
+        # failing to create logs when that UID has no passwd entry in the image.
+        "--ipc",
+        "host",
+        "--user",
+        f"{os.getuid()}:{os.getgid()}",
+        "-e",
+        "HOME=/tmp",
         "-v",
         f"{params_path}:/run/robonix/robot_description.yaml:ro",
     ]

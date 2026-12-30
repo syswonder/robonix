@@ -215,11 +215,13 @@ Both paths were exercised successfully:
 - **Grasping is real finger friction clamping, with no suction or constraint fallback**: when the finger joint position servos close, the object blocks them; they stop part-way and build up normal force, lifting the object by friction. Physics solving and collision detection stay enabled throughout; an ungraspable object is a genuine failure. Thresholds (contact count, normal force, lift tracking) are in the "How grasping works" section of `skills/piper_linker/CAPABILITY.md`.
 - **Container rebuild procedure**: the `robonix-ros:humble` image provides ROS 2 Humble. `ros/run_bridge.sh` installs the bridge's Python dependencies (`websockets>=13`, `grpcio`, `protobuf`, `fastmcp<4`) into the running container on first use and commits them back to the `robonix-ros:humble` image, so a rebuilt container gets them again by running the script. Recreate the container with:
   ```bash
-  docker run -d --name robonix-ros-humble --net host \
+  docker run -d --name robonix-ros-humble --net host --ipc host \
+    --user "$(id -u):$(id -g)" -e HOME=/tmp \
     -v "$PWD:/workspace/mujoco" \
     -v "${ROBONIX_SOURCE_PATH:?export the Robonix checkout}/pylib:/robonix/pylib:ro" \
     robonix-ros:humble sleep infinity
   ```
+  `--ipc host` shares Fast DDS's shared-memory transport with the host and peer containers. `--user` must match the host UID/GID so both sides can open each other's `/dev/shm` files, and `HOME=/tmp` gives ROS 2 a writable log directory when that UID is absent from the image's passwd file. The `robot_description` primitive uses the same options for its container.
   The pylib mount provides `robonix-api` to the container-side `piper_linker_arm` primitive. When no Docker container is available, `scripts/start-primitive.sh` falls back to running the primitive natively on the host ROS 2 Humble environment.
 - A full clone of the third-party reference package failed once (GitHub network); its key files were kept in a local `reference/` directory of the standalone source repository, which is not part of this migration. See [`UPSTREAM.md`](UPSTREAM.md).
 

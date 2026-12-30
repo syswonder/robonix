@@ -158,7 +158,8 @@ async def _startup() -> None:
         logging.getLogger("bridge_client").setLevel(logging.INFO)
         import bridge_client
         bridge_client.start(model=model, data=data, lock=lock,
-                            reset_fn=reset_sim, url=bridge_url)
+                            reset_fn=reset_sim, url=bridge_url,
+                            objects_fn=manipulator.scene_objects if manipulator is not None else None)
 
 
 # ---------------------------------------------------------------------------

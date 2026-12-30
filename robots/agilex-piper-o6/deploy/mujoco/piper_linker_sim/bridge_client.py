@@ -36,9 +36,10 @@ STATE_HZ = 30.0
 
 
 class BridgeClient:
-    def __init__(self, model, data, lock, reset_fn, url: str) -> None:
+    def __init__(self, model, data, lock, reset_fn, url: str, objects_fn=None) -> None:
         self.model, self.data, self.lock, self.reset_fn = model, data, lock, reset_fn
         self.url = url
+        self.objects_fn = objects_fn
         self.thread: threading.Thread | None = None
 
         # JointState publishes only the robot's own hinge/slide joints (6 arm
@@ -71,6 +72,10 @@ class BridgeClient:
     # ----- State frames ------------------------------------------------------
     def build_state(self) -> dict:
         with self.lock:
+            # scene_objects() reads the same lock-protected MuJoCo data and
+            # includes live position and grasp state. Never publish a stale or
+            # empty placeholder: ROS /sim/task_objects consumes this list.
+            objects = self.objects_fn() if self.objects_fn is not None else []
             return {
                 "type": "state",
                 "simulationTime": float(self.data.time),
@@ -90,7 +95,7 @@ class BridgeClient:
                             "quaternion": [float(q) for q in self.data.xquat[self.eef_bid]],
                         },
                     },
-                    "objects": [],
+                    "objects": objects,
                 },
             }
 
@@ -168,7 +173,7 @@ class BridgeClient:
         log.info("bridge client thread started (%s @ %.0fHz)", self.url, STATE_HZ)
 
 
-def start(model, data, lock, reset_fn, url: str) -> BridgeClient:
-    client = BridgeClient(model, data, lock, reset_fn, url)
+def start(model, data, lock, reset_fn, url: str, objects_fn=None) -> BridgeClient:
+    client = BridgeClient(model, data, lock, reset_fn, url, objects_fn=objects_fn)
     client.start()
     return client
