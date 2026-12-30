@@ -11,24 +11,26 @@ steps:
       children:
         - op: do
           id: save_fact
-          cap: memory.memory_save
-          args: {data: "ci-fact: the test beacon is alpha-7"}
+          cap: memgraph.memory_remember
+          args: {data: '{"session_id":"ci-memory_roundtrip","plan_id":"ci-plan","log_record":{"ts":0,"level":"Info","tag":"ci-test","msg":"ci-fact: the test beacon is alpha-7"}}'}
           description: persist a fact
           expect:
-            contract: robonix/service/memory/save
+            contract: robonix/service/memory/remember
             success: true
-            args: {data: "ci-fact: the test beacon is alpha-7"}
+            args: {data: '{"session_id":"ci-memory_roundtrip","plan_id":"ci-plan","log_record":{"ts":0,"level":"Info","tag":"ci-test","msg":"ci-fact: the test beacon is alpha-7"}}'}
             output:
-              json: {data: "Memory saved and indexed."}
+              checks:
+                - select: $.data
+                  assert: {op: regex, value: '"node_id":\s*\d+'}
         - op: do
           id: search_fact
-          cap: memory.memory_search
-          args: {data: test beacon}
+          cap: memgraph.memory_hybrid_search
+          args: {data: '{"query":"test beacon","top_k":5}'}
           description: recall the fact
           expect:
-            contract: robonix/service/memory/search
+            contract: robonix/service/memory/hybrid_search
             success: true
-            args: {data: test beacon}
+            args: {data: '{"query":"test beacon","top_k":5}'}
             output:
               text_regex: 'ci-fact: the test beacon is alpha-7'
   - content: Saved and recalled.
