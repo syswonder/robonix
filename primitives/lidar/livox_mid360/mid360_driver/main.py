@@ -88,7 +88,9 @@ def _str_opt(cfg: dict, key: str, env: str) -> str:
 # ── livox subprocess management ──────────────────────────────────────────
 def _resolve_livox_config(cfg: dict) -> str:
     """Generate a Livox MID360_config.json with the right host_net_info.
-    Returns the absolute path to the JSON to feed the upstream launch."""
+    Returns the absolute path to the JSON to feed the upstream launch.
+    Standard MID-360 keeps the upstream object layout; mid360s/mid360l use
+    the array layout matched to an exact lidar_ip."""
     candidates = [
         _pkg_root / "rbnx-build" / "ws" / "src" / "livox_ros_driver2" / "config" / "MID360_config.json",
         _pkg_root / "rbnx-build" / "ws" / "install" / "livox_ros_driver2" / "share" / "livox_ros_driver2" / "config" / "MID360_config.json",
@@ -142,39 +144,49 @@ def _resolve_livox_config(cfg: dict) -> str:
             "set host_ip in config or LIVOX_HOST_IP"
         )
 
-    base = None
-    for key in (section, *_LIVOX_MODEL_SECTIONS.values()):
-        candidate = template.pop(key, None)
-        if base is None and isinstance(candidate, dict):
-            base = candidate
-    net = base.get("host_net_info") if isinstance(base, dict) else None
-    if isinstance(net, list):
-        net = net[0] if net else None
-    lidar_net = base.get("lidar_net_info") if isinstance(base, dict) else None
-    if not isinstance(lidar_net, dict) or not isinstance(net, dict):
-        raise RuntimeError(
-            f"packaged config {src_cfg} has no usable MID360 network settings"
-        )
-    try:
-        host_net = {
-            "lidar_ip": [lidar_ip],
-            "host_ip": host_ip,
-            "cmd_data_port": int(net["cmd_data_port"]),
-            "push_msg_port": int(net["push_msg_port"]),
-            "point_data_port": int(net["point_data_port"]),
-            "imu_data_port": int(net["imu_data_port"]),
-            "log_data_port": int(net["log_data_port"]),
-        }
-    except (KeyError, TypeError, ValueError) as exc:
-        raise RuntimeError(
-            f"packaged config {src_cfg} has incomplete MID360 network settings: {exc}"
-        ) from exc
+    if model == "mid360" and isinstance(
+        template.get("MID360", {}).get("host_net_info"), dict
+    ):
+        # Standard MID-360 keeps the pre-model-selection output: the upstream
+        # object host_net_info layout with type-level (wildcard IP) matching.
+        host_net_info = template["MID360"]["host_net_info"]
+        for key in ("cmd_data_ip", "push_msg_ip", "point_data_ip", "imu_data_ip"):
+            host_net_info[key] = host_ip
+        data = template
+    else:
+        base = None
+        for key in (section, *_LIVOX_MODEL_SECTIONS.values()):
+            candidate = template.pop(key, None)
+            if base is None and isinstance(candidate, dict):
+                base = candidate
+        net = base.get("host_net_info") if isinstance(base, dict) else None
+        if isinstance(net, list):
+            net = net[0] if net else None
+        lidar_net = base.get("lidar_net_info") if isinstance(base, dict) else None
+        if not isinstance(lidar_net, dict) or not isinstance(net, dict):
+            raise RuntimeError(
+                f"packaged config {src_cfg} has no usable MID360 network settings"
+            )
+        try:
+            host_net = {
+                "lidar_ip": [lidar_ip],
+                "host_ip": host_ip,
+                "cmd_data_port": int(net["cmd_data_port"]),
+                "push_msg_port": int(net["push_msg_port"]),
+                "point_data_port": int(net["point_data_port"]),
+                "imu_data_port": int(net["imu_data_port"]),
+                "log_data_port": int(net["log_data_port"]),
+            }
+        except (KeyError, TypeError, ValueError) as exc:
+            raise RuntimeError(
+                f"packaged config {src_cfg} has incomplete MID360 network settings: {exc}"
+            ) from exc
 
-    data = dict(template)
-    data[section] = {
-        "lidar_net_info": dict(lidar_net),
-        "host_net_info": [host_net],
-    }
+        data = dict(template)
+        data[section] = {
+            "lidar_net_info": dict(lidar_net),
+            "host_net_info": [host_net],
+        }
     try:
         lidar_configs = data["lidar_configs"]
         if not isinstance(lidar_configs, list) or not lidar_configs:

@@ -17,7 +17,10 @@ config:
   # MID-360s unit must use `mid360s` (requires Livox-SDK2 >= 1.3.1;
   # `mid360l` requires Livox-SDK2 master / a release with Mid360l).
   # On an older SDK the unknown section is skipped and DeviceManager::Init
-  # fails with `can not find cmd host ip`. Env fallback: LIVOX_LIDAR_MODEL.
+  # fails with `can not find cmd host ip`. `mid360` keeps the upstream
+  # object host_net_info layout (type-level IP matching); `mid360s` and
+  # `mid360l` use the array layout matched to an exact lidar_ip.
+  # Env fallback: LIVOX_LIDAR_MODEL.
   lidar_model: mid360
 
   # string, default: auto.
