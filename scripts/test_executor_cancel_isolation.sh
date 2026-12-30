@@ -77,17 +77,11 @@ while time.time() < deadline:
 raise SystemExit("executor did not listen within 10s")
 PY
 
-# Executor's own build output: every crate writes a robonix_contracts.proto,
-# and some (Soma's) hold only the contracts that crate uses, so the newest one
-# overall was sometimes a file without the Executor service.
-PROTO_SOURCE="$(find "$ROOT/target" -path '*/robonix-executor-*/out/robonix_contracts.proto' -printf '%T@ %h\n' 2>/dev/null | sort -nr | head -1 | cut -d' ' -f2-)"
-if [[ -z "$PROTO_SOURCE" || ! -d "$PROTO_SOURCE" ]]; then
-  echo "generated proto source not found; build Executor first" >&2
-  exit 2
-fi
+# Use the same checkout and contract set as Executor. Cargo build directories
+# can be relocated or cleaned and may contain stale or partial proto sets.
 PROTO_GEN="$WORK/proto_gen"
-mkdir -p "$PROTO_GEN"
-cp "$PROTO_SOURCE"/*.proto "$PROTO_GEN/"
+CODEGEN_BIN="${ROBONIX_CODEGEN_BIN:-$ROOT/target/debug/robonix-codegen}"
+"$CODEGEN_BIN" -I "$ROOT/capabilities/lib" --contracts "$ROOT/capabilities" -o "$PROTO_GEN"
 python3 -m grpc_tools.protoc -I "$PROTO_GEN" \
   --python_out="$PROTO_GEN" --grpc_python_out="$PROTO_GEN" "$PROTO_GEN"/*.proto
 
