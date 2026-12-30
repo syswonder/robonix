@@ -92,6 +92,16 @@ primitive:
       sentinel_timeout_s: 30.0
 
 service:
+  - name: client_gateway
+    path: ${ROBONIX_SOURCE_PATH}/services/client_gateway
+    manifest: package_manifest.lite3.yaml
+    config:
+      host: 127.0.0.1
+      controllers:
+        lite3_quadruped: { linear_x_max_mps: 0.35, linear_y_max_mps: 0, angular_z_max_rad_s: 0.5 }
+      move_limits:
+        lite3_quadruped: { forward_m: 0.1, rotate_deg: 15 }
+
   # Active profile: 2D pose-graph SLAM plus static Top-K global scan matching.
   # If a stationary scan is ambiguous, AMCL provides the motion-based fallback.
   - name: mapping
