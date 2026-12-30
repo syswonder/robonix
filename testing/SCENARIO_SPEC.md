@@ -35,6 +35,7 @@ Top-level fields:
 | `time_s`           | Absolute wall-clock offset from the first planning round. Use this to leave time for Webots, exploration, perception, or scene graph updates. |
 | `delay_s`          | Relative wall-clock sleep before serving this step. Prefer `time_s` for stable timelines.                                                     |
 | `retry_delay_s`    | Relative sleep before re-serving this step after a prior result failed this step's full expectations.                                         |
+| `refresh_previous` | On a failed single-call retry step, repeat the preceding lookup before retrying. Use distinct contracts for the lookup and action. |
 | `content`          | Assistant narration in the RTDL envelope.                                                                                                     |
 | `rtdl_description` | Envelope-level RTDL label.                                                                                                                    |
 | `status`           | Shorthand for one task update of `task` (default `T1`); typically `done`.                                                                     |
@@ -279,7 +280,8 @@ Capture fields:
 | ----------- | -------------------------------------------------------------------------------------- |
 | `select`    | Selector over parsed JSON output. Required for JSON captures.                          |
 | `where`     | Optional predicate filter for selected array items. Same grammar as structured checks. |
-| `path`      | Selector relative to the first selected item after filtering. Defaults to `$`.         |
+| `max_by`    | Prefer the largest numeric value at this relative path after filtering. Ties keep input order. |
+| `path`      | Selector relative to the selected item. Defaults to `$`.         |
 | `regex`     | Alternative text capture from output text with a regular expression.                   |
 | `group`     | Regex capture group number; defaults to `1`.                                           |
 | `source`    | `output` by default; use `error` to capture from failure text.                         |

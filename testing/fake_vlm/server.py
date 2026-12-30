@@ -408,8 +408,27 @@ def _step_is_complete(step: dict, leaves: list[dict], consumed: set[int]) -> boo
     return True
 
 
-def next_step_index_from_history(scenario: dict, messages: list[dict]) -> int:
+def _planning_leaves(scenario: dict, messages: list[dict]) -> list[dict]:
+    # A failed action can invalidate its input (e.g. a pose on an evolving map).
+    # Forget only that input for planning. The runner scores the original trace.
     leaves = _leaf_results_from_messages(messages)
+    steps = scenario.get("steps", [])
+    for previous, step in zip(steps, steps[1:]):
+        if not (step.get("retry_delay_s") and step.get("refresh_previous")):
+            continue
+        contracts = _step_expected_contracts(step)
+        inputs = _step_expected_contracts(previous)
+        for i in range(len(leaves) - 1, -1, -1):
+            if leaves[i].get("contract_id") not in contracts:
+                continue
+            if not _step_is_complete(step, [leaves[i]], set()):
+                leaves = [leaf for leaf in leaves[:i] if leaf.get("contract_id") not in inputs] + leaves[i:]
+                break
+    return leaves
+
+
+def next_step_index_from_history(scenario: dict, messages: list[dict]) -> int:
+    leaves = _planning_leaves(scenario, messages)
     consumed: set[int] = set()
     steps = scenario.get("steps", [])
     last_done_idx = len(steps)
@@ -435,7 +454,14 @@ def _capture_one(leaf: dict, spec: Any) -> Any:
             selected = [value for value in selected if _matches_where(value, where)]
         if not selected:
             return None
-        context = selected[0]
+        if "max_by" in spec:
+            def score(item):
+                number = _extract_path(item, spec["max_by"])
+                return number if isinstance(number, (int, float)) else -math.inf
+
+            context = max(selected, key=score)
+        else:
+            context = selected[0]
         value = _extract_path(context, str(spec.get("path", "$")))
     elif "regex" in spec:
         m = re.search(str(spec["regex"]), text, re.MULTILINE | re.DOTALL)
@@ -451,7 +477,7 @@ def _capture_one(leaf: dict, spec: Any) -> Any:
 
 
 def capture_vars_from_history(scenario: dict, messages: list[dict], before_step_index: int) -> dict[str, Any]:
-    leaves = _leaf_results_from_messages(messages)
+    leaves = _planning_leaves(scenario, messages)
     consumed: set[int] = set()
     vars_: dict[str, Any] = {}
     for step in scenario.get("steps", [])[:before_step_index]:

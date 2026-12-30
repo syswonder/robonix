@@ -37,6 +37,17 @@ class GeneratedProtoDirTest(unittest.TestCase):
             f"    {source}\n"
         )
 
+    def test_explicit_ci_bindings_never_fall_back_to_legacy(self) -> None:
+        root = _complete_proto_tree(
+            self.workspace / "primitives/audio/alsa/rbnx-build/codegen/proto_gen"
+        )
+        _complete_proto_tree(self.deployment / "primitives/audio_driver/proto_gen")
+        with patch.dict("os.environ", {"ROBONIX_INTERFACE_PROTO_DIR": str(root)}):
+            self.assertEqual(run_interfaces.generated_proto_dir(self.deployment), root)
+            (root / "executor_pb2.py").unlink()
+            with self.assertRaisesRegex(FileNotFoundError, "executor_pb2.py"):
+                run_interfaces.generated_proto_dir(self.deployment)
+
     def test_manifest_url_selects_that_deployments_remote_cache(self) -> None:
         self._write_manifest("url: https://github.com/example/custom-audio.git")
         expected = _complete_proto_tree(

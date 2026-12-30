@@ -102,6 +102,10 @@ def collect_entries(site: Path, retention_days: int) -> list[dict[str, str]]:
             shutil.rmtree(run_dir)
             continue
         result, score, scenarios = _run_result(run_dir)
+        # Keep the direct diagnostic URL for infrastructure failures. Only
+        # runs with scenario data belong in the results index and its totals.
+        if result == "NO DATA" and scenarios == "0/0":
+            continue
         title = meta.get("pr_title") or meta.get("tested_commit_subject") or run_dir.name
         entries.append(
             {

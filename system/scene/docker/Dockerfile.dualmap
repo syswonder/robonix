@@ -29,14 +29,19 @@ RUN set -e; export https_proxy="${PROXY:-$HTTPS_PROXY_HOST}" http_proxy="${PROXY
     pip install -q --no-cache-dir -r /tmp/scene-perception-dualmap.txt "numpy==1.26.4" \
  && python3 -c "import sys; sys.path.insert(0, '/opt/dualmap'); import utils.object_detector, utils.local_map_manager; print('dualmap import ok')"
 
-RUN set -e; export https_proxy="${PROXY:-$HTTPS_PROXY_HOST}" http_proxy="${PROXY:-$HTTP_PROXY_HOST}" no_proxy="${NO_PROXY_HOST}"; mkdir -p /opt/models/dualmap; \
-    (curl -fsSL --connect-timeout 10 -o /opt/models/dualmap/FastSAM-s.pt ${GITHUB_PREFIX}https://github.com/ultralytics/assets/releases/download/v8.3.0/FastSAM-s.pt \
-     || curl -fsSL --connect-timeout 10 -o /opt/models/dualmap/FastSAM-s.pt https://gh-proxy.com/https://github.com/ultralytics/assets/releases/download/v8.3.0/FastSAM-s.pt \
-     || curl -fsSL --connect-timeout 10 -o /opt/models/dualmap/FastSAM-s.pt https://github.com/ultralytics/assets/releases/download/v8.3.0/FastSAM-s.pt) \
- && curl -fsSL -o /opt/models/dualmap/mobileclip_s2_datacompdr.bin \
-        ${HF_ENDPOINT}/apple/MobileCLIP-S2-OpenCLIP/resolve/main/open_clip_pytorch_model.bin \
- && test "$(stat -c %s /opt/models/dualmap/mobileclip_s2_datacompdr.bin)" = 398202800 \
- && test "$(stat -c %s /opt/models/dualmap/FastSAM-s.pt)" = 23851578
+# CI stages verified checkpoints alongside the prepared sources. Local builds
+# can still download the same files directly when no cache was provided.
+RUN --mount=type=bind,source=_build,target=/staged set -e; export https_proxy="${PROXY:-$HTTPS_PROXY_HOST}" http_proxy="${PROXY:-$HTTP_PROXY_HOST}" no_proxy="${NO_PROXY_HOST}"; \
+    mkdir -p /opt/models/dualmap; cd /opt/models/dualmap; \
+    if [ -d /staged/dualmap-weights ]; then \
+        cp /staged/dualmap-weights/* .; \
+    else \
+        (curl -fsSL --retry 2 --connect-timeout 10 -o FastSAM-s.pt "${GITHUB_PREFIX}https://github.com/ultralytics/assets/releases/download/v8.3.0/FastSAM-s.pt" \
+         || curl -fsSL --retry 2 --connect-timeout 10 -o FastSAM-s.pt https://github.com/ultralytics/assets/releases/download/v8.3.0/FastSAM-s.pt); \
+        curl -fsSL --retry 2 -o mobileclip_s2_datacompdr.bin "${HF_ENDPOINT}/apple/MobileCLIP-S2-OpenCLIP/resolve/8e8a808316aeb7c24d0400e1cf8f74b6937832aa/open_clip_pytorch_model.bin"; \
+    fi; \
+    echo "c9f78716a81c7aff0d608ccc73e1b82ab3aaad86005049f6a92106a0be6d0844  FastSAM-s.pt" | sha256sum -c -; \
+    echo "64553a972ead2f84f6f59ee0c854751db0fdd2203efbd6e7e0c258ecbf24d8d8  mobileclip_s2_datacompdr.bin" | sha256sum -c -
 
 RUN if [ -f /opt/dualmap/.scene-replica-clip.bin ]; then \
         mv /opt/dualmap/.scene-replica-clip.bin /opt/models/dualmap/replica_clip.bin; \
