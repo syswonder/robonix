@@ -158,6 +158,8 @@ def call_qwen_vl(image_data_url: str) -> str:
         )
 
     upstream = str(state["upstream"]).rstrip("/")
+    if not upstream.startswith("https://"):
+        raise ValueError("The vision endpoint must use HTTPS")
     model = str(state["model"])
     prompt = str(state["prompt"])
     timeout_sec = float(state["timeout_sec"])
@@ -198,6 +200,7 @@ def call_qwen_vl(image_data_url: str) -> str:
         url,
         headers=headers,
         json=payload,
+        allow_redirects=False,
         timeout=(8.0, timeout_sec),
     )
 
@@ -245,19 +248,22 @@ def get_latest_frame(wait_sec: float = 3.0):
 @service.mcp(
     "robonix/service/vision/describe_scene",
     description=(
-        "Observe and describe the scene directly in front of the robot. "
-        "Use this capability when the user asks what is ahead, what objects "
-        "are visible, whether the path is blocked, or asks the robot to look "
-        "at the front scene. Set enable=true. The response detail field "
-        "contains the Chinese scene description. This tool performs the "
-        "camera observation and visual model analysis itself; do not call "
-        "camera snapshot again after using this tool."
+        "Set enable=true to describe the view ahead, including visible objects and obstacles. "
+        "The tool captures a frame and returns a Chinese description in detail. "
+        "No separate camera snapshot is needed. With enable=false, the tool skips analysis "
+        "and sends no image."
     ),
 )
 def describe_scene(
     req: DescribeScene_Request,
 ) -> DescribeScene_Response:
-    del req
+    if not req.enable:
+        return DescribeScene_Response(
+            success=True,
+            enabled=False,
+            detail="Scene analysis skipped.",
+            input_topic=str(state["input_topic"]),
+        )
 
     try:
         frame = get_latest_frame(wait_sec=3.0)

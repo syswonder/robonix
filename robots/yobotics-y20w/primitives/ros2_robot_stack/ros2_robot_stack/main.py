@@ -21,7 +21,6 @@ _cfg = {}
 _processes: dict[str, subprocess.Popen] = {}
 _lock = threading.RLock()
 _monitor_stop = threading.Event()
-_monitor_thread = None
 
 
 def _bool(name: str, default: bool) -> bool:
@@ -46,30 +45,48 @@ def _spawn(name: str, command: str) -> None:
     log.info("started %s pid=%d: %s", name, proc.pid, command)
 
 
-def _stop_all() -> None:
-    with _lock:
-        processes = list(_processes.items())
-        _processes.clear()
-    for name, proc in reversed(processes):
-        if proc.poll() is None:
-            try:
-                os.killpg(proc.pid, signal.SIGINT)
-            except ProcessLookupError:
-                pass
-    deadline = time.monotonic() + 5.0
-    for _, proc in processes:
+def _reap_groups() -> None:
+    for name, proc in list(_processes.items()):
+        # Reap the leader before checking whether other group members survived.
+        proc.poll()
         try:
-            proc.wait(timeout=max(0.1, deadline - time.monotonic()))
-        except subprocess.TimeoutExpired:
+            os.killpg(proc.pid, 0)
+        except ProcessLookupError:
+            if proc.poll() is not None:
+                del _processes[name]
+        except OSError as exc:
+            log.warning("Cannot verify %s process group: %s", name, exc)
+
+
+def _stop_all() -> str | None:
+    # Share each deadline across groups so shutdown stays bounded.
+    if not _processes:
+        return None
+    for sig, timeout in ((signal.SIGINT, 5.0), (signal.SIGTERM, 2.0), (signal.SIGKILL, 1.0)):
+        for name, proc in reversed(list(_processes.items())):
             try:
-                os.killpg(proc.pid, signal.SIGTERM)
+                os.killpg(proc.pid, sig)
             except ProcessLookupError:
                 pass
+            except OSError as exc:
+                log.warning("Could not signal %s: %s", name, exc)
+        deadline = time.monotonic() + timeout
+        while _processes:
+            _reap_groups()
+            if not _processes:
+                return None
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            time.sleep(min(0.05, remaining))
+    return "Could not confirm exit of ROS process groups: " + ", ".join(_processes)
 
 
-def _monitor() -> None:
-    while not _monitor_stop.wait(1.0):
+def _monitor(stop: threading.Event) -> None:
+    while not stop.wait(1.0):
         with _lock:
+            if stop.is_set():
+                return
             items = list(_processes.items())
         for name, proc in items:
             code = proc.poll()
@@ -95,11 +112,11 @@ def init(cfg: dict):
 
 @stack.on_activate
 def activate():
-    global _monitor_thread
-    try:
-        with _lock:
-            if _processes:
-                return Ok()
+    global _monitor_stop
+    with _lock:
+        if _processes:
+            return Err("Stop the previous ROS process groups before activating again")
+        try:
             if _bool("start_livox", True):
                 _spawn("livox", "ros2 launch livox_ros_driver2 msg_MID360_launch.py")
             if _bool("start_lio", True):
@@ -113,27 +130,29 @@ def activate():
                     "start_goal_publisher:=false "
                     f"start_rviz:={rviz}",
                 )
-        _monitor_stop.clear()
-        _monitor_thread = threading.Thread(target=_monitor, name="ros2-stack-monitor", daemon=True)
-        _monitor_thread.start()
-        return Ok()
-    except Exception as exc:
-        _stop_all()
-        return Err(f"failed to start ROS 2 stack: {exc}")
+            _monitor_stop.set()
+            _monitor_stop = threading.Event()
+            threading.Thread(target=_monitor, args=(_monitor_stop,),
+                             name="ros2-stack-monitor", daemon=True).start()
+            return Ok()
+        except Exception as exc:
+            _monitor_stop.set()
+            cleanup = _stop_all()
+            detail = f"failed to start ROS 2 stack: {exc}"
+            return Err(f"{detail}. {cleanup}" if cleanup else detail)
 
 
 @stack.on_deactivate
 def deactivate():
-    _monitor_stop.set()
-    _stop_all()
-    return Ok()
+    with _lock:
+        _monitor_stop.set()
+        error = _stop_all()
+        return Err(error) if error else Ok()
 
 
 @stack.on_shutdown
 def shutdown():
-    _monitor_stop.set()
-    _stop_all()
-    return Ok()
+    return deactivate()
 
 
 if __name__ == "__main__":
