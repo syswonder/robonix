@@ -52,6 +52,7 @@ class GestureTableTest(unittest.TestCase):
 
     def test_resolve_aliases(self):
         self.assertEqual(poses.resolve_gesture("paper"), "open")
+        self.assertEqual(poses.resolve_gesture("five"), "open")
         self.assertEqual(poses.resolve_gesture(" Rock "), "fist")
         self.assertEqual(poses.resolve_gesture("SCISSORS"), "peace")
         self.assertEqual(poses.resolve_gesture("thumb-up"), "thumbs_up")
@@ -60,6 +61,20 @@ class GestureTableTest(unittest.TestCase):
     def test_resolve_unknown_rejected(self):
         with self.assertRaises(ValueError):
             poses.resolve_gesture("wave")
+
+    def test_count_sequence_is_one_through_five(self):
+        self.assertEqual(
+            poses.COUNT_SEQUENCE, ("point", "peace", "three", "four", "open")
+        )
+        for gesture in poses.COUNT_SEQUENCE:
+            poses.validate_pose(poses.pose_vector(gesture))
+        four = poses.POSES["four"]
+        self.assertEqual(four[poses.THUMB_BEND], 0.8)
+        for finger in ("index", "middle", "ring", "pinky"):
+            self.assertEqual(four[(finger, "bend")], 0.0)
+        self.assertTrue(
+            all(value == 0.0 for value in poses.pose_vector("five").values())
+        )
 
     def test_parse_hold_s(self):
         self.assertEqual(poses.parse_hold_s(""), 2.0)
@@ -290,6 +305,76 @@ class ShowGestureHandlerTest(unittest.TestCase):
         self.main._state["hand"] = hand
         self.main.shutdown()
         self.assertEqual([c[0] for c in hand.calls], ["close"])
+
+
+class CountToFiveHandlerTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        import finger_gesture.main as main_mod
+
+        cls.main = main_mod
+        cls.mcp = sys.modules["finger_gesture_mcp"]
+
+    def setUp(self):
+        self.main._state["hand"] = None
+
+    def _call(self, hold_s: str = ""):
+        req = self.mcp.CountToFive_Request(hold_s=hold_s)
+        return self.main.count_to_five(req)
+
+    def test_not_activated_rejected(self):
+        resp = self._call()
+        self.assertFalse(resp.ok)
+
+    def test_bad_hold_rejected(self):
+        self.main._state["hand"] = _FakeHand()
+        resp = self._call("0")
+        self.assertFalse(resp.ok)
+
+    def test_sequence_sets_pose_opens_to_reset_then_next(self):
+        hand = _FakeHand()
+        self.main._state["hand"] = hand
+        with mock.patch("finger_gesture.main.time.sleep") as sleep:
+            resp = self._call("0.5")
+        self.assertTrue(resp.ok, resp.message)
+        expected_calls = []
+        for gesture in poses.COUNT_SEQUENCE:
+            expected_calls.append(("set_pose", poses.POSES[gesture]))
+            expected_calls.append(("open_hand", None))
+        self.assertEqual(hand.calls, expected_calls)
+        self.assertEqual([c.args for c in sleep.call_args_list], [(0.5,)] * 5)
+
+    def test_failure_mid_sequence_reopens_and_reports_progress(self):
+        class _FailAtThird(_FakeHand):
+            def __init__(self):
+                super().__init__()
+                self._poses = 0
+
+            def set_pose(self, pose):
+                self._poses += 1
+                if self._poses == 3:
+                    self.calls.append(("set_pose", pose))
+                    raise RuntimeError("boom")
+                super().set_pose(pose)
+
+        hand = _FailAtThird()
+        self.main._state["hand"] = hand
+        with mock.patch("finger_gesture.main.time.sleep"):
+            resp = self._call("0.1")
+        self.assertFalse(resp.ok)
+        self.assertIn("2/5", resp.message)
+        self.assertEqual(hand.calls[-1], ("open_hand", None))
+        self.assertEqual(
+            [c[0] for c in hand.calls],
+            [
+                "set_pose",
+                "open_hand",
+                "set_pose",
+                "open_hand",
+                "set_pose",
+                "open_hand",
+            ],
+        )
 
 
 if __name__ == "__main__":

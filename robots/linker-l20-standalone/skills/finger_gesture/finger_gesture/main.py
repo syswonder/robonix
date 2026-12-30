@@ -1,11 +1,13 @@
 # SPDX-License-Identifier: MulanPSL-2.0
 """finger_gesture — show safe static gestures on a dexterous hand.
 
-One LLM-callable MCP tool for any hand primitive whose hand/info reports the
+LLM-callable MCP tools for any hand primitive whose hand/info reports the
 standard (finger, type) bend groups and the thumb oppose group:
 
   * show_gesture(gesture, hold_s) — move to one safe static pose, hold it for
                                     hold_s seconds, then return to open.
+  * count_to_five(hold_s)         — show 1, 2, 3, 4, 5 fingers, reopening the
+                                    hand immediately after each number.
 
 The skill is a pure robonix consumer — it discovers the hand primitive via
 atlas and drives it over gRPC (hand/info + hand/move_finger); it never touches
@@ -27,14 +29,17 @@ from robonix_api import Skill, Ok, Err, Deferred
 finger_gesture = Skill(id="finger_gesture", namespace="robonix/skill/finger_gesture")
 
 # Codegen output (rbnx codegen --mcp): typed dataclasses derived from
-# capabilities/lib/finger_gesture/srv/ShowGesture.srv.
+# capabilities/lib/finger_gesture/srv/*.srv.
 from finger_gesture_mcp import (  # noqa: E402
+    CountToFive_Request,
+    CountToFive_Response,
     ShowGesture_Request,
     ShowGesture_Response,
 )
 
 from finger_gesture.poses import (  # noqa: E402
     ALIAS_NAMES,
+    COUNT_SEQUENCE,
     GESTURE_NAMES,
     parse_hold_s,
     pose_vector,
@@ -97,6 +102,46 @@ def show_gesture(req: ShowGesture_Request) -> ShowGesture_Response:
         return ShowGesture_Response(ok=False, message=f"error: {exc}")
     return ShowGesture_Response(
         ok=True, message=f"showed '{name}' for {hold_s:g}s, then opened"
+    )
+
+
+# ── @finger_gesture.mcp: count 1..5 test tool ───────────────────────
+@finger_gesture.mcp("robonix/skill/finger_gesture/count_to_five")
+def count_to_five(req: CountToFive_Request) -> CountToFive_Response:
+    """Count from 1 to 5 on the fingers: show one finger (point), two
+    (peace), three, four, then five (open). After each number the hand
+    immediately reopens before the next number is shown. Use this when the
+    user asks the hand to count 1 2 3 4 5 or to run a finger-counting test.
+    Optional `hold_s` is how long each number is held in seconds (empty = 2 s;
+    capped at 10 s). Blocks until all five numbers finish and the hand is open
+    again. Returns ok=true if the sequence completed."""
+    hand = _state["hand"]
+    if hand is None:
+        return CountToFive_Response(
+            ok=False, message="skill not activated (no hand connection)"
+        )
+    try:
+        hold_s = parse_hold_s(req.hold_s)
+    except ValueError as exc:
+        return CountToFive_Response(ok=False, message=f"bad argument: {exc}")
+    shown = 0
+    try:
+        with _state["lock"]:
+            for gesture in COUNT_SEQUENCE:
+                _show(hand, gesture, hold_s)
+                shown += 1
+    except Exception as exc:  # noqa: BLE001
+        log.exception("count_to_five failed at %s", COUNT_SEQUENCE[shown])
+        return CountToFive_Response(
+            ok=False,
+            message=f"error after {shown}/{len(COUNT_SEQUENCE)} numbers: {exc}",
+        )
+    return CountToFive_Response(
+        ok=True,
+        message=(
+            f"counted 1..5 ({', '.join(COUNT_SEQUENCE)}) for {hold_s:g}s each, "
+            "hand reopened after each number"
+        ),
     )
 
 

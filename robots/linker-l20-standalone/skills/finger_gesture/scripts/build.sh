@@ -61,10 +61,15 @@ import robonix_contracts_pb2_grpc  # noqa: F401
 import robonix_api
 import hand_pb2
 import hand_pb2_grpc  # noqa: F401
-from finger_gesture_mcp import ShowGesture_Request, ShowGesture_Response
+from finger_gesture_mcp import (
+    CountToFive_Request,
+    CountToFive_Response,
+    ShowGesture_Request,
+    ShowGesture_Response,
+)
 import finger_gesture.main  # noqa: F401
 
-print("[finger_gesture/build] generated gRPC + MCP imports OK:", ShowGesture_Request.__name__, ShowGesture_Response.__name__)
+print("[finger_gesture/build] generated gRPC + MCP imports OK:", ShowGesture_Request.__name__, ShowGesture_Response.__name__, CountToFive_Request.__name__, CountToFive_Response.__name__)
 PY
 
 echo "[finger_gesture/build] done."

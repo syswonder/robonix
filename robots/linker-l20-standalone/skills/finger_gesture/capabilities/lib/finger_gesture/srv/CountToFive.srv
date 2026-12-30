@@ -1,0 +1,6 @@
+# Count 1 to 5 on the fingers. Each number is held briefly, then the hand
+# reopens before the next number is shown.
+string hold_s       # optional: seconds to hold each number (e.g. "1"); empty = default 2 s
+---
+bool ok             # true if all five numbers were shown and the hand reopened
+string message      # human-readable status / error detail

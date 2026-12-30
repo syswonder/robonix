@@ -58,6 +58,7 @@ POSES: dict[str, dict[tuple[str, str], float]] = {
     "point": _pose(0.15, 0.0, 0.8, 0.8, 0.8),
     "peace": _pose(0.15, 0.0, 0.0, 0.8, 0.8),
     "three": _pose(0.15, 0.0, 0.0, 0.0, 0.8),
+    "four": _pose(0.8, 0.0, 0.0, 0.0, 0.0),
     "thumbs_up": _pose(0.0, 0.8, 0.8, 0.8, 0.8),
     "six": _pose(0.0, 0.8, 0.8, 0.8, 0.0),
     "claw": _pose(0.2, 0.4, 0.4, 0.4, 0.4),
@@ -72,6 +73,7 @@ ALIASES: dict[str, str] = {
     "scissors": "peace",
     "victory": "peace",
     "two": "peace",
+    "five": "open",
     "one": "point",
     "thumb_up": "thumbs_up",
     "like": "thumbs_up",
@@ -84,6 +86,10 @@ ALIASES: dict[str, str] = {
 
 GESTURE_NAMES = tuple(POSES)
 ALIAS_NAMES = tuple(ALIASES)
+
+# Count demonstration: one through five fingers, with the hand reopening
+# immediately after each pose before the next one.
+COUNT_SEQUENCE = ("point", "peace", "three", "four", "open")
 
 DEFAULT_HOLD_S = 2.0
 MAX_HOLD_S = 10.0

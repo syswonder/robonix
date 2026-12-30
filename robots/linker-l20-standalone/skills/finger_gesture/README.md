@@ -8,9 +8,10 @@ The reusable six-axis hand skills (`syswonder/skill-hand-pose-rbnx`, `syswonder/
 
 ## Capability surface
 
-| Contract                                    | Mode | Transport | Handler                                                                            |
-| ------------------------------------------- | ---- | --------- | ---------------------------------------------------------------------------------- |
-| `robonix/skill/finger_gesture/show_gesture` | rpc  | MCP       | `show_gesture(gesture, hold_s)` — move to a safe static pose, hold, return to open |
+| Contract                                     | Mode | Transport | Handler                                                                                       |
+| -------------------------------------------- | ---- | --------- | --------------------------------------------------------------------------------------------- |
+| `robonix/skill/finger_gesture/show_gesture`  | rpc  | MCP       | `show_gesture(gesture, hold_s)` — move to a safe static pose, hold, return to open            |
+| `robonix/skill/finger_gesture/count_to_five` | rpc  | MCP       | `count_to_five(hold_s)` — test skill counting 1 2 3 4 5, reopening the hand after each number |
 
 Consumes (via atlas, `depends:`):
 
@@ -19,7 +20,9 @@ Consumes (via atlas, `depends:`):
 
 ## Gestures
 
-`open`/`paper`, `fist`/`rock`, `point`/`one`, `peace`/`scissors`/`victory`/`two`, `three`, `thumbs_up`/`thumb_up`/`like`, `six`/`shaka`/`phone`/`call_me`, `claw`/`half_grip`, `relaxed`/`rest`. Values are normalized `[0, 1]` per the hand contract (`bend` 0 = extended, 1 = flexed; `oppose` 0 = neutral, 1 = full opposition). Poses are conservative: thumbnail opposition stays neutral and finger bends stay at or below 0.8.
+`open`/`paper`/`five`, `fist`/`rock`, `point`/`one`, `peace`/`scissors`/`victory`/`two`, `three`, `four`, `thumbs_up`/`thumb_up`/`like`, `six`/`shaka`/`phone`/`call_me`, `claw`/`half_grip`, `relaxed`/`rest`. Values are normalized `[0, 1]` per the hand contract (`bend` 0 = extended, 1 = flexed; `oppose` 0 = neutral, 1 = full opposition). Poses are conservative: thumbnail opposition stays neutral and finger bends stay at or below 0.8.
+
+`count_to_five` is a hardware test skill: it shows `point` (1), `peace` (2), `three` (3), `four` (4), then `open` (5), calling `open_hand()` immediately after each number's hold so the hand resets before the next number begins. `hold_s` is per number and defaults to 2 s.
 
 `hold_s` defaults to 2 s and is capped at 10 s. The handler blocks until the pose has been held and the hand has been reopened; `ok=true` is returned only then.
 

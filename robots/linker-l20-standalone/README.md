@@ -21,6 +21,7 @@ ______________________________________________________________________
 | Per-axis / per-finger limits | `set_joint_{speed,torque}_limits`, `set_finger_{speed,torque}_limits` | (programmatic)  |
 | Read measured state          | `hand/get_state`, `hand/state_joint`, `hand/state_finger`             | (programmatic)  |
 | Show a safe static gesture   | `robonix/skill/finger_gesture/show_gesture` (MCP)                     | `peace`         |
+| Count 1–5 finger test        | `robonix/skill/finger_gesture/count_to_five` (MCP)                    | `hold_s=1`      |
 
 It cannot reach, lift, move or see anything: there is no arm, no mobile base and no camera in this deployment. `soma.yaml`'s `cannot_do` states this explicitly so pilot does not attempt object manipulation.
 
@@ -138,16 +139,18 @@ ______________________________________________________________________
 
 ## 6. Skills
 
-Enabled skill: `finger_gesture` (`robonix/skill/finger_gesture/show_gesture`, MCP), shipped package-local at [`skills/finger_gesture`](./skills/finger_gesture).
+Enabled skill: `finger_gesture` (`robonix/skill/finger_gesture/show_gesture` and `robonix/skill/finger_gesture/count_to_five`, MCP), shipped package-local at [`skills/finger_gesture`](./skills/finger_gesture).
 
 Why not the generic six-axis hand skills:
 
 - `syswonder/skill-hand-gesture-rbnx` rejects any hand whose `hand/info` does not report exactly 6 axes;
 - `syswonder/skill-hand-pose-rbnx` maps six named canonical roles (`thumb_bend`, `thumb_rotate`, `index`, `middle`, `ring`, `pinky`) onto reported axis names and raises on duplicate roles — the L20 reports `thumb_roll`/`thumb_root`/`thumb_tip` and `*_abd`/`*_root`/`*_tip`.
 
-`finger_gesture` follows the same idea as `hand_pose` (safe static gestures: `open`, `fist`, `point`, `peace`, `three`, `thumbs_up`, `six`, `claw`, `relaxed`, plus the same aliases; `hold_s` default 2 s, capped at 10 s) but addresses no axis names: it discovers `hand/info` and `hand/move_finger` through atlas, validates that `hand/info` reports the contract-standard `(finger, type)` groups `(thumb, oppose)`, `(thumb, bend)` and `(index|middle|ring|pinky, bend)` (extra `sway`/`other` groups are left untouched), and sends one `move_finger` RPC per pose and one to reopen. Any hand with that layout can run it unchanged.
+`finger_gesture` follows the same idea as `hand_pose` (safe static gestures: `open`, `fist`, `point`, `peace`, `three`, `four`, `thumbs_up`, `six`, `claw`, `relaxed`, plus aliases including `five` = `open`; `hold_s` default 2 s, capped at 10 s) but addresses no axis names: it discovers `hand/info` and `hand/move_finger` through atlas, validates that `hand/info` reports the contract-standard `(finger, type)` groups `(thumb, oppose)`, `(thumb, bend)` and `(index|middle|ring|pinky, bend)` (extra `sway`/`other` groups are left untouched), and sends one `move_finger` RPC per pose and one to reopen. Any hand with that layout can run it unchanged.
 
-Safety: `rbnx boot` leaves the skill INACTIVE; the executor activates it on the first MCP call. Every `show_gesture` call moves the real hand — confirm with the operator first and clear the finger sweep area. A primitive rejection or RPC failure is returned as `ok=false` and the hand is reopened in a `finally` block; `on_deactivate` reopens the hand, and `on_shutdown` only closes channels (no motion).
+The `count_to_five` hardware test tool shows `point` (1), `peace` (2), `three` (3), `four` (4), then `open` (5), running `open_hand()` immediately after each number so the hand resets before the next number starts; `hold_s` is per number (default 2 s).
+
+Safety: `rbnx boot` leaves the skill INACTIVE; the executor activates it on the first MCP call. Every `show_gesture` / `count_to_five` call moves the real hand — confirm with the operator first and clear the finger sweep area. A primitive rejection or RPC failure is returned as `ok=false` and the hand is reopened in a `finally` block; `on_deactivate` reopens the hand, and `on_shutdown` only closes channels (no motion).
 
 ______________________________________________________________________
 

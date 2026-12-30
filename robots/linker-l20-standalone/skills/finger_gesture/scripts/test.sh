@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MulanPSL-2.0
 # No-hardware tests: pose table, layout validation, primitive adapter and the
-# show_gesture handler against fakes.
+# show_gesture and count_to_five handlers against fakes.
 set -euo pipefail
 PKG="${RBNX_PACKAGE_ROOT:-$(cd "$(dirname "$0")/.." && pwd)}"
 cd "$PKG"
