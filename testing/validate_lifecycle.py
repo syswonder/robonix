@@ -49,39 +49,10 @@ import sys
 import time
 from pathlib import Path
 
-# Mirrors the post-scenario wait set in .github/workflows/testing.yml
-# (Boot Robonix deployment). Kept in sync manually; if a future scenario
-# needs more providers, add them here AND in the workflow.
-REQUIRED_CAPS = [
-    "robonix/primitive/camera/snapshot",
-    "robonix/primitive/lidar/snapshot",
-    "robonix/primitive/audio/list_devices",
-    "robonix/primitive/audio/select_device",
-    "robonix/primitive/audio/mic",
-    "robonix/primitive/audio/speaker",
-    "robonix/system/scene/list_objects",
-    "robonix/system/scene/goal_near",
-    "robonix/service/navigation/navigate",
-    "robonix/service/navigation/navigate/status",
-    "robonix/service/navigation/navigate/cancel",
-    "robonix/skill/explore/explore",
-    "robonix/skill/explore/explore/status",
-    "robonix/skill/explore/explore/cancel",
-    "robonix/service/map/save_map",
-    "robonix/service/memory/save",
-    "robonix/service/memory/search",
-    "robonix/service/speech/speak",
-    "robonix/service/voiceprint/list",
-]
-REQUIRED_ACTIVE = [
-    "scene", "tiago_camera", "tiago_lidar", "audio_driver",
-    "mapping", "nav2", "memory", "speech", "voiceprint",
-]
-# Skills idle in INACTIVE until a consumer activates them, so "boot done"
-# for a skill means rbnx has driven it out of REGISTERED (CMD_INIT accepted).
-# Capability declaration alone races the executor: it refuses to auto-activate
-# a skill that is still REGISTERED, and it never retries.
-REQUIRED_INITIALIZED = ["explore"]
+if __package__:
+    from .webots_readiness import missing_requirements
+else:
+    from webots_readiness import missing_requirements
 
 # Runtime processes that the user has called out by name in the issue.
 # `pgrep -f` matches the wrapper command; the `rbnx start` form is
@@ -339,20 +310,14 @@ def wait_for_boot(
             )
         caps = run([rbnx, "caps", "-v", "--server", server], check=False)
         out = caps.stdout
-        ok = (
-            caps.returncode == 0
-            and all(c in out for c in REQUIRED_CAPS)
-            and all(f"● {p} [ACTIVE]" in out for p in REQUIRED_ACTIVE)
-            and all(
-                any(f"● {p} [{state}]" in out for state in ("INACTIVE", "ACTIVE"))
-                for p in REQUIRED_INITIALIZED
-            )
-        )
+        missing = missing_requirements(out)
+        ok = caps.returncode == 0 and not missing
         if ok:
             log(f"{label}: all required providers ACTIVE")
             return
         if time.monotonic() >= deadline:
             err(f"{label}: timeout after {timeout_s}s waiting for providers")
+            err(f"  missing: {missing}")
             err("  last caps output:")
             for line in out.splitlines()[-40:]:
                 err(f"    {line}")

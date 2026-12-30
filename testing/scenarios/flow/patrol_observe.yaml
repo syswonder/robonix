@@ -42,15 +42,17 @@ steps:
       children:
         - op: do
           id: remember_observation
-          cap: memory.memory_save
-          args: {data: "ci-flow observation: snapshot captured at waypoint 1"}
+          cap: memgraph.memory_remember
+          args: {data: '{"session_id":"ci-patrol_observe","plan_id":"ci-plan","log_record":{"ts":0,"level":"Info","tag":"ci-test","msg":"ci-flow observation: snapshot captured at waypoint 1"}}'}
           description: persist the observation
           expect:
-            contract: robonix/service/memory/save
+            contract: robonix/service/memory/remember
             success: true
-            args: {data: "ci-flow observation: snapshot captured at waypoint 1"}
+            args: {data: '{"session_id":"ci-patrol_observe","plan_id":"ci-plan","log_record":{"ts":0,"level":"Info","tag":"ci-test","msg":"ci-flow observation: snapshot captured at waypoint 1"}}'}
             output:
-              json: {data: "Memory saved and indexed."}
+              checks:
+                - select: $.data
+                  assert: {op: regex, value: '"node_id":\s*\d+'}
   - status: in_progress
     rtdl_description: recall
     content: Recalling the observation.
@@ -60,13 +62,13 @@ steps:
       children:
         - op: do
           id: recall_observation
-          cap: memory.memory_search
-          args: {data: waypoint 1}
+          cap: memgraph.memory_hybrid_search
+          args: {data: '{"query":"waypoint 1","top_k":5}'}
           description: recall the observation
           expect:
-            contract: robonix/service/memory/search
+            contract: robonix/service/memory/hybrid_search
             success: true
-            args: {data: waypoint 1}
+            args: {data: '{"query":"waypoint 1","top_k":5}'}
             output:
               text_regex: 'ci-flow observation: snapshot captured at waypoint 1'
   - status: done
