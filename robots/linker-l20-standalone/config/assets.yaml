@@ -17,6 +17,6 @@
 #         https://hub.robonix.cn/download/robot-assets/<kind>/<asset_id>/<version>/<filename>
 # sha256: lowercase hex SHA-256 of that zip, from
 #         `sha256sum linker-l20-standalone-meshes-v1.zip`. Precomputed from the
-#         generated upload archive; url stays empty until Robonix Hub approval.
-url: ""
+#         generated upload archive.
+url: "https://hub.robonix.cn/download/robot-assets/robot_mesh/linker-l20-standalone-meshes/v1/linker-l20-standalone-meshes-v1.zip"
 sha256: "409b64cc6d4fcb82893de63542e8ecc9d7a236fb57a1133ca61276fcbf15f2bb"
