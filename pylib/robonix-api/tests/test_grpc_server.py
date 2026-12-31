@@ -49,15 +49,22 @@ def test_invalid_receive_limit_rejects_provider_startup(monkeypatch):
         pass
 
 
+@pytest.mark.parametrize("asynchronous", [True, False])
 @pytest.mark.parametrize("first", ["Status", "Data"])
-def test_async_companions_share_capacity_with_data(first):
+def test_companions_share_capacity_with_data(asynchronous, first):
     entered, release = Event(), Event()
 
-    async def hold(request, context):
+    async def async_hold(request, context):
         entered.set()
         await asyncio.to_thread(release.wait, 10)
         return request
 
+    def sync_hold(request, context):
+        entered.set()
+        release.wait(10)
+        return request
+
+    hold = async_hold if asynchronous else sync_hold
     handlers = {name: grpc.unary_unary_rpc_method_handler(hold) for name in ("Data", "Status", "Cancel")}
     handlers["Unary"] = grpc.unary_unary_rpc_method_handler(lambda request, context: request)
     with local_channel(handlers, data_limit=1) as wire:
@@ -77,6 +84,54 @@ def test_async_companions_share_capacity_with_data(first):
             release.set()
         for call in calls:
             assert call.result(timeout=3) == b"held"
+
+
+def test_sync_companions_queue_beyond_worker_pool():
+    release = Event()
+    started = {b"s1": Event(), b"s2": Event(), b"s3": Event()}
+    admitted = {key: Event() for key in (b"cancelled", b"c1", b"c2")}
+    completed = {key: Event() for key in (*started, b"c1", b"c2")}
+    executed = set()
+
+    def decode(payload):
+        if payload in admitted:
+            admitted[payload].set()
+        return payload
+
+    def companion(request, context):
+        executed.add(request)
+        assert context.add_callback(completed[request].set)
+        if request in started:
+            started[request].set()
+            release.wait(10)
+        return request
+
+    handlers = {
+        "Status": grpc.unary_unary_rpc_method_handler(companion),
+        "Cancel": grpc.unary_unary_rpc_method_handler(companion, request_deserializer=decode),
+        "Unary": grpc.unary_unary_rpc_method_handler(lambda request, context: request),
+    }
+    with local_channel(handlers, data_limit=4, legacy_workers=1) as wire:
+        held = [wire.unary_unary("/test/Status").future(key, timeout=10) for key in started]
+        queued = []
+        try:
+            for ready in started.values():
+                assert ready.wait(3)
+            cancelled = wire.unary_unary("/test/Cancel").future(b"cancelled", timeout=10)
+            assert admitted[b"cancelled"].wait(3)
+            cancelled.cancel()
+            with pytest.raises(grpc.FutureCancelledError):
+                cancelled.result(timeout=3)
+            queued = [wire.unary_unary("/test/Cancel").future(key, timeout=10) for key in (b"c1", b"c2")]
+            assert all(admitted[key].wait(3) for key in (b"c1", b"c2"))
+            assert executed == set(started)
+            assert wire.unary_unary("/test/Unary")(b"driver", timeout=3) == b"driver"
+        finally:
+            release.set()
+        assert [call.result(timeout=3) for call in held] == list(started)
+        assert [call.result(timeout=3) for call in queued] == [b"c1", b"c2"]
+        assert executed == {*started, b"c1", b"c2"}
+        assert all(done.wait(3) for done in completed.values())
 
 
 def test_input_stream_limit_keeps_unary_calls_available():
