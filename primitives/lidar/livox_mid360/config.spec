@@ -10,10 +10,24 @@ config:
   # reachable interface on the same network.
   lidar_ip: 192.168.1.161
 
+  # string, default: mid360; one of mid360, mid360s, mid360l.
+  # Hardware model used to choose the Livox SDK config section. The SDK
+  # matches the section against the device_type reported by the lidar
+  # (MID360 reports 9, Mid360s reports 35, Mid360l reports 41), so a
+  # MID-360s unit must use `mid360s` (requires Livox-SDK2 >= 1.3.1;
+  # `mid360l` requires Livox-SDK2 master / a release with Mid360l).
+  # On an older SDK the unknown section is skipped and DeviceManager::Init
+  # fails with `can not find cmd host ip`. `mid360` keeps the upstream
+  # object host_net_info layout (type-level IP matching); `mid360s` and
+  # `mid360l` use the array layout matched to an exact lidar_ip.
+  # Env fallback: LIVOX_LIDAR_MODEL.
+  lidar_model: mid360
+
   # string, default: auto.
-  # Host IPv4 address given to the Livox SDK. `auto` selects the source address
-  # of the route to lidar_ip. Set an explicit address only when route-based
-  # detection chooses the wrong NIC.
+  # Host IPv4 address given to the Livox SDK. `auto` (or empty) selects the
+  # source address of the route to lidar_ip; Init fails when no route source
+  # can be found. Set an explicit address only when route-based detection
+  # chooses the wrong NIC.
   host_ip: auto
 
   # integer, default: 0.

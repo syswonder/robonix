@@ -17,7 +17,7 @@ The `mode` is the abstract communication pattern declared in the contract TOML (
 
 `start.sh` brings up the atlas bridge process — no ROS spawn at this point. The shared Robonix runtime registers the lifecycle driver, then the provider blocks on heartbeat awaiting `Driver(CMD_INIT, config_json)`.
 
-When `rbnx boot` invokes Init it passes the manifest's `config:` block as JSON. The handler resolves the host's IP for `Livox/host_net_info` (config override `host_ip:`, env `LIVOX_HOST_IP`, or auto-detect via `ip route get <lidar_ip>`), generates an MID360 config JSON with the right IPs, spawns `ros2 launch livox_ros_driver2 msg_MID360_launch.py` with the appropriate environment (`LIVOX_MID360_CONFIG`, `LIVOX_XFER_FORMAT`), waits for the first PointCloud2 on the configured topic, declares `primitive/lidar/lidar3d` on atlas, and returns ok. Atlas only ever advertises endpoints we've confirmed are publishing.
+When `rbnx boot` invokes Init it passes the manifest's `config:` block as JSON. The handler selects the Livox config section for `lidar_model` (`mid360` → `MID360`, `mid360s` → `Mid360s`, `mid360l` → `Mid360l`; env fallback `LIVOX_LIDAR_MODEL`), resolves the host's IP for `Livox/host_net_info` (config override `host_ip:`, env `LIVOX_HOST_IP`, or auto-detect via `ip route get <lidar_ip>`), generates an MID360 config JSON with the right IPs, spawns `ros2 launch livox_ros_driver2 msg_MID360_launch.py` with the appropriate environment (`LIVOX_MID360_CONFIG`, `LIVOX_XFER_FORMAT`), waits for the first PointCloud2 on the configured topic, declares `primitive/lidar/lidar3d` on atlas, and returns ok. Atlas only ever advertises endpoints we've confirmed are publishing.
 
 ## Layout
 
@@ -49,6 +49,7 @@ mid360_lidar_rbnx/
 {
   "lidar_topic": "/scanner/cloud",
   "lidar_ip": "192.168.1.161",
+  "lidar_model": "mid360",
   "host_ip": "",
   "xfer_format": 0,
   "publish_freq": 10.0,
@@ -57,7 +58,11 @@ mid360_lidar_rbnx/
 }
 ```
 
-`host_ip: ""` triggers auto-detect via `ip route get <lidar_ip>`. Override only when route resolution can't pick the right interface (e.g. the Jetson has multiple Ethernet ports and the route picks the wrong one).
+`lidar_model` defaults to `mid360`; set `mid360s` for a MID-360s unit (device_type 35) and `mid360l` for a MID-360l (device_type 41). `mid360` uses the upstream object `host_net_info` layout (type-level IP matching); `mid360s` and `mid360l` emit the array layout matched to an exact `lidar_ip`. `mid360s` requires `Livox-SDK2 >= 1.3.1`; `mid360l` requires `Livox-SDK2` master (no release with `Mid360l` yet). On an older SDK the unknown section is skipped and `DeviceManager::Init` fails with `can not find cmd host ip`.
+
+`host_ip: ""` or `host_ip: auto` triggers auto-detect via `ip route get <lidar_ip>`; if no source address can be resolved, Init fails with an error. Override only when route resolution can't pick the right interface (e.g. the Jetson has multiple Ethernet ports and the route picks the wrong one).
+
+Note on the pinned `livox_ros_driver2` commit (`6b9356ca` in `scripts/build.sh`): its `src/comm/pub_handler.cpp` has no `kLivoxLidarTypeMid360s` branch yet, so `mid360s`/`mid360l` point clouds fall back to `kLineNumberDefault` for `packet.line_num`. Bumping `UPSTREAM_REV` to a newer driver revision is a separate follow-up; the point cloud still publishes.
 
 ## Build / run standalone
 
@@ -87,9 +92,9 @@ This package: MulanPSL-2.0. Vendored `livox_ros_driver2/`: see `src/livox_ros_dr
 
 Upstream `livox_ros_driver2` source is not vendored in this repository. During `scripts/build.sh`, the build fetches `https://github.com/Livox-SDK/livox_ros_driver2` at pinned commit `6b9356cadf77084619ba406e6a0eb41163b08039` (v1.2.4, compatible with `Livox-SDK2 v1.2.5`) into `rbnx-build/ws/src/livox_ros_driver2` and applies `src/livox_ros_driver2.patch`. For offline builds, set `LIVOX_ROS_DRIVER2_SRC` to a local patched checkout.
 
-### Host dependency: Livox-SDK2 (v1.2.5)
+### Host dependency: Livox-SDK2
 
-Install `Livox-SDK2` on the host before running `rbnx build`:
+Install `Livox-SDK2` on the host before running `rbnx build` (the command below is the standard MID-360 baseline, `v1.2.5`):
 
 ```bash
 git clone --depth 1 --branch v1.2.5 https://github.com/Livox-SDK/Livox-SDK2.git /tmp/Livox-SDK2
@@ -97,3 +102,5 @@ cmake -S /tmp/Livox-SDK2 -B /tmp/Livox-SDK2/build
 cmake --build /tmp/Livox-SDK2/build -j
 sudo cmake --install /tmp/Livox-SDK2/build
 ```
+
+Version support: `v1.2.5` handles the standard MID-360 only; `mid360s` needs `Livox-SDK2 >= v1.3.1` (clone with `--branch v1.3.1`), and `mid360l` needs `master` (clone with `--branch master`). On an SDK that lacks the matching section, `DeviceManager::Init` fails with `can not find cmd host ip`.
