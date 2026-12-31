@@ -23,14 +23,15 @@ class _SyncContext:
     def __init__(self, context, portal, callback_pool, completion_slots):
         self.context = context
         self.portal = portal
+        self._loop = asyncio.get_running_loop()
         self._callback_pool = callback_pool
         self._completion_slots = completion_slots
         self._lock = threading.Lock()
         self._callbacks = []
-        context.add_done_callback(self._finish)
         self.active = threading.Event()
         self.active.set()
         self.task = asyncio.current_task()
+        context.add_done_callback(self._finish)
 
     def is_active(self):
         return self.active.is_set()
@@ -60,7 +61,10 @@ class _SyncContext:
                     except Exception:
                         log.exception("gRPC completion callback failed")
             finally:
-                self._completion_slots.release()
+                try:
+                    self._loop.call_soon_threadsafe(self._completion_slots.release)
+                except RuntimeError:
+                    pass
 
         self._callback_pool.submit(finish)
 
@@ -81,13 +85,14 @@ class _SyncContext:
 
 
 class _SyncWorkers:
-    def __init__(self, size, name):
+    def __init__(self, size, name, *, wait=False):
         self.pool = ThreadPoolExecutor(size, thread_name_prefix=name)
         self.slots = asyncio.Semaphore(size)
-        self.completion_slots = threading.BoundedSemaphore(size)
+        self.completion_slots = asyncio.Semaphore(size)
+        self.wait = wait
 
     async def run(self, fn, *args, context=None):
-        if context is not None and self.slots.locked():
+        if context is not None and not self.wait and self.slots.locked():
             await context.abort(grpc.StatusCode.RESOURCE_EXHAUSTED, "All synchronous gRPC workers are busy")
         await self.slots.acquire()
         work = asyncio.get_running_loop().run_in_executor(self.pool, fn, *args)
@@ -101,8 +106,9 @@ class _SyncWorkers:
 
     async def rpc(self, fn, request, context, handler, callback_pool):
         async with BlockingPortal() as portal:
-            if not self.completion_slots.acquire(blocking=False):
+            if not self.wait and self.completion_slots.locked():
                 await context.abort(grpc.StatusCode.RESOURCE_EXHAUSTED, "All synchronous RPC slots are busy")
+            await self.completion_slots.acquire()
             sync = _SyncContext(context, portal, callback_pool, self.completion_slots)
 
             def invoke():
@@ -129,12 +135,12 @@ class _SyncWorkers:
 
 class _Admission(grpc.aio.ServerInterceptor):
     def __init__(self, driver_route, companion_routes, data_limit, legacy_workers):
+        companion_workers = min(data_limit, legacy_workers) + _COMPANION_SLOTS
         self.driver_route = driver_route
         self.companion_routes = companion_routes
         self.driver = asyncio.Semaphore(1)
         self.shared = asyncio.Semaphore(data_limit + _COMPANION_SLOTS)
-        self.sync_companions = asyncio.Semaphore(_COMPANION_SLOTS)
-        self.companion_workers = _SyncWorkers(_COMPANION_SLOTS, "grpc-companion")
+        self.companion_workers = _SyncWorkers(companion_workers, "grpc-companion", wait=True)
         self.data = asyncio.Semaphore(data_limit)
         self.legacy = _SyncWorkers(legacy_workers, "grpc-legacy")
         self.control = _SyncWorkers(1, "grpc-driver")
@@ -142,7 +148,7 @@ class _Admission(grpc.aio.ServerInterceptor):
         self.legacy_completions = ThreadPoolExecutor(2, thread_name_prefix="grpc-completion")
         # A blocked data callback must not hold up Status or Cancel slot release.
         self.companion_completions = ThreadPoolExecutor(
-            _COMPANION_SLOTS, thread_name_prefix="grpc-companion-completion")
+            companion_workers, thread_name_prefix="grpc-companion-completion")
 
     async def intercept_service(self, continuation, details):
         handler = await continuation(details)
@@ -156,7 +162,7 @@ class _Admission(grpc.aio.ServerInterceptor):
         if details.method == self.driver_route:
             limits = (self.driver,)
         elif details.method in self.companion_routes:
-            limits = (self.shared,) if is_async_gen or is_coroutine else (self.shared, self.sync_companions)
+            limits = (self.shared,)
             workers, completions = self.companion_workers, self.companion_completions
         else:
             limits = (self.shared, self.data)

@@ -84,7 +84,7 @@ A `topic_in` callback receives one protobuf message at a time, in order within e
 
 Use `@provider.grpc(contract)` or `attach_grpc_servicer()` for request-scoped RPCs. Async generators can yield responses and coroutines can use the aio context. Existing synchronous handlers, including iterator-based topics, share eight compatibility workers. Migrate long-lived topics to the APIs above to free those workers.
 
-The provider admits up to `grpc_data_limit` concurrent data RPCs (128 by default) and reserves two additional slots for status and cancel calls. Async status and cancel handlers can also use free data slots. Synchronous status and cancel handlers share two dedicated workers. The lifecycle Driver has its own worker. Calls that exceed their limit receive `RESOURCE_EXHAUSTED`.
+The provider admits up to `grpc_data_limit` concurrent data RPCs (128 by default) and reserves two additional slots for status and cancel calls. Status and cancel calls can also use free data slots. Synchronous status and cancel handlers share a bounded worker pool and wait for a free worker until the call finishes or times out. The lifecycle Driver has its own worker. Calls that exceed their limit receive `RESOURCE_EXHAUSTED`.
 
 The Atlas wire protocol (atlas_pb2 / atlas_pb2_grpc) is pre-generated and bundled in the wheel. Per-contract stubs (`robonix_contracts_pb2`, MCP typed dataclasses) are generated **per deployment** by `rbnx codegen` against your contract TOMLs — `robonix-api` automatically picks them up from `<pkg>/rbnx-build/codegen/` at runtime.
 
