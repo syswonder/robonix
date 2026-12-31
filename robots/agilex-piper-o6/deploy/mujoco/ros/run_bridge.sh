@@ -23,11 +23,11 @@ IMAGE="robonix-ros:humble"                           # generic image/tag for the
 if ! docker exec "$CONTAINER" python3 -c "import websockets, grpc" 2>/dev/null; then
     if ! docker exec "$CONTAINER" python3 -m pip --version >/dev/null 2>&1; then
         echo "[bridge] installing python3-pip in $CONTAINER ..."
-        docker exec "$CONTAINER" bash -c 'apt-get update -qq && apt-get install -y -qq --no-install-recommends python3-pip && rm -rf /var/lib/apt/lists/*'
+        docker exec -u 0 "$CONTAINER" bash -c 'apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends python3-pip && rm -rf /var/lib/apt/lists/*'
     fi
     echo "[bridge] installing websockets/grpcio/protobuf/fastmcp in $CONTAINER ..."
     # grpcio+protobuf: required to bootstrap the robonix_api provider; fastmcp: MCP tool registration
-    docker exec "$CONTAINER" python3 -m pip install -q --no-cache-dir \
+    docker exec -u 0 -e HOME=/root "$CONTAINER" python3 -m pip install -q --no-cache-dir \
         'websockets>=13' 'grpcio' 'protobuf' 'fastmcp<4'
     # Persist into the image so the dependencies survive container recreation
     docker commit "$CONTAINER" "$IMAGE" >/dev/null && echo "[bridge] committed to $IMAGE"

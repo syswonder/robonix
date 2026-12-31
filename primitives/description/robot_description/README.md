@@ -9,4 +9,6 @@ It publishes fixed URDF joints on `/tf_static` and uses standard `/joint_states`
 - `package_manifest.yaml`: Docker ROS 2 runtime.
 - `package_manifest.native.yaml`: host ROS 2 runtime.
 
+The Docker runtime joins the host's IPC namespace and runs `robot_state_publisher` with the caller's UID/GID and `HOME=/tmp`. This lets Fast DDS exchange shared-memory transport data with the host and other containers, which must use the same host IPC namespace and UID/GID.
+
 Both modes default to `RMW_IMPLEMENTATION=rmw_zenoh_cpp` and use the deployment's existing `ROBONIX_ZENOH_ROUTER`, `ROBONIX_ZENOH_MODE`, and `ROBONIX_ZENOH_LISTEN` settings. Soma supplies `ROBONIX_SOMA_ENDPOINT` to every primitive it launches; operators do not configure this package separately.

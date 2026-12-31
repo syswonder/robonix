@@ -1,6 +1,10 @@
 <?xml version='1.0' encoding='utf-8'?>
 <robot name="roboarm_piper_linkerhand_o6_right">
-  <!-- Canonical kinematic model: AgileX Piper (gripper removed) + 17.5 mm coaxial adapter + LinkerHand O6 right hand. See README.md. -->  <link name="base_link">
+  <!-- KDL cannot use a root link's inertia. Keep the physical base_link inertia
+       below its original link and give the tree a massless fixed dummy root. -->
+  <link name="base_link_dummy"/>
+  <!-- Canonical kinematic model: AgileX Piper (gripper removed) + 17.5 mm coaxial adapter + LinkerHand O6 right hand. See README.md. -->
+  <link name="base_link">
     <inertial>
 
     <origin xyz="-0.00473641164191482 2.56829134630247E-05 0.041451518036016" rpy="0 0 0" />
@@ -52,6 +56,10 @@
 
   </collision>
   </link>
+  <joint name="base_link_dummy_joint" type="fixed">
+    <parent link="base_link_dummy"/>
+    <child link="base_link"/>
+  </joint>
   <link name="link1">
     <inertial>
 

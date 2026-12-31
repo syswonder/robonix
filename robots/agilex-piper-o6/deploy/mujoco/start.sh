@@ -40,7 +40,7 @@ if docker ps --format '{{.Names}}' | grep -qx "$CONTAINER"; then
   bash "$DEPLOY_DIR/ros/run_bridge.sh"
 else
   echo "[start] ERROR: container $CONTAINER not running - start it first:" >&2
-  echo "  docker run -d --name $CONTAINER --net host -v \"$DEPLOY_DIR:/workspace/mujoco\" -v \"${ROBONIX_SOURCE_PATH:-<robonix-checkout>}/pylib:/robonix/pylib:ro\" robonix-ros:humble sleep infinity" >&2
+  echo "  docker run -d --name $CONTAINER --net host --ipc host --user \"$(id -u):$(id -g)\" -e HOME=/tmp -v \"$DEPLOY_DIR:/workspace/mujoco\" -v \"${ROBONIX_SOURCE_PATH:-<robonix-checkout>}/pylib:/robonix/pylib:ro\" robonix-ros:humble sleep infinity" >&2
   exit 1
 fi
 

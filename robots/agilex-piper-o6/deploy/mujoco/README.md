@@ -213,14 +213,15 @@ Both paths were exercised successfully:
 - **The build needs grpcio-tools**: `rbnx codegen` requires the `python3` on PATH to import `grpc_tools` when generating Python proto stubs. `build.sh` automatically looks for an interpreter that has it at `<deploy root>/.venv/bin/python3` (then `$HOME/miniconda3/bin/python3`) and other locations; if none is found it skips stub generation.
 - **Cameras are HTTP only, not connected to a ROS camera primitive**: the simulation side has intrinsics, extrinsics and JPEG snapshots but publishes no `sensor_msgs/Image`. Connecting the Robonix `system/scene` semantic map service would require adding an image stream to the bridge and launching a scene container (heavy; needs GPU + YOLO/MobileSAM). Currently "what is on the table" is answered directly from simulation ground truth by the skill, which is more accurate than vision but does not go through the scene service.
 - **Grasping is real finger friction clamping, with no suction or constraint fallback**: when the finger joint position servos close, the object blocks them; they stop part-way and build up normal force, lifting the object by friction. Physics solving and collision detection stay enabled throughout; an ungraspable object is a genuine failure. Thresholds (contact count, normal force, lift tracking) are in the "How grasping works" section of `skills/piper_linker/CAPABILITY.md`.
-- **Container rebuild procedure**: the `robonix-ros:humble` image provides ROS 2 Humble. `ros/run_bridge.sh` installs the bridge's Python dependencies (`websockets>=13`, `grpcio`, `protobuf`, `fastmcp<4`) into the running container on first use and commits them back to the `robonix-ros:humble` image, so a rebuilt container gets them again by running the script. Recreate the container with:
+- **Rebuilding the ROS container**. On first use, `ros/run_bridge.sh` installs the bridge dependencies (`websockets>=13`, `grpcio`, `protobuf`, `fastmcp<4`) as root if needed and saves the image as `robonix-ros:humble`. The bridge runs as your host user. If an existing container lacks the IPC or user settings below, stop it and rename it to preserve its contents before running this command.
   ```bash
-  docker run -d --name robonix-ros-humble --net host \
+  docker run -d --name robonix-ros-humble --net host --ipc host \
+    --user "$(id -u):$(id -g)" -e HOME=/tmp \
     -v "$PWD:/workspace/mujoco" \
     -v "${ROBONIX_SOURCE_PATH:?export the Robonix checkout}/pylib:/robonix/pylib:ro" \
     robonix-ros:humble sleep infinity
   ```
-  The pylib mount provides `robonix-api` to the container-side `piper_linker_arm` primitive. When no Docker container is available, `scripts/start-primitive.sh` falls back to running the primitive natively on the host ROS 2 Humble environment.
+  `--ipc host` shares Fast DDS's shared-memory transport with the host and peer containers. `--user` must match the host UID/GID so both sides can open each other's `/dev/shm` files, and `HOME=/tmp` gives ROS 2 a writable log directory when that UID is absent from the image's passwd file. The `robot_description` primitive uses the same options for its container. The pylib mount provides `robonix-api` to the container-side `piper_linker_arm` primitive. When no Docker container is available, `scripts/start-primitive.sh` falls back to running the primitive natively on the host ROS 2 Humble environment.
 - A full clone of the third-party reference package failed once (GitHub network); its key files were kept in a local `reference/` directory of the standalone source repository, which is not part of this migration. See [`UPSTREAM.md`](UPSTREAM.md).
 
 ## License and provenance
