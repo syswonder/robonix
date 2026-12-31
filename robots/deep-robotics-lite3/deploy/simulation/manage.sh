@@ -89,6 +89,12 @@ case "${1:-}" in
     prepare_web3d
     prepare_sources
     compose build
+    # The shared source mount is read-only. Build the Gateway overlay in the writable deployment.
+    mkdir -p "$SIM_DIR/rbnx-build/gateway"
+    compose run --rm -w "$SIM_DIR/rbnx-build/gateway" lite3-sim bash -lc '
+      source /opt/ros/humble/setup.bash &&
+      colcon build --base-paths /workspace/robonix/services/client_gateway/rbnx-build/codegen/ros2_idl/src/map --packages-select map
+    '
     build_controller
     ;;
   web3d-install)

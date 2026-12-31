@@ -11,6 +11,8 @@ catalog:
     - Bunnycxk <2501213313@stu.pku.edu.cn>
 
 env:
+  # Gateway uses uv sync --locked against the workspace index.
+  UV_DEFAULT_INDEX: "https://pypi.org/simple"
   # Single-host ROS 2 transport. start.sh owns the local rmw_zenohd;
   # Mixing RMW implementations makes topics and TF invisible across packages.
   ROS_DOMAIN_ID: "0"
@@ -132,6 +134,11 @@ primitive:
       listen_port: 60002
 
 service:
+  - name: client_gateway
+    path: ${ROBONIX_SOURCE_PATH}/services/client_gateway
+    config:
+      host: 127.0.0.1
+
   # Only for the optional slam_toolbox profile below: it needs a scan before
   # Nav2 starts. When enabling this service, also disable Nav2 scan_projection
   # and use topic_remap.scan: /scanner/scan to avoid two scan publishers.

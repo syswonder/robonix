@@ -1,0 +1,13 @@
+manifestVersion: 1
+package:
+  name: robonix.service.client_gateway
+  version: 0.1.0
+  vendor: robonix
+  description: Client Gateway for the Lite3 simulation container.
+  license: MulanPSL-2.0
+build: rbnx codegen --mcp --ros2 -p "$RBNX_PACKAGE_ROOT"
+start: bash ../../robots/deep-robotics-lite3/deploy/simulation/client_gateway.sh
+stop: docker exec "${LITE3_SIM_CONTAINER:?}" pkill -TERM -f "^python3 -m client_gateway.main"
+capabilities:
+  - name: robonix/lifecycle/driver
+    transport: grpc

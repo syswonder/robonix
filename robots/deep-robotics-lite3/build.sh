@@ -28,7 +28,6 @@ validate_deployment_manifest "$mode" "$manifest"
 
 echo "[build] mode=$mode manifest=$manifest"
 if [[ "$mode" == "simulation" ]]; then
-  export RBNX_CODEGEN_PYTHON="$ROBONIX_PYTHON_ENV/bin/python"
   rbnx build --no-update-check -f "$manifest" "${rbnx_args[@]}"
   exec "$DEPLOY_DIR/deploy/simulation/manage.sh" build
 fi

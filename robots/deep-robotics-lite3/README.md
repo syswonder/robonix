@@ -39,3 +39,9 @@ From this directory run deploy/simulation/fetch-assets.sh to fetch the [viewer, 
 ```
 
 Simulation uses deploy/simulation/robonix_manifest.yaml, domain 42 and Fast DDS. The bridge provides synthetic camera and lidar streams. The chassis backend uses ROS topics in the container and requires no motion host address.
+
+## Robonix Client
+
+Both deployments start [Client Gateway](../../services/client_gateway/README.md) on `127.0.0.1:7870`. Run `robonix-client --robot-host 127.0.0.1` on the deployment host after boot.
+
+Simulation runs Gateway inside the Lite3 container and enables bounded velocity and step commands for `lite3_quadruped`. Run `./build.sh --mode simulation` to install the Gateway dependencies. Hardware uses the host ROS 2 environment and leaves Gateway chassis controls locked.
