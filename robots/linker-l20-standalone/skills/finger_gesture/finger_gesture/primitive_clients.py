@@ -107,10 +107,13 @@ class PrimitiveHand:
         self.set_targets(rest_pose(self._pairs))
 
     def close(self) -> None:
-        """Close the underlying gRPC channels (best-effort)."""
+        """Close the underlying gRPC and Atlas channels (best-effort)."""
         for ch in self._channels:
+            close = getattr(ch, "close", None)
+            if not callable(close):
+                continue
             try:
-                ch.close()
+                close()
             except Exception:  # noqa: BLE001
                 pass
         self._channels = []
@@ -131,6 +134,7 @@ def connect_primitives(skill):
     import robonix_contracts_pb2_grpc as cg  # type: ignore
 
     raw_channels = []
+    atlas_channels = []
 
     def _stub(contract: str, stub_cls):
         caps = ATLAS.find_capability(contract_id=contract, transport=Transport.GRPC)
@@ -139,14 +143,18 @@ def connect_primitives(skill):
                 f"no gRPC provider for {contract} — is the hand primitive deployed and running?"
             )
         ch = skill.connect_capability(caps[0], contract, Transport.GRPC)
+        atlas_channels.append(ch)
         raw = grpc.insecure_channel(ch.endpoint)
         raw_channels.append(raw)
         return stub_cls(raw)
 
     def _cleanup():
-        for raw in raw_channels:
+        for ch in raw_channels + atlas_channels:
+            close = getattr(ch, "close", None)
+            if not callable(close):
+                continue
             try:
-                raw.close()
+                close()
             except Exception:  # noqa: BLE001
                 pass
 
@@ -180,5 +188,5 @@ def connect_primitives(skill):
         move_finger_stub=move_stub,
         hand_pb2=hand_pb2,
         pairs=[(j.finger, j.type) for j in info.joints],
-        channels=raw_channels,
+        channels=raw_channels + atlas_channels,
     )

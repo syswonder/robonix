@@ -490,6 +490,34 @@ class ShowGestureHandlerTest(unittest.TestCase):
         self.assertEqual([c[0] for c in hand.calls], ["close"])
         self.assertTrue(self.main._state["cancel"].is_set())
 
+    def test_shutdown_interrupts_inflight_gesture_without_motion(self):
+        hand = _FakeHand()
+        started = threading.Event()
+        orig_set_pose = hand.set_pose
+
+        def set_pose(pose):
+            orig_set_pose(pose)
+            started.set()
+
+        hand.set_pose = set_pose
+        self.main._state["hand"] = hand
+        out = {}
+        worker = threading.Thread(
+            target=lambda: out.setdefault("resp", self._call("fist", "10"))
+        )
+        worker.start()
+        self.assertTrue(started.wait(1.0))
+        stopper = threading.Thread(target=self.main.shutdown)
+        stopper.start()
+        stopper.join(2.0)
+        worker.join(2.0)
+        self.assertFalse(stopper.is_alive())
+        self.assertFalse(worker.is_alive())
+        self.assertFalse(out["resp"].ok)
+        self.assertIn("cancelled", out["resp"].message)
+        self.assertEqual([c[0] for c in hand.calls], ["set_pose", "close"])
+        self.assertIsNone(self.main._state["hand"])
+
     def test_connect_primitives_discovers_and_validates(self):
         from finger_gesture import primitive_clients
 
@@ -502,10 +530,9 @@ class ShowGestureHandlerTest(unittest.TestCase):
 
         move_stub = _FakeMoveFinger()
         channel = mock.Mock()
+        atlas_channel = SimpleNamespace(endpoint="127.0.0.1:1", close=mock.Mock())
         skill = SimpleNamespace(
-            connect_capability=mock.Mock(
-                return_value=SimpleNamespace(endpoint="127.0.0.1:1")
-            )
+            connect_capability=mock.Mock(return_value=atlas_channel)
         )
         with mock.patch(
             "robonix_api.ATLAS.find_capability", return_value=[SimpleNamespace()]
@@ -525,6 +552,7 @@ class ShowGestureHandlerTest(unittest.TestCase):
         self.assertEqual(len(move_stub.requests), 1)
         hand.close()
         self.assertEqual(channel.close.call_count, 2)
+        self.assertEqual(atlas_channel.close.call_count, 2)
 
     def test_connect_primitives_cleans_up_on_bad_info(self):
         from finger_gesture import primitive_clients
@@ -534,10 +562,9 @@ class ShowGestureHandlerTest(unittest.TestCase):
                 return SimpleNamespace(ok=False, message="driver not init")
 
         channel = mock.Mock()
+        atlas_channel = SimpleNamespace(endpoint="127.0.0.1:1", close=mock.Mock())
         skill = SimpleNamespace(
-            connect_capability=mock.Mock(
-                return_value=SimpleNamespace(endpoint="127.0.0.1:1")
-            )
+            connect_capability=mock.Mock(return_value=atlas_channel)
         )
         with mock.patch(
             "robonix_api.ATLAS.find_capability", return_value=[SimpleNamespace()]
@@ -551,6 +578,7 @@ class ShowGestureHandlerTest(unittest.TestCase):
                 primitive_clients.connect_primitives(skill)
         self.assertIn("driver not init", str(ctx.exception))
         channel.close.assert_called_once()
+        atlas_channel.close.assert_called_once()
 
 
 class CountToFiveHandlerTest(unittest.TestCase):
@@ -650,6 +678,34 @@ class CountToFiveHandlerTest(unittest.TestCase):
         self.assertFalse(out["resp"].ok)
         self.assertIn("cancelled", out["resp"].message)
         self.assertIn("0/5", out["resp"].message)
+
+    def test_shutdown_cancels_count_mid_sequence_without_motion(self):
+        hand = _FakeHand()
+        started = threading.Event()
+        orig_set_pose = hand.set_pose
+
+        def set_pose(pose):
+            orig_set_pose(pose)
+            started.set()
+
+        hand.set_pose = set_pose
+        self.main._state["hand"] = hand
+        out = {}
+        worker = threading.Thread(
+            target=lambda: out.setdefault("resp", self._call("10"))
+        )
+        worker.start()
+        self.assertTrue(started.wait(1.0))
+        stopper = threading.Thread(target=self.main.shutdown)
+        stopper.start()
+        stopper.join(2.0)
+        worker.join(2.0)
+        self.assertFalse(stopper.is_alive())
+        self.assertFalse(worker.is_alive())
+        self.assertFalse(out["resp"].ok)
+        self.assertIn("cancelled", out["resp"].message)
+        self.assertIn("0/5", out["resp"].message)
+        self.assertEqual([c[0] for c in hand.calls], ["set_pose", "close"])
 
 
 class FingerDanceHandlerTest(unittest.TestCase):
@@ -756,6 +812,35 @@ class FingerDanceHandlerTest(unittest.TestCase):
             [c[0] for c in hand.calls],
             ["set_targets", "rest_hand", "open_hand", "close"],
         )
+        self.assertIsNone(self.main._state["hand"])
+
+    def test_shutdown_cancels_dance_without_motion(self):
+        hand = _FakeHand()
+        started = threading.Event()
+        orig_set_targets = hand.set_targets
+
+        def set_targets(targets):
+            orig_set_targets(targets)
+            started.set()
+
+        hand.set_targets = set_targets
+        self.main._state["hand"] = hand
+        out = {}
+        worker = threading.Thread(
+            target=lambda: out.setdefault("resp", self._call("10"))
+        )
+        worker.start()
+        self.assertTrue(started.wait(1.0))
+        stopper = threading.Thread(target=self.main.shutdown)
+        stopper.start()
+        stopper.join(2.0)
+        worker.join(2.0)
+        self.assertFalse(stopper.is_alive())
+        self.assertFalse(worker.is_alive())
+        self.assertFalse(out["resp"].ok)
+        self.assertIn("cancelled", out["resp"].message)
+        self.assertIn("0/100", out["resp"].message)
+        self.assertEqual([c[0] for c in hand.calls], ["set_targets", "close"])
         self.assertIsNone(self.main._state["hand"])
 
 

@@ -59,12 +59,29 @@ from finger_gesture.poses import (  # noqa: E402
 
 log = logging.getLogger("finger_gesture")
 
+
+class _CancelFlag(threading.Event):
+    """Interrupt flag that remembers whether deactivate or shutdown raised it."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.reason: str | None = None
+
+    def interrupt(self, reason: str) -> None:
+        self.reason = reason
+        self.set()
+
+    def clear(self) -> None:
+        self.reason = None
+        super().clear()
+
+
 _state: dict = {
     "hand": None,
     "lock": threading.Lock(),
     # Set by deactivate()/shutdown() to interrupt an in-flight hold; cleared
     # on activate().
-    "cancel": threading.Event(),
+    "cancel": _CancelFlag(),
 }
 
 _SUPPORTED = ", ".join(GESTURE_NAMES + ALIAS_NAMES)
@@ -80,6 +97,8 @@ def _show(hand, gesture: str, hold_s: float, cancel: threading.Event) -> None:
     pose = pose_vector(gesture)
     primary_exc = None
     try:
+        if cancel.is_set():
+            raise _Cancelled("gesture interrupted by deactivate/shutdown")
         hand.set_pose(pose)
         if cancel.wait(hold_s):
             raise _Cancelled("gesture interrupted by deactivate/shutdown")
@@ -87,13 +106,15 @@ def _show(hand, gesture: str, hold_s: float, cancel: threading.Event) -> None:
         primary_exc = exc
         raise
     finally:
-        # Return to the safe open pose regardless of how the hold ended.
-        try:
-            hand.open_hand()
-        except Exception:  # noqa: BLE001
-            if primary_exc is None:
-                raise
-            log.exception("best-effort open_hand failed after gesture error")
+        # Return to the safe open pose regardless of how the hold ended —
+        # except on shutdown, which promises no motion while closing channels.
+        if getattr(cancel, "reason", None) != "shutdown":
+            try:
+                hand.open_hand()
+            except Exception:  # noqa: BLE001
+                if primary_exc is None:
+                    raise
+                log.exception("best-effort open_hand failed after gesture error")
 
 
 # ── @finger_gesture.mcp: the LLM-callable tool ───────────────────────
@@ -210,6 +231,8 @@ def finger_dance(req: FingerDance_Request) -> FingerDance_Response:
             cancel = _state["cancel"]
             primary_exc = None
             try:
+                if cancel.is_set():
+                    raise _Cancelled("dance interrupted by deactivate/shutdown")
                 for step in range(steps):
                     hand.set_targets(frame(step, hand.pairs))
                     if cancel.wait(INTERVAL_S):
@@ -221,12 +244,14 @@ def finger_dance(req: FingerDance_Request) -> FingerDance_Response:
                 primary_exc = exc
                 raise
             finally:
-                try:
-                    hand.rest_hand()
-                except Exception:  # noqa: BLE001
-                    if primary_exc is None:
-                        raise
-                    log.exception("best-effort rest_hand failed after dance error")
+                # Shutdown must not send motion while tearing down channels.
+                if getattr(cancel, "reason", None) != "shutdown":
+                    try:
+                        hand.rest_hand()
+                    except Exception:  # noqa: BLE001
+                        if primary_exc is None:
+                            raise
+                        log.exception("best-effort rest_hand failed after dance error")
     except _Cancelled as exc:
         return FingerDance_Response(
             ok=False,
@@ -283,7 +308,7 @@ def activate():
 def deactivate():
     """ACTIVE → INACTIVE. Interrupt any in-flight hold, open the hand, drop
     the handle and close the channels. Idempotent."""
-    _state["cancel"].set()
+    _state["cancel"].interrupt("deactivate")
     with _state["lock"]:
         hand, _state["hand"] = _state["hand"], None
         if hand is not None:
@@ -303,7 +328,7 @@ def deactivate():
 def shutdown():
     """any → TERMINATED. Interrupt any in-flight hold and close channels
     (no motion)."""
-    _state["cancel"].set()
+    _state["cancel"].interrupt("shutdown")
     with _state["lock"]:
         hand, _state["hand"] = _state["hand"], None
         if hand is not None:

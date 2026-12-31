@@ -7,6 +7,7 @@ import os
 import subprocess
 import sys
 import threading
+import time
 import unittest
 from unittest import mock
 
@@ -775,6 +776,24 @@ class HandlerTest(unittest.TestCase):
         seq4, values4 = cache.wait_next(seq2, timeout=0.1)
         self.assertEqual(seq4, seq2 + 1)
         self.assertAlmostEqual(values4[0], 0.9)
+
+    def test_wake_unblocks_wait_next_without_new_snapshot(self):
+        cache = hand_main.StateCache()
+        cache.publish([0.2] * 16)
+        seq, _ = cache.latest(timeout=0.01)
+        out = {}
+        worker = threading.Thread(
+            target=lambda: out.setdefault("result", cache.wait_next(seq, timeout=5.0))
+        )
+        worker.start()
+        time.sleep(0.1)  # let the worker block in wait_next
+        started = time.monotonic()
+        cache.wake()
+        worker.join(1.0)
+        self.assertFalse(worker.is_alive())
+        self.assertLess(time.monotonic() - started, 0.5)
+        out_seq, _ = out["result"]
+        self.assertEqual(out_seq, seq)
 
     def test_streams_return_nothing_uninitialized(self):
         self.assertEqual(list(hand_main.state_joint(hand_pb2.JointState(), None)), [])

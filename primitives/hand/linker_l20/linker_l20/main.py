@@ -62,6 +62,9 @@ class StateCache:
         self._cond = threading.Condition()
         self._values: list[float] | None = None
         self._seq = 0
+        # Bumped by wake()/reset() so wait_next() returns promptly even when
+        # no new snapshot changes _seq.
+        self._wake_seq = 0
 
     def publish(self, values) -> None:
         with self._cond:
@@ -81,8 +84,12 @@ class StateCache:
         self, after_seq: int, timeout: float
     ) -> tuple[int, list[float] | None]:
         with self._cond:
+            wake_seq = self._wake_seq
             if self._seq <= after_seq:
-                self._cond.wait_for(lambda: self._seq > after_seq, timeout=timeout)
+                self._cond.wait_for(
+                    lambda: self._seq > after_seq or self._wake_seq != wake_seq,
+                    timeout=timeout,
+                )
             if self._values is None:
                 return self._seq, None
             return self._seq, list(self._values)
@@ -92,11 +99,13 @@ class StateCache:
         with self._cond:
             self._values = None
             self._seq = 0
+            self._wake_seq += 1
             self._cond.notify_all()
 
     def wake(self) -> None:
         """Wake blocked waiters (used by shutdown so streams can exit)."""
         with self._cond:
+            self._wake_seq += 1
             self._cond.notify_all()
 
 
