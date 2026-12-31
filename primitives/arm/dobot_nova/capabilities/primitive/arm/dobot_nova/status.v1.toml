@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: MulanPSL-2.0
+[contract]
+id = "robonix/primitive/arm/dobot_nova/status"
+version = "1"
+kind = "primitive"
+idl = "dobot_nova/srv/GetStatus.srv"
+description = "Read a continuous interval of Dobot Nova flange feedback from the same host."
+
+[mode]
+type = "rpc"
+
+[semantics]
+user_invocable = false

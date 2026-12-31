@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: MulanPSL-2.0
+# Pass the previous session to reject readings across reactivation.
+string session_id
+---
+string session_id
+# Acquisition start, Unix epoch. The seven reads are sequential.
+builtin_interfaces/Time stamp
+PGIState hand
+string fault

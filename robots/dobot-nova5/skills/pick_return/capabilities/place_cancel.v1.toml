@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: MulanPSL-2.0
+[contract]
+id = "robonix/skill/nova5_pick_return/place/cancel"
+version = "1"
+kind = "skill"
+idl = "nova5_pick_return/srv/Cancel.srv"
+description = "Request cancellation of a Nova5 place action."
+
+[mode]
+type = "rpc"
+
+[semantics]
+user_invocable = false

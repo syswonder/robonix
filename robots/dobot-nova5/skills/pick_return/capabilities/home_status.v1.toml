@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: MulanPSL-2.0
+[contract]
+id = "robonix/skill/nova5_pick_return/home/status"
+version = "1"
+kind = "skill"
+idl = "nova5_pick_return/srv/GetStatus.srv"
+description = "Report the state of a Nova5 home action."
+
+[mode]
+type = "rpc"
+
+[semantics]
+user_invocable = false

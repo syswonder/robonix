@@ -1,0 +1,40 @@
+# SPDX-License-Identifier: MulanPSL-2.0
+manifestVersion: 1
+package:
+  name: robonix.skill.dobot.nova5.pick_return
+  version: 0.2.0
+  description: Separate RGB-guided Nova5 pick, place and home capabilities.
+  license: MulanPSL-2.0
+  tags: [skill, nova5, dobot, manipulation, rgb]
+  maintainers:
+    - Rui Ye <yerui@mails.neu.edu.cn>
+build: bash scripts/build.sh
+start: bash scripts/start.sh
+capabilities:
+  - name: robonix/skill/nova5_pick_return/pick
+    transport: mcp
+    path: capabilities/pick.v1.toml
+  - name: robonix/skill/nova5_pick_return/pick/status
+    transport: mcp
+    path: capabilities/pick_status.v1.toml
+  - name: robonix/skill/nova5_pick_return/pick/cancel
+    transport: mcp
+    path: capabilities/pick_cancel.v1.toml
+  - name: robonix/skill/nova5_pick_return/place
+    transport: mcp
+    path: capabilities/place.v1.toml
+  - name: robonix/skill/nova5_pick_return/place/status
+    transport: mcp
+    path: capabilities/place_status.v1.toml
+  - name: robonix/skill/nova5_pick_return/place/cancel
+    transport: mcp
+    path: capabilities/place_cancel.v1.toml
+  - name: robonix/skill/nova5_pick_return/home
+    transport: mcp
+    path: capabilities/home.v1.toml
+  - name: robonix/skill/nova5_pick_return/home/status
+    transport: mcp
+    path: capabilities/home_status.v1.toml
+  - name: robonix/skill/nova5_pick_return/home/cancel
+    transport: mcp
+    path: capabilities/home_cancel.v1.toml

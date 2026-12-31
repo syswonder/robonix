@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: MulanPSL-2.0
+# -1 selects the latest sample. Otherwise require the activation session
+# and return every sample strictly after this sequence, or fail on loss.
+int64 after_sequence
+string session_id
+# A linear-only reader cannot check joint excursions.
+bool include_joints
+---
+string session_id
+Feedback[] arm_samples
+bool busy
+# Nonempty indicates a lockout. A fresh idle sample does not clear it.
+string fault
