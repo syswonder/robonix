@@ -156,6 +156,16 @@ def generated_proto_dir(
         deployment_dir = workspace / deployment_dir
     deployment_dir = deployment_dir.resolve()
 
+    # In CI use the exact package build selected by the workflow. Never fall
+    # back to another deployment if this explicit tree is incomplete.
+    explicit = os.environ.get("ROBONIX_INTERFACE_PROTO_DIR")
+    if explicit:
+        root = Path(explicit).resolve()
+        missing = [name for name in GENERATED_PROTO_FILES if not (root / name).is_file()]
+        if missing:
+            raise FileNotFoundError(f"{root} missing {', '.join(missing)}")
+        return root
+
     package_roots: list[Path] = []
     source = _audio_source_from_manifest(deployment_dir / "robonix_manifest.yaml")
     if source is not None:

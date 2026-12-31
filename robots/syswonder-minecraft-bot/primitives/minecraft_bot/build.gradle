@@ -47,7 +47,24 @@ minecraft {
 }
 
 repositories {
+    def ciRepo = new File(gradle.gradleUserHomeDir, 'robonix-maven')
+    if (ciRepo.isDirectory()) {
+        // Mixin 0.8.5 has no transitive dependencies in its published POM.
+        exclusiveContent {
+            forRepository {
+                maven {
+                    url = ciRepo.toURI()
+                    metadataSources { artifact() }
+                }
+            }
+            filter { includeVersion 'org.spongepowered', 'mixin', '0.8.5' }
+        }
+    }
     mavenCentral()
+    maven {
+        url = 'https://maven.minecraftforge.net/releases/'
+        content { includeGroupByRegex 'net[.]minecraftforge([.].*)?' }
+    }
 }
 
 dependencies {

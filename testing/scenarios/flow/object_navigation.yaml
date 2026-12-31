@@ -56,6 +56,8 @@ steps:
                   all:
                     - {path: $.label, op: ne, value: robot}
                     - {path: $.id, op: starts_with, value: scene.object.}
+                # Registry order can put pre-restart observations first.
+                max_by: $.last_seen_unix
                 path: $.id
   - status: in_progress
     rtdl_description: resolve detected object approach pose
@@ -84,6 +86,7 @@ steps:
   # until the map covers it again. A later attempt must still succeed.
   - status: in_progress
     retry_delay_s: 3.0
+    refresh_previous: true
     rtdl_description: navigate to object approach pose
     rtdl:
       op: sequence

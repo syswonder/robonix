@@ -107,20 +107,35 @@ def on_rgb(msg):
 
 def fresh_rgb_jpeg(timeout_s: float) -> bytes:
     """One RGB frame read now through a short-lived subscription."""
-    from robonix_api.ros import RosBackend
+    import rclpy
+    from rclpy.executors import SingleThreadedExecutor
+    from rclpy.qos import qos_profile_sensor_data
     from sensor_msgs.msg import Image as RosImage  # type: ignore
+
+    # The shared executor may no longer dispatch callbacks after a restart.
+    deadline = time.monotonic() + timeout_s
     got: list = []
-    ready = threading.Event()
-    backend = RosBackend.get()
-    sub = backend.create_subscription(
-        RosImage, rgb_topic_name, lambda m: (got.append(m), ready.set()), "best_effort")
+    node = rclpy.create_node(
+        f"tiago_camera_snapshot_{threading.get_ident()}",
+        use_global_arguments=False, enable_rosout=False, start_parameter_services=False,
+    )
+    executor = SingleThreadedExecutor()
     try:
-        if not ready.wait(timeout_s):
-            raise RuntimeError(f"no RGB frame on {rgb_topic_name} within {timeout_s:.0f} s")
+        executor.add_node(node)
+        node.create_subscription(RosImage, rgb_topic_name, got.append, qos_profile_sensor_data)
+        while not got:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise RuntimeError(
+                    f"no RGB frame on {rgb_topic_name} within {timeout_s:.0f} s "
+                    f"(publishers={node.count_publishers(rgb_topic_name)})"
+                )
+            executor.spin_once(timeout_sec=remaining)
     finally:
-        backend.node.destroy_subscription(sub)
+        executor.shutdown()
+        node.destroy_node()
     jpeg = ros_image_to_jpeg(got[0])
-    print("[tiago_camera] snapshot re-read a fresh frame; the subscription had stopped", flush=True)
+    print("[tiago_camera] snapshot received a fresh frame on an independent executor", flush=True)
     return jpeg
 
 
