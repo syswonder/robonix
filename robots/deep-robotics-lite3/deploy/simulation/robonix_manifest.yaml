@@ -113,13 +113,6 @@ service:
       base_frame: base_link
       odom_frame: odom
       use_sim_time: true
-      # First build a map in mapping mode and save it as lite3_house_187.
-      # For a cold-start global-localization test, replace the next line with:
-      # map_mode: localization
-      # map_id: lite3_house_187
-      map_mode: localization
-      map_id: lite3_house_manual_v1
-      # map_mode: mapping
       slam_toolbox_params:
         min_travel_m: 0.10
         min_heading_rad: 0.10
