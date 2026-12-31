@@ -1,0 +1,14 @@
+# MCP-callable finger-dance / capability-showcase tool. The LLM picks this up
+# when the user asks the hand to dance, wiggle its fingers, or show off its
+# dexterity — the handler docstring in main.py is what the LLM reads.
+# Layout-agnostic dexterous-hand skill: drives hand/move_finger by
+# (finger, type) groups read from hand/info; optional sway/thumb-roll groups
+# are animated only when reported.
+[contract]
+id      = "robonix/skill/finger_gesture/finger_dance"
+version = "1"
+kind    = "skill"
+idl     = "finger_gesture/srv/FingerDance.srv"
+
+[mode]
+type = "rpc"

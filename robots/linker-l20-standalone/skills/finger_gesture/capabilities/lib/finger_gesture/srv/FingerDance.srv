@@ -1,0 +1,10 @@
+# Make the hand perform a finger "dance": a rhythmic, staggered open/close wave
+# across the fingers (plus thumb motion and, when the layout reports them,
+# finger sway and thumb roll) for the requested duration, then return the hand
+# to a safe neutral rest pose (required groups 0, optional sway/roll mid-travel).
+# Request: how long to dance (optional; empty = default 3 s, max 30 s).
+# Response: whether the dance ran to completion, plus a human-readable message.
+string duration_s   # optional: how long to dance, in seconds (e.g. "5"); empty = default 3 s
+---
+bool ok             # true if the dance ran to completion
+string message      # human-readable status / error detail

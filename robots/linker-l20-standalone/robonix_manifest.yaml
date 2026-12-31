@@ -1,0 +1,135 @@
+manifestVersion: 1
+name: robot-linker-l20
+
+catalog:
+  name: robonix.robot.linkerbot.linker_l20
+  version: 0.1.0
+  description: LinkerHand L20 standalone dexterous-hand deployment (right hand, sixteen axes over classic CAN).
+  license: MulanPSL-2.0
+  tags:
+    - robot
+    - deploy
+    - linkerbot
+    - linkerhand
+    - l20
+    - dexterous-hand
+    - hand
+  maintainers:
+    - HustWolfzzb <1184827350@qq.com>
+
+env:
+  LOG: "INFO"
+
+# Robonix system services. atlas / executor / pilot / liaison / vitals ship
+# with robonix-cli; rbnx boot spawns them before any user package. pilot needs
+# an LLM/VLM upstream — fill the env vars in your shell (copy .env.example →
+# .env). There is no camera in this deployment, so the upstream is only ever
+# used as a text planner; a plain LLM endpoint is enough.
+system:
+  atlas:
+    listen: 127.0.0.1:50051
+    log: info
+  chronos: {}
+  executor:
+    listen: 127.0.0.1:50061
+    log: info
+  soma:
+    # L20 body model, shipped next to this manifest (urdf under ./urdf/).
+    robot_yaml: ./soma.yaml
+    log: info
+  pilot:
+    listen: 127.0.0.1:50071
+    log: info
+    vlm:
+      upstream: ${VLM_BASE_URL}
+      api_key: ${VLM_API_KEY}
+      model: ${VLM_MODEL}
+      api_format: openai
+  liaison:
+    listen: 0.0.0.0:50081
+    log: info
+  vitals:
+    listen: 127.0.0.1:50093
+    log: info
+
+# ── Hardware primitives ──────────────────────────────────────────────
+# One primitive: the hand itself, resolved from the shared package directory
+# primitives/hand/linker_l20/ in this Robonix source tree. It owns the CAN bus
+# and is the only thing in this deployment that touches hardware. The backend
+# uses the official linkerbot-hand SDK (PyPI, MIT) — no vendored driver code.
+#
+# Run from the Robonix repository root with:
+#   export ROBONIX_SOURCE_PATH="$(pwd -P)"
+#
+# CAN permissions: bring the SocketCAN interface up beforehand (preferred —
+# then nothing needs elevated rights):
+#   sudo ip link set can0 up type can bitrate 1000000
+# or export PREFLIGHT_SUDO_PASS in the operator shell (see .env.example).
+primitive:
+  - name: l20_hand
+    path: ${ROBONIX_SOURCE_PATH}/primitives/hand/linker_l20
+    config:
+      # Which hand this unit is. The SDK verifies the side on open.
+      side: right
+      # USB-CAN adapter SocketCAN interface.
+      can_iface: can0
+      # L20 classic CAN runs at 1 Mbit/s only.
+      baudrate: 1000000
+      # State stream poll rate (state_joint / state_finger).
+      publish_rate_hz: 10.0
+      # Conservative startup limits applied at init, in axis order (see
+      # hand/info): 0 = min, 1 = max. 16 entries — thumb_rotation, thumb_roll,
+      # thumb_root, thumb_tip, then {index,middle,ring,pinky}_{abd,root,tip}.
+      speed:
+        - 0.2
+        - 0.2
+        - 0.2
+        - 0.2
+        - 0.2
+        - 0.2
+        - 0.2
+        - 0.2
+        - 0.2
+        - 0.2
+        - 0.2
+        - 0.2
+        - 0.2
+        - 0.2
+        - 0.2
+        - 0.2
+      torque:
+        - 0.3
+        - 0.3
+        - 0.3
+        - 0.3
+        - 0.3
+        - 0.3
+        - 0.3
+        - 0.3
+        - 0.3
+        - 0.3
+        - 0.3
+        - 0.3
+        - 0.3
+        - 0.3
+        - 0.3
+        - 0.3
+
+service: []
+
+# ── Skills ───────────────────────────────────────────────────────────
+# Layout-agnostic gesture skill shipped next to this manifest. It consumes the
+# standard hand contracts only (discovers hand/info + hand/move_finger through
+# atlas), reads the (finger, type) groups from hand/info at activation, and
+# addresses no axis names — the reusable six-axis skills (syswonder
+# skill-hand-pose / skill-hand-gesture) cannot run on the L20's sixteen-axis
+# layout because they map six named canonical roles.
+#
+# Safety: rbnx boot leaves the skill INACTIVE (no motion). The executor
+# activates it on the first MCP call (show_gesture / count_to_five /
+# finger_dance), and every tool call moves the real hand — confirm with the
+# operator and clear the sweep area first.
+skill:
+  - name: finger_gesture
+    path: ./skills/finger_gesture
+    config: {}

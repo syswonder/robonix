@@ -1,0 +1,23 @@
+# Local env / secrets
+.env
+.*env
+!.env.example
+
+# Robonix codegen + build output
+rbnx-build/
+**/rbnx-build/
+**/__pycache__/
+*.pyc
+.venv/
+**/.venv/
+
+# Robonix runtime state, logs, pids
+rbnx-boot/
+logs/
+**/logs/
+processes.json
+
+# Editor / OS
+.vscode/
+.idea/
+.DS_Store
