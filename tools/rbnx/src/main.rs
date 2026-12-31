@@ -152,13 +152,12 @@ async fn run(cli: Cli) -> Result<()> {
     // Enforce robonix_source_path migration: subcommands that build / start packages
     // need the new ~/.robonix/config.yaml field. Exempt commands that bootstrap the
     // config itself (Setup), read it (Config, Path), or operate purely on atlas (Nodes,
-    // Describe, Tools, Channels, Inspect, Chat, Graph, List, Info).
+    // Describe, Tools, Channels, Inspect, Chat, Graph).
     let needs_source = matches!(
         &cli.command,
         cmd::Commands::Build { .. }
             | cmd::Commands::Start { .. }
             | cmd::Commands::Validate { .. }
-            | cmd::Commands::Install { .. }
             | cmd::Commands::Codegen { .. }
     );
     if needs_source {
@@ -178,6 +177,14 @@ async fn run(cli: Cli) -> Result<()> {
 mod tests {
     use super::*;
     use clap::CommandFactory;
+
+    #[test]
+    fn retired_package_commands_are_not_recognized() {
+        let cli = Cli::command();
+        for name in ["install", "list", "info"] {
+            assert!(cli.find_subcommand(name).is_none(), "{name}");
+        }
+    }
 
     #[test]
     fn build_accepts_explicit_deploy_manifest() {
