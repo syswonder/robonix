@@ -86,6 +86,7 @@ build_controller() {
 
 case "${1:-}" in
   build)
+    "$SIM_DIR/fetch-assets.sh"
     prepare_web3d
     prepare_sources
     compose build
