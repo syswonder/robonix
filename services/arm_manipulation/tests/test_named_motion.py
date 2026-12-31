@@ -418,5 +418,277 @@ class NamedMotionTests(unittest.TestCase):
         self.assertEqual(arm.commands[0][0], "native_move_joints")
 
 
+class ArrivalSettlementTests(unittest.TestCase):
+    def make(self):
+        w = Workcell()
+        arm = Arm(w)
+        with patch("rbnx_arm_manipulation.motion.Workcell", return_value=w):
+            m = ArmManipulation({}, arm)
+        m.close()
+        return m, w, arm
+
+    def measured(self, arm, **overrides):
+        state = deepcopy(arm.actual)
+        state.update(
+            joints_rad=[0.2, 0, 0, 0, 0, 0],
+            pose=pose(0.1),
+            stationary=True,
+            ready=True,
+            enabled=True,
+            faults=[],
+        )
+        state.update(overrides)
+        return state
+
+    def start_joint_motion(self, m, arm):
+        run = m.move_to_joints(
+            {"joints_rad": [0.2, 0, 0, 0, 0, 0], "speed_scale": 0.1}
+        )
+        arm.done = True
+        return run
+
+    def wait_past_settle(self, m, key):
+        deadline = m.targets[key]["settle_deadline"]
+        time.sleep(max(0.0, deadline - time.monotonic()) + 0.005)
+
+    def test_arrival_settles_when_feedback_becomes_stationary(self):
+        m, w, arm = self.make()
+        run = self.start_joint_motion(m, arm)
+        m._measured = Mock(
+            side_effect=[
+                self.measured(arm, stationary=False),
+                self.measured(arm, stationary=True),
+            ]
+        )
+        first = m.status({"operation_id": run["operation_id"]})
+        self.assertEqual(first["state"], "RUNNING")
+        self.assertIn("settle", first["message"].lower())
+        self.assertEqual(first["pose"], pose(0.1))
+        self.assertFalse(m.pending_reconciliation)
+        self.assertEqual(m.active_motion, run["operation_id"])
+        second = m.status({"operation_id": run["operation_id"]})
+        self.assertEqual(second["state"], "SUCCEEDED")
+        self.assertFalse(m.pending_reconciliation)
+        self.assertIsNone(m.active_motion)
+        self.assertEqual(m._measured.call_count, 2)
+
+    def test_arrival_timeout_reports_stationary_failure(self):
+        m, w, arm = self.make()
+        run = self.start_joint_motion(m, arm)
+        m._measured = Mock(
+            return_value=self.measured(arm, stationary=False)
+        )
+        with patch(
+            "rbnx_arm_manipulation.motion.ARRIVAL_SETTLE_TIMEOUT_S", 0.05
+        ):
+            first = m.status({"operation_id": run["operation_id"]})
+            self.assertEqual(first["state"], "RUNNING")
+            self.wait_past_settle(m, run["operation_id"])
+            status = m.status({"operation_id": run["operation_id"]})
+        self.assertEqual(status["state"], "FAILED")
+        self.assertIn(
+            "Arrival failed the measured pose or idle check", status["message"]
+        )
+        self.assertIn("stationary=False", status["message"])
+        self.assertTrue(m.pending_reconciliation)
+        self.assertEqual(m._measured.call_count, 2)
+        self.assertNotIn("settle_deadline", m.targets[run["operation_id"]])
+
+    def test_arrival_timeout_reports_pose_error(self):
+        m, w, arm = self.make()
+        run = m.move_to_pose(
+            {"pose": pose(0.3), "path": "free", "speed_scale": 0.1}
+        )
+        arm.done = True
+        drifted = pose(0.3)
+        drifted["position_m"] = [0.2023, 0.0, 0.3]
+        m._measured = Mock(return_value=self.measured(arm, pose=drifted))
+        with patch(
+            "rbnx_arm_manipulation.motion.ARRIVAL_SETTLE_TIMEOUT_S", 0.05
+        ):
+            first = m.status({"operation_id": run["operation_id"]})
+            self.assertEqual(first["state"], "RUNNING")
+            self.wait_past_settle(m, run["operation_id"])
+            status = m.status({"operation_id": run["operation_id"]})
+        self.assertEqual(status["state"], "FAILED")
+        self.assertIn(
+            "Arrival failed the measured pose or idle check", status["message"]
+        )
+        self.assertIn("pose_error=2.30mm", status["message"])
+        self.assertTrue(m.pending_reconciliation)
+        self.assertNotIn("settle_deadline", m.targets[run["operation_id"]])
+
+    def test_arrival_timeout_reports_joint_and_ready_failures(self):
+        m, w, arm = self.make()
+        run = self.start_joint_motion(m, arm)
+        m._measured = Mock(
+            return_value=self.measured(
+                arm, joints_rad=[0.21, 0, 0, 0, 0, 0], ready=False
+            )
+        )
+        with patch(
+            "rbnx_arm_manipulation.motion.ARRIVAL_SETTLE_TIMEOUT_S", 0.05
+        ):
+            first = m.status({"operation_id": run["operation_id"]})
+            self.assertEqual(first["state"], "RUNNING")
+            self.wait_past_settle(m, run["operation_id"])
+            status = m.status({"operation_id": run["operation_id"]})
+        self.assertEqual(status["state"], "FAILED")
+        self.assertIn("joint_error=", status["message"])
+        self.assertIn("ready=False", status["message"])
+        self.assertTrue(m.pending_reconciliation)
+        self.assertNotIn("settle_deadline", m.targets[run["operation_id"]])
+
+    def test_arrival_fault_fails_without_settle_wait(self):
+        m, w, arm = self.make()
+        run = self.start_joint_motion(m, arm)
+        m._measured = Mock(
+            return_value=self.measured(arm, faults=["protective stop"])
+        )
+        with patch(
+            "rbnx_arm_manipulation.motion.ARRIVAL_SETTLE_TIMEOUT_S", 5.0
+        ):
+            started = time.monotonic()
+            status = m.status({"operation_id": run["operation_id"]})
+            elapsed = time.monotonic() - started
+        self.assertEqual(status["state"], "FAILED")
+        self.assertIn("faults=protective stop", status["message"])
+        self.assertEqual(m._measured.call_count, 1)
+        self.assertNotIn("settle_deadline", m.targets[run["operation_id"]])
+        self.assertLess(elapsed, 1.0)
+
+    def test_stop_during_settle_reaches_primitive_before_window_expires(self):
+        m, w, arm = self.make()
+        run = self.start_joint_motion(m, arm)
+        settling = threading.Event()
+        timestamps = {}
+        original_call = arm.call
+
+        def call(group, method):
+            if method == "stop_motion":
+                timestamps["stop"] = time.monotonic()
+            return original_call(group, method)
+
+        arm.call = call
+
+        def feedback():
+            if "settling" not in timestamps:
+                timestamps["settling"] = time.monotonic()
+                settling.set()
+            return self.measured(arm, stationary=arm.actual["stationary"])
+
+        m._measured = Mock(side_effect=feedback)
+        states = []
+        errors = []
+        stop_result = []
+
+        def poll():
+            try:
+                until = time.monotonic() + 5
+                while time.monotonic() < until:
+                    state = m.status({"operation_id": run["operation_id"]})["state"]
+                    states.append(state)
+                    if state not in ("PENDING", "RUNNING"):
+                        break
+                    time.sleep(0.005)
+            except Exception as error:
+                errors.append(error)
+
+        def stop():
+            try:
+                if not settling.wait(5):
+                    errors.append(AssertionError("settling never started"))
+                    return
+                stop_result.append(m.stop())
+            except Exception as error:
+                errors.append(error)
+
+        with patch("rbnx_arm_manipulation.motion.ARRIVAL_SETTLE_TIMEOUT_S", 1.0):
+            poller = threading.Thread(target=poll)
+            stopper = threading.Thread(target=stop)
+            poller.start()
+            stopper.start()
+            poller.join(6)
+            stopper.join(6)
+        self.assertEqual(errors, [])
+        self.assertFalse(poller.is_alive())
+        self.assertFalse(stopper.is_alive())
+        self.assertTrue(stop_result[0]["stopped"])
+        self.assertEqual(states[-1], "CANCELED")
+        self.assertLess(timestamps["stop"] - timestamps["settling"], 0.25)
+
+    def test_cancel_during_settle_dispatches_stop_before_window_expires(self):
+        m, w, arm = self.make()
+        run = self.start_joint_motion(m, arm)
+        m._measured = Mock(return_value=self.measured(arm, stationary=False))
+        stops = []
+        original_call = arm.call
+
+        def call(group, method):
+            if method == "stop_motion":
+                stops.append(time.monotonic())
+            return original_call(group, method)
+
+        arm.call = call
+        with patch("rbnx_arm_manipulation.motion.ARRIVAL_SETTLE_TIMEOUT_S", 1.0):
+            first = m.status({"operation_id": run["operation_id"]})
+            self.assertEqual(first["state"], "RUNNING")
+            started = time.monotonic()
+            result = m.cancel({"operation_id": run["operation_id"]})
+            elapsed = time.monotonic() - started
+        self.assertEqual(result["state"], "CANCELED")
+        self.assertEqual(len(stops), 1)
+        self.assertLess(elapsed, 0.25)
+
+    def test_background_tick_finishes_settling_operation(self):
+        m, w, arm = self.make()
+        run = self.start_joint_motion(m, arm)
+        stationary = threading.Event()
+        m._measured = Mock(
+            side_effect=lambda: self.measured(arm, stationary=stationary.is_set())
+        )
+        with patch("rbnx_arm_manipulation.motion.ARRIVAL_SETTLE_TIMEOUT_S", 1.0):
+            first = m.status({"operation_id": run["operation_id"]})
+            self.assertEqual(first["state"], "RUNNING")
+            m.stopping.clear()
+            m.worker = threading.Thread(target=m._drive_sequences, daemon=True)
+            m.worker.start()
+            self.addCleanup(m.close)
+            time.sleep(0.15)
+            self.assertEqual(
+                m.status({"operation_id": run["operation_id"]})["state"], "RUNNING"
+            )
+            stationary.set()
+            until = time.monotonic() + 2
+            while m.active_motion and time.monotonic() < until:
+                time.sleep(0.02)
+        self.assertEqual(
+            m.status({"operation_id": run["operation_id"]})["state"], "SUCCEEDED"
+        )
+        self.assertIsNone(m.active_motion)
+        self.assertFalse(m.pending_reconciliation)
+
+    def test_scoped_cancel_of_succeeded_motion_resolves_without_settle(self):
+        m, w, arm = self.make()
+        arm.arm_protocol = object()
+        run = self.start_joint_motion(m, arm)
+        arm.actual["stationary"] = True
+        m._measured = Mock(return_value=self.measured(arm, stationary=False))
+        arm.exchange = Mock(
+            side_effect=[
+                dict(accepted=True, stopped=True),
+                dict(state="SUCCEEDED"),
+                dict(state="SUCCEEDED"),
+            ]
+        )
+        with patch("rbnx_arm_manipulation.motion.ARRIVAL_SETTLE_TIMEOUT_S", 5.0):
+            started = time.monotonic()
+            result = m.cancel({"operation_id": run["operation_id"]})
+            elapsed = time.monotonic() - started
+        self.assertEqual(result["state"], "FAILED")
+        self.assertTrue(m.pending_reconciliation)
+        self.assertLess(elapsed, 1.0)
+
+
 if __name__ == "__main__":
     unittest.main()

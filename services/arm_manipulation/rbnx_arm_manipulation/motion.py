@@ -7,9 +7,14 @@ import time
 from copy import deepcopy
 
 import numpy as np
+from scipy.spatial.transform import Rotation
 
 from .geometry import finite_vector
 from .scene import Workcell, bounded, near, pose_at, downward
+
+# After a native motion reports SUCCEEDED, feedback can briefly lag the final
+# settled state; keep rechecking arrival until this deadline before failing.
+ARRIVAL_SETTLE_TIMEOUT_S = 0.5
 
 
 class ArmManipulation:
@@ -663,7 +668,59 @@ class ArmManipulation:
         with self.lock:
             return self._status(request)
 
-    def _status(self, request):
+    def _arrival_ok(self, measured, target):
+        return bool(
+            self._matches(measured, target)
+            and measured["stationary"]
+            and measured["ready"]
+            and not measured["faults"]
+        )
+
+    def _arrival_failure_message(self, measured, target):
+        details = []
+        if not self._matches(measured, target):
+            if "joints_rad" in target:
+                actual = finite_vector(
+                    measured["joints_rad"],
+                    len(target["joints_rad"]),
+                    "measured joints_rad",
+                )
+                error_deg = np.degrees(
+                    np.max(
+                        np.abs(actual - np.asarray(target["joints_rad"], float))
+                    )
+                )
+                details.append(f"joint_error={error_deg:.2f}deg")
+            elif measured.get("pose"):
+                left = measured["pose"]
+                right = target["pose"]
+                offset = np.linalg.norm(
+                    np.asarray(left["position_m"], float)
+                    - np.asarray(right["position_m"], float)
+                )
+                relative = Rotation.from_quat(
+                    left["quaternion_xyzw"]
+                ).inv() * Rotation.from_quat(right["quaternion_xyzw"])
+                details.append(
+                    f"pose_error={offset * 1000:.2f}mm/"
+                    f"{np.degrees(relative.magnitude()):.2f}deg"
+                )
+            else:
+                details.append("pose unavailable")
+        if not measured.get("stationary"):
+            details.append("stationary=False")
+        if not measured.get("ready"):
+            details.append("ready=False")
+        if measured.get("faults"):
+            details.append(
+                "faults=" + "; ".join(str(f) for f in measured["faults"])
+            )
+        message = "Arrival failed the measured pose or idle check"
+        if details:
+            message += f" ({', '.join(details)})"
+        return message
+
+    def _status(self, request, *, allow_settle=True):
         key = request["operation_id"]
         with self.lock:
             target = self.targets.get(key)
@@ -700,21 +757,36 @@ class ArmManipulation:
                 result[field] = raw[field]
         if state != "SUCCEEDED":
             if state not in ("PENDING", "RUNNING", "CANCELING"):
+                target.pop("settle_deadline", None)
                 target["terminal_result"] = deepcopy(result)
                 self.pending_reconciliation = True
             return result
         measured = self._measured()
+        accepted = self._arrival_ok(measured, target)
         if measured.get("pose"):
             result["pose"] = measured["pose"]
-        matched = self._matches(measured, target)
-        if not (
-            matched
-            and measured["stationary"]
-            and measured["ready"]
+        if (
+            not accepted
+            and allow_settle
             and not measured["faults"]
+            and measured.get("enabled", True)
         ):
+            now = time.monotonic()
+            deadline = target.get("settle_deadline")
+            if deadline is None:
+                deadline = now + ARRIVAL_SETTLE_TIMEOUT_S
+                target["settle_deadline"] = deadline
+            if now < deadline:
+                result.update(
+                    state="RUNNING",
+                    message="Waiting for arm arrival to settle",
+                )
+                return result
+        target.pop("settle_deadline", None)
+        if not accepted:
             result.update(
-                state="FAILED", message="Arrival failed the measured pose or idle check"
+                state="FAILED",
+                message=self._arrival_failure_message(measured, target),
             )
             self.pending_reconciliation = True
         target["terminal_result"] = deepcopy(result)
@@ -736,6 +808,7 @@ class ArmManipulation:
                 self.pending_reconciliation = False
                 if self.active_motion:
                     key = self.active_motion
+                    self.targets[key].pop("settle_deadline", None)
                     self.targets[key].setdefault("terminal_result", dict(operation_id=key, state="CANCELED",
                         message="Stop confirmed; original execution result may be unknown"))
                     self.active_motion = None
@@ -772,7 +845,7 @@ class ArmManipulation:
                 item.update(state="CANCELED" if final["state"] == "SUCCEEDED" else final["state"])
             self.named_active = None
         elif final["state"] == "SUCCEEDED":
-            return self._status({"operation_id": key})
+            return self._status({"operation_id": key}, allow_settle=False)
         else:
             item["terminal_result"] = dict(operation_id=key, state=final["state"])
             self.active_motion = None

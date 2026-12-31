@@ -520,7 +520,10 @@ def arm_native_move_pose(msg: Exchange_Request) -> Exchange_Response:
         _record_motion(
             operation_id,
             "SUCCEEDED" if ok else "FAILED",
-            "" if ok else "measured arrival check failed",
+            "" if ok else (
+                _driver.last_error
+                or "motion failed or measured arrival was not confirmed"
+            ),
         )
         return _exchange(
             True,
@@ -552,7 +555,10 @@ def arm_native_move_joints(msg: Exchange_Request) -> Exchange_Response:
         _record_motion(
             operation_id,
             "SUCCEEDED" if ok else "FAILED",
-            "" if ok else "measured arrival check failed",
+            "" if ok else (
+                _driver.last_error
+                or "motion failed or measured arrival was not confirmed"
+            ),
         )
         return _exchange(
             True,
@@ -751,7 +757,10 @@ def _rpc_run_action(run_id: str, family: str, action) -> None:
     try:
         ok = bool(action())
         if not ok:
-            message = "motion failed or measured arrival was not confirmed"
+            message = (
+                (_driver.last_error if _driver is not None else "")
+                or "motion failed or measured arrival was not confirmed"
+            )
     except Exception as exc:  # noqa: BLE001
         message = str(exc)
     with _rpc_lock:
