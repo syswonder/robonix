@@ -13,9 +13,8 @@ from .geometry import finite_vector
 from .scene import Workcell, bounded, near, pose_at, downward
 
 # After a native motion reports SUCCEEDED, feedback can briefly lag the final
-# settled state; re-read within this window before failing arrival.
+# settled state; keep rechecking arrival until this deadline before failing.
 ARRIVAL_SETTLE_TIMEOUT_S = 0.5
-ARRIVAL_SETTLE_POLL_S = 0.05
 
 
 class ArmManipulation:
@@ -721,7 +720,7 @@ class ArmManipulation:
             message += f" ({', '.join(details)})"
         return message
 
-    def _status(self, request):
+    def _status(self, request, *, allow_settle=True):
         key = request["operation_id"]
         with self.lock:
             target = self.targets.get(key)
@@ -758,29 +757,32 @@ class ArmManipulation:
                 result[field] = raw[field]
         if state != "SUCCEEDED":
             if state not in ("PENDING", "RUNNING", "CANCELING"):
+                target.pop("settle_deadline", None)
                 target["terminal_result"] = deepcopy(result)
                 self.pending_reconciliation = True
             return result
         measured = self._measured()
         accepted = self._arrival_ok(measured, target)
+        if measured.get("pose"):
+            result["pose"] = measured["pose"]
         if (
             not accepted
+            and allow_settle
             and not measured["faults"]
             and measured.get("enabled", True)
         ):
-            deadline = time.monotonic() + ARRIVAL_SETTLE_TIMEOUT_S
-            while time.monotonic() < deadline:
-                time.sleep(ARRIVAL_SETTLE_POLL_S)
-                measured = self._measured()
-                accepted = self._arrival_ok(measured, target)
-                if (
-                    accepted
-                    or measured["faults"]
-                    or not measured.get("enabled", True)
-                ):
-                    break
-        if measured.get("pose"):
-            result["pose"] = measured["pose"]
+            now = time.monotonic()
+            deadline = target.get("settle_deadline")
+            if deadline is None:
+                deadline = now + ARRIVAL_SETTLE_TIMEOUT_S
+                target["settle_deadline"] = deadline
+            if now < deadline:
+                result.update(
+                    state="RUNNING",
+                    message="Waiting for arm arrival to settle",
+                )
+                return result
+        target.pop("settle_deadline", None)
         if not accepted:
             result.update(
                 state="FAILED",
@@ -806,6 +808,7 @@ class ArmManipulation:
                 self.pending_reconciliation = False
                 if self.active_motion:
                     key = self.active_motion
+                    self.targets[key].pop("settle_deadline", None)
                     self.targets[key].setdefault("terminal_result", dict(operation_id=key, state="CANCELED",
                         message="Stop confirmed; original execution result may be unknown"))
                     self.active_motion = None
@@ -842,7 +845,7 @@ class ArmManipulation:
                 item.update(state="CANCELED" if final["state"] == "SUCCEEDED" else final["state"])
             self.named_active = None
         elif final["state"] == "SUCCEEDED":
-            return self._status({"operation_id": key})
+            return self._status({"operation_id": key}, allow_settle=False)
         else:
             item["terminal_result"] = dict(operation_id=key, state=final["state"])
             self.active_motion = None
