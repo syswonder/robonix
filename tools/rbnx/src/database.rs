@@ -88,8 +88,6 @@ impl PackageDatabase {
     }
 
     pub fn sync(storage_path: &Path) -> Result<()> {
-        use crate::install::PackageInstaller;
-
         let mut db = Self::load(storage_path)?;
         let mut found_packages = HashSet::new();
 
@@ -114,25 +112,6 @@ impl PackageDatabase {
                     continue;
                 }
 
-                let package_name = match PackageInstaller::parse_manifest_name(&manifest_path) {
-                    Ok(n) => n,
-                    Err(e) => {
-                        warn!(
-                            "Failed to parse manifest at {}: {}",
-                            manifest_path.display(),
-                            e
-                        );
-                        continue;
-                    }
-                };
-                found_packages.insert(package_name.clone());
-
-                let source = db
-                    .get_package(&package_name)
-                    .filter(|e| e.path == path)
-                    .map(|e| e.source.clone())
-                    .unwrap_or(PackageSource::Local { path: path.clone() });
-
                 let summary = match crate::manifest::load_from_path(&manifest_path)
                     .and_then(|m| m.validate_and_summarize())
                 {
@@ -143,13 +122,22 @@ impl PackageDatabase {
                     }
                 };
 
-                match PackageInstaller::create_package_info(&path, &manifest_path, &summary, source)
-                {
-                    Ok(info) => db.add_package(info),
-                    Err(e) => {
-                        warn!("Failed to create package info at {}: {}", path.display(), e)
-                    }
-                }
+                found_packages.insert(summary.name.clone());
+                let source = db
+                    .get_package(&summary.name)
+                    .filter(|e| e.path == path)
+                    .map(|e| e.source.clone())
+                    .unwrap_or_else(|| PackageSource::Local { path: path.clone() });
+                db.add_package(PackageInfo {
+                    name: summary.name,
+                    version: summary.version,
+                    path,
+                    manifest_path,
+                    capabilities: summary.capabilities,
+                    depends: summary.depends,
+                    installed_at: chrono::Utc::now().to_rfc3339(),
+                    source,
+                });
             }
         }
 

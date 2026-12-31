@@ -7,7 +7,6 @@ pub mod build_info;
 pub mod config;
 pub mod config_spec;
 pub mod database;
-pub mod install;
 pub mod launch;
 pub mod manifest;
 pub mod output;

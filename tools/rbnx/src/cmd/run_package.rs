@@ -1158,6 +1158,30 @@ mod tests {
     use std::fs;
     use std::time::{SystemTime, UNIX_EPOCH};
 
+    #[test]
+    fn build_and_start_resolve_stored_packages_by_manifest_name() {
+        let storage = tempfile::tempdir().unwrap();
+        let package = storage.path().join("checkout");
+        fs::create_dir(&package).unwrap();
+        fs::write(
+            package.join(manifest::MANIFEST_FILE),
+            "manifestVersion: 1\npackage: {name: test.camera, version: 1.0.0, description: Camera, license: MIT}\nstart: 'true'\n",
+        ).unwrap();
+        let config = Config {
+            package_storage_path: storage.path().to_owned(),
+            robonix_source_path: None,
+        };
+        robonix_cli::PackageDatabase::sync(storage.path()).unwrap();
+        assert_eq!(
+            resolve_package_path(&config, None, Some("test.camera".into())).unwrap(),
+            package
+        );
+        assert_eq!(
+            resolve_package_path_for_start(&config, "test.camera").unwrap(),
+            package
+        );
+    }
+
     /// A failing clone must exhaust its attempts, name the exit status, and
     /// leave no partial checkout behind. The stale directory seeded here
     /// stands in for the tree a network-interrupted clone leaves: without the

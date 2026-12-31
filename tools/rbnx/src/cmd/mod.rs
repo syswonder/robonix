@@ -23,11 +23,8 @@ mod config;
 mod deploy;
 mod docs;
 mod doctor;
-mod info;
 mod init;
 mod inspect;
-mod install;
-mod list;
 mod llm_usage;
 mod logs;
 mod package_ids;
@@ -267,29 +264,6 @@ pub enum Commands {
         /// usage records, which `rbnx llm-usage` sums).
         #[arg(long)]
         llm_metrics: bool,
-    },
-    /// Install a package from GitHub or local path
-    ///
-    /// Legacy system-installed-package tooling; superseded by deploy
-    /// manifests (`rbnx boot`/`build`). Hidden from the command list but
-    /// still functional.
-    #[command(hide = true)]
-    Install {
-        /// Install from GitHub (e.g. user/repo or <https://github.com/user/repo>)
-        #[arg(long)]
-        github: Option<String>,
-        /// Install from local path
-        #[arg(long)]
-        path: Option<PathBuf>,
-    },
-    /// List system-installed packages (legacy; hidden)
-    #[command(hide = true)]
-    List,
-    /// Show details of a system-installed package (legacy; hidden)
-    #[command(hide = true)]
-    Info {
-        /// Package name
-        name: String,
     },
     /// Validate a package manifest without building
     ///
@@ -643,9 +617,6 @@ pub async fn execute(command: Commands, config: Config) -> Result<()> {
             sessions,
             llm_metrics,
         } => clean::execute(config, package, file, cache, sessions, llm_metrics).await,
-        Commands::Install { github, path } => install::execute(config, github, path).await,
-        Commands::List => list::execute(config).await,
-        Commands::Info { name } => info::execute(config, &name).await,
         Commands::Validate {
             path,
             file,
