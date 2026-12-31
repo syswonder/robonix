@@ -1,9 +1,16 @@
 import asyncio
+import base64
+import hashlib
+import os
+import socket
 from time import monotonic, sleep
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
 
 import httpx
+import psutil
 import pytest
+import yaml
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
@@ -79,10 +86,74 @@ def test_media_path_readiness_across_mediamtx_versions(state, expected):
         config = video_config()
         media = MediaSupervisor(config, config.fixed_links)
         transport = httpx.MockTransport(lambda request: httpx.Response(200, json=state))
-        async with httpx.AsyncClient(transport=transport) as client:
+        async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as client:
             assert await media._path_ready(client, config.fixed_links[0]) is expected
 
     asyncio.run(run())
+
+
+def test_managed_media_api_requires_gateway_credentials(monkeypatch):
+    async def run(media):
+        process = SimpleNamespace(pid=os.getpid(), returncode=None, stdout=None, stderr=asyncio.StreamReader())
+        requests = asyncio.Queue()
+
+        async def respond(transport, request):
+            await requests.put(request)
+            return httpx.Response(200, json={"ready": True})
+
+        monkeypatch.setattr(asyncio, "create_subprocess_exec", AsyncMock(return_value=process))
+        monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", respond)
+        try:
+            await media.start()
+            startup = await asyncio.wait_for(requests.get(), 1)
+            poll = await asyncio.wait_for(requests.get(), 1)
+            base = f"http://127.0.0.1:{media.config.media_api_port}"
+            assert startup.url == f"{base}/v3/config/global/get"
+            assert str(poll.url).startswith(f"{base}/v3/paths/get/")
+            assert startup.headers["Authorization"] == poll.headers["Authorization"]
+            raw = media.config_path.read_text()
+            users = yaml.safe_load(raw)["authInternalUsers"]
+            admin, = [u for u in users if any(p["action"] == "api" for p in u["permissions"])]
+            scheme, token = startup.headers["Authorization"].split()
+            assert scheme == "Basic"
+            name, password = base64.b64decode(token).decode().split(":", 1)
+            assert admin["user"] == name != "any"
+            assert admin["ips"] == ["127.0.0.1"]
+            assert password and password not in raw
+            digest = hashlib.sha256(password.encode()).digest()
+            assert admin["pass"] == "sha256:" + base64.b64encode(digest).decode()
+            return digest
+        finally:
+            process.returncode = 0
+            await media.close()
+
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        config = video_config(media_advertise_hosts=["127.0.0.1"], media_api_port=listener.getsockname()[1])
+        media = MediaSupervisor(config, config.fixed_links)
+        first = asyncio.run(run(media))
+        assert asyncio.run(run(media)) != first
+
+
+def test_media_does_not_probe_an_unowned_api_port(monkeypatch):
+    config = video_config(media_advertise_hosts=["127.0.0.1"])
+    media = MediaSupervisor(config, config.fixed_links)
+    child = Mock(pid=123, stdout=None, returncode=None, wait=AsyncMock())
+
+    # The child opened RTSP, then exited before it could bind the API port.
+    address = SimpleNamespace(ip="127.0.0.1", port=config.media_rtsp_port)
+    rtsp = SimpleNamespace(status=psutil.CONN_LISTEN, laddr=address)
+
+    inspect_child = Mock()
+    inspect_child.return_value.net_connections.side_effect = [[rtsp], psutil.NoSuchProcess(child.pid)]
+    request = AsyncMock(side_effect=AssertionError("unexpected management request"))
+    monkeypatch.setattr(psutil, "Process", inspect_child)
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", AsyncMock(return_value=child))
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", request)
+    asyncio.run(media.start())
+    inspect_child.assert_called_with(child.pid)
+    request.assert_not_awaited()
+    assert media.status()["state"] == "unavailable"
+    assert media.config_path is None
 
 
 def test_gateway_serves_when_media_binary_is_missing(tmp_path, caplog):
