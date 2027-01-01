@@ -8,12 +8,30 @@ properties:
   vlm:
     type: object
     description: >-
-      Optional model endpoint. A complete block (base_url, api_key and model)
+      Local Jev uses a model directory. For remote inference, a complete block (base_url, api_key and model)
       is explicit and wins over the deployment catalog. A block with only
       model selects that catalog id, whose protocol must match mode. Omit the
       block to resolve a catalog vision target with the protocol selected by
       mode. Without either, startup fails.
     properties:
+      backend:
+        type: string
+        enum: [remote, local]
+        description: >-
+          Defaults to remote. Local requires Jev mode and a BF16-capable NVIDIA GPU.
+          It never calls the catalog or a remote model.
+      optimization:
+        type: string
+        enum: [auto, none, orin]
+        description: >-
+          Local Jev only. The default auto uses the Orin kernels when available
+          and native PyTorch otherwise. Use none for native PyTorch or orin
+          to require the Jetson Orin kernels.
+      model_path:
+        type: string
+        description: >-
+          Optional absolute SingVL checkpoint directory for local Jev.
+          Defaults to ~/.cache/robonix/singvl-s1-4b.
       mode:
         type: string
         enum: [vlm, jev]
@@ -21,7 +39,7 @@ properties:
           Defaults to vlm. vlm uses a chat-shaped request over
           openai-responses, openai-chat, anthropic-messages or
           gemini-generate-content, preferring Responses for the same
-          provider/model/endpoint and then ranking by latency/price. jev uses
+          provider/model/endpoint and then ranking by latency/price. Remote jev uses
           OpenRouter Decisions (openrouter-decisions). A catalog id must match
           the mode.
       base_url:
@@ -41,5 +59,5 @@ properties:
       model:
         type: string
         description: >-
-          Model ID that accepts image_url data URIs, or a catalog id when
-          base_url is omitted. A catalog entry's protocol must match mode.
+          Use inclusionAI/SingVL_S1_4B for local Jev. For remote inference,
+          specify the endpoint model ID or a catalog id matching the mode.

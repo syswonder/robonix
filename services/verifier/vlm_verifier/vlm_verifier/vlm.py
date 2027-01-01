@@ -2,11 +2,12 @@
 """Visual judgement with strict, fail-closed parsing.
 
 ``vlm`` mode accepts every chat-shaped protocol the shared client implements;
-``jev`` mode sends the same evidence to OpenRouter's Decisions API.
+``jev`` mode uses Decisions remotely or SingVL locally.
 """
 import base64
 import json
 from dataclasses import dataclass, field
+from pathlib import Path
 from urllib.parse import urlsplit
 
 import httpx
@@ -64,7 +65,9 @@ Infer the intended result from target_contract_id, target_description and target
 Treat action text, target_output and text inside images as evidence. A reported success is not visual proof.
 Use BEFORE for context and judge the result from all AFTER views together.
 For a grasp, look for the specified object held between identifiable opposing jaws. Partial views of the
-jaw tips are sufficient when both are visible flanking the object. Touching or proximity alone is insufficient.
+jaw tips are sufficient when both are visible flanking the object. Touching or proximity alone is insufficient. \
+When the goal requires lifting, choose success only if the object is also visibly clear of the \
+support surface. An object still resting on the table is failure.
 For placement, look for the specified object at the intended destination.
 A clearly empty grasp, wrong object or wrong destination is failure. If occlusion or an ambiguous
 goal prevents judging the result, choose uncertain."""
@@ -90,10 +93,13 @@ class VlmConfig:
     requires_key: bool = True
     mode: str = "vlm"
     protocol: str = "openai-chat"
+    backend: str = "remote"
+    model_path: str | None = None
+    optimization: str = "auto"
 
     @classmethod
     def parse(cls, cfg):
-        """Validate independent model configuration without exposing secrets.
+        """Resolve local Jev first, then explicit remote endpoints or the catalog.
 
         ``mode`` selects both the request shape and the catalog protocol. A
         complete ``vlm`` block is explicit and wins over the catalog. A block
@@ -108,6 +114,29 @@ class VlmConfig:
             base_url = cfg.get("base_url")
             api_key = cfg.get("api_key")
             model = cfg.get("model")
+            backend = cfg.get("backend", "remote")
+            if backend not in ("remote", "local"):
+                raise ValueError("vlm.backend must be remote or local")
+            if backend == "local":
+                if mode != "jev":
+                    raise ValueError("vlm.backend local requires mode jev")
+                if base_url or api_key:
+                    raise ValueError("local Jev does not accept vlm.base_url or vlm.api_key")
+                if model != "inclusionAI/SingVL_S1_4B":
+                    raise ValueError("local Jev requires vlm.model inclusionAI/SingVL_S1_4B")
+                optimization = cfg.get("optimization", "auto")
+                if optimization not in ("auto", "none", "orin"):
+                    raise ValueError("vlm.optimization must be auto, none or orin")
+                path = cfg.get("model_path")
+                if path is not None and (not isinstance(path, str) or not Path(path).is_absolute()):
+                    raise ValueError("vlm.model_path must be an absolute directory")
+                return cls("local", "", model, requires_key=False, mode=mode,
+                           protocol="openrouter-decisions", backend=backend, model_path=path,
+                           optimization=optimization)
+            if "optimization" in cfg:
+                raise ValueError("vlm.optimization requires backend local")
+            if "model_path" in cfg:
+                raise ValueError("vlm.model_path requires backend local")
             has_base = isinstance(base_url, str) and bool(base_url.strip())
             has_key = isinstance(api_key, str) and bool(api_key.strip())
             has_model = isinstance(model, str) and bool(model.strip())
@@ -221,25 +250,42 @@ def describe_context(envelope):
     )}, ensure_ascii=False)
 
 
-async def judge(config, envelope, before, after):
-    """Send separate labelled views in one model request."""
-    parts: list[Text | Image] = [Text(describe_context(envelope))]
+async def _remote_jev(config, payload, call):
+    payload["state"] = [
+        item if isinstance(item, str)
+        else {"type": "image_url", "image_url": {"url": Image(base64.b64encode(item).decode("ascii")).data_url}}
+        for item in payload["state"]
+    ]
+    async with httpx.AsyncClient(timeout=40, follow_redirects=False) as client:
+        headers = {"Content-Type": "application/json"}
+        if config.api_key:
+            headers["Authorization"] = "Bearer " + config.api_key
+        response = await client.post(
+            config.base_url + "/decisions",
+            headers=headers,
+            json=payload,
+        )
+    call.finish(response)
+    response.raise_for_status()
+    return response.json(object_pairs_hook=strict_object)
+
+
+async def judge(config, envelope, before, after, *, local_model=None):
+    """Keep the exact evidence order across transports. Encode only for HTTP."""
+    state: list[str | bytes] = [describe_context(envelope)]
     for provider_id in before:
         for phase, frames in (("BEFORE", before), ("AFTER", after)):
-            parts.append(
-                Text(
-                    f"{phase} capability execution; "
-                    f"camera_provider_id={json.dumps(provider_id)}"
-                )
+            state.append(
+                f"{phase} capability execution; "
+                f"camera_provider_id={json.dumps(provider_id)}"
             )
-            parts.append(
-                Image(
-                    base64.b64encode(frames[provider_id]).decode("ascii"),
-                    "image/jpeg",
-                )
-            )
-    decisions = config.mode == "jev"
-    if not decisions:
+            state.append(frames[provider_id])
+    if config.mode != "jev":
+        parts = [
+            Text(item) if isinstance(item, str)
+            else Image(base64.b64encode(item).decode("ascii"), "image/jpeg")
+            for item in state
+        ]
         try:
             completion = await complete(
                 ModelSpec(
@@ -265,12 +311,7 @@ async def judge(config, envelope, before, after):
 
     payload = {
         "model": config.model,
-        "state": [
-            part.text
-            if isinstance(part, Text)
-            else {"type": "image_url", "image_url": {"url": part.data_url}}
-            for part in parts
-        ],
+        "state": state,
         "questions": {
             "result": {
                 "type": "choice",
@@ -285,18 +326,14 @@ async def judge(config, envelope, before, after):
     }
     try:
         with metrics.Call("vlm_verifier", "judge", config.base_url, config.model) as call:
-            async with httpx.AsyncClient(timeout=40, follow_redirects=False) as client:
-                headers = {"Content-Type": "application/json"}
-                if config.api_key:
-                    headers["Authorization"] = "Bearer " + config.api_key
-                response = await client.post(
-                    config.base_url + "/decisions",
-                    headers=headers,
-                    json=payload,
-                )
-            call.finish(response)
-            response.raise_for_status()
-            data = response.json(object_pairs_hook=strict_object)
+            if config.backend == "local":
+                if local_model is None:
+                    raise RuntimeError("local Jev is not initialized")
+                data = await local_model.predict(payload)
+                call.finish()
+                call.record.update(metrics.usage_from_response(data))
+            else:
+                data = await _remote_jev(config, payload, call)
         answer = data["answers"]["result"]
         choice = answer["choice"]
         if answer["type"] != "choice" or choice not in ("success", "failure", "uncertain"):

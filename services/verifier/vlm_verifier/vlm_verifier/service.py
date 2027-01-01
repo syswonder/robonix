@@ -15,32 +15,53 @@ ATLAS = CameraDirectory()
 service = Service(id="vlm_verifier", namespace="robonix/service/verifier")
 CAMERAS = camera.CameraPool(lambda: ATLAS, service.id)
 _config = None
+_local_model = None
 _before_images = {}
 MAX_PENDING_CALLS = 64
 MAX_PENDING_BYTES = 64 * 1024 * 1024
 BEFORE_TTL = 3600
 
 
+def _reset():
+    global _config, _local_model
+    _config = None
+    _before_images.clear()
+    if _local_model is not None:
+        _local_model.close()
+        _local_model = None
+
+
 @service.on_init
 def init(cfg: dict):
-    """Validate configuration without acquiring a camera or calling the model."""
-    global _config
-    _before_images.clear()
+    """Load the local backend only when explicitly selected."""
+    global _config, _local_model
+    _reset()
     try:
-        _config = vlm.VlmConfig.parse(cfg.get("vlm"))
-    except (ValueError, TypeError) as exc:
-        _config = None
+        config = vlm.VlmConfig.parse(cfg.get("vlm"))
+        if config.backend == "local":
+            from .singvl.inference import SingVL
+
+            _local_model = SingVL(config.model_path, config.optimization)
+            log.info("Local SingVL optimization=%s", _local_model.optimization)
+    except (ValueError, TypeError, RuntimeError, ImportError, OSError) as exc:
         return Err(str(exc))
+    _config = config
     return Ok()
 
 
 @service.mcp("robonix/service/verifier/verify")
 async def verify(req: Verify_Request) -> Verify_Response:
     """Capture before execution or verify the completed action with both images."""
-    config = _config
+    config, local_model = _config, _local_model
     if config is None:
         raise RuntimeError("VLM Verifier is not initialized")
-    phase = core.parse_envelope(req.args_json).get("phase")
+    request = core.parse_envelope(req.args_json)
+    phase = request.get("phase")
+    if config.backend == "local":
+        from .singvl.inference import MAX_CAMERAS
+
+        if len(core.camera_provider_ids(request["verifier_args"])) > MAX_CAMERAS:
+            raise ValueError("SingVL supports at most two cameras with before/after frames")
     if phase not in ("before", "after"):
         raise ValueError("phase must be before or after")
 
@@ -76,7 +97,7 @@ async def verify(req: Verify_Request) -> Verify_Response:
         _, before_context, before = _before_images.pop(req.call_id)
         if context != before_context:
             raise ValueError("before image context mismatch")
-        return await vlm.judge(config, envelope, before, images)
+        return await vlm.judge(config, envelope, before, images, local_model=local_model)
 
     result = await core.verify(req.call_id, req.args_json, observe, evaluate)
     return Verify_Response(**result)
@@ -85,8 +106,8 @@ async def verify(req: Verify_Request) -> Verify_Response:
 @service.on_shutdown
 def shutdown():
     """Release the shared camera subscriptions and their Atlas channels."""
+    _reset()
     CAMERAS.close()
-    _before_images.clear()
     return Ok()
 
 
