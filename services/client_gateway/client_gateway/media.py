@@ -1,14 +1,17 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
 import hashlib
 import logging
+import secrets
 import socket
 import tempfile
 from pathlib import Path
 
 import httpx
+import psutil
 
 log = logging.getLogger(__name__)
 PUBLISHER_INITIAL_BACKOFF_S = 1
@@ -27,6 +30,8 @@ class MediaSupervisor:
         self.publishers: dict[str, asyncio.subprocess.Process] = {}
         self.ready_publishers: set[str] = set()
         self.server_ready = False
+        self._api_address = f"127.0.0.1:{config.media_api_port}"
+        self._api_password = ""
         self.config_path: Path | None = None
         self.errors: dict[str, str] = {}
         self.server_log: list[str] = []
@@ -69,7 +74,7 @@ class MediaSupervisor:
         self.errors.pop("mediamtx", None)
         try:
             await self._start_server()
-        except (OSError, RuntimeError, asyncio.TimeoutError) as exc:
+        except (OSError, RuntimeError, asyncio.TimeoutError, psutil.Error) as exc:
             log.warning("MediaMTX failed to start: %s", exc)
             self.errors["mediamtx"] = "MediaMTX failed to start"
             await self.close()
@@ -84,7 +89,21 @@ class MediaSupervisor:
         if not hosts:
             self._resolve_host()
             hosts = [self.advertised_host]
+        # Studio can proxy loopback services, so localhost alone cannot authorize API calls.
+        self._api_password = secrets.token_urlsafe(32)
+        digest = hashlib.sha256(self._api_password.encode()).digest()
         config_text = "\n".join([
+            "authInternalUsers:",
+            "  - user: any",
+            "    permissions:",
+            "      - action: publish",
+            "      - action: read",
+            "      - action: playback",
+            "  - user: gateway",
+            f"    pass: 'sha256:{base64.b64encode(digest).decode()}'",
+            "    ips: ['127.0.0.1']",
+            "    permissions:",
+            "      - action: api",
             f"rtspAddress: '{self.config.media_bind_host}:{self.config.media_rtsp_port}'",
             f"rtpAddress: '127.0.0.1:{self.config.media_rtp_port}'",
             f"rtcpAddress: '127.0.0.1:{self.config.media_rtcp_port}'",
@@ -93,7 +112,7 @@ class MediaSupervisor:
             f"srtAddress: '127.0.0.1:{self.config.media_srt_port}'",
             "moq: false",
             "api: yes",
-            f"apiAddress: '127.0.0.1:{self.config.media_api_port}'",
+            f"apiAddress: '{self._api_address}'",
             "webrtc: yes",
             f"webrtcAddress: '127.0.0.1:{self.config.media_signaling_port}'",
             f"webrtcLocalUDPAddress: ':{self.config.media_udp_port_min}'",
@@ -121,13 +140,30 @@ class MediaSupervisor:
         self.log_task = asyncio.create_task(self._collect_server_log())
         await asyncio.wait_for(self._wait_api(), 4)
 
+    def _api_client(self) -> httpx.AsyncClient:
+        return httpx.AsyncClient(
+            base_url=f"http://{self._api_address}", auth=("gateway", self._api_password),
+            trust_env=False, timeout=0.5,
+        )
+
+    def _owns_api_listener(self, pid: int) -> bool:
+        return any(
+            conn.status == psutil.CONN_LISTEN
+            and f"{conn.laddr.ip}:{conn.laddr.port}" == self._api_address
+            for conn in psutil.Process(pid).net_connections(kind="tcp4")
+        )
+
     async def _wait_api(self):
-        async with httpx.AsyncClient(trust_env=False, timeout=0.5) as client:
+        async with self._api_client() as client:
             while self.process.returncode is None:
+                # Basic auth is sent on the first request, even if another process owns the port.
+                if not await asyncio.to_thread(self._owns_api_listener, self.process.pid):
+                    await asyncio.sleep(0.1)
+                    continue
+                if self.process.returncode is not None:
+                    break
                 try:
-                    response = await client.get(
-                        f"http://127.0.0.1:{self.config.media_api_port}/v3/config/global/get"
-                    )
+                    response = await client.get("/v3/config/global/get")
                     if response.is_success and self.process.returncode is None:
                         return
                 except httpx.HTTPError:
@@ -158,7 +194,7 @@ class MediaSupervisor:
         key = f"{link.owner_id}/{link.name}"
         delay = PUBLISHER_INITIAL_BACKOFF_S
         loop = asyncio.get_running_loop()
-        async with httpx.AsyncClient(trust_env=False, timeout=0.5) as client:
+        async with self._api_client() as client:
             while self._server_running():
                 try:
                     process = await self._start_publisher(link)
@@ -200,9 +236,7 @@ class MediaSupervisor:
 
     async def _path_ready(self, client: httpx.AsyncClient, link) -> bool:
         try:
-            response = await client.get(
-                f"http://127.0.0.1:{self.config.media_api_port}/v3/paths/get/{self.stream_path(link)}"
-            )
+            response = await client.get(f"/v3/paths/get/{self.stream_path(link)}")
             data = response.json() if response.is_success else None
             return isinstance(data, dict) and data.get("available", data.get("ready")) is True
         except (httpx.HTTPError, ValueError):
@@ -272,6 +306,7 @@ class MediaSupervisor:
         if self.process:
             await self._stop_process(self.process)
             self.process = None
+        self._api_password = ""
         if self.log_task:
             self.log_task.cancel()
             await asyncio.gather(self.log_task, return_exceptions=True)
