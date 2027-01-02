@@ -1,9 +1,16 @@
-# robonix/service/speech/speak — synthesize `text` to speech and play it
-# out loud on the audio/speaker primitive identified by `target`
-# (its provider_id, from list_speakers). Empty target = first available
-# speaker. Lets an agent make the robot announce things aloud.
+# robonix/service/speech/speak — synthesize `text` and play it aloud on the
+# audio/speaker primitive identified by `target` (its provider_id, from
+# list_speakers). Empty target = the configured default_speaker_provider_id,
+# else the first available one (RPC).
+# Returns a provider-allocated `run_id` so callers can address the run in the
+# async sub-contracts `speak/status` and `speak/cancel`.
+# `ok` is a deprecated alias of `accepted`, kept for callers written against
+# the earlier synchronous contract. It reports the request as accepted for
+# playback; the spoken outcome is in `speak/status`.
 string target
 string text
 ---
-bool ok
+bool accepted
+string run_id
 string detail
+bool ok                # DEPRECATED: alias of `accepted`; the request was accepted for playback, not the utterance spoken.

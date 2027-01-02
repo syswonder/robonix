@@ -1,0 +1,11 @@
+# Query the status of a previously started speech run.
+# ROS IDL: `lib/speech/srv/GetSpeakStatus.srv` (run_id → known + state + detail).
+[contract]
+id      = "robonix/service/speech/speak/status"
+version = "1"
+kind    = "service"
+idl     = "speech/srv/GetSpeakStatus.srv"
+description = "Read status for a previously accepted speech run."
+
+[mode]
+type = "rpc"

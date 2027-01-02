@@ -63,6 +63,7 @@ import sys
 import time
 import uuid
 import asyncio
+import contextlib
 import logging
 import threading
 import wave
@@ -72,10 +73,12 @@ from concurrent import futures
 from pathlib import Path
 from typing import Iterable, Iterator, Optional, Protocol
 
+from speech_service.playback import PlaybackBroker, Run, SpeakerPipeline
 from speech_service.tts_errors import TTSInputError
 from speech_service.tts_runtime import (
     bind_tts_request_active,
     reset_tts_request_active,
+    tts_request_is_active,
 )
 
 # Route all stdlib logging (this module + transitive deps) through Scribe so
@@ -468,16 +471,23 @@ class EdgeTTSBackend:
         chunks = []
         last_error: Exception | None = None
         for attempt in range(1, 4):
+            if not tts_request_is_active():
+                raise RuntimeError("Edge TTS synthesis cancelled")
             try:
                 communicate = edge_tts.Communicate(text, v, rate=rate)
                 chunks = []
                 async for chunk in communicate.stream():
                     if chunk["type"] == "audio":
+                        if not tts_request_is_active():
+                            raise RuntimeError("Edge TTS synthesis cancelled")
                         chunks.append(chunk["data"])
                 if chunks:
                     break
                 raise RuntimeError("Edge TTS returned no audio chunks")
             except Exception as exc:  # noqa: BLE001 - preserve edge-tts details.
+                if not tts_request_is_active():
+                    # Cancelled: do not spend another attempt on a dead request.
+                    raise RuntimeError("Edge TTS synthesis cancelled") from exc
                 last_error = exc
                 if attempt == 3:
                     raise
@@ -514,16 +524,23 @@ class EdgeTTSBackend:
         mp3_chunks: list[bytes] = []
         last_error: Exception | None = None
         for attempt in range(1, 4):
+            if not tts_request_is_active():
+                raise RuntimeError("Edge TTS stream synthesis cancelled")
             try:
                 communicate = edge_tts.Communicate(text, v, rate=rate)
                 mp3_chunks = []
                 async for chunk in communicate.stream():
                     if chunk["type"] == "audio":
+                        if not tts_request_is_active():
+                            raise RuntimeError("Edge TTS stream synthesis cancelled")
                         mp3_chunks.append(chunk["data"])
                 if mp3_chunks:
                     break
                 raise RuntimeError("Edge TTS returned no audio chunks")
             except Exception as exc:  # noqa: BLE001 - preserve edge-tts details.
+                if not tts_request_is_active():
+                    # Cancelled: do not spend another attempt on a dead request.
+                    raise RuntimeError("Edge TTS stream synthesis cancelled") from exc
                 last_error = exc
                 if attempt == 3:
                     raise
@@ -841,13 +858,31 @@ class SpeechTtsServicer(SpeechTtsBase):
             self.tts_backend = tts_backend
             self._cache.clear()
 
+    def cached_audio(self, text: str, voice: str, speed: float) -> Optional[bytes]:
+        """Return cached PCM for this synthesis request, if present."""
+        with self._cache_lock:
+            return self._cache.get((text, voice, speed))
+
+    def store_cached_audio(
+        self, text: str, voice: str, speed: float, audio_data: bytes
+    ) -> None:
+        """Remember synthesized PCM while bounding this servicer's cache."""
+        if len(audio_data) > _TTS_CACHE_MAX_BYTES:
+            return
+        with self._cache_lock:
+            self._cache[(text, voice, speed)] = audio_data
+            while self._cache and (
+                len(self._cache) > _TTS_CACHE_MAX_ENTRIES
+                or sum(len(value) for value in self._cache.values())
+                > _TTS_CACHE_MAX_BYTES
+            ):
+                self._cache.pop(next(iter(self._cache)))
+
     def _synthesize_cached(
         self, text: str, voice: str, speed: float, is_active=None
     ) -> bytes:
         """Return cached audio while bounding this servicer's TTS cache."""
-        key = (text, voice, speed)
-        with self._cache_lock:
-            cached = self._cache.get(key)
+        cached = self.cached_audio(text, voice, speed)
         if cached is not None:
             return cached
         active_token = bind_tts_request_active(is_active)
@@ -855,16 +890,7 @@ class SpeechTtsServicer(SpeechTtsBase):
             audio_data = asyncio.run(self.tts_backend.synthesize(text, voice, speed))
         finally:
             reset_tts_request_active(active_token)
-        if len(audio_data) > _TTS_CACHE_MAX_BYTES:
-            return audio_data
-        with self._cache_lock:
-            self._cache[key] = audio_data
-            while self._cache and (
-                len(self._cache) > _TTS_CACHE_MAX_ENTRIES
-                or sum(len(value) for value in self._cache.values())
-                > _TTS_CACHE_MAX_BYTES
-            ):
-                self._cache.pop(next(iter(self._cache)))
+        self.store_cached_audio(text, voice, speed, audio_data)
         return audio_data
 
     def prewarm(self, phrases: Iterable[str]) -> None:
@@ -919,7 +945,12 @@ class SpeechTtsServicer(SpeechTtsBase):
             log.warning("TTS synthesize rejected invalid input: %s", e)
             return tts_pb2.Synthesize_Response(audio_data=b"", error=str(e))
         except Exception as e:
-            log.exception("TTS synthesize failed")
+            if not context.is_active():
+                # The client left: the synthesis was stopped on purpose, so it
+                # is not a provider failure.
+                log.info("TTS synthesize cancelled: the client left")
+            else:
+                log.exception("TTS synthesize failed")
             return tts_pb2.Synthesize_Response(audio_data=b"", error=str(e))
 
 
@@ -1099,27 +1130,32 @@ import json as _json  # noqa: E402
 from robonix_api import ATLAS, Transport  # noqa: E402
 from speech_mcp import (  # noqa: E402
     Speak_Request, Speak_Response,
+    SetVolume_Request, SetVolume_Response,
     ListSpeakers_Request, ListSpeakers_Response,
+    GetSpeakStatus_Request, GetSpeakStatus_Response,
+    CancelSpeak_Request, CancelSpeak_Response,
 )
 
 _SPEAKER_CONTRACT = "robonix/primitive/audio/speaker"
 _speak_tts = None
 _default_speaker_provider_id = ""
-_speaker_locks_guard = threading.Lock()
-_speaker_locks: dict[str, threading.Lock] = {}
+# Playback volume percent per speaker provider_id (default 100). Kept in
+# memory for the service lifetime; applied as software gain in playback.
+_speaker_volumes: dict[str, int] = {}
+_volume_guard = threading.Lock()
 
 
-def _speaker_lock(provider_id: str) -> threading.Lock:
-    """Return the process-wide serialization lock for one speaker provider."""
-    with _speaker_locks_guard:
-        return _speaker_locks.setdefault(provider_id, threading.Lock())
+def _speaker_volume(provider_id: str) -> int:
+    """Playback volume percent for `provider_id` (default 100)."""
+    with _volume_guard:
+        return _speaker_volumes.get(provider_id, 100)
 
 
 @speech.mcp("robonix/service/speech/list_speakers")
 def list_speakers(req: ListSpeakers_Request) -> ListSpeakers_Response:
     """List audio output devices (speaker primitives) registered in atlas, so
     you can pick a `target` for speak. Returns a JSON array of
-    {provider_id, namespace, description}."""
+    {provider_id, namespace, description, volume_percent}."""
     caps = ATLAS.find_capability(
         contract_id=_SPEAKER_CONTRACT,
         namespace_prefix=(req.namespace_prefix or ""),
@@ -1131,121 +1167,187 @@ def list_speakers(req: ListSpeakers_Request) -> ListSpeakers_Response:
             "provider_id": c.provider_id,
             "namespace": getattr(c, "namespace", ""),
             "description": getattr(c, "description", ""),
+            "volume_percent": _speaker_volume(c.provider_id),
         })
     return ListSpeakers_Response(
         speakers_json=_json.dumps(list(seen.values()), ensure_ascii=False)
     )
 
 
-@speech.mcp("robonix/service/speech/speak")
-async def speak(req: Speak_Request) -> Speak_Response:
-    """Synthesize `text` to speech and play it out loud on a speaker. `target`
-    is the speaker primitive's provider_id (from list_speakers). When it is
-    empty, the configured default_speaker_provider_id is used; without a
-    configured default the first available provider preserves legacy behavior.
+_backend_guard = threading.Lock()
+
+
+def _tts_backend():
+    """The TTS backend used for playback.
+
+    Prefers the backend the Driver installed. Falls back to Edge TTS so a
+    speech service that booted before Driver(INIT) can still speak.
     """
     global _speak_tts
-    text = (req.text or "").strip()
-    if not text:
-        raise RuntimeError("empty text")
-    caps = ATLAS.find_capability(contract_id=_SPEAKER_CONTRACT, transport=Transport.GRPC)
-    target = (req.target or _default_speaker_provider_id).strip()
-    if target:
-        caps = [c for c in caps if c.provider_id == target]
-    if not caps:
-        raise RuntimeError(f"no speaker provider (target={target!r})")
-    cap = caps[0]
-
-    # Calls targeting the same physical speaker must synthesize and play in
-    # order. Without this lock concurrent RTDL trees race at the primitive;
-    # one stream wins and the other receives RESOURCE_EXHAUSTED. Different
-    # speaker providers retain independent queues.
-    speaker_lock = _speaker_lock(cap.provider_id)
-    if speaker_lock.locked():
-        log.info("speech/speak queued for busy speaker %s", cap.provider_id)
-
-    # Poll so a busy speaker only suspends this await, and so cancellation
-    # cannot race a blocking acquire that would otherwise leak the lock.
-    while not speaker_lock.acquire(blocking=False):
-        await asyncio.sleep(0.01)
-    try:
-        tts_backend = _tts_servicer.tts_backend
-        if tts_backend is None:
+    backend = _tts_servicer.tts_backend
+    if backend is not None:
+        return backend
+    with _backend_guard:
+        if _speak_tts is None:
             log.warning(
                 "speech/speak called before Driver(INIT) installed a TTS "
                 "backend; using direct Edge TTS fallback"
             )
-        if tts_backend is None and _speak_tts is None:
             _speak_tts = EdgeTTSBackend()
-        if tts_backend is None:
-            tts_backend = _speak_tts
+        return _speak_tts
 
-        # FastMCP's async shim awaits this coroutine. Keep synthesis on a
-        # worker thread (backends may call asyncio.run) and bind a liveness
-        # flag so multi-segment Tencent fan-out stops after cancellation.
-        active = threading.Event()
-        active.set()
 
-        def is_active() -> bool:
-            return active.is_set()
+class _CachedPlaybackBackend:
+    """The playback broker's view of the TTS backend, sharing its PCM cache.
 
-        def _synthesize() -> bytes:
-            token = bind_tts_request_active(is_active)
-            try:
-                return asyncio.run(tts_backend.synthesize(text))
-            finally:
-                reset_tts_request_active(token)
+    `prewarm()` fills `_tts_servicer`'s cache through the one-shot backend;
+    without this adapter the broker called `synthesize_stream` directly and
+    those warm phrases were ignored. A cache hit now yields PCM immediately
+    (short prompts such as wake acknowledgements start playing without a
+    provider round trip), while a miss still streams progressively and stores
+    the complete utterance for the next run.
+    """
 
-        loop = asyncio.get_running_loop()
-        synth_future = loop.run_in_executor(None, _synthesize)
-        try:
-            pcm = await synth_future
-        except asyncio.CancelledError:
-            active.clear()
-            try:
-                await synth_future
-            except Exception as exc:
-                log.info("speech/speak synthesis stopped after cancel: %s", exc)
-            raise
+    def __init__(self, backend) -> None:
+        self._backend = backend
 
-        if not pcm:
-            raise RuntimeError("TTS backend returned no PCM audio")
-        log.info(
-            "speech/speak synthesized %d PCM bytes for %d chars", len(pcm), len(text)
-        )
+    async def synthesize_stream(self, text: str, voice: str = "", speed: float = 1.0):
+        cached = _tts_servicer.cached_audio(text, voice, speed)
+        if cached is not None:
+            for offset in range(0, len(cached), 4096):
+                if not tts_request_is_active():
+                    raise RuntimeError("TTS synthesis cancelled")
+                yield cached[offset : offset + 4096]
+            return
+        chunks: list[bytes] = []
+        async for chunk in self._backend.synthesize_stream(text, voice, speed):
+            chunks.append(chunk)
+            yield chunk
+        if chunks:
+            _tts_servicer.store_cached_audio(text, voice, speed, b"".join(chunks))
 
-        def _play() -> None:
-            def frames():
-                frame_bytes = 9600 * 2  # 600 ms s16le frames
-                seq = 0
-                for i in range(0, len(pcm), frame_bytes):
-                    if not active.is_set():
-                        return
-                    seq += 1
-                    yield audio_pb2.AudioChunk(
-                        data=pcm[i : i + frame_bytes],
-                        timestamp_ns=0,
-                        sequence=seq,
-                        duration_s=0.0,
-                    )
 
-            with speech.connect_channel(cap, _SPEAKER_CONTRACT, Transport.GRPC) as channel:
-                channel.call(frames())
+def _speaker_capabilities(target: str):
+    """Speaker primitives that serve `target`; all of them when target is empty."""
+    caps = ATLAS.find_capability(contract_id=_SPEAKER_CONTRACT, transport=Transport.GRPC)
+    target = (target or "").strip()
+    if target:
+        caps = [c for c in caps if c.provider_id == target]
+    return caps
 
-        play_future = loop.run_in_executor(None, _play)
-        try:
-            await play_future
-        except asyncio.CancelledError:
-            active.clear()
-            try:
-                await play_future
-            except Exception as exc:
-                log.info("speech/speak playback stopped after cancel: %s", exc)
-            raise
-    finally:
-        speaker_lock.release()
 
-    return Speak_Response(ok=True, detail=f"spoke {len(text)} chars on {cap.provider_id}")
+def _resolve_speaker_provider(target: str) -> str:
+    """Provider id a speak/set_volume target resolves to; empty uses the default."""
+    target = (target or _default_speaker_provider_id).strip()
+    caps = _speaker_capabilities(target)
+    if not caps:
+        raise RuntimeError(f"no speaker provider (target={target!r})")
+    return caps[0].provider_id
+
+
+def _open_speaker(cap):
+    """Open the speaker primitive's client stream for one run."""
+
+    @contextlib.contextmanager
+    def _connection():
+        with (
+            speech.connect_capability(cap, _SPEAKER_CONTRACT, Transport.GRPC) as ch,
+            grpc.insecure_channel(ch.endpoint) as speaker_channel,
+        ):
+            yield contracts_grpc.RobonixPrimitiveAudioSpeakerStub(speaker_channel)
+
+    return _connection()
+
+
+def _play_run(run: Run) -> None:
+    """Broker player — synthesise one run and play it on its speaker."""
+    backend = _CachedPlaybackBackend(_tts_backend())
+    caps = _speaker_capabilities(run.target)
+    if not caps:
+        raise RuntimeError(f"no speaker provider (target={run.target!r})")
+    provider_id = caps[0].provider_id
+    SpeakerPipeline(backend, lambda: _open_speaker(caps[0])).play(
+        run, _speaker_volume(provider_id)
+    )
+
+
+_broker = PlaybackBroker(_play_run)
+
+
+@speech.mcp("robonix/service/speech/speak")
+async def speak(req: Speak_Request) -> Speak_Response:
+    """Start speaking `text` on a speaker and return a run identifier.
+
+    `target` is the speaker primitive's provider_id (from list_speakers).
+    When it is empty, the configured default_speaker_provider_id is used;
+    without a configured default the first available provider preserves
+    legacy behavior.
+
+    The call returns as soon as the run is registered — the utterance plays
+    in the background. Track it with `speak/status` and stop it with
+    `speak/cancel`, using the returned `run_id`.
+
+    `ok` is a deprecated alias of `accepted`, kept for callers written
+    against the earlier synchronous contract.
+    """
+    text = (req.text or "").strip()
+    if not text:
+        raise RuntimeError("empty text")
+    provider_id = _resolve_speaker_provider(req.target)
+    # Resolve the backend before registering the run: an unavailable backend
+    # must fail the call itself, not surface later as an asynchronous failure.
+    _tts_backend()
+    run = _broker.start(provider_id, text)
+    return Speak_Response(
+        accepted=True,
+        run_id=run.run_id,
+        detail=f"queued {len(text)} chars on {provider_id}",
+        ok=True,
+    )
+
+
+@speech.mcp("robonix/service/speech/set_volume")
+async def set_volume(req: SetVolume_Request) -> SetVolume_Response:
+    """Set the playback volume percent (0..100) for a speaker target.
+
+    `target` follows speak: a speaker provider_id from list_speakers, or
+    empty for the configured default. The setting persists for later speak
+    runs on that speaker; 100 is full scale and 0 is silent.
+    """
+    volume = int(req.volume_percent)
+    if not 0 <= volume <= 100:
+        raise RuntimeError(f"volume_percent must be 0..100, got {volume}")
+    provider_id = _resolve_speaker_provider(req.target)
+    with _volume_guard:
+        _speaker_volumes[provider_id] = volume
+    return SetVolume_Response(
+        ok=True,
+        volume_percent=volume,
+        detail=f"volume {volume}% on {provider_id}",
+    )
+
+
+@speech.mcp("robonix/service/speech/speak/status")
+async def speak_status(req: GetSpeakStatus_Request) -> GetSpeakStatus_Response:
+    """Read the state of a speech run.
+
+    An empty `run_id` addresses the most recent run. An unknown run reports
+    `known=false` with `state=FAILED`.
+    """
+    known, state, detail = _broker.status(req.run_id or "")
+    return GetSpeakStatus_Response(known=known, state=state, detail=detail)
+
+
+@speech.mcp("robonix/service/speech/speak/cancel")
+async def speak_cancel(req: CancelSpeak_Request) -> CancelSpeak_Response:
+    """Stop a speech run.
+
+    An explicit `run_id` stops exactly that run. An empty `run_id` stops
+    everything currently playing and discards everything queued, so the
+    robot goes quiet instead of continuing the rest of a narration.
+    """
+    accepted, detail = await asyncio.to_thread(_broker.cancel, req.run_id or "")
+    return CancelSpeak_Response(accepted=accepted, detail=detail)
 
 
 # Map package_manifest cfg keys to the env vars that backend
@@ -1412,7 +1514,7 @@ def init(cfg):
         warm_phrases = _configured_strings(
             cfg.get("tts_warm_phrases"),
             "SPEECH_TTS_WARM_PHRASES",
-            ["\u6211\u5728"],
+            ["\u6211\u5728", "\u6211\u60f3\u60f3", "\u7b49\u6211\u60f3\u4e00\u4e0b"],
         )
         _tts_servicer.prewarm(warm_phrases)
 

@@ -24,6 +24,8 @@ REQUIRED_CAPS = [
     "robonix/service/memory/hybrid_search",
     "robonix/service/memory/promote",
     "robonix/service/speech/speak",
+    "robonix/service/speech/speak/status",
+    "robonix/service/speech/speak/cancel",
     "robonix/service/voiceprint/list",
 ]
 REQUIRED_ACTIVE = [

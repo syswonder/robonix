@@ -105,12 +105,20 @@ properties:
       reaches Pilot. An empty string accepts any provider of the contract.
 
   handsfree_ack_text:
-    type: string
-    default: "\u6211\u5728"  # Mandarin "I'm here"
+    type: [string, array]
+    items:
+      type: string
+    default: ["\u6211\u5728", "\u6211\u60f3\u60f3", "\u7b49\u6211\u60f3\u4e00\u4e0b"]  # 我在 / 我想想 / 等我想一下 (i18n-ok: default Mandarin acknowledgement phrases)
     x-group: Hands-free voice
     description: >-
-      Spoken after the wake word, before recording starts. Blank skips it. It
-      is also skipped when the wake word interrupts a turn already running.
+      Phrases spoken after the user finishes speaking a command (at ASR
+      final, before the robot's reply), including a turn that steers an
+      already running one. This bridges the thinking time so the user knows
+      the command was heard. One non-blank phrase is picked at random for
+      each turn; a single string is accepted as a one-item list, and a list
+      with only blank entries skips the acknowledgement. Keep phrases in the
+      speech service's tts_warm_phrases so they play from the warmed TTS
+      cache.
 
   handsfree_session_id:
     type: string

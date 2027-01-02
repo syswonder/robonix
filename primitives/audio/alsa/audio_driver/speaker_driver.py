@@ -22,6 +22,7 @@ Usage:
 """
 import subprocess
 import threading
+import time
 import logging
 
 log = logging.getLogger(__name__)
@@ -127,31 +128,68 @@ class SpeakerDriver:
                 self._process.stdin.write(audio_data)
                 self._process.stdin.flush()
 
-    def stop(self) -> None:
+    def stop(self, cancel_event: threading.Event | None = None) -> bool:
         """Stop the aplay subprocess gracefully.
 
         Closing stdin lets aplay drain its device buffer and exit normally.
         Only send SIGTERM/SIGKILL if it does not exit within the deadline.
+        If ``cancel_event`` becomes set while draining, terminate immediately
+        and return False so a cancelled stream can still interrupt playback.
         Safe to call multiple times.
         """
         with self._lock:
             process = self._process
             self._process = None
+            if not process:
+                return True
+            try:
+                process.stdin.close()
+            except Exception:
+                pass
+            deadline = time.monotonic() + 5
+            while process.poll() is None:
+                if cancel_event is not None and cancel_event.is_set():
+                    self._terminate(process)
+                    log.info("Speaker playback aborted while draining")
+                    return False
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    self._terminate(process)
+                    log.info("Speaker playback stopped")
+                    return True
+                try:
+                    process.wait(timeout=min(0.05, remaining))
+                except subprocess.TimeoutExpired:
+                    pass
+            log.info("Speaker playback stopped")
+            return True
+
+    def _terminate(self, process: subprocess.Popen) -> None:
+        """Terminate one aplay process, escalating to SIGKILL on timeout."""
+        try:
+            process.terminate()
+            process.wait(timeout=1)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=1)
+
+    def abort(self) -> None:
+        """Stop playback immediately, discarding audio still buffered in aplay.
+
+        A cancelled stream (barge-in) must not keep playing pipe/ALSA buffers
+        after the client asked for silence, and must release the speaker
+        promptly for the next stream.
+        """
+        with self._lock:
+            process = self._process
+            self._process = None
             if process:
+                self._terminate(process)
                 try:
                     process.stdin.close()
                 except Exception:
                     pass
-                try:
-                    process.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    process.terminate()
-                    try:
-                        process.wait(timeout=1)
-                    except subprocess.TimeoutExpired:
-                        process.kill()
-                        process.wait(timeout=1)
-                log.info("Speaker playback stopped")
+                log.info("Speaker playback aborted")
 
     @property
     def is_running(self) -> bool:

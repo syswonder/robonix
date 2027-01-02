@@ -2152,7 +2152,7 @@ fn voice_record_seconds() -> u32 {
     std::env::var("ROBONIX_CHAT_VOICE_SECONDS")
         .ok()
         .and_then(|s| s.parse().ok())
-        .unwrap_or(0) // 0 → server default (5s)
+        .unwrap_or(0) // 0 → server default (10s)
 }
 
 fn voice_language() -> String {

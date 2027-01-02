@@ -42,6 +42,7 @@ members = [
     "system/chronos/clock", # optional Python bindings for the Rust clock library
     "services/client_gateway",
     "services/memory",
+    "services/sensevoice",
     "services/speech",
     "services/voiceprint",
     "services/verifier/*",

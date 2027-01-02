@@ -1,0 +1,12 @@
+# Set the playback volume of a speech speaker target.
+# MCP tool — lets Pilot / RTDL adjust how loud subsequent speech/speak runs
+# play on the robot.
+[contract]
+id      = "robonix/service/speech/set_volume"
+version = "1"
+kind    = "service"
+idl     = "speech/srv/SetVolume.srv"
+description = "Set the playback volume percent of a selected audio output target."
+
+[mode]
+type = "rpc"
