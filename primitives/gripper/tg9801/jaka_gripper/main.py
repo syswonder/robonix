@@ -68,10 +68,11 @@ DEFAULT_CLOSE_POS = 1000
 JOINT_STATES_PUBLISHER = "joint_states"
 GRIPPER_JOINT_NAME = "gripper_joint"
 
-# Quiet gap after each acquisition round. A round costs ~2.6 s on the RS485
-# signal-table path (two single-entry reads), so state refreshes at ~0.3 Hz;
-# the gap keeps the bus idle long enough for a pending grip/release write.
-GRIPPER_ROUND_GAP_S = 0.5
+# Quiet gap after each acquisition round. A round costs ~0.86 s on the RS485
+# signal-table path (two single-entry reads), so with this gap state refreshes
+# at ~1.0 Hz; the gap keeps the bus idle long enough for a pending
+# grip/release write.
+GRIPPER_ROUND_GAP_S = 0.1
 # Extended-IO reads are one fast gRPC round trip each, so refresh faster.
 GRIPPER_EXTIO_ROUND_GAP_S = 0.2
 

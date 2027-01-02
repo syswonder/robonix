@@ -1152,7 +1152,7 @@ def jaka_rs485_rpc(request):
         if transport is None:
             raise RuntimeError("controller is not connected")
         ok, message, payload = handle_rs485_request(
-            transport, request.request_json, motion_active=_driver.motion_active
+            transport, request.request_json
         )
         return _rs485_response(ok, message, payload)
     except Exception as exc:  # noqa: BLE001

@@ -13,7 +13,10 @@ profiles:
     # Calibration max reprojection is 6.9 mm (2026-09-23 run); allow 10 mm.
     maximum_calibration_error_m: 0.01
     observation_validity_s: 120
-    gripper_timeout_s: 8
+    # TG-9801 RS485 round is ~0.96s at ~1 Hz (was ~3.2s); _tool_action_once
+    # needs 3 consecutive fresh settled samples (~3s) plus post-motion refresh
+    # and closing time, so 15s has ample margin.
+    gripper_timeout_s: 15
     # AIIT/JAKA tuned gripper-yaw offset (tools/calibration config
     # jaka_catch_rot_offset_deg). Verified on site 2026-12-15: a live pick of
     # carrot, place at white paper and home all completed with this profile. Re-verify

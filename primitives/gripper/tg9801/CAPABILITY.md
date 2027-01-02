@@ -8,7 +8,7 @@ The **arm primitive** in this repository at `${ROBONIX_SOURCE_PATH}/primitives/a
 
 - `jaka_arm` must be **active before** this primitive activates: list `jaka_arm` first in the deployment manifest. Its activation powers on and enables the controller.
 - Soma stops packages in reverse manifest order, so `jaka_gripper` shuts down first and releases a held object before `jaka_arm` homes and powers off.
-- Register reads are rejected with `BUSY` while an arm motion is active. The gripper state loop then skips the round and keeps the previous acquisition timestamp, so `gripper/state` / `get_state` can be older than the move.
+- `jaka_arm` serializes RS485 access with `_lock` + `_bus_lock` and the single-entry signal protocol, so `motion_active` no longer suppresses register reads while an arm motion is active; the gripper state loop keeps refreshing at ~1.0 Hz during a move. The underlying transport still keeps an optional `motion_active` gate for callers that need it.
 - `jaka_arm`'s RS485 transport owns the global signal table and stays on the single-entry protocol (RC 1.7.2); this primitive only sends one register read at a time.
 
 ## Frames, units and metadata
