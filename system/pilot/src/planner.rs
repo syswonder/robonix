@@ -257,6 +257,26 @@ fn max_tool_rounds() -> usize {
         .unwrap_or(64)
 }
 
+async fn queue_timeout(
+    runtime: Option<&crate::runtime_state::TurnRuntimeContext>,
+) -> tonic::Status {
+    let message = "DeepSeek did not start generation within ten minutes.";
+    warn!("[pilot/vlm] cause=queue_deadline {message}");
+    if let Some(rt) = runtime {
+        rt.telemetry.lock().await.mark_error(message);
+    }
+    tonic::Status::deadline_exceeded(message)
+}
+
+fn next_idle_deadline(
+    now: tokio::time::Instant,
+    idle: Duration,
+    limit: Option<tokio::time::Instant>,
+) -> tokio::time::Instant {
+    let next = now + idle;
+    limit.map_or(next, |end| next.min(end))
+}
+
 fn vlm_idle_timeout() -> Duration {
     configured_vlm_idle_timeout(
         std::env::var("ROBONIX_PILOT_VLM_IDLE_TIMEOUT_SECS")
@@ -1533,6 +1553,7 @@ async fn collect_vlm_text(vlm: &VlmClient, messages: &[Message]) -> Option<VlmTe
             None,
             &mut ConnectionRetries {
                 used: 0,
+                stream_used: 0,
                 report: &|_| {},
             },
         )
@@ -1548,7 +1569,8 @@ async fn collect_vlm_text(vlm: &VlmClient, messages: &[Message]) -> Option<VlmTe
             // reasoning into the summary.
             VlmStreamItem::ReasoningDelta(_)
             | VlmStreamItem::ToolCall(_)
-            | VlmStreamItem::Finish
+            | VlmStreamItem::KeepAlive
+            | VlmStreamItem::Finish(_)
             | VlmStreamItem::CutOff
             | VlmStreamItem::LengthTruncated => {}
         }
@@ -1897,10 +1919,13 @@ pub async fn run_turn_with_runtime(
     };
     let mut retries = ConnectionRetries {
         used: 0,
+        stream_used: 0,
         report: &report,
     };
     let mut reply_shape = ReplyShape::RtdlEnvelope;
 
+    // Keep the original queue deadline when a connection drops before the first token.
+    let mut queued_until: Option<tokio::time::Instant> = None;
     'supervisor: loop {
         should_plan |= take_interrupts(forest, history, tasks, round, &session_id, tx)
             .await
@@ -2178,9 +2203,13 @@ pub async fn run_turn_with_runtime(
 
         let mut streamed_task: Option<(Option<String>, Option<String>)> = None;
         let round_started = tokio::time::Instant::now();
+        let queue_limit = queued_until.or_else(|| turn_vlm.queue_deadline(round_started));
         let opened_result = tokio::select! {
             biased;
             _ = term_signal.changed() => return_interrupted!(&forest.trees),
+            _ = tokio::time::sleep_until(queued_until.unwrap_or(round_started)), if queued_until.is_some() => {
+                return Err(queue_timeout(runtime.as_ref()).await.into());
+            }
             opened = turn_vlm.chat_stream(
                 &messages,
                 &[],
@@ -2286,6 +2315,7 @@ pub async fn run_turn_with_runtime(
         let mut idle_timeout = false;
         let mut duplicate_in_flight = false;
         let mut cut_off = false;
+        let mut finish_reason = "not_observed";
         let mut length_truncated = false;
         let mut reasoning_bytes = 0_usize;
         let mut reasoning_started: Option<tokio::time::Instant> = None;
@@ -2294,8 +2324,21 @@ pub async fn run_turn_with_runtime(
         let mut first_token_at: Option<tokio::time::Instant> = None;
         let mut content_started_at: Option<tokio::time::Instant> = None;
         let mut latest_usage: Option<crate::vlm::VlmUsage> = None;
+        // DeepSeek can return a valid executable prefix followed by an incomplete
+        // envelope. Hold just this turn's messages until a clean terminal event.
+        let defer_dispatch = queue_limit.is_some()
+            || turn_vlm
+                .model()
+                .rsplit('/')
+                .next()
+                .is_some_and(|id| id.to_ascii_lowercase().starts_with("deepseek-"));
+        let mut validated = None;
         let mut saw_text_delta = false;
-        let idle = tokio::time::sleep(vlm_idle_timeout());
+        let idle = tokio::time::sleep_until(next_idle_deadline(
+            tokio::time::Instant::now(),
+            vlm_idle_timeout(),
+            queued_until,
+        ));
         tokio::pin!(idle);
 
         // Submitted nodes can already be running. Every exit must hand their
@@ -2332,19 +2375,50 @@ pub async fn run_turn_with_runtime(
                 }
                 () = &mut idle => { stream.mark_timed_out(); idle_timeout = true; connection_problem = Some("The model stopped responding"); stream_error = Some(anyhow::anyhow!("VLM stream idle timeout")); break; }
                 item = stream.next() => {
-                    idle.as_mut().reset(tokio::time::Instant::now() + vlm_idle_timeout());
+                    if !matches!(item, Some(Ok(VlmStreamItem::KeepAlive))) {
+                        idle.as_mut().reset(tokio::time::Instant::now() + vlm_idle_timeout());
+                    }
                     match item {
-                        Some(Ok(VlmStreamItem::TextDelta(delta))) => {
-                            let now = tokio::time::Instant::now();
-                            first_token_at.get_or_insert(now);
-                            if content_started_at.is_none() {
-                                content_started_at = Some(now);
-                                if reasoning_started.is_some() && reasoning_ended.is_none() {
-                                    reasoning_ended = Some(now);
+                        Some(Ok(VlmStreamItem::KeepAlive)) if first_token_at.is_none() && queue_limit.is_some() => {
+                            if queued_until.is_none() {
+                                report("DeepSeek is connected. Waiting for generation to start.".into());
+                                queued_until = queue_limit;
+                            }
+                            idle.as_mut().reset(next_idle_deadline(tokio::time::Instant::now(), vlm_idle_timeout(), queued_until));
+                        }
+                        Some(Ok(VlmStreamItem::KeepAlive)) => {}
+                        Some(Ok(item @ (VlmStreamItem::TextDelta(_) | VlmStreamItem::Finish(_)))) => {
+                            if let VlmStreamItem::TextDelta(delta)=item {
+                                let now = tokio::time::Instant::now();
+                                queued_until = None;
+                                first_token_at.get_or_insert(now);
+                                if content_started_at.is_none() {
+                                    content_started_at = Some(now);
+                                    if reasoning_started.is_some() && reasoning_ended.is_none() {
+                                        reasoning_ended = Some(now);
+                                    }
+                                }
+                                saw_text_delta = true;
+                                if let Err(error) = parser.push(&delta) { invalid_output = true; stream_error = Some(error); break; }
+                                if defer_dispatch {continue;}
+                            } else if let VlmStreamItem::Finish(reason)=item {
+                                finish_reason=reason;
+                                if !defer_dispatch {continue;}
+                                if !matches!(reason,"stop"|"done_without_reason") {
+                                    invalid_output=true;
+                                    stream_error=Some(anyhow::anyhow!("unexpected RTDL finish reason: {reason}"));
+                                    break;
+                                }
+                                if !stream.snapshot(parser.text()).verified() {
+                                    connection_problem=Some("Pilot could not verify the reply");
+                                    stream_error=Some(anyhow::anyhow!("unverified RTDL input"));
+                                    break;
+                                }
+                                match parser.finish() {
+                                    Ok(parsed)=>validated=Some(parsed),
+                                    Err(error)=>{invalid_output=true;stream_error=Some(error);break;}
                                 }
                             }
-                            saw_text_delta = true;
-                            if let Err(error) = parser.push(&delta) { invalid_output = true; stream_error = Some(error); break; }
                             // Submission checks execution feedback and revision;
                             // this loop handles steer and abort after the batch returns.
                             let mut messages = parser.take_messages();
@@ -2388,6 +2462,7 @@ pub async fn run_turn_with_runtime(
                         }
                         Some(Ok(VlmStreamItem::ReasoningDelta(delta))) => {
                             let now = tokio::time::Instant::now();
+                            queued_until = None;
                             first_token_at.get_or_insert(now);
                             reasoning_bytes += delta.len();
                             if !saw_text_delta {
@@ -2416,9 +2491,9 @@ pub async fn run_turn_with_runtime(
                         }
                         Some(Ok(VlmStreamItem::CutOff)) => cut_off = true,
                         Some(Ok(VlmStreamItem::LengthTruncated)) => length_truncated = true,
-                        Some(Ok(VlmStreamItem::Finish)) => {},
+
                         Some(Err(error)) => {
-                            connection_problem = Some(if parser.text().trim().is_empty() {
+                            connection_problem = Some(if parser.is_empty_reply() {
                                 "The model stream ended without a reply"
                             } else {
                                 "The model connection dropped"
@@ -2430,6 +2505,11 @@ pub async fn run_turn_with_runtime(
                     }
                 }
             }
+        }
+        let evidence = stream.snapshot(parser.text());
+        let early = invalid_output && stream_error.is_some() && finish_reason == "not_observed";
+        if finish_reason == "not_observed" && !length_truncated && stream_error.is_none() {
+            cut_off = true;
         }
         drop(stream);
         if execution_failed {
@@ -2509,19 +2589,26 @@ pub async fn run_turn_with_runtime(
             if let Some(error) = stream_error {
                 return Err(error);
             }
+            if finish_reason == "content_filter" {
+                invalid_output = true;
+                anyhow::bail!("The provider filtered the response");
+            }
             if length_truncated {
                 invalid_output = true;
                 anyhow::bail!("VLM response hit output length limit");
             }
             if cut_off {
-                connection_problem = Some(if parser.text().trim().is_empty() {
+                connection_problem = Some(if parser.is_empty_reply() {
                     "The model stream ended without a reply"
                 } else {
                     "The model reply was interrupted"
                 });
                 anyhow::bail!("VLM response ended without a finish marker");
             }
-            let parsed = parser.finish().inspect_err(|_| invalid_output = true)?;
+            let parsed = match validated {
+                Some(parsed) => parsed,
+                None => parser.finish().inspect_err(|_| invalid_output = true)?,
+            };
             if let Some(op) = &parsed.1
                 && let Some(problem) = meta_op_problem(op, &forest.trees, &forest.kill_pending)
             {
@@ -2535,6 +2622,33 @@ pub async fn run_turn_with_runtime(
             Ok(parsed)
         }
         .await;
+        let mut diagnostic = None;
+        if generated.is_err() && (invalid_output || connection_problem.is_some()) {
+            if length_truncated {
+                finish_reason = "length";
+            }
+            let (cause, detail) = evidence.diagnosis(
+                parser.text(),
+                finish_reason,
+                idle_timeout,
+                first_token_at.is_some(),
+                early,
+            );
+            let usage = latest_usage
+                .as_ref()
+                .map(|u| (u.prompt_tokens, u.completion_tokens));
+            warn!(
+                "[pilot/vlm] cause={cause} round={round} request={requests} finish={finish_reason} parser_bytes={} reasoning_bytes={reasoning_bytes} usage={usage:?} elapsed_ms={} evidence={evidence} {detail}",
+                parser.text().len(),
+                round_started.elapsed().as_millis()
+            );
+            if connection_problem.is_some() {
+                connection_problem = Some(detail);
+            }
+            if !matches!(cause, "plan_rejected" | "early_rejection") {
+                diagnostic = Some(detail);
+            }
+        }
         match &generated {
             Err(error) if invalid_output => debug!(
                 "[pilot/rtdl/raw] session={session_id:?} round={round} plan_id={} rejected={:?} raw_content={:?}",
@@ -2594,7 +2708,9 @@ pub async fn run_turn_with_runtime(
                     } else {
                         "Cancellation is unconfirmed. Actions may still be running."
                     };
-                    let reason = connection_problem.unwrap_or("The model returned an invalid plan");
+                    let reason = connection_problem
+                        .or(diagnostic)
+                        .unwrap_or("The model returned an invalid plan");
                     let message = format!(
                         "{reason} after dispatch. {state} Check execution results before asking to continue."
                     );
@@ -2603,15 +2719,27 @@ pub async fn run_turn_with_runtime(
                     )));
                     return Err(tonic::Status::failed_precondition(message).into());
                 }
+                if finish_reason == "content_filter" {
+                    return Err(tonic::Status::failed_precondition(
+                        "The provider filtered the response. Review the request before continuing.",
+                    )
+                    .into());
+                }
                 if let Some(reason) = connection_problem {
+                    if queued_until.is_some_and(|limit| tokio::time::Instant::now() >= limit) {
+                        return Err(queue_timeout(runtime.as_ref()).await.into());
+                    }
                     if replan_safe
                         && tokio::select! {
                             biased;
                             _ = term_signal.changed() => return_interrupted!(&forest.trees),
-                            retry = retries.wait(reason, None) => retry,
+                            _ = tokio::time::sleep_until(queued_until.unwrap_or(round_started)), if queued_until.is_some() => {
+                                return Err(queue_timeout(runtime.as_ref()).await.into());
+                            }
+                            retry = retries.reconnect(reason) => retry,
                         }
                     {
-                        if parser.text().trim().is_empty()
+                        if parser.is_empty_reply()
                             && reasoning_bytes > 0
                             && let Some(next_effort) =
                                 stepped_down_reasoning_effort(turn_vlm.reasoning_effort())
@@ -2630,9 +2758,9 @@ pub async fn run_turn_with_runtime(
                         continue 'supervisor;
                     }
                     let message = format!(
-                        "{reason} on model '{}' after {} retries. Switch models, lower Thinking level, or check network connectivity.",
+                        "{reason} on model '{}' after {} stream retries. Check the connection and provider status before resuming.",
                         turn_vlm.model(),
-                        retries.used
+                        retries.stream_used
                     );
                     if let Some(rt) = runtime.as_ref() {
                         let mut st = rt.telemetry.lock().await;
@@ -2688,12 +2816,15 @@ pub async fn run_turn_with_runtime(
                     }
                     return Err(tonic::Status::unavailable(msg).into());
                 }
-                let problem = if parser.text().trim().is_empty() {
+                let broken_json = invalid_output && !parser.has_json_object();
+                let problem = if let Some(detail) = diagnostic {
+                    detail
+                } else if parser.is_empty_reply() {
                     "The model returned an empty reply"
                 } else if error.to_string().starts_with("response requires ") {
                     "The model omitted a required field (content, rtdl_description or rtdl)"
-                } else if !parser.starts_with_json_object() {
-                    "The model returned non-JSON text instead of an RTDL plan"
+                } else if broken_json {
+                    "The model returned incomplete or malformed JSON"
                 } else {
                     "The model returned an invalid plan"
                 };
@@ -2706,7 +2837,7 @@ pub async fn run_turn_with_runtime(
                         let mut st = rt.telemetry.lock().await;
                         st.mark_recovered(problem, false);
                     }
-                    if parser.text().trim().is_empty() || !parser.starts_with_json_object() {
+                    if broken_json {
                         reply_shape = ReplyShape::RtdlJsonObject;
                     }
                     history.push(Message::user(&format!(
@@ -2715,7 +2846,9 @@ pub async fn run_turn_with_runtime(
                          Use the recorded execution results and current state to replan \
                          the remaining work in valid RTDL."
                     )));
-                    warn!("[pilot/rtdl] output correction {output_retries}/3: {error:#}");
+                    warn!(
+                        "[pilot/rtdl] output correction {output_retries}/3 (next={reply_shape:?}): {error:#}"
+                    );
                     should_plan = true;
                     continue 'supervisor;
                 }
@@ -2737,6 +2870,7 @@ pub async fn run_turn_with_runtime(
         };
         output_retries = 0;
         retries.used = 0;
+        retries.stream_used = 0;
         if live.plan.nodes.is_empty()
             && forest.revision.load(Ordering::Acquire) != planning_revision
         {
@@ -3808,6 +3942,17 @@ mod tests {
     }
 
     #[test]
+    fn heartbeats_and_reconnects_cannot_extend_the_queue_limit() {
+        let start = tokio::time::Instant::now();
+        let idle = Duration::from_secs(60);
+        let limit = start + Duration::from_secs(600);
+        let at = |seconds| start + Duration::from_secs(seconds);
+        assert_eq!(super::next_idle_deadline(at(12), idle, Some(limit)), at(72));
+        assert_eq!(super::next_idle_deadline(at(599), idle, Some(limit)), limit);
+        assert_eq!(super::next_idle_deadline(at(599), idle, None), at(659));
+    }
+
+    #[test]
     fn vlm_idle_timeout_is_bounded_and_has_a_responsive_default() {
         assert_eq!(configured_vlm_idle_timeout(None), Duration::from_secs(60));
         assert_eq!(
@@ -4361,6 +4506,7 @@ mod tests {
             let mut input = request.into_inner();
             let state = self.clone();
             tokio::spawn(async move {
+                let mut any_failed=false;
                 while let Some(message) = input.message().await.unwrap() {
                     if message.message_kind == crate::rtdl_stream::EXECUTE_STREAM_START {
                         assert_eq!(message.auth_session_token, "test-turn-token");
@@ -4368,9 +4514,19 @@ mod tests {
                     } else {
                         assert!(message.auth_session_token.is_empty());
                     }
+                    if message.message_kind==crate::rtdl_stream::EXECUTE_STREAM_END {
+                        let plan_id=state.plan_id.lock().await.clone();
+                        tx.send(Ok(crate::pb::executor::RtdlEvent {
+                            event_kind: super::RtdlEventEnum::PlanComplete as u32,
+                            plan_complete: Some(crate::pb::executor::RtdlPlanComplete { plan_id,any_failed }),
+                            ..Default::default()
+                        })).await.unwrap();
+                        break;
+                    }
                     if let Some(call) = message.node.and_then(|node| node.call) {
                         state.calls.lock().await.push(call.args_json.clone());
                         let failed = call.args_json.contains("missing");
+                        any_failed |= failed;
                         tx.send(Ok(crate::pb::executor::RtdlEvent {
                             event_kind: super::RtdlEventEnum::NodeState as u32,
                             node_state: Some(RtdlNodeState {
@@ -4416,6 +4572,15 @@ mod tests {
         first_reply: &'static str,
         in_flight: Option<&str>,
         tail: Option<&'static str>,
+    ) -> (Vec<String>, Vec<String>, Vec<super::PilotEvent>) {
+        turn_with_model(first_reply, in_flight, tail, "test").await
+    }
+
+    async fn turn_with_model(
+        first_reply: &'static str,
+        in_flight: Option<&str>,
+        tail: Option<&'static str>,
+        model: &'static str,
     ) -> (Vec<String>, Vec<String>, Vec<super::PilotEvent>) {
         use crate::channel::test_support::{declare_executor, executor_conn, executor_registry};
         use crate::pb::executor::{SystemExecutorControlPlan, SystemExecutorExecuteStream};
@@ -4512,7 +4677,7 @@ mod tests {
                     let event = format!("data: {}\n\n", json!({"choices":[{"delta":{"content":content}}]}));
                     socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n").await.unwrap();
                     socket.write_all(format!("{:x}\r\n{}\r\n",event.len(),event).as_bytes()).await.unwrap();
-                    if index == 0 {
+                    if index == 0 && (model=="test" || tail.is_some()) {
                         if let Some(tail) = tail {
                             if !tail.is_empty() {
                                 let event = format!("data: {}\n\n", json!({"choices":[{"delta":{"content":tail}}]}));
@@ -4535,7 +4700,7 @@ mod tests {
         let vlm = crate::vlm::VlmClient::new(&crate::config::VlmConfig {
             upstream: format!("http://{model_address}"),
             api_key: String::new(),
-            model: "test".into(),
+            model: model.into(),
             reasoning_effort: None,
             catalog_id: None,
             context_window_tokens: None,
@@ -4574,7 +4739,7 @@ mod tests {
         http.abort();
         grpc.abort();
         let result = result.expect("generation must finish within its test bound");
-        if tail.is_some() {
+        if tail.is_some() && model == "test" {
             let error =
                 result.expect_err("a dispatched plan must not restart after a stream error");
             let status = error.downcast_ref::<tonic::Status>().unwrap();
@@ -4597,7 +4762,14 @@ mod tests {
             seen.push(event.unwrap());
         }
         let requests = requests.lock().await.clone();
-        assert_eq!(requests.len(), if tail.is_some() { 1 } else { 2 });
+        assert_eq!(
+            requests.len(),
+            if tail.is_some() && model == "test" {
+                1
+            } else {
+                2
+            }
+        );
         assert!(
             requests
                 .iter()
@@ -4605,6 +4777,26 @@ mod tests {
         );
         let calls = execution.calls.lock().await.clone();
         (requests, calls, seen)
+    }
+
+    #[tokio::test]
+    async fn deepseek_never_dispatches_a_truncated_prefix() {
+        let prefix = r#"{"content":"","rtdl_description":"read one","message_updates":[],"rtdl_parent_task_id":"T1","task_updates":[],"rtdl":{"op":"sequence","description":"read one","children":[{"op":"do","cap":"executor.builtin_read_file","args":{"path":"first"}},"#;
+        for tail in [None, Some("")] {
+            let (requests, calls, _) = turn_with_model(prefix, None, tail, "deepseek-flash").await;
+            assert_eq!(requests.len(), 2);
+            assert!(calls.is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn deepseek_releases_a_complete_plan_once() {
+        let (_, calls, _) = turn_with_model(
+            r#"{"content":"","rtdl_description":"recover file access","message_updates":[],"rtdl_parent_task_id":"T1","task_updates":[],"rtdl":{"op":"sequence","description":"recover file access","children":[{"op":"do","cap":"executor.builtin_read_file","args":{"path":"completed"}},{"op":"do","cap":"executor.builtin_read_file","args":{"path":"missing"}}]}}"#,
+            None,None,"deepseek-v4-pro",
+        ).await;
+        assert_eq!(calls.len(), 2);
+        assert_ne!(calls[0], calls[1]);
     }
 
     #[tokio::test]
